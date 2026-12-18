@@ -8,6 +8,7 @@ import {
   Button, Input, Space, Table, Tag, Typography, message,
 } from "antd";
 import { shareApi, shareUrl, type ShareLink } from "../api/share";
+import { fmtTime } from "../shared/timefmt";
 import { ApiErr } from "../api/client";
 import { useAppEnabled } from "../shared/projectApps";
 import EmptyState from "./EmptyState";
@@ -50,7 +51,12 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
       setPassword(""); setExpires("");
       const url = shareUrl(out.token);
       void navigator.clipboard?.writeText(url);
-      message.success("分享链接已创建并复制：" + url);
+      // D619：到期时间以**落库值**为准，不复读请求值。留空时后端按上限兜底、填超了会被夹到
+      // 上限——两种情况下用户请求的都不是真实到期，念请求值等于替后端撒谎。回执里没带
+      // expires_at 就不提（宁可不念，不编一个日期）。
+      const exp = out.expires_at ? fmtTime(out.expires_at) : null;
+      message.success("分享链接已创建并复制：" + url
+        + (exp ? "（" + exp + "到期）" : ""));
       await load();
     } catch (e) {
       message.error(e instanceof ApiErr ? e.message : "创建失败");
@@ -71,7 +77,11 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
           <Space wrap>
             <Input placeholder="访问密码（可选）" value={password} style={{ width: 200 }}
               onChange={(e) => setPassword(e.target.value)} />
+            {/* D619：留空不再是「永不过期」。后端 share_link_create 会按上限兜底，这里把
+                后果写在 placeholder 里，免得用户以为「不填就一直有效」。上限天数是部署配置
+                （share_expire_max_days），前端不硬编码——写死一个数字就会和后端说的不是同一件事。 */}
             <Input type="datetime-local" value={expires} style={{ width: 220 }}
+              placeholder="留空＝按最长有效期自动到期" title="不填则由后端按项目部署的最长有效期兜底；填得比上限更晚会自动收到上限"
               onChange={(e) => setExpires(e.target.value)} />
             <Button type="primary" loading={busy} data-testid="share-create" onClick={() => void create()}>
               创建链接
@@ -90,7 +100,10 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
                   {r.share_path}
                 </Typography.Text>) },
               { title: "密码", dataIndex: "has_password", width: 70, render: (v: boolean) => v ? <Tag>有</Tag> : "—" },
-              { title: "过期", key: "exp", width: 150, render: (_, r) => r.expires_at ?? "永不过期" },
+              // D619：新建的链接一律带到期（留空也按上限兜底），所以这里的空值只可能是
+      // D619 之前建的存量链接。原文案「永不过期」读起来像产品给的能力，改成实话。
+      { title: "过期", key: "exp", width: 150,
+        render: (_, r) => (r.expires_at ? (fmtTime(r.expires_at) ?? r.expires_at) : "无到期（D619 前建的旧链接）") },
               { title: "访问", dataIndex: "view_count", width: 70 },
               { title: "状态", key: "st", width: 80, render: (_, r) => r.revoked_at
                 ? <Tag>已吊销</Tag> : <Tag color="green">有效</Tag> },

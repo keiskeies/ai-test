@@ -208,6 +208,58 @@ describe("分享按钮", () => {
     expect(bodies[0]).toMatchObject({ project_id: "p1", target_type: "report", target_id: "r1", password: "pw" });
   });
 
+  // ── D619：分享有效期上限（安全类）────────────────────────────────────────────────
+  // 后端把「留空 = 永久」改成「留空 = 按上限兜底」。前端要跟上两件事：① 输入框不再暗示
+  // 不填就一直有效；② 创建回执念的是**落库**的到期时间，不是请求值（留空时请求值是 null，
+  // 念它等于替后端撒谎）。
+  it("D619：留空也能建，且 placeholder 说出「留空会按最长有效期到期」", async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input));
+      if (init?.method === "POST") {
+        return resp(201, { id: "s2", token: "t2", share_path: "/share/t2",
+          target_type: "report", target_id: "r1", title: "报告", has_password: false,
+          expires_at: "2027-01-18T10:00:00Z", revoked_at: null, view_count: 0,
+          last_viewed_at: null, created_at: null });
+      }
+      return resp(200, { items: [] });
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><ShareButton projectId="p1" targetType="report" targetId="r1" title="报告" /></MemoryRouter>);
+    fireEvent.click(screen.getByTestId("share-open"));
+    await waitFor(() => expect(calls.some((u) => u.includes("/share-links?"))).toBe(true));
+    // 留空后果写在界面上，不再是「不填就一直有效」的暗示
+    const box = screen.getByPlaceholderText("留空＝按最长有效期自动到期");
+    expect(box).toBeTruthy();
+    fireEvent.click(screen.getByTestId("share-create"));
+    await waitFor(() => expect(calls.some((u, i) => i > 0 && u.includes("/share-links") && !u.includes("?"))).toBe(true));
+  });
+
+  it("D619：回执带到期时间时，成功提示念落库值；不带时不编日期", async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input));
+      if (init?.method === "POST") {
+        return resp(201, { id: "s3", token: "t3", share_path: "/share/t3",
+          target_type: "report", target_id: "r1", title: "报告", has_password: false,
+          expires_at: null, revoked_at: null, view_count: 0,
+          last_viewed_at: null, created_at: null });
+      }
+      return resp(200, { items: [] });
+    }) as unknown as typeof fetch;
+    // 关掉 antd message 的定时器依赖：直接读 DOM 里出现过的文案
+    render(<MemoryRouter><ShareButton projectId="p1" targetType="report" targetId="r1" title="报告" /></MemoryRouter>);
+    fireEvent.click(screen.getByTestId("share-open"));
+    await waitFor(() => expect(calls.some((u) => u.includes("/share-links?"))).toBe(true));
+    fireEvent.click(screen.getByTestId("share-create"));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(1));
+    // 回执没带 expires_at ⇒ 本次提示不许拼出「到期）」尾巴（宁可不念，不编一个日期）。
+    // 不能整页扫 textContent：antd message 在用例之间不清，上一条（带 expires_at 的）
+    // 提示还挂在 DOM 上。所以只取「含本次 URL /share/t3」的那条 notice 再断言。
+    const notices = Array.from(document.querySelectorAll(".ant-message-notice"))
+      .map((n) => n.textContent ?? "");
+    const mine = notices.find((t) => t.includes("/share/t3")) ?? "";
+    expect(mine).toContain("/share/t3");
+    expect(mine).not.toContain("到期");
+  });
+
   // D318：项目关掉 share.enable → 整颗钮不画（不是禁用）。后端 share_link_create 同时拒
   // application_disabled，所以这里藏的不是唯一防线，而是「按钮摆着、点了必失败」的假门。
   it("D318：项目关闭 share.enable 后分享入口一个字都不画", async () => {

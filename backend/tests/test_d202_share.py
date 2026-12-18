@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
 from app.modules.execution.models import RunRecord
 from app.modules.performance.models import PerfRun, PerfRunSample
 from app.modules.share.models import ShareLink
@@ -180,3 +182,99 @@ async def test_share_permissions_and_cross_project(client, session, make_user) -
         "project_id": pid2, "target_type": "report", "target_id": "r-perm",
     }, headers=hb)
     assert cross.status_code == 404
+
+
+# ══════════ D619：分享有效期上限（安全类）══════════
+#
+# 台账 2026-12-15-gap-E-perf-report.md:364 的判据：任何持 share:link:create 的人都能
+# 建一条**永不过期**的公开链接，而链接发出去就收不回（吊销只对本仓可见）。这三条钉住
+# 「不给永久」这个默认值：留空兜底、超上限夹逼、上限内原样。
+
+
+def _expires_of(body: dict) -> datetime:
+    """把回执里的 ISO 串读回 aware datetime，便于与上限比对。"""
+    raw = body["expires_at"]
+    assert raw is not None, "D619：回执的 expires_at 不许为空——没有「永不过期」这个档了"
+    dt = datetime.fromisoformat(raw)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+async def test_share_expiry_defaults_to_cap_not_forever(client, session, make_user) -> None:
+    """D619 留空：不再等于永久，而是按 share_expire_max_days 兜底出一个真到期时间。"""
+    from app.core.config import get_settings
+
+    boss, h = await make_user("d619a", admin=True)
+    pid = await _proj(client, h, "D619上限")
+    _run(session, pid, boss.id, "r-exp")
+    await session.commit()
+    await _share_on(client, h, pid)
+    cap_days = get_settings().share_expire_max_days
+    before = datetime.now(UTC)
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "report", "target_id": "r-exp",
+    }, headers=h)
+    assert c.status_code == 201, c.text
+    exp = _expires_of(c.json())
+    # 兜底值落在「现在 + 上限」附近（给 1 分钟容差给两次 datetime.now 之间的差）
+    assert before + timedelta(days=cap_days) - timedelta(minutes=1) <= exp
+    assert exp <= datetime.now(UTC) + timedelta(days=cap_days) + timedelta(minutes=1)
+    # 库里那一行也必须是有到期时间的（回执与落库同源）
+    row = (await session.execute(
+        select(ShareLink).where(ShareLink.token == c.json()["token"]))).scalar_one()
+    assert row.expires_at is not None
+
+
+async def test_share_expiry_beyond_cap_is_clamped(client, session, make_user) -> None:
+    """D619 超上限：夹到上限而不是报错——报错会让用户以为「必须填得更近」。"""
+    from app.core.config import get_settings
+
+    boss, h = await make_user("d619b", admin=True)
+    pid = await _proj(client, h, "D619夹逼")
+    _run(session, pid, boss.id, "r-cap")
+    await session.commit()
+    await _share_on(client, h, pid)
+    cap_days = get_settings().share_expire_max_days
+    want = datetime.now(UTC) + timedelta(days=cap_days + 365)  # 故意要一年
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "report", "target_id": "r-cap",
+        "expires_at": want.isoformat(),
+    }, headers=h)
+    assert c.status_code == 201, c.text
+    exp = _expires_of(c.json())
+    assert exp <= datetime.now(UTC) + timedelta(days=cap_days) + timedelta(minutes=1)
+    assert exp > datetime.now(UTC) + timedelta(days=cap_days - 1)  # 确实是「贴着上限」，不是随手一个近日期
+
+
+async def test_share_expiry_within_cap_is_kept(client, session, make_user) -> None:
+    """D619 上限内：原样落库，不被兜底或夹逼动过（防「一律改成上限」的假绿）。"""
+    from app.core.config import get_settings
+
+    boss, h = await make_user("d619c", admin=True)
+    pid = await _proj(client, h, "D619原样")
+    _run(session, pid, boss.id, "r-keep")
+    await session.commit()
+    await _share_on(client, h, pid)
+    cap_days = get_settings().share_expire_max_days
+    want = datetime.now(UTC) + timedelta(days=min(3, cap_days))  # 取上限内的一个小值
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "report", "target_id": "r-keep",
+        "expires_at": want.isoformat(),
+    }, headers=h)
+    assert c.status_code == 201, c.text
+    exp = _expires_of(c.json())
+    assert abs((exp - want).total_seconds()) < 60
+
+
+async def test_share_expiry_in_past_still_rejected(client, session, make_user) -> None:
+    """D619 不许把「晚于现在」这条原有校验弄丢：过去的日期仍 422。"""
+    boss, h = await make_user("d619d", admin=True)
+    pid = await _proj(client, h, "D619过去")
+    _run(session, pid, boss.id, "r-past")
+    await session.commit()
+    await _share_on(client, h, pid)
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "report", "target_id": "r-past",
+        "expires_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+    }, headers=h)
+    assert c.status_code == 422 and c.json()["code"] == "bad_expiry"
+

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import column, select, table
 
+from app.core.config import get_settings
 from app.core.errors import ApiError, OkOut
 from app.core.registry import REGISTRY
 from app.core.security import hash_password, verify_password
@@ -108,8 +109,19 @@ async def share_link_create(payload: schemas.ShareCreateIn, ctx) -> schemas.Shar
     ctx.require("share:link:create")
     assert ctx.db is not None
     title, _ = await _target(ctx.db, payload.project_id, payload.target_type, payload.target_id)
-    if payload.expires_at is not None and payload.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
+    now = datetime.now(UTC)
+    if payload.expires_at is not None and payload.expires_at.replace(tzinfo=UTC) <= now:
         raise ApiError("bad_expiry", "过期时间必须晚于现在", 422, {})
+    # D619：公开链接发出去就收不回（吊销只对本仓可见，URL 本身在外部），所以不给
+    # 「永不过期」这个默认值。两件事都不信任前端：
+    #   · 没填 → 按 share_expire_max_days 兜底（原先 None = 永久）；
+    #   · 填了但超上限 → 夹到上限，而不是报错——报错会让用户以为「必须填得更近」，
+    #     实际我们要的是「最多这么久」，夹逼比拒绝更符合意图，且回执里会如实带出
+    #     真实到期时间（前端画的就是落库值，不是请求值）。
+    cap = now + timedelta(days=get_settings().share_expire_max_days)
+    expires_at = payload.expires_at.replace(tzinfo=UTC) if payload.expires_at else cap
+    if expires_at > cap:
+        expires_at = cap
     # D318：项目应用开关 share.enable（默认关）。设置页那句「允许生成报告/文档分享链接」
     # 必须有真拦截——权限位管「这个人能不能建分享」，开关管「这个项目让不让分享」，两个轴缺一不可。
     # 顺序放在取目标/校参数之后、写库之前：与上面两条一致（先确认对象与请求本身，
@@ -129,7 +141,7 @@ async def share_link_create(payload: schemas.ShareCreateIn, ctx) -> schemas.Shar
         target_type=payload.target_type, target_id=payload.target_id,
         title=payload.title or title,
         password_hash=hash_password(payload.password) if payload.password else None,
-        expires_at=payload.expires_at, view_count=0, created_by=ctx.user_id,
+        expires_at=expires_at, view_count=0, created_by=ctx.user_id,
     )
     ctx.db.add(link)
     await ctx.db.commit()

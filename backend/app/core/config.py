@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     # §3.4 认证线：access 2h + refresh 7d。默认值直接写蓝图口径。
     jwt_ttl_hours: int = 2
     refresh_ttl_days: int = 7
+    # D619 分享有效期上限（台账 2026-12-15-gap-E-perf-report.md:364）。公开链接一旦发出去就
+    # 收不回来（吊销只对本仓可见，链接本身在外部），所以「永不过期」是不能给的默认值：
+    # 留空按本上限兜底，显式给的超上限一律夹到上限。取 31 天的依据：MS 的分享时长下拉
+    # 数量上限就是 31（TimingItem.vue:99-104），本项目对齐同一个量级；做成配置项是因为
+    # 各部署的暴露面不同（内网演示 vs 公网），不该把安全阈值写死在代码里。
+    share_expire_max_days: int = 31
     # R42：执行链默认走 Celery worker（D5）。inline 只供 pytest 与「不开 worker 的单机演示」，
     # 跑的是同一份引擎；把它当默认交付会让「真走 worker」变成空话。broker 不可达一律
     # 503 executor_unavailable，不静默降级。
