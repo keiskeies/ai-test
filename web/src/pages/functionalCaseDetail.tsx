@@ -9,10 +9,10 @@
 // （带计数与诚实空态，替代此前无计数的共享卡）、变更历史（object_change 流水，
 // 口径与缺陷详情 D344 同源）。页内自建呈现而非改 ui/CaseRelations：那一刀不在
 // 本刀所有权内，见开发波次派发 §一。
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -35,6 +35,7 @@ import AutomationLinks from "../ui/AutomationLinks";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
+import { registerTabGuard } from "../layout/shellTabsStore";
 import { fmtTime } from "../shared/timefmt";
 import { flattenModules } from "./functionalCases";
 // F-2：选库框与列表页新建抽屉共用一份（同一个动作不该有两份文案与两套错误分支）。
@@ -333,6 +334,19 @@ function ChangeHistoryCard({ projectId, caseId, reloadKey }: {
   );
 }
 
+/**
+ * D557：把一条服务端用例序列化成与 formSnapshot 同构的快照，用作 dirty 基线。
+ * 必须与 formSnapshot 逐字段同构、同顺序、同归一化（steps 只取 desc/expected 两列，
+ * 与 save 提交的 cleanSteps 口径一致），否则「刚进场就显示未保存」或「改了却不说 dirty」。
+ */
+function snapshotFromCase(c: CaseDetail): string {
+  return JSON.stringify([
+    c.name, c.priority, c.description ?? "", c.module_id, c.owner_id, c.tags ?? [],
+    c.custom_fields ?? {}, c.precondition ?? "",
+    (c.steps ?? []).map((s) => [s.desc, s.expected]), c.remark ?? "", c.case_status || "prepare",
+  ]);
+}
+
 function Detail({ id }: { id: string }) {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -372,6 +386,19 @@ function Detail({ id }: { id: string }) {
   // 1.4：保存成功后 bump 一下，变更历史卡据此重拉服务端流水（不在前端拼假行）。
   const [historyKey, setHistoryKey] = useState(0);
 
+  // D557：未保存离开拦截。基线 = 最近一次「服务端真值落到表单」时的序列化快照；
+  // 当前表单值偏离基线即 dirty。基线只在 load 成功与 save 成功后刷新——前者是进场，
+  // 后者是「改动已落库」，两者之间用户的每次编辑都算未保存。用 useMemo 而非逐个
+  // setter 打 dirty 标记：字段有十几个，漏标一个就是「改了却说不 dirty」的假绿。
+  const baselineRef = useRef<string>("");
+  // 表单当前值的序列化（与 snapshotFromCase 同构，供 dirty 比对）。
+  const formSnapshot = JSON.stringify([
+    name, priority, description, moduleId, ownerId, tags, custom,
+    precondition, steps.map((s) => [s.desc, s.expected]), remark, caseStatus,
+  ]);
+  const dirty = Boolean(row) && formSnapshot !== baselineRef.current;
+  const [leaveOpen, setLeaveOpen] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
@@ -400,6 +427,8 @@ function Detail({ id }: { id: string }) {
       setCaseStatus(c.case_status || "prepare");
       const d = await projectMetaApi.template(pid, c.template_id).catch(() => null);
       setTpl(d);
+      // D557：进场即基线——这一屏就是服务端真值，dirty 从 false 起算。
+      baselineRef.current = snapshotFromCase(c);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "用例详情加载失败");
     } finally { setLoading(false); }
@@ -435,11 +464,49 @@ function Detail({ id }: { id: string }) {
       setRemark(out.remark ?? "");
       setCaseStatus(out.case_status || "prepare");
       setHistoryKey((k) => k + 1);
+      // D557：改动已落库，基线推到服务端回读的新值——保存后 dirty 归 false。
+      baselineRef.current = snapshotFromCase(out);
       message.success("已保存");
     } catch (e) {
       if (e instanceof ApiErr) setSaveErr(e.message);
     } finally { setSaving(false); }
   }
+
+  // D557：未保存离开拦截（三件套，口径同 SceneEditor.tsx:143-157）。
+  // ① useBlocker 拦 nav()/Link/浏览器后退——data router 才有（app.tsx createHashRouter）；
+  // ② beforeunload 拦关标签页/刷新（浏览器级确认，内容浏览器自绘）；
+  // ③ registerTabGuard 让页签关闭也走确认（shellTabsStore 只认显式注册）。
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => { setLeaveOpen(blocker.state === "blocked"); }, [blocker.state]);
+
+  useEffect(() => {
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (dirty) { e.preventDefault(); e.returnValue = ""; }
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [dirty]);
+
+  // 页签关闭守卫：只认显式注册，没注册不拦（宁可不做成永远不拦的假确认）。
+  useEffect(() => registerTabGuard("/functional/cases/" + id, () => dirty), [id, dirty]);
+
+  // Ctrl/⌘+S 保存（输入控件里的按键不劫持——与 SceneEditor 的 isTypingTarget 同口径）。
+  // save 每次渲染都是新函数且读最新 state；用 ref 存最新 save，避免监听器绑在首帧、
+  // 闭包里的 save 还看着 row=null（load 未完成）而静默 return。
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      e.preventDefault();
+      if (canUpdate && !saving) void saveRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canUpdate, saving]);
 
   /** D234：关注/取关（回执两问现查，直接覆盖本页）。 */
   async function toggleFollow(): Promise<void> {
@@ -721,7 +788,12 @@ function Detail({ id }: { id: string }) {
       </ScrollArea>
       {saveErr && <Alert type="error" showIcon style={{ marginTop: 12 }} message={saveErr} />}
       {canUpdate && (
-        <div style={{ flex: "0 0 auto", display: "flex", justifyContent: "flex-end", paddingTop: 12 }}>
+        <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, paddingTop: 12 }}>
+          {/* D557：有未保存改动时亮一句，与 SceneEditor 的 canvas-hint-dirty 同口径——
+              让用户在点「返回列表」前就看见「这页还没存」。 */}
+          {dirty && (
+            <Typography.Text type="warning" data-testid="fcd-hint-dirty">有未保存修改（Ctrl+S 保存）</Typography.Text>
+          )}
           <Button type="primary" data-testid="fc-detail-save" loading={saving} onClick={() => void save()}>
             保存
           </Button>
@@ -730,6 +802,15 @@ function Detail({ id }: { id: string }) {
 
       <PublicLibraryPicker open={pickLibraryOpen} projectId={pid} caseId={row.id}
         caseName={row.name} onClose={() => setPickLibraryOpen(false)} />
+
+      {/* D557：未保存离开确认。useBlocker 拦下跳转后弹这句；放弃=proceed，留下=reset。 */}
+      <Modal centered open={leaveOpen} destroyOnHidden data-testid="fcd-leave-guard-modal" title="有未保存的修改"
+        okText="放弃修改并离开" okButtonProps={{ danger: true, "data-testid": "fcd-leave-go" }}
+        cancelText="留下继续编辑" cancelButtonProps={{ "data-testid": "fcd-leave-stay" }}
+        onOk={() => { if (blocker.state === "blocked") { blocker.proceed(); } setLeaveOpen(false); }}
+        onCancel={() => { if (blocker.state === "blocked") { blocker.reset(); } setLeaveOpen(false); }}>
+        <Alert type="warning" showIcon message="现在离开会丢掉未保存的修改（Ctrl+S 可保存）。" />
+      </Modal>
     </DetailPage>
   );
 }

@@ -6,7 +6,7 @@
 //   - 关注回执直接覆盖本页（不信本地翻转）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { RouterProvider, createMemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -160,14 +160,17 @@ function mockBackend(over: {
   });
 }
 
+/**
+ * D557：详情页用 useBlocker 做未保存离开拦截，而 useBlocker 只在 data router 下可用
+ * （app.tsx 真机就是 createHashRouter）。测试因此也走 data router——否则整页在
+ * useBlocker 那行直接抛错，20 条用例全红。initialEntries 给详情页地址。
+ */
 function renderPage(): void {
-  render(
-    <MemoryRouter initialEntries={["/functional/cases/c1"]}>
-      <Routes>
-        <Route path="/functional/cases/:id" element={<FunctionalCaseDetailPage />} />
-      </Routes>
-    </MemoryRouter>,
+  const router = createMemoryRouter(
+    [{ path: "/functional/cases/:id", element: <FunctionalCaseDetailPage /> }],
+    { initialEntries: ["/functional/cases/c1"] },
   );
+  render(<RouterProvider router={router} />);
 }
 
 /** 等首屏七块取完（标题出来只代表详情本体到了，步骤表还要再等一次渲染）。 */
@@ -460,5 +463,57 @@ describe("1.4 变更历史卡", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     await waitFor(() => expect(calls.filter((c) => c.url.includes("/changes")).length)
       .toBeGreaterThan(before));
+  });
+});
+
+// D557：详情页保存流（保存并新建 + Ctrl+S + 未保存离开拦截）。这一刀补的是
+// 「主流程上会丢数据」级别的缺口：此前改完点「返回列表」不拦、浏览器后退不拦，
+// 静默丢改动。这里钉三件：脏态提示、Ctrl+S 保存、未保存离开拦截（data router 可测）。
+describe("D557 详情页保存流（脏态 + Ctrl+S + 离开拦截）", () => {
+  it("进场无脏态提示；改名称后亮「有未保存修改」；保存后熄灭", async () => {
+    renderPage();
+    await settle();
+    // 进场即基线，不该亮
+    expect(screen.queryByTestId("fcd-hint-dirty")).toBeNull();
+    // 改名称 → dirty
+    fireEvent.change(screen.getByTestId("fcd-field-name"), { target: { value: "登录成功（改名）" } });
+    await waitFor(() => expect(screen.getByTestId("fcd-hint-dirty").textContent).toContain("未保存"));
+    // 保存 → 基线推到服务端回读值 → dirty 熄灭
+    fireEvent.click(screen.getByTestId("fc-detail-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId("fcd-hint-dirty")).toBeNull());
+  });
+
+  it("Ctrl+S 触发保存（PATCH 上线），且不改页面别处", async () => {
+    renderPage();
+    await settle();
+    fireEvent.change(screen.getByTestId("fcd-field-name"), { target: { value: "CtrlS 改名" } });
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((c) => c.method === "PATCH")!.body as { name: string };
+    expect(body.name).toBe("CtrlS 改名");
+  });
+
+  it("未保存点「返回列表」被拦：弹确认框；放弃=离开，留下=回原页", async () => {
+    renderPage();
+    await settle();
+    fireEvent.change(screen.getByTestId("fcd-field-name"), { target: { value: "要丢的改动" } });
+    await waitFor(() => expect(screen.getByTestId("fcd-hint-dirty")).toBeTruthy());
+    // 点「返回列表」→ useBlocker 拦下 → 弹确认框（路由没走）
+    fireEvent.click(screen.getByText("返回列表"));
+    await screen.findByTestId("fcd-leave-guard-modal");
+    // 还在原页：标题仍是旧名（路由没跳走）
+    expect(screen.getByTestId("fc-detail-title").textContent).toBe("登录成功");
+    // 留下 → reset → 路由没走、脏态还在。modal 的关闭是 antd 渲染细节（jsdom 里
+    // wrap 的可见性由 class 控制、getComputedStyle 读不准），这里钉语义而非 DOM：
+    // 点「留下」后仍在原页、改动未丢；再点「返回列表」blocker 仍工作（再弹框）。
+    fireEvent.click(screen.getByTestId("fcd-leave-stay"));
+    await waitFor(() => expect(screen.getByTestId("fcd-hint-dirty")).toBeTruthy());
+    expect(screen.getByTestId("fc-detail-title").textContent).toBe("登录成功");
+    // 再点一次 → 放弃 → proceed → 路由跳走（离开本页，详情页卸载）
+    fireEvent.click(screen.getByText("返回列表"));
+    await screen.findByTestId("fcd-leave-guard-modal");
+    fireEvent.click(screen.getByTestId("fcd-leave-go"));
+    await waitFor(() => expect(screen.queryByTestId("fc-detail-title")).toBeNull());
   });
 });
