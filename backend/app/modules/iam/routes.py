@@ -94,6 +94,17 @@ async def me(user: Cur) -> schemas.UserOut:
     return schemas.UserOut.model_validate(user)
 
 
+@router.get("/auth/login-options", response_model=schemas.LoginOptionsOut)
+async def login_options(db: Db) -> schemas.LoginOptionsOut:
+    """登录页可用 SSO 入口清单（公开，无需鉴权——登录前就要画入口）。
+
+    只回 provider_type/name/sort_order 最小集，绝不含 config（内部配置）。
+    数据函数在 auth_provider_services.login_options（无鉴权、无审计、无权限位）。"""
+    from app.modules.iam import auth_provider_services
+
+    return await auth_provider_services.login_options(db)
+
+
 @router.get("/roles")
 async def roles(db: Db, user: Cur) -> dict[str, Any]:
     return {"items": [r.model_dump() for r in await project_services.list_roles(db)]}

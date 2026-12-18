@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, UtcDateTime, new_id
@@ -130,6 +130,37 @@ class User(TimestampMixin, Base):
     is_system_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")  # active/disabled
     prefs: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    # 0116 认证源（缺口 G24，设计 §4.3）：用户来源四列。
+    # source：词表 local/ldap/cas/oidc/oauth2（= 认证提供者注册表键 + local）。
+    # 存量行回填 local（加列前只有本地登录）。不加索引：唯一读路径是「拿到行看来源」。
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="local", server_default="local")
+    # external_id：外部认证源的用户唯一标识（LDAP uid / OIDC sub）。可空：本地用户恒 NULL。
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # phone：设计 §3.4 P1「用户 source+phone」的手机号位。
+    phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # ldap_dn：LDAP 用户的 distinguished name，同步时写入。
+    ldap_dn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class AuthProviderConfig(TimestampMixin, Base):
+    """认证提供者配置（0116，缺口 G24，设计 §4.3）——系统级，每行一个提供者。
+
+    - provider_type：提供者类型（ldap/cas/oidc/oauth2），唯一键（同一类型只配一行）。
+    - config：提供者配置 JSON，敏感键由服务层 Fernet 加密后落库
+      （先例 notify/senders.py encrypt_config，不是 defect kv_setting 的明文）。
+    - login_entry_enabled：登录页是否展示该提供者的 SSO 入口。
+    """
+
+    __tablename__ = "auth_provider_config"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    provider_type: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    login_entry_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                      server_default="0")
+    config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class Project(TimestampMixin, Base):

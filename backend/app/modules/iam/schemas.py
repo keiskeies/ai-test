@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -262,3 +263,69 @@ class MemberCandidateOut(BaseModel):
     account: str
     name: str
     is_member: bool = False
+
+
+# ── 认证源（0116，缺口 G24，设计 §4.3）──
+
+
+class AuthProviderConfigIn(BaseModel):
+    """新建/更新认证提供者配置。config 里的敏感键由服务层 Fernet 加密后落库。"""
+
+    provider_type: str = Field(min_length=1, max_length=16)
+    name: str = Field(min_length=1, max_length=128)
+    enabled: bool = False
+    login_entry_enabled: bool = False
+    config: dict[str, Any] = Field(default_factory=dict)
+    sort_order: int = 0
+
+
+class AuthProviderConfigOut(BaseModel):
+    """认证提供者配置出参。config 逐键打码（敏感值不原样回显，同 notify 口径）。"""
+
+    id: str
+    provider_type: str
+    name: str
+    enabled: bool
+    login_entry_enabled: bool
+    config: dict[str, Any] = Field(default_factory=dict)
+    sort_order: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class AuthProviderListIn(BaseModel):
+    pass
+
+
+class AuthProviderGetIn(BaseModel):
+    provider_type: str
+
+
+class AuthProviderUpdateIn(BaseModel):
+    """更新认证提供者配置（PATCH 语义：config 逐键归并，敏感键回显打码值视为未改）。"""
+
+    provider_type: str
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    enabled: bool | None = None
+    login_entry_enabled: bool | None = None
+    config: dict[str, Any] | None = None
+    sort_order: int | None = None
+
+
+class LoginOptionItem(BaseModel):
+    """登录页 SSO 入口项（公开端点 /auth/login-options 的单项）。
+
+    只回「登录页要画入口」所需的最小集合：provider_type + name + sort_order。
+    绝不带 config（里面有 host/secret 等内部配置，登录页用不上也不该看见）。"""
+
+    provider_type: str
+    name: str
+    sort_order: int
+
+
+class LoginOptionsOut(BaseModel):
+    """登录页可用 SSO 入口清单（公开，无需鉴权）。entries 空 = 只显示本地登录。"""
+
+    entries: list[LoginOptionItem] = Field(default_factory=list)
