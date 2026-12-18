@@ -1,10 +1,12 @@
 // 公共脚本面板（D200 / C2）。D250：接 ListToolbar 三件套（高级搜索 / 视图 / 列设置）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
-import { projectAssetsApi, type ScriptRow } from "../api/projectAssets";
+import {
+  projectAssetsApi, type ScriptDebugResult, type ScriptRow,
+} from "../api/projectAssets";
 import { ApiErr } from "../api/client";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -28,6 +30,8 @@ const SCRIPT_COL_CHOICES: ColumnChoice[] = [
   { key: "version", label: "版本" },
   { key: "enabled", label: "启用" },
   { key: "description", label: "说明" },
+  // D639 P1：标签列默认收起（列宽预算，与文件页「标签」同口径）。
+  { key: "tags", label: "标签" },
 ];
 
 const LANGUAGE_OPTIONS: Option[] = LANGS.map((l) => ({ value: l.value, label: l.label }));
@@ -62,7 +66,14 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
   const [language, setLanguage] = useState("python");
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
+  // D639 P1：标签（编辑/新建表单）。Select mode=tags 自由输入，逗号分隔提交。
+  const [tags, setTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // D639 P1：调试运行。debugTarget 非空 = 调试弹窗开着。
+  const [debugTarget, setDebugTarget] = useState<ScriptRow | null>(null);
+  const [debugInput, setDebugInput] = useState("");
+  const [debugResult, setDebugResult] = useState<ScriptDebugResult | null>(null);
+  const [debugBusy, setDebugBusy] = useState(false);
   // D673 复制：copySrc 非空 = 复制弹窗开着。名称单独一份 state，不复用上方的 name
   // （那是编辑/新建表单的字段，混用会让「关弹窗后编辑另一条」带出上一次复制的残值）。
   const [copySrc, setCopySrc] = useState<ScriptRow | null>(null);
@@ -86,6 +97,7 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
     setName(editing?.name ?? ""); setDescription(editing?.description ?? "");
     setLanguage(editing?.language ?? "python"); setContent(editing?.content ?? "");
     setEnabled(editing?.enabled ?? true);
+    setTags(editing?.tags ?? []);
     setModal({ editing });
   }
 
@@ -95,11 +107,11 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
     try {
       if (modal?.editing) {
         await projectAssetsApi.updateScript(modal.editing.id, {
-          project_id: projectId, name: name.trim(), description, language, content, enabled,
+          project_id: projectId, name: name.trim(), description, language, content, enabled, tags,
         });
       } else {
         await projectAssetsApi.createScript({
-          project_id: projectId, name: name.trim(), description, language, content, enabled,
+          project_id: projectId, name: name.trim(), description, language, content, enabled, tags,
         });
       }
       message.success("已保存");
@@ -140,6 +152,38 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
     finally { setCopying(false); }
   }
 
+  // D639 P1：调试运行。输入是一行一组的 `key=value`（值按 JSON 解析，解析不了按字符串）；
+  // 空输入 = 不带变量跑。结果如实回显 ok/vars/logs/error，不落库。
+  function parseDebugInput(raw: string): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      const eq = t.indexOf("=");
+      if (eq < 1) continue;
+      const key = t.slice(0, eq).trim();
+      const valRaw = t.slice(eq + 1).trim();
+      try { out[key] = JSON.parse(valRaw); }
+      catch { out[key] = valRaw; }
+    }
+    return out;
+  }
+
+  async function runDebug(): Promise<void> {
+    if (!debugTarget) return;
+    setDebugBusy(true); setDebugResult(null);
+    try {
+      setDebugResult(await projectAssetsApi.debugScript(debugTarget.id, {
+        project_id: projectId, ctx_vars: parseDebugInput(debugInput),
+      }));
+    } catch { /* 红字已由 client 弹 */ }
+    finally { setDebugBusy(false); }
+  }
+
+  function openDebug(r: ScriptRow): void {
+    setDebugTarget(r); setDebugInput(""); setDebugResult(null);
+  }
+
   const cols: ColumnsType<ScriptRow> = applyColumnPrefs([
     { title: "名称", key: "name", dataIndex: "name" },
     { title: "语言", key: "language", dataIndex: "language", width: 110,
@@ -162,6 +206,9 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
             } catch { /* toast */ }
           }} />) },
     { title: "说明", key: "description", dataIndex: "description", ellipsis: true },
+    // D639 P1：标签列（默认收起，见 SCRIPT_COL_CHOICES）。
+    { title: "标签", key: "tags", dataIndex: "tags", render: (v: string[]) => (
+      v && v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
     // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
     // D673 起整列门禁改成「三位里至少有一位」：只读角色这里仍然什么都不画，
     // 但只有 delete 位的人不该因为「没有编辑位」而连 ⋯ 都点不开。
@@ -169,6 +216,10 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
       <RowActions testId="script-row-actions"
         primary={canUpdate ? { label: "编辑", testId: "script-edit", onClick: () => open(r) } : undefined}
         items={[
+          // D639 P1：调试运行挂 read 位（与后端 public_script_debug 的 perm 一致）——
+          // 能看脚本就能调试它，调试不产生持久副作用。
+          { key: "debug", label: "调试运行", testId: "script-debug",
+            onClick: () => openDebug(r) },
           // 复制挂 canCreate 而不是 canUpdate：复制造的是新资产，后端守的就是
           // project:script:create（services.py:380）。挂错位会同时造出两种错位——
           // 有更新位的人看得见、点了 403；有创建位的人压根看不见。与 D670 复制接口同尺。
@@ -214,6 +265,10 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
             <Switch checked={enabled} onChange={setEnabled} />
           </Space>
           <Input placeholder="说明" value={description} onChange={(e) => setDescription(e.target.value)} />
+          {/* D639 P1：标签（自由输入，回车或逗号分隔；空 = 无标签） */}
+          <Select mode="tags" value={tags} style={{ width: "100%" }}
+            placeholder="标签（回车添加，可多个）" onChange={setTags}
+            tokenSeparators={[",", "，"]} open={false} suffixIcon={null} />
           <Input.TextArea rows={14} value={content} style={{ fontFamily: "monospace" }}
             placeholder="脚本内容" onChange={(e) => setContent(e.target.value)} />
         </Space>
@@ -240,6 +295,48 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
             placeholder={"留空则为「" + (copySrc?.name ?? "") + " - 副本」"}
             value={copyName} onChange={(e) => setCopyName(e.target.value)}
             onPressEnter={() => void submitCopy()} />
+        </Space>
+      </ModalShell>
+
+      {/* D639 P1：调试运行弹窗。喂输入变量 → 跑脚本 → 回显 ok/vars/logs/error。 */}
+      <ModalShell centered open={debugTarget !== null} size="md"
+        title={"调试脚本「" + (debugTarget?.name ?? "") + "」"}
+        okText="运行" cancelText="关闭"
+        okButtonProps={{ loading: debugBusy, "data-testid": "script-debug-ok" }}
+        onOk={() => void runDebug()}
+        onCancel={() => { setDebugTarget(null); setDebugResult(null); }}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ margin: 0 }}>
+            一行一个输入变量，格式 key=value（值按 JSON 解析，解析不了按字符串）。
+            调试在受限沙箱里跑，不落库、不改脚本内容。
+          </Typography.Paragraph>
+          <Input.TextArea rows={4} data-testid="script-debug-input" style={{ fontFamily: "monospace" }}
+            placeholder={"如：\nname=张三\ncount=3"}
+            value={debugInput} onChange={(e) => setDebugInput(e.target.value)} />
+          {debugResult && (
+            <div data-testid="script-debug-result">
+              <Space style={{ marginBottom: 8 }}>
+                <Tag color={debugResult.ok ? "green" : "red"}>
+                  {debugResult.ok ? "执行成功" : "执行失败"}
+                </Tag>
+                {debugResult.truncated && <Tag>日志已截断</Tag>}
+              </Space>
+              {debugResult.error && (
+                <Alert type="error" showIcon message={debugResult.error}
+                  style={{ marginBottom: 8 }} />
+              )}
+              {debugResult.logs.length > 0 && (
+                <Input.TextArea readOnly rows={Math.min(6, debugResult.logs.length)}
+                  style={{ fontFamily: "monospace", marginBottom: 8 }}
+                  value={debugResult.logs.join("\n")} />
+              )}
+              <Typography.Text type="secondary" className="tp-text-sm">
+                变量：{Object.keys(debugResult.vars).length === 0 ? "（无）"
+                  : Object.entries(debugResult.vars)
+                    .map(([k, v]) => k + " = " + JSON.stringify(v)).join("，")}
+              </Typography.Text>
+            </div>
+          )}
         </Space>
       </ModalShell>
     </div>

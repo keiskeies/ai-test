@@ -5,7 +5,7 @@
 // 删除护栏在后端（系统/默认/被引用 → 409），前端只把 409 原话弹出来，不自己重编判据。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message,
+  Alert, Button, Checkbox, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import {
@@ -294,6 +294,13 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
   const [loading, setLoading] = useState(false);
   // D310：模板作用域（/template-enable-config）。纯说明面：只读标签，不当开关用。
   const [tplScope, setTplScope] = useState<string | null>(null);
+  // D640 P1：编号配置弹窗（按当前 scene）。null = 关着。
+  const [numModal, setNumModal] = useState(false);
+  const [numPrefix, setNumPrefix] = useState("");
+  const [numStart, setNumStart] = useState(100001);
+  const [numStep, setNumStep] = useState(1);
+  const [numBusy, setNumBusy] = useState(false);
+  const [numErr, setNumErr] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tplModal, setTplModal] = useState<{ editing: TemplateDetail | null } | null>(null);
   const [fieldModal, setFieldModal] = useState<{ editing: CustomFieldItem | null } | null>(null);
@@ -336,6 +343,28 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
     } finally { setLoading(false); }
   }, [projectId, scene, tplFilter, fieldFilter]);
   useEffect(() => { void load(); }, [load]);
+
+  // D640 P1：打开编号配置弹窗——先拉当前 scene 的配置（无配置行后端回默认值）。
+  async function openNumConfig(): Promise<void> {
+    setNumErr(null);
+    try {
+      const c = await projectMetaApi.numConfig(projectId, scene);
+      setNumPrefix(c.prefix ?? ""); setNumStart(c.start_num); setNumStep(c.step);
+      setNumModal(true);
+    } catch (e) { setNumErr(e instanceof ApiErr ? e.message : "编号配置加载失败"); }
+  }
+
+  async function submitNumConfig(): Promise<void> {
+    setNumBusy(true); setNumErr(null);
+    try {
+      await projectMetaApi.setNumConfig({
+        project_id: projectId, scene, prefix: numPrefix.trim() || null,
+        start_num: numStart, step: numStep,
+      });
+      setNumModal(false);
+    } catch (e) { setNumErr(e instanceof ApiErr ? e.message : "编号配置保存失败"); }
+    finally { setNumBusy(false); }
+  }
 
   async function editTemplate(t: TemplateItem): Promise<void> {
     try {
@@ -473,6 +502,16 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
         style={{ marginBottom: 8 }}
       />
       {loadError && <Alert type="error" showIcon data-testid="pm-load-error" message={loadError} />}
+      {/* D640 P1：编号规则入口（按当前场景配置前缀/起始/步长）。 */}
+      <Space style={{ marginBottom: 8 }}>
+        <Button size="small" data-testid="pm-num-config"
+          onClick={() => void openNumConfig()}>
+          编号规则
+        </Button>
+        <Typography.Text type="secondary" className="tp-text-sm">
+          当前场景「{SCENES.find((s) => s.value === scene)?.label}」的人读编号规则
+        </Typography.Text>
+      </Space>
       <Space align="start" size={16} style={{ width: "100%" }} wrap>
         <div style={{ flex: "1 1 420px", minWidth: 360 }}>
           <Space style={{ marginBottom: 8 }}>
@@ -564,6 +603,32 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
           </Typography.Text>
         </Space>
       </Modal>
+
+      {/* D640 P1：编号配置弹窗（前缀/起始/步长，按当前场景）。 */}
+      <ModalShell centered open={numModal} size="sm"
+        title={"编号规则 · " + (SCENES.find((s) => s.value === scene)?.label ?? scene)}
+        okText="保存" cancelText="取消"
+        okButtonProps={{ loading: numBusy, "data-testid": "pm-num-config-ok" }}
+        onOk={() => void submitNumConfig()}
+        onCancel={() => { setNumModal(false); setNumErr(null); }}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ margin: 0 }}>
+            人读编号 = 前缀 + 序号。起始号与步长决定序号怎么增长；前缀留空 = 纯数字。
+          </Typography.Paragraph>
+          {numErr && <Alert type="error" showIcon message={numErr} data-testid="pm-num-config-err" />}
+          <Input data-testid="pm-num-prefix" allowClear maxLength={32}
+            placeholder="前缀（如 QC-，留空 = 纯数字）"
+            value={numPrefix} onChange={(e) => setNumPrefix(e.target.value)} />
+          <Space>
+            <span>起始号</span>
+            <InputNumber data-testid="pm-num-start" min={1} style={{ width: 140 }}
+              value={numStart} onChange={(v) => setNumStart(v ?? 100001)} />
+            <span>步长</span>
+            <InputNumber data-testid="pm-num-step" min={1} style={{ width: 100 }}
+              value={numStep} onChange={(v) => setNumStep(v ?? 1)} />
+          </Space>
+        </Space>
+      </ModalShell>
     </div>
   );
 }

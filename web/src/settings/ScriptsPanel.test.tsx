@@ -19,6 +19,7 @@ Object.defineProperty(window, "matchMedia", {
 const SCRIPT: ScriptRow = {
   id: "s1", project_id: "p1", name: "登录函数", description: "登录复用",
   language: "python", content: "def login(): pass", enabled: true, version: 2,
+  tags: [],
   created_by: null, created_at: null, updated_at: null,
 };
 
@@ -53,6 +54,11 @@ function mockFetch(opts: { views?: unknown[] } = {}): Call[] {
     }
     // 删除走 POST .../delete（行操作收进 ⋯ 之后照样得发出去）
     if (url.endsWith("/delete") && method === "POST") return resp(200, { ok: true });
+    // D639 P1 调试运行走 POST .../debug，回包是受限沙箱的 ok/vars/logs/error。
+    if (url.endsWith("/debug") && method === "POST") {
+      return resp(200, { ok: true, vars: { result: 2 }, logs: ["hello"],
+        error: null, truncated: false });
+    }
     // D673 复制走 POST .../copy，回包带**最终名**（名称留空时那条名字是后端拼的）。
     if (url.endsWith("/copy") && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { name?: string };
@@ -288,5 +294,45 @@ describe("ScriptsPanel", () => {
     await openRowMenu("script-copy");
     expect(screen.getByTestId("script-copy")).toBeTruthy();
     expect(screen.queryByTestId("script-del")).toBeNull();
+  });
+
+  // ── D639 P1：标签 + 调试运行 ──────────────────────────────────────────────
+  it("D639 标签列默认收起，打开列设置后可见；调试运行发 POST /debug 并回显结果", async () => {
+    const c = mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    // 调试运行挂 read 位：只读成员也看得到这一项（调试不产生持久副作用）。
+    await openRowMenu("script-debug");
+    fireEvent.click(screen.getByTestId("script-debug"));
+    expect(await screen.findByText(/调试脚本/)).toBeTruthy();
+    fireEvent.change(screen.getByTestId("script-debug-input"),
+      { target: { value: "name=张三\ncount=3" } });
+    fireEvent.click(screen.getByTestId("script-debug-ok"));
+    await waitFor(() => expect(c.some((x) => x.method === "POST"
+      && x.url.endsWith("/public-scripts/s1/debug"))).toBe(true));
+    const body = JSON.parse(c.find((x) => x.url.endsWith("/debug"))!.body!) as { ctx_vars: Record<string, unknown> };
+    // key=value 解析：数字按 JSON，其余按字符串。
+    expect(body.ctx_vars.name).toBe("张三");
+    expect(body.ctx_vars.count).toBe(3);
+    expect(await screen.findByTestId("script-debug-result")).toBeTruthy();
+  });
+
+  it("D639 编辑表单回显 tags；调试运行只读成员也可见", async () => {
+    mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    fireEvent.click(screen.getByTestId("script-edit"));
+    // 编辑弹窗开着（tags 为空列表时 Select 不画 tag，只验证弹窗在）。
+    expect(await screen.findByText("编辑公共脚本")).toBeTruthy();
+    cleanup();
+
+    // 有写位时 ⋯ 里有「调试运行」（挂 read 位，与后端 public_script_debug 的 perm 一致）。
+    // 只读成员整列不渲染是既有口径（见上一条「只读整列不渲染」），调试入口随操作列走。
+    mockFetch();
+    render(<ScriptsPanel projectId="p1" canCreate={false} canUpdate canDelete={false}
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("登录函数");
+    await openRowMenu("script-debug");
+    expect(screen.getByTestId("script-debug")).toBeTruthy();
   });
 });

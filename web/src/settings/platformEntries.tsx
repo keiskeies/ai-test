@@ -10,7 +10,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import {
-  Activity, Bell, Boxes, Cpu, FileClock, GitBranch, Plug, ScrollText, Server,
+  Activity, Bell, Boxes, Cpu, FileClock, GitBranch, KeyRound, Plug, ScrollText, Server,
   SlidersHorizontal, Sparkles,
 } from "lucide-react";
 import { can } from "../auth/perms";
@@ -25,6 +25,7 @@ import SystemParametersPage from "../pages/systemParameters";
 import AuditLogsPage from "../pages/auditLogs";
 import SystemDashboardPage from "../pages/systemDashboard";
 import VersionViewPage from "../pages/versionView";
+import AuthSourcesPage from "../pages/authSources";
 
 /** 判定「这一项在当前登录态下读得到吗」所需的输入。
  *  perms 由调用方用 `patternsForProject(project, is_system_admin)` 算好（auth/perms.ts:43）——
@@ -107,6 +108,12 @@ export const PLATFORM_ENTRIES: PlatformEntry[] = [
     key: "notify-channels", title: "通知渠道", desc: "邮件 / Webhook 等消息通道", icon: Bell, node: <NotifyChannelsPage />,
     // 门 = pages/notifyChannels.tsx:692 `Boolean(user?.is_system_admin) && can(perms, "notify:channel:read")`。
     read: ({ perms, isSysAdmin }) => isSysAdmin && can(perms, "notify:channel:read"), group: GROUP_BASE,
+  },
+  {
+    // G24（W2 dev-auth）：认证源（LDAP/CAS/OIDC/OAuth2 登录源 + 登录入口开关）。
+    key: "auth-sources", title: "认证源", desc: "LDAP / CAS / OIDC / OAuth2 登录源", icon: KeyRound, node: <AuthSourcesPage />,
+    // 门 = pages/authSources.tsx 页内同一谓词（system:auth:read，仅系统管理员）。
+    read: ({ perms, isSysAdmin }) => isSysAdmin && can(perms, "system:auth:read"), group: GROUP_BASE,
   },
   {
     key: "system-parameters", title: "系统参数", desc: "站点地址、帮助链接等基础配置", icon: FileClock, node: <SystemParametersPage />,

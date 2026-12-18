@@ -68,6 +68,16 @@ beforeEach(() => {
     if (url.endsWith("/templates") && method === "POST") {
       return resp(201, { ...TEMPLATE, id: "t9", internal: false, is_default: false, ...body, fields: [] });
     }
+    // D640 P1：编号配置读/写。
+    if (url.includes("/num-config?") && method === "GET") {
+      return resp(200, { project_id: "p1", scene: "bug", prefix: "QC-",
+        start_num: 200001, step: 5 });
+    }
+    if (url.endsWith("/num-config/set") && method === "POST") {
+      return resp(200, { project_id: "p1", scene: body?.scene ?? "bug",
+        prefix: body?.prefix ?? null, start_num: body?.start_num ?? 100001,
+        step: body?.step ?? 1 });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
 });
@@ -280,5 +290,24 @@ describe("D310 模板作用域", () => {
     await waitFor(() => expect(screen.getByText("严重程度")).toBeTruthy());
     expect(screen.queryByTestId("pm-template-scope")).toBeNull();
     expect(screen.getAllByText("系统默认（缺陷）").length).toBeGreaterThan(0);
+  });
+
+  // ── D640 P1：编号配置 ─────────────────────────────────────────────────────
+  it("D640 编号规则：开窗拉配置回显，保存发 POST /num-config/set", async () => {
+    renderTab();
+    await waitFor(() => expect(screen.getByText("严重程度")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pm-num-config"));
+    // 开窗即拉当前 scene 的配置并回显。
+    await waitFor(() => expect(calls.some((x) => x.url.includes("/num-config?"))).toBe(true));
+    await waitFor(() => expect(
+      (screen.getByTestId("pm-num-prefix") as HTMLInputElement).value).toBe("QC-"));
+    fireEvent.click(screen.getByTestId("pm-num-config-ok"));
+    await waitFor(() => expect(calls.some((x) => x.method === "POST"
+      && x.url.endsWith("/num-config/set"))).toBe(true));
+    const body = calls.find((x) => x.url.endsWith("/num-config/set"))!.body as
+      Record<string, unknown>;
+    expect(body.prefix).toBe("QC-");
+    expect(body.start_num).toBe(200001);
+    expect(body.step).toBe(5);
   });
 });
