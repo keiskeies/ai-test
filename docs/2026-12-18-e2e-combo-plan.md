@@ -88,3 +88,49 @@ cd /d/item/ai-test/web && pnpm e2e   # 自起后端 8321 + 靶子 9999 + 前端 
 
 **这不阻塞 e2e**：e2e 用 `testpilot_e2e` 且跑 `alembic upgrade head`，列是全的。
 dev 库要不要升到 0123 是**另一件事**，且属破坏性动作，等业主点头（已提问，未获回）。
+→ **已过期，见 §7 末段**：dev 库已升到 0123 head。
+
+## 7. 执行记录（2026-12-18 深夜，全部落地）
+
+两条 spec 都已落地并实跑。最终全量：`cd web && npx playwright test` →
+**14 passed / 0 failed / 38.7s**（原有 5 个 spec + 新增 2 个，零打架）。
+
+| spec | 覆盖 | 单跑 |
+|---|---|---|
+| `e2e/p2Home.spec.mjs` | D616 定时任务段随建随变 / D618 两块最近列表 / D610 打印件口径句 / 分享页不白屏 | 1 passed (9.3s) |
+| `e2e/p2FilterPushdown.spec.mjs` | D600 创建人与更新时间轴真下推（含变异测试） | 1 passed (8.5s) |
+
+### 落地时对本文两处设想的订正（都是「方案与源码不符」，不是实现偷工）
+
+1. **§3.2 的「参数化跑三张列表」不成立**。落地前先核源码：`apiCases.tsx` 与
+   `defects.tsx` 里 grep `created_by` / `since` **零命中**；D611 是工作台计数、
+   D615 是站内信深链，都不是列表筛选。给一张没有筛选控件的表写「设筛选→断言带参数」，
+   只会得到一条永远红或永远假的测试。所以条二**收窄成 D600 一页**——
+   本批唯一真做了下推的列表。偏差写在 spec 文件头，不藏。
+2. **§3.1 第 3 步的入口描述不准**。落地走行内 `⋯` 菜单的 `an-defs-print-<id>`
+   （`analysis.tsx:461-466`），不是 role+name：菜单项文字被 `<Tooltip>` 包着，
+   `getByRole` 的 name 匹配会跟着 Tooltip 文案漂。
+
+### 写这两条时踩到的锚点坑（都是先推错、核源码后订正）
+
+- 端点是 `/performance-cases`（**复数**，`api/performance.ts:401/407`），不是 `perf-cases`。
+- 整页容器锚是 `perf-workbench`（`performanceCases.tsx:828`），**没有** `pc-table`。
+- 搜索钮 testid 是 `perf-search`（`Input.Search`，回车触发），不是 `pc-search`。
+- `perf-home-recent-cases-note` **只在 `items.length > 0` 支渲染**
+  （`performanceHome.tsx:207-237`）；空项目走 `-empty` 支，钉 note 必红。
+- antd Dropdown 菜单项**懒渲染**，打开前不在 DOM 里 ⇒ 必须先开菜单再断言。
+- 分享页四态互斥（`shareManage.tsx:139-161`）：未开启 / 无权限 / 取数失败 / 空态，
+  外加 `links === null` 的 loading 卡。**不要**把断言绑到具体某态——那会把
+  「分享开关」这种项目配置也钉进 e2e。改成「四态之一落地且不停在 loading」。
+
+### 变异测试（铁律：门绿不等于门守得住）
+
+条二的核心断言 `expect(gotSince.length).toBeGreaterThan(0)` 临时改成 `toBe(999)`
+⇒ **1 failed**；改回 ⇒ **1 passed**。门真守得住，不是「绿但没守」。
+
+### §6 的「等业主点头」已过期
+
+dev 库已按业主「不用再问」的口径 + 三条依据（dry-run 零 DROP、库是本项目自有、
+CLAUDE.md 本来写了用 `scripts/migrate_dev.py`）升到 **0123 head**，
+`#/performance-cases` 的 500 已消。详见 `2026-12-15-gap-E-perf-report.md` 的 S.6。
+
