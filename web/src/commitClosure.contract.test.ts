@@ -38,7 +38,12 @@ const git = (args: string[]): string => {
     return execFileSync("git", args, { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     if (args[0] === "grep") return ""; // git grep 无命中退出码 1，不是故障
-    throw new Error(`git ${args.join(" ")} 执行失败（提交闭包契约不能跳过）：${e}`);
+    // 【2026-12-18 修：eslint preserve-caught-error 的唯一一条 error】
+    // 文案与原来逐字相同（`：${e}` 里已经带了 e 的字符串化），额外把 e 挂成 cause ——
+    // 插值只能拿到 `Error: ...` 一行，堆栈与原始 errname/errno 会丢。挂 cause 之后
+    // `err.cause` 拿得到完整对象，人读的还是同一句话。这条门自己就是「不许静默降级」，
+    // 却在抛出时丢了因果链，是它自己该修的。
+    throw new Error(`git ${args.join(" ")} 执行失败（提交闭包契约不能跳过）：${e}`, { cause: e });
   }
 };
 
