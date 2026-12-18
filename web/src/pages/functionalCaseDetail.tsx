@@ -14,7 +14,7 @@ import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography, message,
 } from "antd";
-import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
@@ -40,6 +40,7 @@ import { fmtTime } from "../shared/timefmt";
 import { flattenModules } from "./functionalCases";
 // F-2：选库框与列表页新建抽屉共用一份（同一个动作不该有两份文案与两套错误分支）。
 import PublicLibraryPicker from "./functionalCases/PublicLibraryPicker";
+import RelationGraphDrawer from "./functionalCases/RelationGraphDrawer";
 import ScrollArea from "../ui/ScrollArea";
 import { SkeletonDetail } from "../ui/Skeleton";
 
@@ -237,12 +238,13 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate }: {
  *  标题带计数、空态对读的人也在（共享卡无计数，且「没有前后置关系」只在 canEdit 时画，
  *  只读用户看到的是两块裸「无」；那一刀不在本刀所有权内，故在本页自建呈现）。
  *  读写仍走 functional:case:read / functional:case:update 同一组端点，不是第二套数据。 */
-function RelationsCard({ projectId, caseId, canEdit }: {
-  projectId: string; caseId: string; canEdit: boolean;
+function RelationsCard({ projectId, caseId, canEdit, caseName }: {
+  projectId: string; caseId: string; canEdit: boolean; caseName: string;
 }) {
   const [rel, setRel] = useState<CaseRelations>({ predecessors: [], successors: [] });
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [type, setType] = useState<"predecessor" | "successor">("predecessor");
   const [target, setTarget] = useState<string | undefined>();
   const [candidates, setCandidates] = useState<CaseRow[]>([]);
@@ -310,6 +312,10 @@ function RelationsCard({ projectId, caseId, canEdit }: {
         <Typography.Title level={5} style={{ margin: 0 }} data-testid="fcd-relations-title">
           前后置用例（前置 {rel.predecessors.length} / 后置 {rel.successors.length}）
         </Typography.Title>
+        <Button size="small" data-testid="fcd-relation-graph" icon={<NodeIndexOutlined />}
+          onClick={() => setGraphOpen(true)}>
+          依赖图谱
+        </Button>
         {canEdit && (
           <Button size="small" data-testid="fcd-relation-add" icon={<PlusOutlined />}
             onClick={() => void openAdd("predecessor")}>
@@ -347,6 +353,8 @@ function RelationsCard({ projectId, caseId, canEdit }: {
           {modalErr && <Typography.Text type="danger">{modalErr}</Typography.Text>}
         </Space>
       </ModalShell>
+      <RelationGraphDrawer open={graphOpen} projectId={projectId} caseId={caseId}
+        caseName={caseName} onClose={() => setGraphOpen(false)} />
     </div>
   );
 }
@@ -778,7 +786,7 @@ function Detail({ id }: { id: string }) {
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-            <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} />
+            <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name} />
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>

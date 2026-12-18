@@ -18,6 +18,14 @@ Object.defineProperty(window, "matchMedia", {
 });
 window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
+// D553：依赖图谱抽屉渲染真 @xyflow/react，需要 xyflow 的两件 jsdom 垫片（与
+// scene/Canvas.test 同款口径）：ResizeObserver 量容器/节点尺寸、DOMMatrixReadOnly 解析
+// viewport transform。本文件不断言任何几何，只需要挂载不炸。
+class FakeResizeObserver { observe(): void {} unobserve(): void {} disconnect(): void {} }
+(globalThis as Record<string, unknown>).ResizeObserver = FakeResizeObserver;
+class FakeDOMMatrixReadOnly { m22 = 1; constructor(_css?: string) {} }
+(window as unknown as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
+
 // D556：react-router 导航时 `new Request(url, {signal})` 会落 undici 的 AbortSignal
 // instanceof 校验（跨 realm 的 signal 不是原生实例），炸导航、只漏 unhandled rejection。
 // 与 SceneEditor.test 同款垫片：把全局 Request 换成不校验 signal 的桩（路由表零 loader，
@@ -602,5 +610,37 @@ describe("D557 详情页保存流（脏态 + Ctrl+S + 离开拦截）", () => {
     await screen.findByTestId("fcd-leave-guard-modal");
     fireEvent.click(screen.getByTestId("fcd-leave-go"));
     await waitFor(() => expect(screen.queryByTestId("fc-detail-title")).toBeNull());
+  });
+});
+// ── D553：依赖图谱抽屉（前置 → 当前 → 后置 的图，数据与前后置卡同源）──────────
+describe("D553 依赖图谱抽屉", () => {
+  it("前后置卡有「依赖图谱」按钮；点它开抽屉，画布出图（前置/当前/后置三节点）", async () => {
+    mockBackend({ relations: {
+      predecessors: [{ relation_id: "r1", case: { id: "c9", num: 9, name: "前置用例" },
+        relation_type: "predecessor" }],
+      successors: [{ relation_id: "r2", case: { id: "c8", num: 8, name: "后置用例" },
+        relation_type: "successor" }],
+    } });
+    renderPage();
+    await settle();
+    // 入口在「前后置用例」卡上，与「添加关系」并列；只读用户也看得到（图是读面）。
+    expect(screen.getByTestId("fcd-relation-graph")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("fcd-relation-graph"));
+    await screen.findByTestId("rg-drawer");
+    await screen.findByTestId("rg-canvas");
+    // 图谱节点：前置 + 当前 + 后置 三枚都画出来（数据来自 relations，不另起端点）。
+    await waitFor(() => expect(screen.getByTestId("rg-node-pre-0")).toBeTruthy());
+    expect(screen.getByTestId("rg-node-cur")).toBeTruthy();
+    expect(screen.getByTestId("rg-node-post-0")).toBeTruthy();
+  });
+
+  it("没有关系时抽屉给诚实空态，不摆「去加关系」的假门", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-relation-graph"));
+    await screen.findByTestId("rg-drawer");
+    await screen.findByTestId("rg-empty");
+    expect(screen.getByTestId("rg-empty").textContent).toContain("当前没有前后置关系");
+    expect(screen.queryByTestId("rg-node-cur")).toBeNull();
   });
 });
