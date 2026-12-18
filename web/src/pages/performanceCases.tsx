@@ -1,4 +1,4 @@
-﻿// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
+// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
 // 行内「运行」真发 POST /performance-cases/{id}/run，成功后跳报告详情——指标来自后端真压测
 // 落库，页面不编造任何数。
 //
@@ -110,7 +110,12 @@ const PERF_NAME_FLOOR = 180;
  *  两个消费点共用这一句：卡头 Alert 与空态的 error 变体 —— 同一件事在一张卡里说两遍时，
  *  措辞必须一字不差，否则用户会以为是两个不同的故障。 */
 const FAILURE_TEXT = "性能用例列表没取到（网络不通或权限变了）";
+// 最近结果徽标：异步化后 run 行预建即 queued/running，worker 收口才落终态——五态都要画，
+// 否则刚点完「运行」的用户会看到一条没有徽标的空行（他正等那个结果）。词与 runVocab.STATUSES
+// 同义（排队中/运行中/通过/断言失败/请求失败），但这里是列表徽标的简写映射，沿用本页既有配色。
 const RESULT_META: Record<string, { color: string; label: string }> = {
+  queued: { color: "default", label: "排队中" },
+  running: { color: "processing", label: "运行中" },
   passed: { color: "success", label: "通过" },
   failed: { color: "error", label: "失败" },
   error: { color: "warning", label: "错误" },
@@ -399,8 +404,10 @@ function Workbench() {
   async function runOne(c: PerfCase): Promise<void> {
     setRunningId(c.id);
     try {
+      // 异步化（W1）：run 只受理（建 queued 行 + 投递），立即跳报告详情——那页轮询
+      // queued/running 到终态并停测。这里不再等压测跑完（旧同步语义会卡住整个点击）。
       const out = await perfApi.run(c.id, { project_id: pid, case_id: c.id });
-      message.success("压测完成：" + out.total_requests + " 次请求");
+      message.success("压测已受理，正在执行…");
       nav("/performance-reports/" + out.run_id + "?from=performance-cases");
       void reload();
     } catch { /* client 已 toast */ } finally { setRunningId(null); }

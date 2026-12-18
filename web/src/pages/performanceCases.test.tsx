@@ -60,8 +60,8 @@ function mockBackend() {
       return resp({ ...CASE, ...(body ?? {}), id: "c2" });
     }
     if (url.includes("/performance-cases/c1/run") && method === "POST") {
-      return resp({ run_id: "r1", status: "passed", passed: true, total_requests: 12,
-        success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
+      // W1 异步化：run 只受理——回 {run_id, status:"queued"}（受理态），最终指标走报告页轮询。
+      return resp({ run_id: "r1", status: "queued" });
     }
     // G07 挂载腿要的两条候选/转换端点：默认兜底是空 items，不写死就永远"列表为空"，
     // 转换页签那条测试会假绿（它要点到 perf-apicase-pick-0）。
@@ -95,6 +95,13 @@ function mockBackend() {
         environment: { state: "none", env_id: null, name: null, detail: "未绑定环境：压测直打用例里配置的 URL" },
         resource_pool: { state: "not_collected", note: "资源池读数未采集" },
         summary_note: "汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算",
+        // W1 四页签数据（与后端 PerfReportDetailOut 同名同值；此夹具给最小非空集即可）。
+        request_stats: [{ label: "登录", method: "POST", url: "http://x/login", total: 12,
+          success: 12, failed: 0, error: 0, error_rate: 0, avg_ms: 12.3, min_ms: 8, max_ms: 20,
+          p50_ms: 11, p90_ms: 18, p95_ms: 19, p99_ms: 20, throughput: 12.0, req_bytes: 0, resp_bytes: 100 }],
+        error_log: { groups: [], top: [], details: [] },
+        sample_logs: [{ second: 0, requests: 12, success: 12, failed: 0, error: 0, rps: 12.0, avg_ms: 12.3 }],
+        config_snapshot: { source: "request", concurrency: 8, duration_seconds: 1 },
       });
     }
     return resp({ items: [], next_cursor: null });
@@ -528,8 +535,8 @@ describe("performanceCases F-16 报告数列 / 保存并执行", () => {
         return resp({ ...rows[0], ...(body ?? {}) });
       }
       if (url.includes("/performance-cases/c1/run") && method === "POST") {
-        return resp({ run_id: "r9", status: "passed", passed: true, total_requests: 12,
-          success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
+        // W1 异步化：run 只受理（同 :62 口径），status 是受理态不是终态。
+        return resp({ run_id: "r9", status: "queued" });
       }
       if (url.includes("/envs?") && method === "GET") {
         return resp({ items: [{ id: "env-1", project_id: "p1", name: "测试环境", position: 0, config: {} }],
