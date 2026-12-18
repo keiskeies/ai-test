@@ -145,8 +145,9 @@ def test_model_columns_match_the_migration_source() -> None:
     src54 = (versions / "0054_defect_source_severity.py").read_text(encoding="utf-8")
     src100 = (versions / "0100_list_sort.py").read_text(encoding="utf-8")
     src106 = (versions / "0106_defect_run_scene.py").read_text(encoding="utf-8")
-    assert (src and src28 and src29 and src54 and src100 and src106), \
-        "读不到 0027/0028/0029/0054/0100/0106 迁移文件"
+    src114 = (versions / "0114_defect_platform_columns.py").read_text(encoding="utf-8")
+    assert (src and src28 and src29 and src54 and src100 and src106 and src114), \
+        "读不到 0027/0028/0029/0054/0100/0106/0114 迁移文件"
 
     for table, model in (("defect", Defect), ("defect_case_link", DefectCaseLink)):
         # 抠 `op.create_table("table", ...)` 那一段里的 sa.Column("x"
@@ -170,6 +171,9 @@ def test_model_columns_match_the_migration_source() -> None:
             # 0106（S-1/D682）：defect 的三列执行现场指针
             in_migration |= set(re.findall(
                 r'op\.add_column\(\s*"defect",\s*sa\.Column\(\s*"([a-z_]+)"', src106))
+            # 缺口⑧（0114）：defect 的三列第三方平台身份
+            in_migration |= set(re.findall(
+                r'op\.add_column\(\s*"defect",\s*sa\.Column\(\s*"([a-z_]+)"', src114))
         in_model = {c.key for c in model.__table__.columns}
         assert in_model - in_migration == set(), f"{table}: 模型有、迁移没有 → insert 报 Unknown column：{sorted(in_model - in_migration)}"
         assert in_migration - in_model == set(), f"{table}: 迁移有、模型没有 → 模型读不到这一列：{sorted(in_migration - in_model)}"
@@ -266,9 +270,10 @@ async def test_migration_0027_is_on_the_head_of_the_chain() -> None:
     # + 0109（R-6 计划记住资源池：纯加列）
     #   —— 同款先例：改期望值，不改判定逻辑。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107", "0108", "0109"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107", "0108", "0109",
+                 "0110", "0111", "0112", "0113", "0114", "0115"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0109"}, f"链头应为唯一 0109，实际 {sorted(heads)}"
+    assert heads == {"0115"}, f"链头应为唯一 0115，实际 {sorted(heads)}"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:
@@ -397,8 +402,9 @@ def test_no_columns_without_a_writer() -> None:
     absent = {
         "pos",             # 拖拽位：本仓没有任何列表有拖拽位（Q2）
         "handle_users",    # MS 的死列（写两次、全仓无一处读，取证 §G1）
-        "platform",        # 不做第三方同步
-        "platform_bug_id",
+        # platform / platform_bug_id：D187 步 1 时「不做第三方同步就没人写」列在豁免里，
+        # 缺口⑧（迁移 0114）已翻案——第三方平台集成给 platform/external_key/platform_status
+        # 接上写入方（defect_platform_sync）与读取方（列表/详情），故同批移出（D191/D192 同款）。
         "version",         # R104：与 ApiCase/UiCase/Scenario 同口径不做乐观锁
         "status_flow_id",  # 状态在源码常量里，不在库里
         # D191 已给 tags / delete_user / delete_time 接上写入方与读取方

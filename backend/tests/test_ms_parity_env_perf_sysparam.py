@@ -20,6 +20,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import pytest
 from sqlalchemy import select, text
@@ -58,6 +61,24 @@ async def _env_names(client, h, pid: str) -> list[str]:
     r = await client.get(_BASE + "/envs", params={"project_id": pid, "size": 200}, headers=h)
     assert r.status_code == 200, r.text
     return [e["name"] for e in r.json()["items"]]
+
+
+async def _wait_perf_terminal(session, run_id, timeout=20.0):
+    """异步化后轮询到终态（与 test_d293 同法）。inline 兜底任务用独立连接提交终态，
+    测试会话的 RR 快照看不见——每轮先 rollback 再 get+refresh。终态=passed/failed/error。"""
+    t0 = time.perf_counter()
+    rec = None
+    while True:
+        await session.rollback()
+        rec = await session.get(PerfRun, run_id)
+        if rec is not None:
+            await session.refresh(rec)
+            if rec.status in ("passed", "failed", "error"):
+                return rec
+        if time.perf_counter() - t0 > timeout:
+            raise AssertionError("perf run 未在 " + str(timeout) + "s 内进入终态："
+                                 + (rec.status if rec is not None else "缺行"))
+        await asyncio.sleep(0.05)
 
 
 def _import_body(pid: str, envs: list[dict], on_duplicate: str = "reject") -> dict:
@@ -145,7 +166,7 @@ async def test_env_import_validates_before_writing(client, make_user) -> None:
 
 
 # ══════════ 性能用例：复制 / 恢复 / 报告删除 ══════════
-async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user) -> None:
+async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user, session) -> None:
     _, h = await make_user("msperfcopy", admin=True)
     pid = await _project(client, h, "MS性能复制")
     # 环境必须是真行：执行链现在会按 env_id 解析环境（env_resolve），
@@ -166,10 +187,12 @@ async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user)
         project_public=False, version_id=ver["id"],
     )
     assert src["version_id"] == ver["id"], src  # 基准自身得成立，否则下面那条是空断言
-    # 原用例跑一次，确认副本不带入历史报告
+    # 原用例跑一次，确认副本不带入历史报告（异步化：受理→轮询到终态→读真表）
     run = (await client.post(_BASE + f"/performance-cases/{src['id']}/run",
                              json={"project_id": pid, "case_id": src["id"]}, headers=h)).json()
-    assert run["total_requests"] > 0
+    assert run["status"] == "queued"
+    src_run = await _wait_perf_terminal(session, run["run_id"])
+    assert src_run.total_requests > 0
 
     r = await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
                           json={"project_id": pid, "case_id": src["id"], "name": "压测首页 - 副本"}, headers=h)
@@ -250,6 +273,8 @@ async def test_perf_case_restore_from_recycle_bin(client, make_user, session) ->
     c = await _case(client, h, pid, "待回收")
     run = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
                              json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
+    assert run["status"] == "queued"
+    await _wait_perf_terminal(session, run["run_id"])
     assert (await client.post(_BASE + f"/performance-cases/{c['id']}/delete",
                               json={"project_id": pid, "case_id": c["id"]}, headers=h)).status_code == 200
 
@@ -278,6 +303,7 @@ async def test_perf_report_delete_removes_run_and_samples_keeps_case(client, mak
     run = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
                              json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
     run_id = run["run_id"]
+    await _wait_perf_terminal(session, run_id)  # 等终态：样本要 worker 写完才在
     assert (await session.execute(select(PerfRun).where(PerfRun.id == run_id))).scalar_one()
     assert (await session.execute(select(PerfRunSample).where(PerfRunSample.run_id == run_id))).scalars().all()
 
@@ -301,6 +327,7 @@ async def test_perf_report_delete_removes_run_and_samples_keeps_case(client, mak
     c2 = await _case(client, h, pid2, "另一个项目的用例")
     r2 = (await client.post(_BASE + f"/performance-cases/{c2['id']}/run",
                             json={"project_id": pid2, "case_id": c2["id"]}, headers=h)).json()
+    assert r2["status"] == "queued"
     assert (await client.post(_BASE + f"/performance-reports/{r2['run_id']}/delete",
                               json={"project_id": pid, "run_id": r2["run_id"]}, headers=h)).status_code == 404
 

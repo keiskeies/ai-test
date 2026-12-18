@@ -8,14 +8,36 @@
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import pytest
 
 from app.core.errors import ApiError
 from app.modules.performance.executor_map import build_run_plan, execute_plan
+from app.modules.performance.models import PerfRun
 from app.modules.performance.services import set_transport  # noqa: F401  顶层触发注册
 
 _BASE = "/api/v1"
+
+
+async def _wait_perf_terminal(session, run_id, timeout=20.0):
+    """异步化后轮询到终态。inline 兜底任务用独立连接提交终态，测试会话的 RR 快照看不见
+    ——每轮先 rollback 再 get+refresh。终态=passed/failed/error。"""
+    t0 = time.perf_counter()
+    rec = None
+    while True:
+        await session.rollback()
+        rec = await session.get(PerfRun, run_id)
+        if rec is not None:
+            await session.refresh(rec)
+            if rec.status in ("passed", "failed", "error"):
+                return rec
+        if time.perf_counter() - t0 > timeout:
+            raise AssertionError("perf run 未在 " + str(timeout) + "s 内进入终态："
+                                 + (rec.status if rec is not None else "缺行"))
+        await asyncio.sleep(0.05)
 
 
 def _raw(url: str, *, variables: list[str] | None = None, headers: list | None = None) -> dict:
@@ -69,7 +91,7 @@ async def _project(client, h, name: str) -> str:
     return r.json()["id"]
 
 
-async def test_性能用例执行吃env_id_列表回显环境名(client, make_user) -> None:
+async def test_性能用例执行吃env_id_列表回显环境名(client, make_user, session) -> None:
     _, h = await make_user("perfenv1", admin=True)
     pid = await _project(client, h, "性能环境绑定")
     env = (await client.post(_BASE + "/envs", headers=h, json={
@@ -89,16 +111,22 @@ async def test_性能用例执行吃env_id_列表回显环境名(client, make_us
         seen.append(req)
         return httpx.Response(200, json={"ok": True})
 
+    # 异步化：transport 必须保持注入到 run 真跑完——inline 兜底任务在执行时才读模块级
+    # _transport（perf_case_run 不转发 transport），过早置 None 会让任务发真请求。
     set_transport(httpx.MockTransport(handler))
     try:
         r = await client.post(_BASE + f"/performance-cases/{created['id']}/run", headers=h,
                               json={"project_id": pid, "case_id": created["id"]})
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["status"] == "queued"
+        done = await _wait_perf_terminal(session, out["run_id"])
+        assert done.status == "passed"
+        assert done.total_requests > 0
+        assert str(seen[0].url) == "http://env.test/ping"
+        assert seen[0].headers["x-env"] == "1"
     finally:
         set_transport(None)
-    assert r.status_code == 200, r.text
-    assert r.json()["total_requests"] > 0
-    assert str(seen[0].url) == "http://env.test/ping"
-    assert seen[0].headers["x-env"] == "1"
 
     rows = (await client.get(_BASE + "/performance-cases",
                              params={"project_id": pid}, headers=h)).json()["items"]

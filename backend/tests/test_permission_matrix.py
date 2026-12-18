@@ -181,6 +181,7 @@ def _ids(ctx: dict[str, Any], role: str) -> dict[str, str]:
         "rerun_src": res["rerun_src"],
         "cancel_src_scenario": res["cancel_src_scenario"],
         "cancel_src_ui": res["cancel_src_ui"],
+        "cancel_src_ui_scenario": res["cancel_src_ui_scenario"],
         "cancel_src_adb": res["cancel_src_adb"],
         # D47-a：saved_view_update/delete 两行的靶子（每角色自己的一条视图，见 _build_ctx）
         "view_id": res["view"],
@@ -303,6 +304,9 @@ def _rows() -> list[dict[str, Any]]:
         {"id": "run_cancel_ui", "svc": None, "manual_perm": "ui:case:run",
          "desc": "取消 ui_case 域 run（钥匙=ui:case:run；固定 scenario:run 的旧行为在此翻案）",
          "request": _mk("POST", "/api/v1/runs/{cancel_src_ui}/cancel", body=dict(_P))},
+        {"id": "run_cancel_ui_scenario", "svc": None, "manual_perm": "ui:scenario:run",
+         "desc": "取消 ui_scenario 域 run（钥匙=ui:scenario:run；UI 场景实体，MeterSphere 复刻 W1）",
+         "request": _mk("POST", "/api/v1/runs/{cancel_src_ui_scenario}/cancel", body=dict(_P))},
         {"id": "run_cancel_adb", "svc": None, "manual_perm": "adb:case:run",
          "desc": "取消 adb_case 域 run（钥匙=adb:case:run）",
          "request": _mk("POST", "/api/v1/runs/{cancel_src_adb}/cancel", body=dict(_P))},
@@ -634,6 +638,8 @@ async def _build_ctx(client, make_user, session) -> dict[str, Any]:
                                 session, project_id=pid, subject_type="scenario", role=role),
                             "cancel_src_ui": await _mk_cancel_src(
                                 session, project_id=pid, subject_type="ui_case", role=role),
+                            "cancel_src_ui_scenario": await _mk_cancel_src(
+                                session, project_id=pid, subject_type="ui_scenario", role=role),
                             "cancel_src_adb": await _mk_cancel_src(
                                 session, project_id=pid, subject_type="adb_case", role=role)}
     # D320 订阅四行的靶：一条订阅 + 一个渠道，都在循环**外**各造一次（理由见 _mk_notify_targets）

@@ -60,7 +60,12 @@ async def test_functional_tables_shape(conn) -> None:
     assert {"functional_module", "functional_case", "functional_case_custom_field"} <= got["tables"]
     assert got["cols"]["num"]["nullable"] is False
     assert got["cols"]["template_id"]["nullable"] is False
-    assert "uq_functional_case_project_num" in got["uq"]
+    # 缺口⑥（迁移 0115）：num 唯一约束已 drop（对齐 MS：test_case 本体无任何 num
+    # 相关唯一约束，版本链里同一条用例的所有版本行共享 num/ref_id，只有 id 不同，
+    # 任何含这三列的约束都会让插新行必撞）。这里钉「旧约束已不在」+「两新列存在」。
+    assert "uq_functional_case_project_num" not in got["uq"]
+    assert got["cols"]["ref_id"]["nullable"] is True
+    assert got["cols"]["is_latest"]["nullable"] is False
     assert "uq_functional_module_parent_name" in got["muq"]
 
 

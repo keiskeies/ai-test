@@ -8,6 +8,9 @@ transport 注入 httpx.MockTransport：不是假门——执行服务仍真发�
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -46,6 +49,27 @@ async def _case(client, h, pid: str, name: str, **over) -> dict:
     r = await client.post(_BASE + "/performance-cases", json=body, headers=h)
     assert r.status_code == 201, r.text
     return r.json()
+
+
+async def _wait_perf_terminal(session, run_id, timeout=20.0):
+    """异步化后轮询到终态（与 scenario 测试 _wait_terminal 同法）。
+
+    inline 兜底任务用独立连接（_task_session/NullPool）提交终态，测试会话的 REPEATABLE READ
+    快照看不见——每轮先 rollback 再 get+refresh 才读到最新落库值。perf 没有 run_end 事件，
+    终态即 passed/failed/error 三选一。"""
+    t0 = time.perf_counter()
+    rec = None
+    while True:
+        await session.rollback()
+        rec = await session.get(PerfRun, run_id)
+        if rec is not None:
+            await session.refresh(rec)
+            if rec.status in ("passed", "failed", "error"):
+                return rec
+        if time.perf_counter() - t0 > timeout:
+            raise AssertionError("perf run 未在 " + str(timeout) + "s 内进入终态："
+                                 + (rec.status if rec is not None else "缺行"))
+        await asyncio.sleep(0.05)
 
 
 async def test_case_crud(client, make_user, session) -> None:
@@ -107,17 +131,15 @@ async def test_run_writes_real_metrics(client, make_user, session) -> None:
                           json={"project_id": pid, "case_id": c["id"]}, headers=h)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["status"] == "passed" and out["passed"] is True
-    assert out["total_requests"] > 0
-    assert out["success"] == out["total_requests"]
-    assert out["failed"] == 0 and out["error"] == 0
-    assert out["rps"] > 0 and 0 <= out["error_rate"] < 1e-9
+    # 异步化：受理回执只有 {run_id, status="queued"}，指标要轮询到终态后读真表
+    assert out["status"] == "queued"
     run_id = out["run_id"]
-
-    # 直接读表：指标真的落库，不是只在回执里现算
-    run = (await session.execute(select(PerfRun).where(PerfRun.id == run_id))).scalar_one()
-    assert run.total_requests == out["total_requests"]
-    assert run.success == out["total_requests"]
+    run = await _wait_perf_terminal(session, run_id)
+    assert run.status == "passed"
+    assert run.total_requests > 0
+    assert run.success == run.total_requests
+    assert run.failed == 0 and run.error == 0
+    assert run.rps > 0 and 0 <= run.error_rate < 1e-9
     assert run.duration_seconds == 1 and run.concurrency == 4
     assert 0 < run.avg_ms and run.min_ms <= run.avg_ms <= run.max_ms
     assert run.p50_ms <= run.p90_ms <= run.p95_ms <= run.p99_ms <= run.max_ms + 1e-6
@@ -128,6 +150,7 @@ async def test_run_writes_real_metrics(client, make_user, session) -> None:
     assert samples[0].success == run.total_requests and samples[0].rps > 0
 
     # 列表「最近结果」列读真 run
+    await session.rollback()
     row = (await client.get(_BASE + f"/performance-cases?project_id={pid}", headers=h)).json()["items"][0]
     assert row["last_run_id"] == run_id and row["last_run_status"] == "passed"
 
@@ -140,27 +163,29 @@ async def test_failed_assertions_and_report(client, make_user, session) -> None:
                     concurrency=2, duration_seconds=1)
     out = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
                              json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
-    assert out["status"] == "error"  # 全军覆没（success==0）
-    assert out["failed"] == out["total_requests"] > 0
-    assert abs(out["error_rate"] - 1.0) < 1e-9
+    assert out["status"] == "queued"  # 异步受理：先 queued，终态轮询后读
+    run = await _wait_perf_terminal(session, out["run_id"])
+    assert run.status == "error"  # 全军覆没（success==0）
+    assert run.failed == run.total_requests > 0
+    assert abs(run.error_rate - 1.0) < 1e-9
 
-    # 报告详情读 perf_run + perf_run_sample，逐字段与执行回执对齐
+    # 报告详情读 perf_run + perf_run_sample，逐字段与终态 run 行对齐
     r = await client.get(_BASE + f"/performance-reports/{out['run_id']}?project_id={pid}", headers=h)
     assert r.status_code == 200, r.text
     rep = r.json()
     assert rep["case_id"] == c["id"] and rep["case_name"] == "断言必败"
-    assert rep["status"] == out["status"]
-    assert rep["total_requests"] == out["total_requests"]
-    assert rep["failed"] == out["failed"] and rep["passed"] == out["success"]
+    assert rep["status"] == run.status
+    assert rep["total_requests"] == run.total_requests
+    assert rep["failed"] == run.failed and rep["passed"] == run.success
     assert 0 < rep["avg_ms"] and rep["min_ms"] <= rep["avg_ms"] <= rep["max_ms"]
     assert rep["p50_ms"] <= rep["p95_ms"] <= rep["p99_ms"]
     assert len(rep["samples"]) == 1
     assert rep["samples"][0]["second"] == 0
-    assert rep["samples"][0]["failed"] == out["total_requests"]
+    assert rep["samples"][0]["failed"] == run.total_requests
     assert rep["samples"][0]["success"] == 0
 
 
-async def test_transport_errors_counted(client, make_user) -> None:
+async def test_transport_errors_counted(client, make_user, session) -> None:
     _, h = await make_user("d293err", admin=True)
     pid = await _project(client, h, "D293 异常")
     c = await _case(client, h, pid, "连接失败", concurrency=2, duration_seconds=1)
@@ -171,10 +196,12 @@ async def test_transport_errors_counted(client, make_user) -> None:
     set_transport(httpx.MockTransport(boom))
     out = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
                              json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
-    assert out["status"] == "error"
-    assert out["success"] == 0 and out["total_requests"] > 0
-    assert out["error"] == out["total_requests"]
-    assert abs(out["error_rate"] - 1.0) < 1e-9
+    assert out["status"] == "queued"  # 异步受理
+    run = await _wait_perf_terminal(session, out["run_id"])
+    assert run.status == "error"
+    assert run.success == 0 and run.total_requests > 0
+    assert run.error == run.total_requests
+    assert abs(run.error_rate - 1.0) < 1e-9
 
 
 @pytest.mark.parametrize("over,field", [

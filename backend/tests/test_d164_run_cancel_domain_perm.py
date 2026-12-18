@@ -140,6 +140,23 @@ async def test_d164_adb_run_follows_adb_key(client, make_user, session,
     assert r2.status_code == 403 and r2.json()["details"] == {"perm": "adb:case:run"}, r2.text
 
 
+async def test_d164_ui_scenario_run_follows_scenario_key(client, make_user, session,
+                                                         fake_bus) -> None:
+    """MeterSphere 复刻 W1：ui_scenario 域双腿——ui:scenario:run ⇒ 200；ui:case:run ⇒ 403。
+
+    ui_scenario 是 UI 场景实体（多步骤合一执行一份报告），与 ui_case（单命令）是两条资产轴，
+    取消钥匙必须是自己的 ui:scenario:run，不许借 ui_case 的钥匙（域定钥匙，D164 裁定①）。
+    """
+    h_boss, pid = await _boss_project(client, make_user, "f")
+    rid = await _queued_run(session, pid, "ui_scenario")
+    h_ok = await _custom_role_headers(client, make_user, h_boss, pid, "f1", ["ui:scenario:run"])
+    assert (await _cancel(client, h_ok, pid, rid)).status_code == 200
+    rid2 = await _queued_run(session, pid, "ui_scenario")
+    h_no = await _custom_role_headers(client, make_user, h_boss, pid, "f2", ["ui:case:run"])
+    r2 = await _cancel(client, h_no, pid, rid2)
+    assert r2.status_code == 403 and r2.json()["details"] == {"perm": "ui:scenario:run"}, r2.text
+
+
 async def test_d164_unknown_domain_fails_closed(client, make_user, session,
                                                 fake_bus) -> None:
     """未知域 fail closed：域没有已知执行门 ⇒ 403 ungoverned_subject，宁抛不装绿。
@@ -174,9 +191,10 @@ def test_d164_mapping_mirrors_execute_doors(client) -> None:
     assert _RUN_CANCEL_PERM == {
         "scenario": REGISTRY.get("scenario_run").perm,
         "ui_case": REGISTRY.get("ui_case_run").perm,
+        "ui_scenario": REGISTRY.get("ui_scenario_run").perm,
         "adb_case": REGISTRY.get("adb_case_run").perm,
     }, "取消钥匙与执行门权限位漂了（裁定①要求逐字镜像）"
-    assert set(_RUN_CANCEL_PERM) == {"scenario", "ui_case", "adb_case"}, \
+    assert set(_RUN_CANCEL_PERM) == {"scenario", "ui_case", "ui_scenario", "adb_case"}, \
         "映射域集变了：矩阵行与本文件用例要同步，先回 grep subject_type 全量清单再动手"
 
 

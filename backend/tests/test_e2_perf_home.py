@@ -230,8 +230,8 @@ async def test_home_gate_and_membership(client, session, make_user) -> None:
 async def test_perf_schedule_fire_lasts_receipt(client, session, make_user,
                                                 monkeypatch, app) -> None:
     """⑥ 定时触发一次的派发级验收（不起 Celery）：perf_case 任务 fire 后
-    last_run 落「ok + case_id、无 run_id」的回执——这正是前端 LastRunCell
-    perf_case 分支要画的形状（「已投递压测」而不是「未产生执行」）。"""
+    last_run 落「ok + run_id + case_id」的回执（异步化预建 queued run 行）——这正是
+    前端 LastRunCell perf_case 分支要画的形状（「已投递压测」而不是「未产生执行」）。"""
     _, h = await make_user("e2hfire", admin=True)
     spy = _SpyCelery()
     monkeypatch.setattr(sched_svc, "_celery_client", lambda: spy)
@@ -247,8 +247,11 @@ async def test_perf_schedule_fire_lasts_receipt(client, session, make_user,
 
     receipt = await sched_svc.fire_task(task_id)
     assert receipt["ok"] is True and receipt["case_id"] == cid
-    assert "run_id" not in receipt, "perf 的 run 行在 worker 体内才落，回执不许预报 run_id"
+    # 异步化：fire 预建 queued run 行，回执带 run_id（worker 按它认领）
+    run_id = receipt["run_id"]
+    assert run_id, "异步化后 perf 回执必须带预建的 run_id"
     assert len(spy.sent) == 1 and spy.sent[0][0] == "perf_case.run"
+    assert spy.sent[0][1][3] == run_id, "投递第 4 参必须是预建的 run_id"
 
     # fire 用独立会话写 last_run；本会话先 commit 换快照再读
     await session.commit()
@@ -256,6 +259,7 @@ async def test_perf_schedule_fire_lasts_receipt(client, session, make_user,
                             headers=h)).json()["items"]
     task = next(x for x in lst if x["id"] == task_id)
     assert task["last_run"]["ok"] is True and task["last_run"]["case_id"] == cid, task["last_run"]
+    assert task["last_run"]["run_id"] == run_id, task["last_run"]
 
     # 首页定时格仍然只数 perf_case 任务（fire 不改变计数形状）
     body = (await client.get(_BASE + "/performance-home",

@@ -123,11 +123,12 @@ def test_ui_case_requires_ref_like_api_case() -> None:
 
 def test_kind_enum_matches_spec() -> None:
     """§7.4 kind 枚举：D406 起 23 个（D397 sql/tcp、D400 ws、D402 ssh、D404/D405 mqtt/amqp、
-    D406 dubbo）。"""
+    D406 dubbo）；W1（MeterSphere 复刻）+transaction/customize/jdbc/jsr223 六个 = 29。"""
     assert KINDS == {"api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if",
                      "foreach", "break", "continue", "script", "extract", "assert", "set_var",
                      "group", "scenario", "sql_request", "tcp_request", "ws_request",
-                     "ssh_request", "mqtt_request", "amqp_request", "dubbo_request"}
+                     "ssh_request", "mqtt_request", "amqp_request", "dubbo_request",
+                     "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"}
     assert MAX_DEPTH == 10
 
 

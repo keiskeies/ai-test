@@ -224,6 +224,16 @@ ADJUDICATED_UNREACHABLE_WRITES: dict[str, str] = {
         "内部重提审：由更新功能用例的 POST/PATCH 服务在同事务内触发（受项目开关控制），"
         "审计落外层那次更新。"
     ),
+    # R-1 T3 终态通知接收端：run 落终态后回收它所属的执行容器（重算计数/明细/执行标记）。
+    # http=None + tool=False：只被执行侧旁路进程内直调（app/shared/plan_terminal.py 的
+    # notify_plan_run_terminal，五个调用点 ui/adb/scenario/api/execution 都 await 它），
+    # 既不进 HTTP 面也不进 agent 面。它自身不落审计行是**有意的**：被通知的那一侧 run 行
+    # 早已存在，一次已跑完的执行不因「报告进度刷新」而失败（裁决 4 末句）；收尾动作的审计
+    # 粒度归外层那次 run 写入（scenario.run / ui_case.run 等 POST 服务已落审计）。
+    "plan_run_terminal": (
+        "内部终态收尾：run 落终态后由执行侧旁路进程内直调（plan_terminal.py 桥，五调用点），"
+        "http=None+tool=False 不进任何面；审计落外层那次 run 写入的 POST 服务。"
+    ),
 }
 
 

@@ -13,13 +13,34 @@
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 
 from app.core.db import new_id
 from app.modules.performance import services as svc
-from app.modules.performance.models import PerfCase
+from app.modules.performance.models import PerfCase, PerfRun
 
 _BASE = "/api/v1"
+
+
+async def _wait_perf_terminal(session, run_id, timeout=20.0):
+    """异步化后轮询到终态。inline 兜底任务用独立连接提交终态，测试会话的 RR 快照看不见
+    ——每轮先 rollback 再 get+refresh。终态=passed/failed/error。"""
+    t0 = time.perf_counter()
+    rec = None
+    while True:
+        await session.rollback()
+        rec = await session.get(PerfRun, run_id)
+        if rec is not None:
+            await session.refresh(rec)
+            if rec.status in ("passed", "failed", "error"):
+                return rec
+        if time.perf_counter() - t0 > timeout:
+            raise AssertionError("perf run 未在 " + str(timeout) + "s 内进入终态："
+                                 + (rec.status if rec is not None else "缺行"))
+        await asyncio.sleep(0.05)
 
 
 async def _project(client, h, name: str) -> str:
@@ -185,6 +206,9 @@ async def test_request形态_run_load收到的策略就是列值(client, make_us
     r = await client.post(_BASE + f"/performance-cases/{c['id']}/run", headers=h,
                           json={"project_id": pid, "case_id": c["id"]})
     assert r.status_code == 200, r.text
+    assert r.json()["status"] == "queued"  # 异步受理：先 queued
+    # spy 在 inline 任务里被调（run_load 真跑时才填 seen）⇒ 必须轮询到终态再断言
+    await _wait_perf_terminal(session, r.json()["run_id"])
     assert seen["policy"] == "stopthread"  # 列值原样进执行层（读点唯一）
 
 
@@ -228,7 +252,10 @@ async def test_jmx形态快照策略赢列策略_列值根本进不了执行层(
     r = await client.post(_BASE + f"/performance-cases/{cid}/run", headers=h,
                           json={"project_id": pid, "case_id": cid})
     assert r.status_code == 200, r.text
-    assert seen["plan"].pools[0].on_sample_error == "continue"
     out = r.json()
-    assert out["failed"] == out["total_requests"] > 1  # continue 打满窗口，列值没漏进来
-    assert out["error"] == 0 and out["status"] == "error"  # success==0 → 整体 error
+    assert out["status"] == "queued"  # 异步受理：先 queued
+    # spy 在 inline 任务里被调 ⇒ 轮询到终态再断言 seen 与真表指标
+    run = await _wait_perf_terminal(session, out["run_id"])
+    assert seen["plan"].pools[0].on_sample_error == "continue"
+    assert run.failed == run.total_requests > 1  # continue 打满窗口，列值没漏进来
+    assert run.error == 0 and run.status == "error"  # success==0 → 整体 error
