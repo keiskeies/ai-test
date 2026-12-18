@@ -813,7 +813,9 @@ describe("P0-5 执行入队", () => {
     expect(state.patched).toHaveLength(0);
     // run_id 真带在查询串上（runs.tsx:204 的 runTarget 靠它认行，裸跳等于丢参数）
     expect(screen.getByTestId("landed-runs").getAttribute("data-search")).toBe("?run=r9");
-    expect(toasts().some((t) => t.includes("已入队，结果在运行记录"))).toBe(true);
+    // toast 是 antd message 异步渲染的：fetch 完成 ≠ notice 已进 DOM，并行负载下会慢一拍。
+    // 等「已入队」这条真出现再断言，免得偶发取到空数组。
+    await waitFor(() => expect(toasts().some((t) => t.includes("已入队，结果在运行记录"))).toBe(true));
   });
 
   it("有未保存修改：先 PATCH 再 run（账本顺序），且 toast 说出「已代为保存」", async () => {

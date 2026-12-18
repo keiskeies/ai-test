@@ -219,7 +219,9 @@ describe("D682 缺陷详情：执行现场卡的装配", () => {
     expect(scene).toBeDefined();
     // 项目参数漏传 = 后端按默认项目鉴权，表现是「有权限的人说取不到」，最难查的那类错。
     expect(scene).toContain("project_id=p1");
-    expect(screen.getByTestId("defect-scene-run").textContent).toContain("下单场景");
+    // 卡内的「执行现场」子元素是卡挂上之后异步填的，并行负载下会慢一拍：
+    // 等它真出现再断言，免得偶发 getByTestId 扑空。
+    await waitFor(() => expect(screen.getByTestId("defect-scene-run").textContent).toContain("下单场景"));
   });
 
   it("排在附件之前：现场属于正文，附件是附属档案", async () => {

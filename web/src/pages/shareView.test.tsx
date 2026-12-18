@@ -249,10 +249,16 @@ describe("分享按钮", () => {
     fireEvent.click(screen.getByTestId("share-open"));
     await waitFor(() => expect(calls.some((u) => u.includes("/share-links?"))).toBe(true));
     fireEvent.click(screen.getByTestId("share-create"));
-    await waitFor(() => expect(calls.length).toBeGreaterThan(1));
+    // fetch 被调 ≠ toast 已进 DOM：antd message 是异步渲染的，并行负载下会慢一拍。
+    // 直接等「含本次 URL /share/t3 的 notice 出现」再断言，免得偶发取到空串。
+    // 不能整页扫 textContent：上一条（带 expires_at 的）提示还挂在 DOM 上，
+    // 所以只取「含本次 URL /share/t3」的那条 notice。
+    await waitFor(() => {
+      const notices = Array.from(document.querySelectorAll(".ant-message-notice"))
+        .map((n) => n.textContent ?? "");
+      expect(notices.some((t) => t.includes("/share/t3"))).toBe(true);
+    });
     // 回执没带 expires_at ⇒ 本次提示不许拼出「到期）」尾巴（宁可不念，不编一个日期）。
-    // 不能整页扫 textContent：antd message 在用例之间不清，上一条（带 expires_at 的）
-    // 提示还挂在 DOM 上。所以只取「含本次 URL /share/t3」的那条 notice 再断言。
     const notices = Array.from(document.querySelectorAll(".ant-message-notice"))
       .map((n) => n.textContent ?? "");
     const mine = notices.find((t) => t.includes("/share/t3")) ?? "";
