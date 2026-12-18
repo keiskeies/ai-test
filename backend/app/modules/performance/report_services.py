@@ -63,6 +63,22 @@ class PerfReportPoint(BaseModel):
     error: int
 
 
+class PerfReportSampleLog(BaseModel):
+    """日志详情的一行（perf_run_sample 逐条明细，按秒桶原样回出）。
+
+    perf_run_sample 是每秒一桶（不是每请求一行），所以这里的「明细」= 逐秒桶；
+    每条含该秒的成功/失败/异常计数与均值耗时。每请求级明细在 request_stats（按 label
+    聚合）与 error_log.details（失败原因头部）里，二者口径不同、不混用。"""
+
+    second: int
+    requests: int
+    success: int
+    failed: int
+    error: int
+    rps: float
+    avg_ms: float
+
+
 class PerfReportEnvOut(BaseModel):
     """执行环境：bound=名字解析成功 / none=用例没绑 / missing=绑过但环境已删。"""
 
@@ -116,6 +132,18 @@ class PerfReportDetailOut(BaseModel):
     environment: PerfReportEnvOut
     resource_pool: PerfReportPoolOut = PerfReportPoolOut()
     summary_note: str = "汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算"
+    # ── W1 报告四页签（0111 三列 + 逐秒明细）：全读 perf_run 已有列，不重算 ──
+    # ① 请求统计：按 label 聚合的统计数组（多采样器看得出哪个接口慢）。存量 run 为 NULL
+    #    → 空列表（「这次没产出该维度明细」与「占比 0%」分开说，D10 口径）。
+    request_stats: list[dict] = Field(default_factory=list)
+    # ② 错误日志：失败原因聚合 {groups, top, details}（MS ErrorLog 分组结构）。无失败 →
+    #    groups/top/details 全空；存量 run NULL → 空结构。
+    error_log: dict = Field(default_factory=dict)
+    # ③ 日志详情：perf_run_sample 逐条（逐秒桶）明细。与 time_series 同源，字段更贴近
+    #    「日志」语义（含 failed/error 分列），供报告页直接逐行展示。
+    sample_logs: list[PerfReportSampleLog] = Field(default_factory=list)
+    # ④ 配置：本次执行生成时刻的配置快照（并发/时长/线程组…）。存量 run NULL → 空 dict。
+    config_snapshot: dict = Field(default_factory=dict)
 
 
 async def _env_info(db, project_id: str, env_id: str | None) -> PerfReportEnvOut:
@@ -179,4 +207,12 @@ async def perf_report_detail(payload: PerfReportDetailIn, ctx) -> PerfReportDeta
                                      rps=s.rps, avg_ms=s.avg_ms, failed=s.failed, error=s.error)
                      for s in samples],
         environment=await _env_info(ctx.db, payload.project_id, r.env_id),
+        # 四页签数据：三列 JSON 直接投影（NULL → 空容器，D10「没产出该维度」≠「占比 0%」），
+        # 日志详情逐秒桶原样回出。全部读同一行 perf_run / perf_run_sample，不重算。
+        request_stats=list(r.request_stats or []),
+        error_log=dict(r.error_log or {}),
+        sample_logs=[PerfReportSampleLog(second=s.second, requests=s.requests, success=s.success,
+                                         failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
+                     for s in samples],
+        config_snapshot=dict(r.config_snapshot or {}),
     )

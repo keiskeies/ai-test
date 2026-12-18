@@ -81,6 +81,12 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     # 迁移 0099；资源池那列**故意没建**，理由写在 0099 的迁移文档串与调度台账 L9。
     on_sample_error: Mapped[str] = mapped_column(String(16), nullable=False,
                                                  default="continue", server_default="continue")
+    # ── 0111 异步化预留（设计 §54）：执行器词表 local/remote_node/k8s，一期只实现 local。
+    # 列先建、只写 local——把「执行器种类」从「执行代码里隐含的一档」变成数据里显式的一格。
+    # NOT NULL + server_default "local"：存量行全出自 local，这个词是它们的真话（同 source
+    # 回填 "request" 的理由，不是编造默认值）。二期接 remote_node/k8s 分发时不改存量行形状。
+    executor_kind: Mapped[str] = mapped_column(String(16), nullable=False,
+                                               default="local", server_default="local")
 
 
 class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
@@ -116,6 +122,20 @@ class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ── 0111 报告补齐三列（D590/D592/D605）：按请求 / 按错误原因 / 配置快照。
+    # 全可空、零回填：存量 run 是加列前跑的，这三样当时不存在——NULL 是有读法的一档
+    # 「这次执行没产出该维度明细」，与「按秒桶照常画」分开说。写方/读方都在异步阶段落地。
+    # 形状见 tests/performance/test_perf_async_columns.py 与 0111 迁移文档串。
+    # 按请求（label）聚合的统计数组 [{label, method, url, total, success, failed, error,
+    # error_rate, avg_ms, min_ms, max_ms, p50_ms, p90_ms, p95_ms, p99_ms, throughput,
+    # req_bytes, resp_bytes}]；报告「请求统计」页签读它。
+    request_stats: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 失败原因聚合 {groups: [...], top: [...], details: [{no, kind, reason, label, method,
+    # url, status, sample}]}；MS ErrorLog 的 7 段结构，报告「失败原因」页签读它。
+    error_log: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 本次执行的配置快照（并发/时长/线程组…生成时刻的副本）。改过用例回看旧报告对不上
+    # 当时的参数——报告「测试配置」页签读它（D605），用例后来改了不回头动历史报告的说法。
+    config_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class PerfRunSample(ProjectScopedMixin, TimestampMixin, Base):

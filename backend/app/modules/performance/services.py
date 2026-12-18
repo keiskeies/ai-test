@@ -18,7 +18,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
+import socket
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -32,7 +35,13 @@ from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
 from app.modules.performance import schemas
-from app.modules.performance.executor_map import assert_ok as _assert_ok
+from app.modules.performance.executor_map import (
+    ExternalStopWatcher,
+    ReqRecord,
+    aggregate_request_stats,
+    build_error_log,
+)
+from app.modules.performance.executor_map import assert_fail_reason as _assert_fail_reason
 from app.modules.performance.executor_map import build_run_plan as _build_run_plan
 from app.modules.performance.executor_map import execute_plan as _execute_plan
 from app.modules.performance.executor_map import percentile as _percentile
@@ -59,6 +68,265 @@ def set_transport(transport: httpx.AsyncBaseTransport | None) -> None:
     """注入 HTTP transport。None 恢复默认真实网络；测试注入 MockTransport。"""
     global _transport
     _transport = transport
+
+
+# ── 运行期取消旗标（D590：运行中停止）──────────────────────────────────────
+#
+# 形状抄 scenario 引擎的取消先例（scenario/engine/events.py）：停止指令写进事件总线的
+# 一个带 TTL 的键，执行侧按 EXTERNAL_STOP_POLL_S 的节奏轮询。perf 一期是单进程执行，
+# 但取消旗标必须走进程外通道——停止请求可能落在另一个 worker/进程上，同进程标志位
+# 看不见它。TTL 同 scenario 的 CANCEL_TTL_S（24h）：旗标是"这次运行的意图"，不是
+# 实时状态，执行最长 duration 秒（上限 60s，见 schemas），24h 远大于它，过期只可能是
+# 清理遗漏，宁可多留不可早丢。
+PERF_CANCEL_TTL_S = 86_400
+
+
+def perf_cancel_key(run_id: str) -> str:
+    """取消旗标键名。与 scenario 的 "cancel."+run_id 同形但不同命名空间——
+    两个域各自一套 run_id，分开前缀避免互踩（eventbus 键是全局的）。"""
+    return "perf.cancel." + run_id
+
+
+async def request_perf_cancel(run_id: str, reason: str = "user") -> None:
+    """写取消旗标：执行侧下一个轮询点（≤0.5s）就会收敛停止。"""
+    from app.core.eventbus import get_bus
+
+    await get_bus().set_key(perf_cancel_key(run_id), reason, ttl=PERF_CANCEL_TTL_S)
+
+
+async def clear_perf_cancel(run_id: str) -> None:
+    """清旗标（运行收敛后调用，避免残留旗标误伤下一次同 run_id 的执行——run_id
+    是 new_id() 每次新发，残留主要防的是同 id 重放与键堆积）。"""
+    from app.core.eventbus import get_bus
+
+    await get_bus().del_key(perf_cancel_key(run_id))
+
+
+def perf_stop_signal_factory(run_id: str) -> Callable[[], Awaitable[bool]]:
+    """造一个「该 run 是否被要求停止」的轮询回调，交给执行引擎（stop_signal 参数）。
+
+    信号源异常 = 不停：取消通道（Redis）抖动不该误杀一场正跑着的压测——
+    与 ExternalStopWatcher 的容错口径一致（见 executor_map 同名类 docstring）。"""
+    async def _signal() -> bool:
+        from app.core.eventbus import get_bus
+
+        try:
+            return await get_bus().exists_key(perf_cancel_key(run_id))
+        except Exception:  # noqa: BLE001  信号源异常 = 不停（见 docstring）
+            return False
+
+    return _signal
+
+
+PERF_CASE_RUN_TASK_NAME = "perf_case.run"  # 与 schedule.service、app.worker 三处同名一致
+
+# inline 兜底：celery 任务在 web 进程内 asyncio.create_task 起的强引用（防 GC 回收未完成协程）。
+# 形状逐字同 scenario/orchestration._PENDING（同一条「任务不能被提前回收」的理由）。
+_PENDING: set[asyncio.Task] = set()
+
+
+def _clean_actor(actor: Mapping | None) -> dict | None:
+    """身份快照转 JSON 原生：set 进不了 Celery 的 json 序列化，也不该进。"""
+    if not actor:
+        return None
+    out: dict[str, Any] = {}
+    for k, v in dict(actor).items():
+        out[k] = sorted(str(x) for x in v) if isinstance(v, (set, frozenset)) else v
+    return out
+
+
+def _celery_client():
+    """惰性 Celery 客户端（形状逐字同 scenario/orchestration._celery_client）。
+
+    broker 跟着**当前** settings.redis_url 走（不是模块 import 时烘焙），测试才能换 URL 验
+    「broker 不可达 → 503」。任务名投递不 import worker 引擎（R42：不静默降级）。
+    """
+    from celery import Celery
+
+    from app.core.config import get_settings
+
+    s = get_settings()
+    return Celery("testpilot-perf-enqueue", broker=s.redis_url, backend=s.redis_url)
+
+
+async def _broker_alive() -> bool:
+    """探一次 broker（不排队不重试）：连不上与 worker 没起同一处理——都是「现在没人能跑」，
+    同一个 503 文案足以指路。形状逐字同 scenario/orchestration._broker_alive。
+
+    探针用 kombu（Celery 自带）连 settings.redis_url，跟着当前配置走；同步 socket 探针在 async
+    端点里是一次受 timeout=2s 约束的阻塞——换来「投不出去的 run 根本不会被建出来」。
+    """
+    from kombu import Connection
+
+    from app.core.config import get_settings
+
+    try:
+        with Connection(get_settings().redis_url) as conn:
+            conn.ensure_connection(max_retries=0, timeout=2)
+    except Exception:
+        return False
+    return True
+
+
+def _worker_owner() -> str:
+    """租约持有人的可辨识名：崩溃排查时「被谁持有」是唯一可观察证据（同 scenario）。"""
+    return "worker-" + socket.gethostname() + "-" + str(os.getpid())
+
+
+def _actor_from_ctx(ctx) -> dict:
+    """HTTP 入口（登录态）→ 身份快照随 run 走（同 scenario/services._actor_from）。
+
+    perf 引擎不反查 IAM；csv blob 读取按快照里的创建者权限过 filelib 门（同 schedule 口径）。
+    """
+    return {"user_id": ctx.user_id, "user_name": ctx.user_name,
+            "is_system_admin": bool(ctx.is_system_admin),
+            "perms": set(ctx.perms or set()), "entry": ctx.entry}
+
+
+async def _preflight_perf_case(c: PerfCase, ctx) -> None:
+    """预检变量/域名：入队前把「缺变量 / 域名没配」这类**确定会炸**的输入拦成 422。
+
+    与 run_load 的渲染口径同源（_resolve_perf_env + apply_domain + render），但**只验不发**：
+    异步化后请求是入队后在 worker 里真发的，若不预检，一条缺变量的用例会先落 queued 行再
+    在 worker 里炸成 error run——用户看见一个永远 queued 或凭空 error 的报告。预检把这个
+    确定性失败留在点「运行」的当场（422），不落任何 run 行。MissingVar/DomainMissing 是
+    render/apply_domain 唯一会抛的可预期校验错，其余异常一律不在此吞（那不是入参问题）。
+    """
+    env = await _resolve_perf_env(c, ctx)
+    # apply_domain 只在相对路径补域名；缺域名会在这里抛。kwargs 一并预检：body/headers 的
+    # 渲染错误与 url 同源，别等 worker 里才炸。真发请求时 run_load 会按同一套重算一遍。
+    # 预检当场把 MissingVar/DomainMissing 转成与 run_load 同形的 422（不落 run 行）——
+    # 异步化后请求在 worker 里才真发，不在这拦就会变成一条凭空 error 的 queued 报告。
+    try:
+        apply_domain(render(c.url, env["vars"]), env["domains"], [])
+        _build_request_kwargs(c, env["vars"], env["headers"])
+    except MissingVar as e:
+        raise ApiError("validation_error", "缺少变量： + e.name + ", 422,
+                       {"var": e.name}) from e
+    except DomainMissing as e:
+        raise ApiError("validation_error", str(e), 422) from e
+
+
+async def _enqueue_perf_case(db, c: PerfCase, actor: dict, *, transport: Any = None) -> str:
+    """建 queued run 行并投递，返回 run_id。异步化核心，顺序抄 scenario/orchestration.enqueue。
+
+    先探 broker → 再落 queued 行 → 再 send：投不出去就不该留下永远 queued 的孤儿 run 行。
+    send 万一失败（探完活后 broker 恰死）：删行后 503，同样不留孤儿。inline 模式（pytest/e2e）
+    同进程 create_task 跑 _run_perf_queued，返回 queued——测试轮询到终态。
+    """
+    from app.core.config import get_settings
+
+    mode = get_settings().exec_mode
+    if mode == "celery" and not await _broker_alive():
+        raise ApiError("executor_unavailable",
+                       "执行器不可用：worker 未启动或 broker 不可达。启动命令："
+                       "celery -A app.worker:celery_app worker --pool=solo（R42：不静默降级）",
+                       503)
+    run_id = new_id()
+    run = PerfRun(id=run_id, project_id=c.project_id, case_id=c.id, case_name=c.name,
+                  status="queued", created_by=actor.get("user_id") if actor else None,
+                  env_id=c.env_id)
+    db.add(run)
+    await db.commit()
+    if mode == "celery":
+        try:
+            _celery_client().send_task(PERF_CASE_RUN_TASK_NAME,
+                                       args=[c.project_id, c.id, _clean_actor(actor), run_id],
+                                       task_id=run_id, queue=get_settings().task_queue)
+        except Exception as e:
+            await db.delete(run)  # 行是这次调用建的，删它不伤任何人
+            await db.commit()
+            raise ApiError("executor_unavailable",
+                           "任务投递失败（broker 不可达）：worker 未启动？" + str(e)[:120],
+                           503) from e
+    else:
+        task = asyncio.create_task(_run_perf_queued(run_id, actor=actor, transport=transport))
+        _PENDING.add(task)
+        task.add_done_callback(_PENDING.discard)
+    return run_id
+
+
+async def _run_perf_queued(run_id: str, *, actor: dict | None = None,
+                           transport: Any = None) -> None:
+    """inline 兜底的任务壳（形状逐字同 scenario/orchestration._amain）：领取 → 执行 → 回写。
+
+    引擎 import 全在 amain_perf_case 体内（_task_session 函数体内），本壳只碰 core 层与 DB。
+    """
+    eng, maker = _task_session()
+    try:
+        await _execute_claimed(run_id, actor=actor, transport=transport, maker=maker)
+    finally:
+        await eng.dispose()  # NullPool：不 dispose 会把连接泄漏在这个任务的循环里（同 scenario）
+
+
+async def _execute_claimed(run_id: str, *, actor: dict | None, transport: Any, maker) -> None:
+    """真正跑一次已领取的 queued run：running → 真压测 → 指标回写终态。
+
+    认领口径同 scenario：非 queued 直接退（重复投递不双跑）。run 行是预建的，这里 UPDATE。
+    """
+    async with maker() as db:
+        r = await db.get(PerfRun, run_id)
+        if r is None or r.status != "queued":
+            return
+        c = (await db.execute(select(PerfCase).where(
+            PerfCase.id == r.case_id, PerfCase.project_id == r.project_id))).scalar_one_or_none()
+        if c is None or c.status != "normal":
+            r.status = "error"
+            r.error_message = "性能用例不存在" if c is None else "性能用例在回收站"
+            await db.commit()
+            return
+        r.status = "running"
+        await db.commit()
+        from app.core.service import ctx_from_actor
+        stop_signal = perf_stop_signal_factory(run_id)
+        # transport 注入：run_load/execute_plan 只读模块级 _transport（_metrics_for_case 不转发），
+        # 这里临时置位、执行完恢复——测试注入 MockTransport 走的就是这条（生产 transport=None）。
+        global _transport
+        saved = _transport
+        if transport is not None:
+            _transport = transport
+        try:
+            metrics = await _metrics_for_case(c, ctx_from_actor(actor, db),
+                                             stop_signal=stop_signal)
+        except Exception as e:  # noqa: BLE001  执行期异常记进 error 行，不抛回任务壳
+            r.status = "error"
+            r.error_message = str(e)[:500]
+            await db.commit()
+            return
+        finally:
+            _transport = saved
+        await _finish_run(db, r, c, metrics)
+
+
+async def _finish_run(db, r: PerfRun, c: PerfCase, metrics: dict[str, Any]) -> None:
+    """把执行指标落进已存在的 run 行（异步化：行是预建的，这里 UPDATE 不是 INSERT）。
+
+    三张 JSON 明细列（request_stats/error_log/config_snapshot）在这里现算落库（0111 预留，
+    D590/D592/D605）。样本另落 perf_run_sample（先删后插：重试/重复执行不留旧秒桶）。
+    """
+    for k in ("status", "total_requests", "success", "failed", "error", "avg_ms", "min_ms",
+              "max_ms", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "rps", "error_rate",
+              "actual_seconds"):
+        setattr(r, k, metrics[k])
+    r.duration_seconds = int(metrics.get("duration_seconds") or c.duration_seconds)
+    r.concurrency = int(metrics.get("concurrency") or c.concurrency)
+    r.error_message = metrics["error_message"]
+    r.request_stats = metrics.get("request_stats")
+    r.error_log = metrics.get("error_log")
+    r.config_snapshot = metrics.get("config_snapshot")
+    # 先清后插：重试/重复执行不留旧秒桶（run_id 不变）。ORM 逐行删（同 perf_report_delete），
+    # 不用 __table__.delete() 的 Core 批量删——那条 mypy 认不出 delete() 的返回类型。
+    old = (await db.execute(select(PerfRunSample).where(
+        PerfRunSample.run_id == r.id))).scalars().all()
+    for s0 in old:
+        await db.delete(s0)
+    for s in metrics["samples"]:
+        db.add(PerfRunSample(
+            id=new_id(), project_id=c.project_id, run_id=r.id, second=s["second"],
+            requests=s["requests"], success=s["success"], failed=s["failed"], error=s["error"],
+            rps=s["rps"], avg_ms=s["avg_ms"],
+        ))
+    await db.commit()
 
 
 def _tags_dump(tags: list[str]) -> str | None:
@@ -246,12 +514,35 @@ def _build_request_kwargs(c: PerfCase, variables: dict[str, str] | None = None,
     return kwargs
 
 
+def _config_snapshot(c: PerfCase) -> dict[str, Any]:
+    """本次执行**生成时刻**的配置副本（0111 config_snapshot，报告「测试配置」页签读它）。
+
+    改过用例再回看旧报告，对不上当时的并发/时长/线程组——这里存的是执行那一刻的列值副本，
+    用例后来改了不回头动历史报告（D605 的口径）。只挑报告要展示的执行参数，不整行 dump
+    （assertions/thread_groups 这类大对象按秒桶/请求统计已能回溯，快照只存「当时怎么配的」）。
+    """
+    # getattr 兜底：纯执行测试（test_perf_stop_signal 的 FakeCase）只挂 run_load 真正读的
+    # 那批属性，快照额外读的列（source/on_sample_error/thread_groups/env_id）在那些替身上
+    # 不存在——用 getattr 取缺省，别因为报告快照的扩展列把纯执行测试拖红。
+    return {
+        "method": c.method, "url": c.url, "source": getattr(c, "source", None) or "request",
+        "concurrency": int(c.concurrency), "duration_seconds": int(c.duration_seconds),
+        "ramp_up_seconds": float(c.ramp_up_seconds),
+        "think_time_seconds": float(c.think_time_seconds),
+        "timeout_ms": int(c.timeout_ms),
+        "on_sample_error": getattr(c, "on_sample_error", None) or "continue",
+        "thread_groups": [dict(g) for g in (getattr(c, "thread_groups", None) or [])],
+        "env_id": getattr(c, "env_id", None),
+    }
+
+
 async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = None,
                    _client: httpx.AsyncClient | None = None,
                    on_sample_error: str = "continue",
                    variables: dict[str, str] | None = None,
                    env_headers: list | None = None,
-                   domains: list | None = None) -> dict[str, Any]:
+                   domains: list | None = None,
+                   stop_signal: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
     """真发请求直到 duration 截止，返回汇总指标 + 每秒样本（不落库，落库由调用方做）。
 
     concurrency 个 worker 同时在跑；ramp_up 把它们的**启动时刻**错峰摊到 [0, ramp_up]；
@@ -293,11 +584,20 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
     policy = on_sample_error if on_sample_error in ON_SAMPLE_ERRORS else "continue"
     # record = (second_bucket, elapsed_ms, kind)  kind ∈ success/failed/error
     records: list[tuple[int, float, str]] = []
+    # 单请求形态每条请求的最小事实（报告 request_stats/error_log 的输入）；label 即
+    # "METHOD url"——本形态一个用例只打一个地址，聚合后天然是一格。
+    label = f"{c.method.upper()} {url}"
+    req_records: list[ReqRecord] = []
     records_lock = asyncio.Lock()
     start = time.monotonic()
     stop = start + dur
     stop_all = asyncio.Event()
     stop_now = False
+    # 外部停止桥（stop_signal 非空时）：后台任务按 EXTERNAL_STOP_POLL_S 轮询外部信号，
+    # 为真则置位 stop_all——优雅停语义：在途请求照常记录，stop_now 保持 False（记录闸不动）。
+    ext_stop = ExternalStopWatcher(stop_signal, stop_all) if stop_signal is not None else None
+    if ext_stop is not None:
+        ext_stop.start()
 
     def request_stop(p: str) -> None:
         nonlocal stop_now
@@ -312,13 +612,14 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
         async def worker(idx: int) -> None:
             allowed_at = start + (ramp * idx / conc if conc else 0)
             while True:
-                # 检查点：开新轮之前（全局停在此收口）
+                # 检查点：开新轮之前（全局停 / 外部停置位在此收口）
                 if stop_all.is_set():
                     return
                 now = time.monotonic()
                 if now >= stop:
                     return
                 if now < allowed_at:
+                    # 爬坡错峰等待：等到位或被全局停（含外部停置位的 stop_all）叫醒。
                     try:
                         await asyncio.wait_for(stop_all.wait(), min(allowed_at - now, stop - now))
                     except TimeoutError:
@@ -327,15 +628,24 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                 t0 = time.monotonic()
                 kind = "error"
                 elapsed = (time.monotonic() - t0) * 1000
+                status: int | None = None
+                reason: str | None = None
+                nbytes = 0
                 try:
                     resp = await client.request(c.method.upper(), url, **kwargs)
                     elapsed = (time.monotonic() - t0) * 1000
                     text = resp.text
-                    ok = _assert_ok(assertions, resp.status_code, resp.headers, text, elapsed)
-                    kind = "success" if ok else "failed"
-                except Exception:  # noqa: BLE001  连接/超时/断言解析失败统一记 error
+                    status = resp.status_code
+                    # 断言裁定与 _assert_ok 同一实现（assert_ok = fail_reason is None）：
+                    # reason 为 None = 全过 = success；非 None = 断言失败 = failed。
+                    reason = _assert_fail_reason(assertions, resp.status_code, resp.headers,
+                                                text, elapsed)
+                    kind = "success" if reason is None else "failed"
+                    nbytes = len(resp.content) if resp.content else 0
+                except Exception as exc:  # noqa: BLE001  连接/超时/断言解析失败统一记 error
                     elapsed = (time.monotonic() - t0) * 1000
                     kind = "error"
+                    reason = f"{type(exc).__name__}: {str(exc)[:160]}"
                 done = time.monotonic()
                 bucket = max(0, min(int(done - start), dur - 1))
                 # 记录闸（stoptestnow）：全局立即停已置位，这条在途请求的结果不进报表。
@@ -344,6 +654,8 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                     return
                 async with records_lock:
                     records.append((bucket, elapsed, kind))
+                    req_records.append(ReqRecord(label, c.method.upper(), url, kind,
+                                                 elapsed, status, reason, nbytes))
                 if kind != "success":
                     if policy == "stoptest":
                         request_stop(policy)
@@ -355,6 +667,12 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                         return  # 只结束这个 worker，其他 worker 无感知
                     # continue / startnextloop：本形态每轮只有这一条请求，"跳过本轮剩余"
                     # 无剩余可跳——startnextloop 与 continue 等价（见 docstring），落回继续。
+                # think==0 的协作让出：零思考时间的紧循环会占满事件循环，ExternalStopWatcher
+                # 的 0.5s 轮询任务一次都排不上——「点停止」对零 think 压测永远不生效（实测
+                # 3s 打 4.9 万枪）。sleep(0) 让出一次控制权给 watcher，不引入固定节流、不改
+                # 吞吐口径；think>0 时下方 wait_for 已自带让出，不重复让。
+                if think <= 0:
+                    await asyncio.sleep(0)
                 # think 前检查点：等待不是请求，被全局停叫醒就别再等
                 if think > 0:
                     left = stop - time.monotonic()
@@ -369,6 +687,8 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
 
         await asyncio.gather(*(worker(i) for i in range(conc)))
     finally:
+        if ext_stop is not None:
+            await ext_stop.stop()
         if owns_client:
             await client.aclose()
 
@@ -418,6 +738,11 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
         "error_rate": err / total if total else 0.0,
         "actual_seconds": actual,
         "samples": buckets,
+        # 报告补齐的三样（0111）：按请求聚合 / 失败原因聚合 / 配置快照。run_load 是单请求
+        # 形态，request_stats 天然只有一格；error_log 无失败时 groups/top/details 全空。
+        "request_stats": aggregate_request_stats(req_records, actual),
+        "error_log": build_error_log(req_records),
+        "config_snapshot": _config_snapshot(c),
         "error_message": "压测窗口内未发出任何请求" if total == 0 else None,
     }
 
@@ -430,7 +755,8 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
 # jmx/scenario 的组级策略在快照 thread_groups[].on_sample_error 里，由 build_run_plan
 # 翻进 RunPlan.pools——引擎不接 case 列，"非 request 形态不读列"由签名保证。
 
-async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
+async def _metrics_for_case(c: PerfCase, ctx=None,
+                            stop_signal: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
     source = (c.source or "request").lower()
     if source not in ("request", "jmx", "scenario"):
         raise ApiError("conflict", f"暂不支持的执行来源：{source}", 409, {"source": source})
@@ -438,7 +764,7 @@ async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
     if source == "request":
         return await run_load(c, on_sample_error=c.on_sample_error or "continue",
                               variables=env["vars"], env_headers=env["headers"],
-                              domains=env["domains"])
+                              domains=env["domains"], stop_signal=stop_signal)
     if not (c.thread_groups or []):
         raise ApiError("conflict", "用例没有落库的线程组快照，无法执行（请重新导入 JMX）", 409,
                        {"case_id": c.id})
@@ -450,7 +776,7 @@ async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
                            default_domain=base, env_vars=env["vars"])
     return await _execute_plan(plan, timeout_ms=c.timeout_ms,
                                env_vars=env["vars"], env_headers=env["headers"],
-                               default_domain=base)
+                               default_domain=base, stop_signal=stop_signal)
 
 
 async def _load_csv_blobs(ctx, c: PerfCase) -> dict[str, bytes]:
@@ -478,31 +804,8 @@ async def _load_csv_blobs(ctx, c: PerfCase) -> dict[str, bytes]:
     return out
 
 
-async def _persist_run(db, c: PerfCase, metrics: dict, actor_id: str | None) -> PerfRun:
-    # 并发/时长优先取**本次执行实际使用**的值（execute_plan 带回）；run_load（单请求
-    # 形态）不带这两个键，回落用例列——两条路径的 run 行都记真话而不是抄快照。
-    run = PerfRun(
-        id=new_id(), project_id=c.project_id, case_id=c.id, case_name=c.name,
-        status=metrics["status"], total_requests=metrics["total_requests"],
-        success=metrics["success"], failed=metrics["failed"], error=metrics["error"],
-        avg_ms=metrics["avg_ms"], min_ms=metrics["min_ms"], max_ms=metrics["max_ms"],
-        p50_ms=metrics["p50_ms"], p90_ms=metrics["p90_ms"], p95_ms=metrics["p95_ms"],
-        p99_ms=metrics["p99_ms"], rps=metrics["rps"], error_rate=metrics["error_rate"],
-        duration_seconds=int(metrics.get("duration_seconds") or c.duration_seconds),
-        actual_seconds=metrics["actual_seconds"],
-        concurrency=int(metrics.get("concurrency") or c.concurrency),
-        env_id=c.env_id, created_by=actor_id,
-        error_message=metrics["error_message"],
-    )
-    db.add(run)
-    for s in metrics["samples"]:
-        db.add(PerfRunSample(
-            id=new_id(), project_id=c.project_id, run_id=run.id, second=s["second"],
-            requests=s["requests"], success=s["success"], failed=s["failed"], error=s["error"],
-            rps=s["rps"], avg_ms=s["avg_ms"],
-        ))
-    await db.commit()
-    return run
+# _persist_run 已随异步化删除：run 行由派发方预建（queued），worker 经 _finish_run
+# UPDATE 终态（含三张 JSON 明细列），不再有「执行收尾现建 run 行」这条 INSERT 路径。
 
 
 # ── @service 注册（perm / http path 见各装饰器） ───────────────────────────
@@ -902,20 +1205,53 @@ async def perf_case_convert(payload: schemas.PerfCaseConvertIn, ctx) -> schemas.
     http={"method": "POST", "path": "/performance-cases/{case_id}/run", "tags": ["performance"]},
 )
 async def perf_case_run(payload: schemas.PerfCaseRunIn, ctx) -> schemas.PerfCaseRunOut:
+    """异步执行受理（W1 异步化）：点「运行」只建 queued run 行并投递，立即返回回执。
+
+    与 scenario 单跑同款（orchestration.enqueue）：**不再在本进程里同步跑完压测再回**——
+    真发请求发生在 worker（或 inline 兜底进程）里，指标由前端轮询报告读取。这里的职责收敛为
+    三件事：① 同步预检（缺变量/域名 → 422，不落 run 行）；② 探 broker（不可达 → 503，不建
+    孤儿行）；③ 落 queued 行 + 投递 → 返回 {run_id, status="queued"}。
+    """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:run")
     assert ctx.db is not None
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     if c.status != "normal":
         raise ApiError("not_found", "性能用例不存在（已回收）", 404, {"case_id": c.id})
-    metrics = await _metrics_for_case(c, ctx)
-    run = await _persist_run(ctx.db, c, metrics, ctx.user_id)
-    return schemas.PerfCaseRunOut(
-        run_id=run.id, status=run.status,
-        passed=run.status == "passed", total_requests=run.total_requests,
-        success=run.success, failed=run.failed, error=run.error,
-        rps=run.rps, error_rate=run.error_rate,
-    )
+    # 入参级校验留在受理当场：缺变量/缺域名是确定性失败，不该先落 queued 行再到 worker 里炸。
+    await _preflight_perf_case(c, ctx)
+    run_id = await _enqueue_perf_case(ctx.db, c, _actor_from_ctx(ctx))
+    return schemas.PerfCaseRunOut(run_id=run_id, status="queued")
+
+
+@service(
+    perm="performance:case:run", effect="write", name="perf_run_stop",
+    description="停止一次正在执行的压测：写取消旗标，执行侧下一个轮询点（≤0.5s）优雅收口；"
+                "已完成/不存在的 run 如实报错，不假装受理",
+    http={"method": "POST", "path": "/performance-runs/{run_id}/stop", "tags": ["performance"]},
+)
+async def perf_run_stop(payload: schemas.PerfRunStopIn, ctx) -> schemas.PerfRunStopOut:
+    """D590 运行中停止。与 scenario run_cancel 同构：先读 run 行定域，再写旗标。
+
+    异步化后 run 行是派发方预建的（queued），worker 认领后才转 running——所以这里
+    查不到 run 行 ≠ 一定不在跑（投递与建行的间隙、或行已被删）。判定口径：
+    **旗标按 run_id 写，不依赖 run 行存在**；run 行存在且已收口（终态）才拒。
+    查不到行时照写旗标——写了就有下一个轮询点收口，没人在跑则旗标 TTL 内自然过期，
+    不留永久残留。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:run")
+    assert ctx.db is not None
+    r = (await ctx.db.execute(
+        select(PerfRun).where(PerfRun.id == payload.run_id,
+                              PerfRun.project_id == payload.project_id)
+    )).scalar_one_or_none()
+    if r is not None and r.status in ("passed", "failed", "error", "stopped"):
+        # 已收口的 run 再喊停是点错了，不是成功 no-op（同 scenario :1487 口径）。
+        raise ApiError("already_finished", "执行已结束（" + r.status + "），无需停止",
+                       409, {"run_id": payload.run_id, "status": r.status})
+    await request_perf_cancel(payload.run_id, reason=payload.mode)
+    return schemas.PerfRunStopOut(ok=True, run_id=payload.run_id, mode=payload.mode)
 
 
 # ── D366：worker 侧执行入口（perf_case.run 任务体调的） ───────────────────────
@@ -949,29 +1285,35 @@ def _actor_id(actor: dict | None) -> str | None:
 
 
 async def amain_perf_case(project_id: str, case_id: str, *,
-                          actor: dict | None = None) -> dict:
-    """worker 领取 perf_case.run：读用例 → 真压测（run_load ≤60s）→ 指标落 perf_run/sample。
+                          actor: dict | None = None,
+                          run_id: str | None = None) -> dict:
+    """worker 领取 perf_case.run：认领预建 run 行 → 真压测 → 指标回写终态。
 
-    返回**回执 dict 不是 run_id**（perf 没有前置 run 行可回报，scenario.run 才返回 run_id）：
-    - 正常 → {"ok": True, "run_id": …, "case_id": …, "status": …}
-    - 用例在 fire 与 worker 之间被删/回收（窗口很小）→ {"ok": False, "reason": …}，不留孤儿。
-    fire 腿（schedule.service）已经在派发前 brief 检过 name/status，这里是二次防御：真 worker
-    消费可能滞后数分钟，用例态会漂移，静默吞成 ok 会让 last_run 撒谎。
+    异步化后 run 行由**派发方**（perf_case_run / schedule fire）在投递前预建成 status="queued"，
+    worker 不再自己 new_id() 落行，而是**认领**它：queued → running → 终态（认领口径同 scenario
+    的 _run_claimed，非 queued 直接退，重复投递不双跑）。
+
+    run_id 现在是**必填**（投递 args 恒带它）。历史/异常路径若缺 run_id，如实回执 ok=False 而不是
+    兜底新建——没有预建行就没有「认领」语义，静默新建会让 queued→running 的认领账本对不上。
+    返回 {"ok": True, "run_id", "case_id", "status"}；用例被删/回收 → ok=False，不留孤儿。
     """
+    if run_id is None:
+        return {"ok": False, "case_id": case_id, "reason": "缺少预建 run 行，无法认领执行"}
     eng, maker = _task_session()
     try:
         async with maker() as db:
-            c = (await db.execute(select(PerfCase).where(
-                PerfCase.id == case_id, PerfCase.project_id == project_id))).scalar_one_or_none()
-            if c is None or c.status != "normal":
-                return {"ok": False, "case_id": case_id,
-                        "reason": "性能用例不存在" if c is None else "性能用例在回收站"}
-            # source 分派同 perf_case_run：worker 侧没有登录态 ctx，用创建者快照重建
-            # （csv blob 读取按创建者权限过 filelib 门，同 schedule 的 actor 口径）
-            from app.core.service import ctx_from_actor
-            metrics = await _metrics_for_case(c, ctx_from_actor(actor, db))
-            run = await _persist_run(db, c, metrics, _actor_id(actor))
-            return {"ok": True, "run_id": run.id, "case_id": case_id, "status": run.status}
+            r = await db.get(PerfRun, run_id)
+            if r is None or r.status != "queued":
+                return {"ok": False, "run_id": run_id, "case_id": case_id,
+                        "reason": "run 行不存在或非 queued，未认领"}
+            if r.project_id != project_id or r.case_id != case_id:
+                return {"ok": False, "run_id": run_id, "case_id": case_id,
+                        "reason": "run 行与任务参数不一致，未认领"}
+        await _execute_claimed(run_id, actor=actor, transport=None, maker=maker)
+        async with maker() as db:
+            r = await db.get(PerfRun, run_id)
+            return {"ok": True, "run_id": run_id, "case_id": case_id,
+                    "status": r.status if r else "error"}
     finally:
         await eng.dispose()  # NullPool：不 dispose 会把连接泄漏在这个任务的循环里（同 scenario）
 

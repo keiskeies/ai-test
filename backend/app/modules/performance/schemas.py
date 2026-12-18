@@ -270,16 +270,39 @@ class PerfRunDeleteIn(BaseModel):
     run_id: str
 
 
+class PerfRunStopIn(BaseModel):
+    """D590 运行中停止：按 run_id 请求一次正在执行的压测收口。
+
+    mode 词表沿用失败样本策略的停法（jmx_schemas.ON_SAMPLE_ERRORS 的 stoptest/stoptestnow）：
+    stoptest = 优雅停（在途请求照常记录）；stoptestnow = 立即停（置位后完成的在途结果
+    不进报表）。默认 stoptest——停止指令的默认语义是「别再发新请求」，不是「把在途的
+    也作废」；立即停是显式选择。
+    """
+
+    project_id: str
+    run_id: str
+    mode: Literal["stoptest", "stoptestnow"] = "stoptest"
+
+
+class PerfRunStopOut(BaseModel):
+    """停止受理回执。ok 只表示「旗标已写」；执行侧在下一个轮询点（≤0.5s）收口，
+    最终状态（含在途请求的真实记录）以 run 详情为准——这里不预支结论。"""
+
+    ok: bool = True
+    run_id: str
+    mode: str
+
+
 class PerfCaseRunOut(BaseModel):
+    """异步执行受理回执（W1 异步化）：点「运行」即返回，指标由前端轮询报告读取。
+
+    与 scenario 单跑同款——POST /performance-cases/{id}/run 只表示「已受理/已入队」，
+    status 是受理态（queued=已入队等待执行 / inline=inline 模式下已就地执行完），
+    **不是**最终结论（passed/failed/error）。最终指标与采样一律走 GET /performance-reports/{run_id}。
+    """
+
     run_id: str
     status: str
-    passed: bool
-    total_requests: int
-    success: int
-    failed: int
-    error: int
-    rps: float
-    error_rate: float
 
 
 class PerfSampleOut(BaseModel):

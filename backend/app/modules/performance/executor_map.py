@@ -3,7 +3,7 @@
 **分层**：`build_run_plan()` 是纯翻译——把 `perf_case.thread_groups/csv_files`（0095 列，
 落库的解析快照）翻成 `RunPlan`（并发池规格 + 数据集行），不碰网络不碰数据库；
 `execute_plan()` 是执行——吃 RunPlan 真发请求，产出与 `services.run_load` **同一形状**的
-指标 dict（外加 failure_details），`_persist_run` 原样落 perf_run / perf_run_sample。
+指标 dict（外加 failure_details），`services._finish_run` 原样落 perf_run / perf_run_sample。
 
 **D5 硬约束**：不接 JMeter、不起 fork 引擎。线程组→协程 worker 池（并发=同时在跑的
 worker 数，爬坡=启动错峰，与单请求形态 run_load 同语义，只是每组独立窗口、逐采样器
@@ -33,6 +33,7 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -108,6 +109,135 @@ def percentile(sorted_vals: list[float], p: float) -> float:
         return 0.0
     rank = max(1, math.ceil(len(sorted_vals) * p))
     return float(sorted_vals[rank - 1])
+
+
+# ── 报告补齐的三样 JSON 聚合（0111：request_stats / error_log，报告页签读它们） ──
+
+# ── 报告补齐的三样 JSON 聚合（0111：request_stats / error_log，报告页签读它们） ──
+# 设计依据见 migrations/versions/0111_perf_async.py 文件头：request_stats 按 label 聚合
+# （多采样器用例要看得出「哪个接口慢」），error_log 按失败原因分类（MS ErrorLog 的分组结构）。
+# 两条执行路径（run_load 单请求形态 / execute_plan 多采样器形态）都收 ReqRecord 再调这两个
+# 纯函数——聚合只有一份实现，口径不会分叉。config_snapshot 不在这（它要读 PerfCase 列，
+# executor_map 按契约 1 不 import ORM，由 services 侧 build_config_snapshot 生成）。
+
+# error_log.details 的明细上限：与 failure_details 同款口径（MS ErrorLog 只展开头部几条，
+# 完整分类计数在 groups，这里只取信息量最高的前若干条做明细，超出如实标注）。
+ERROR_LOG_DETAIL_MAX = 5
+
+
+class ReqRecord:
+    """一条已发请求的最小事实：聚合 request_stats / error_log 的输入。
+
+    kind ∈ success/failed/error（与 records 元组同义）；status 是 HTTP 状态码，error（连接/超时）
+    时为 None；reason 是断言失败或异常原因（success 时 None）；bytes 是响应体字节数（取不到 0）。
+    """
+
+    __slots__ = ("label", "method", "url", "kind", "elapsed_ms", "status", "reason", "bytes")
+
+    def __init__(self, label: str, method: str, url: str, kind: str, elapsed_ms: float,
+                 status: int | None, reason: str | None, nbytes: int) -> None:
+        self.label = label
+        self.method = method
+        self.url = url
+        self.kind = kind
+        self.elapsed_ms = elapsed_ms
+        self.status = status
+        self.reason = reason
+        self.bytes = nbytes
+
+
+def aggregate_request_stats(records: list[ReqRecord], total_seconds: float) -> list[dict[str, Any]]:
+    """按 label（采样器名 / 单请求形态的 method+url）聚合，返回 0111 文档形状数组。
+
+    空 records → 空列表（「这次没产出请求级明细」与「按秒桶照常画」分开说，NULL 语义在列上）。
+    throughput = 该 label 成功+失败+异常总数 / 窗口秒数；error_rate = 非成功 / 该 label 总数。
+    """
+    by_label: dict[str, list[ReqRecord]] = {}
+    order: list[str] = []
+    for r in records:
+        if r.label not in by_label:
+            by_label[r.label] = []
+            order.append(r.label)
+        by_label[r.label].append(r)
+    secs = max(0.001, float(total_seconds))
+    out: list[dict[str, Any]] = []
+    for label in order:
+        rs = by_label[label]
+        n = len(rs)
+        ok = [r.elapsed_ms for r in rs if r.kind == "success"]
+        s_ok = sum(1 for r in rs if r.kind == "success")
+        s_failed = sum(1 for r in rs if r.kind == "failed")
+        s_error = sum(1 for r in rs if r.kind == "error")
+        bad = s_failed + s_error
+        ok_sorted = sorted(ok)
+        out.append({
+            "label": label, "method": rs[0].method, "url": rs[0].url,
+            "total": n, "success": s_ok, "failed": s_failed, "error": s_error,
+            "error_rate": bad / n if n else 0.0,
+            "avg_ms": sum(ok) / len(ok) if ok else 0.0,
+            "min_ms": ok_sorted[0] if ok_sorted else 0.0,
+            "max_ms": ok_sorted[-1] if ok_sorted else 0.0,
+            "p50_ms": percentile(ok_sorted, 0.50), "p90_ms": percentile(ok_sorted, 0.90),
+            "p95_ms": percentile(ok_sorted, 0.95), "p99_ms": percentile(ok_sorted, 0.99),
+            "throughput": n / secs,
+            "req_bytes": 0,  # 本引擎不回读请求体字节（发出去的 body 不计量），如实 0
+            "resp_bytes": sum(r.bytes for r in rs),
+        })
+    return out
+
+
+def build_error_log(records: list[ReqRecord]) -> dict[str, Any]:
+    """失败原因聚合（0111 文档形状）：groups 按「kind + 原因/状态」分类计数，top 取前 5，
+    details 是头部明细。无失败 → groups/top/details 全空（空列表，不是编造的 0%）。
+
+    分类键：断言失败按 reason 文本（同一条断言失败归一组）；请求异常按「异常类型: 原因」；
+    无 reason 的 failed（理论上不该有）兜底按 status。分组按计数降序、同计数按首次出现序。
+    """
+    fails = [r for r in records if r.kind != "success"]
+    groups: list[dict[str, Any]] = []
+    gindex: dict[str, dict[str, Any]] = {}
+    for r in fails:
+        if r.kind == "error":
+            gkey = f"请求异常：{r.reason or "连接/超时"}"
+            kind_label = "请求异常"
+        else:
+            gkey = f"断言失败：{r.reason or "未知"}"
+            kind_label = "断言失败"
+        g = gindex.get(gkey)
+        if g is None:
+            g = {"group": gkey, "kind": kind_label, "count": 0,
+                 "status": r.status, "label": r.label, "method": r.method, "url": r.url}
+            gindex[gkey] = g
+            groups.append(g)
+        g["count"] += 1
+    groups.sort(key=lambda g: g["count"], reverse=True)
+    top = groups[:ERROR_LOG_DETAIL_MAX]
+    details: list[dict[str, Any]] = []
+    for i, r in enumerate(fails[:ERROR_LOG_DETAIL_MAX], 1):
+        details.append({"no": i, "kind": r.kind, "reason": r.reason or "未知错误",
+                        "label": r.label, "method": r.method, "url": r.url,
+                        "status": r.status, "sample": r.reason or ""})
+    return {"groups": groups, "top": top, "details": details}
+
+
+def _plan_snapshot(plan: RunPlan) -> dict[str, Any]:
+    """JMX/场景形态的 config_snapshot（0111）：本次执行的池/采样器配置副本。
+
+    execute_plan 不接 PerfCase（契约 1：执行核不 import ORM），快照只能从 RunPlan 自取——
+    线程组名/线程数/爬坡/时长/循环/采样器清单。改过用例再回看旧报告对不上当时配置的
+    问题，靠这份生成时刻副本兜住（与 services._config_snapshot 同一口径，只是数据源不同）。
+    """
+    return {
+        "source": "jmx_or_scenario",
+        "pools": [
+            {"name": p.name, "threads": int(p.threads), "ramp_seconds": float(p.ramp_seconds),
+             "duration_seconds": int(p.duration_seconds), "loops": int(p.loops),
+             "on_sample_error": p.on_sample_error,
+             "samplers": [{"name": s.name, "method": s.method, "url": s.url,
+                           "think_ms": int(s.think_ms)} for s in p.samplers]}
+            for p in plan.pools
+        ],
+    }
 
 
 # ── 翻译层：解析快照 → 执行计划 ──────────────────────────────────────────────
@@ -331,12 +461,72 @@ def _request_kwargs(s: PlanSampler, values: dict[str, str],
     return kwargs
 
 
+# 外部停止的轮询粒度（秒）：500ms 兼顾「点停止立刻生效」与「别把 Redis/取消信号源打爆」。
+# 依据：场景引擎的 sleep 取消检查同款粒度（scenario/engine/handlers.py:83 §8.2）。
+EXTERNAL_STOP_POLL_S = 0.5
+
+
+class ExternalStopWatcher:
+    """把「外部停止信号」桥进引擎内部的 stop_all 事件（优雅停语义）。
+
+    压测是长任务（可达 duration 上限），停止指令来自进程外（另一 HTTP 请求写取消旗标）。
+    引擎内部只有 asyncio.Event，看不见外部信号；本类起一个后台任务按 EXTERNAL_STOP_POLL_S
+    的节奏轮询 stop_signal（可 await 的无参回调，返回 True = 该停了），一旦为真就**置位调用方
+    的 stop_all**——worker 的既有检查点（轮顶 / think 前 / 记录闸）与既有等待
+    （wait_for(stop_all.wait(), …)）自然收敛，无需在等待点再合成第二条事件。
+
+    为什么直接置位 stop_all 而不是自持一条 event 让调用方等两条：外部停止就是 stoptest
+    （优雅停），stop_now 保持 False，记录闸语义不变；而等待点若改成等两条事件，Python 3.12
+    的 asyncio.wait 超时既不抛 TimeoutError 也不取消未决 Future（实测），会每轮漏一个桥任务。
+    置位 stop_all 让所有等待点零改动，是唯一不漏任务的做法。
+
+    信号异常 = 不停：取消信号源（Redis）抖动不该误杀一场正跑着的压测，宁可多跑几轮。
+    stop() 取消本任务并吞掉 CancelledError；用 async with 保证退出路径必调 stop()。
+    """
+
+    def __init__(self, stop_signal, stop_all: asyncio.Event) -> None:
+        self._signal = stop_signal
+        self._stop_all = stop_all
+        self._task: asyncio.Task | None = None
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                if await self._signal():
+                    self._stop_all.set()
+                    return
+            except Exception:  # noqa: BLE001  信号源异常 = 不停（见类 docstring）
+                pass
+            await asyncio.sleep(EXTERNAL_STOP_POLL_S)
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.get_running_loop().create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            self._task = None
+
+    async def __aenter__(self) -> ExternalStopWatcher:
+        self.start()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.stop()
+
+
 async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | None = None,
                        _client: httpx.AsyncClient | None = None,
                        timeout_ms: int = 10000,
                        env_vars: dict[str, str] | None = None,
                        env_headers: list | None = None,
-                       default_domain: str | None = None) -> dict[str, Any]:
+                       default_domain: str | None = None,
+                       stop_signal: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
     """多池并发执行；返回 run_load 同形状指标 + failure_details（模块头口径）。
 
     池间并发（JMeter 默认行为：线程组并行跑），池内 threads 个 worker 错峰启动、
@@ -373,12 +563,19 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
     # record = (bucket, elapsed_ms, kind)；failure = (bucket, sampler, worker, iteration, reason)
     records: list[tuple[int, float, str]] = []
     failures: list[tuple[int, str, int, int, str]] = []
+    # 每条请求的最小事实（报告 request_stats/error_log 的输入）；label = 采样器名。
+    req_records: list[ReqRecord] = []
     lock = asyncio.Lock()
     start = time.monotonic()
     # 全局停事件（stoptest / stoptestnow 共享一个"是否已停"开关，用 flag 区分优雅与立即，
     # 以便在途请求失败时知道要不要记录）。asyncio.Event 本身不携带值，值放旁变量。
     stop_all = asyncio.Event()
     stop_now = False
+    # 外部停止桥（stop_signal 非空时）：后台任务轮询外部信号，为真则置位 stop_all（优雅停）。
+    # 不引入新的记录闸语义——外部停止就是 stoptest：在途请求照常记录，stop_now 保持 False。
+    ext_stop = ExternalStopWatcher(stop_signal, stop_all) if stop_signal is not None else None
+    if ext_stop is not None:
+        ext_stop.start()
 
     def request_stop(policy: str) -> None:
         nonlocal stop_now
@@ -414,7 +611,7 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                 allowed_at = start + (ramp * idx / conc)
                 iteration = 0
                 while True:
-                    # 检查点 1：开新轮之前——全局停 / 窗口截止 / loops 跑满都在这里收口。
+                    # 检查点 1：开新轮之前——全局停（含外部停置位）/ 窗口截止 / loops 跑满。
                     if stop_all.is_set():
                         return
                     now = time.monotonic()
@@ -431,8 +628,8 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                     if loops != -1 and iteration >= max(loops, 0):
                         return
                     if now < allowed_at:
-                        # 爬坡错峰等待：等到位或被全局停叫醒（"立即/优雅停"都不该让
-                        # 还没起跑的 worker 睡到点才醒）。
+                        # 爬坡错峰等待：等到位或被全局停（含外部停置位的 stop_all）叫醒——
+                        # "立即/优雅停/外部停"都不该让还没起跑的 worker 睡到点才醒。
                         try:
                             await asyncio.wait_for(stop_all.wait(), min(allowed_at - now, stop - now))
                         except TimeoutError:
@@ -455,13 +652,17 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                         t0 = time.monotonic()
                         kind, reason = "error", None
                         elapsed = 0.0
+                        status: int | None = None
+                        nbytes = 0
                         try:
                             resp = await client.request(s.method.upper(), url, **kwargs)
                             elapsed = (time.monotonic() - t0) * 1000
                             text = resp.text
+                            status = resp.status_code
                             reason = assert_fail_reason(s.assertions, resp.status_code, resp.headers,
                                                         text, elapsed)
                             kind = "failed" if reason else "success"
+                            nbytes = len(resp.content) if resp.content else 0
                         except Exception as exc:  # noqa: BLE001 连接/超时统一 error；是否中断按失败策略
                             elapsed = (time.monotonic() - t0) * 1000
                             kind, reason = "error", f"{type(exc).__name__}: {str(exc)[:160]}"
@@ -475,6 +676,8 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                             return
                         async with lock:
                             records.append((bucket, elapsed, kind))
+                            req_records.append(ReqRecord(s.name, s.method.upper(), url, kind,
+                                                         elapsed, status, reason, nbytes))
                             if kind != "success":
                                 failures.append((bucket, s.name, idx, iteration, reason or "未知错误"))
                         if kind != "success":
@@ -503,6 +706,8 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
 
         await asyncio.gather(*(run_pool(p) for p in plan.pools))
     finally:
+        if ext_stop is not None:
+            await ext_stop.stop()
         if owns_client:
             await client.aclose()
 
@@ -562,8 +767,13 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
         "error_rate": err / total if total else 0.0,
         "actual_seconds": actual,
         "samples": buckets,
+        # 报告补齐的三样（0111）：request_stats 按采样器名聚合（多采样器用例看得出哪个慢），
+        # error_log 按失败原因分类，config_snapshot 是本次执行的线程组/池配置副本。
+        "request_stats": aggregate_request_stats(req_records, actual),
+        "error_log": build_error_log(req_records),
+        "config_snapshot": _plan_snapshot(plan),
         "error_message": message,
         "failure_details": details,
-        "concurrency": total_threads,  # 汇总行并发：各池并发之和（_persist_run 不读，调用方取用）
+        "concurrency": total_threads,  # 汇总行并发：各池并发之和（_finish_run 取用）
         "duration_seconds": total_dur,
     }
