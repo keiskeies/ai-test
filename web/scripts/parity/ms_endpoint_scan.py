@@ -1,6 +1,8 @@
 # 用途：从 MeterSphere 源码机械抽取「全部 HTTP 端点台账」，写到 .tmp 供实现 agent 引用。
 # 只读源码，不写仓库任何受版本管理的文件。
-import os, re, json, sys
+import json
+import os
+import re
 
 ROOT = os.environ.get("MS_SRC", r"D:/item/metersphere")
 # 产物落点：web/.tmp/parity/（gitignore）。尺子进版本库，**读数不进** ——
@@ -38,7 +40,7 @@ PERM_JSON_NAME = re.compile(r'PermissionConstants\.([A-Z0-9_]+)')
 
 # PermissionConstants.java -> 常量名: 权限串
 CONSTS = {}
-for dirpath, dirnames, filenames in os.walk(ROOT):
+for dirpath, _dirnames, filenames in os.walk(ROOT):
     if "PermissionConstants.java" in filenames:
         p = os.path.join(dirpath, "PermissionConstants.java")
         txt = open(p, encoding="utf-8", errors="replace").read()
@@ -59,7 +61,8 @@ def resolve_perms(body):
     seen, res = set(), []
     for x in out:
         if x not in seen:
-            seen.add(x); res.append(x)
+            seen.add(x)
+            res.append(x)
     return res
 
 def first_paths(body):
@@ -104,13 +107,13 @@ def clean_doc(block):
     return ""
 
 rows = []
-for mod, svc, port in MODULES:
+for mod, svc, _port in MODULES:
     base = os.path.join(ROOT, mod.replace("/", os.sep), "backend", "src", "main", "java")
     if not os.path.isdir(base):
         base = os.path.join(ROOT, mod.replace("/", os.sep), "src", "main", "java")
     if not os.path.isdir(base):
         continue
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, _dirnames, filenames in os.walk(base):
         for fn in filenames:
             if not fn.endswith(".java"):
                 continue
@@ -169,23 +172,23 @@ for mod, svc, port in MODULES:
 
 # permission.json 汇总（权限全集）
 permjson = {}
-for dirpath, dirnames, filenames in os.walk(ROOT):
+for dirpath, _dirnames, filenames in os.walk(ROOT):
     if "permission.json" in filenames and os.sep + "resources" in dirpath:
         try:
             data = json.load(open(os.path.join(dirpath, "permission.json"), encoding="utf-8"))
         except Exception:
             continue
         names = []
-        def walk(x):
+        def walk(x, names):
             if isinstance(x, dict):
                 if x.get("id") and ":" in str(x.get("id")):
                     names.append(x["id"])
                 for v in x.values():
-                    walk(v)
+                    walk(v, names)
             elif isinstance(x, list):
                 for v in x:
-                    walk(v)
-        walk(data)
+                    walk(v, names)
+        walk(data, names)
         permjson[os.path.relpath(dirpath, ROOT).replace("\\", "/")] = sorted(set(names))
 
 outdir = OUT
@@ -212,11 +215,12 @@ for mod, svc, port in MODULES:
         lines.append("|---|---|---|---|---|---|---|---|")
         for r in items:
             pm = (" / ".join(r["perms"]) if r["perms"] else "—") + (
-                ("（AND）" if r["logical"] == "AND" and len(r["perms"]) > 1 else ""))
-            lines.append("| %s | `%s` | %s | %s | %s | %s | %s | %s |" % (
-                r["method"], r["path"], pm, r["audit"] or "—",
-                "N" if r["notice"] else "—", "O" if r["owner"] else "—",
-                r["java"], r["doc"] or "—"))
+                "（AND）" if r["logical"] == "AND" and len(r["perms"]) > 1 else "")
+            lines.append(
+                f'| {r["method"]} | `{r["path"]}` | {pm} | {r["audit"] or "—"} | '
+                f'{"N" if r["notice"] else "—"} | {"O" if r["owner"] else "—"} | '
+                f'{r["java"]} | {r["doc"] or "—"} |'
+            )
 with open(os.path.join(outdir, "ms-endpoints.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
 

@@ -1,6 +1,8 @@
 # 用途：机械抽取 TestPilot 现有能力面（后端 @service / 权限位 / 哈希路由 / 菜单叶子 / 前端 api 函数 / 页面 / 测试），
 # 输出 .tmp/tp-surface.json 与 .tmp/tp-surface.md，供缺口对账使用。只读，不写仓库受版本管理文件。
-import os, re, json
+import json
+import os
+import re
 
 ROOT = os.environ.get("TP_REPO", r"D:/item/ai-test")
 OUT_DIR = os.environ.get("TP_PARITY_OUT") or os.path.join(ROOT, "web", ".tmp", "parity")
@@ -16,8 +18,9 @@ def read(p):
 
 # ---------- 1. 后端 @service ----------
 SVC_ANN = re.compile(r'@service\s*\((?P<args>[\s\S]*?)\)\s*\n\s*(?P<sig>(?:async\s+)?def\s+\w+)', re.M)
-KW = lambda s, k: (re.search(k + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\w+))', s) and
-                   next(g for g in re.search(k + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\w+))', s).groups() if g)) or ""
+def KW(s, k):
+    return (re.search(k + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\w+))', s) and
+            next(g for g in re.search(k + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\w+))', s).groups() if g)) or ""
 
 services = []
 svc_modules = []
@@ -81,7 +84,7 @@ nav_route_map = dict(re.findall(r'\b([a-z0-9\-]+):\s*"/([a-z0-9\-/_:.]*)"', nav)
 
 # ---------- 4. 前端 api 请求函数 ----------
 api_fns = []
-for dp, dns, fns in os.walk(os.path.join(WEB, "api")):
+for dp, _dns, fns in os.walk(os.path.join(WEB, "api")):
     for fn in fns:
         if not fn.endswith(".ts"):
             continue
@@ -89,7 +92,7 @@ for dp, dns, fns in os.walk(os.path.join(WEB, "api")):
         rel = os.path.relpath(os.path.join(dp, fn), ROOT).replace("\\", "/")
         for m in re.finditer(r'export (?:async )?function (\w+)|export const (\w+) =', t):
             api_fns.append({"fn": m.group(1) or m.group(2), "file": rel})
-        for m in re.finditer(r'request[^(]{0,20}\(\s*[\'"`]([A-Z]+)\s+(/[^\s\'"`]+)', t):
+        for _m in re.finditer(r'request[^(]{0,20}\(\s*[\'"`]([A-Z]+)\s+(/[^\s\'"`]+)', t):
             pass
         for m in re.finditer(r'[\'"`]([A-Z]{3,6})\s+(/[a-z0-9\-_/{}.:]+)[\'"`]', t):
             api_fns.append({"call": m.group(1) + " " + m.group(2), "file": rel})
@@ -97,7 +100,7 @@ for dp, dns, fns in os.walk(os.path.join(WEB, "api")):
 # ---------- 5. 页面文件 + 页内按钮/testid ----------
 pages = []
 pdir = os.path.join(WEB, "pages")
-for dp, dns, fns in os.walk(pdir):
+for dp, _dns, fns in os.walk(pdir):
     for fn in fns:
         if not fn.endswith(".tsx"):
             continue

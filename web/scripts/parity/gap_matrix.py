@@ -6,7 +6,10 @@
 # 服务名或裸路由（routes.py 的上传/导入导出走裸路由，不在 @service 里）。
 #
 # 输出 gap-matrix.md
-import os, json, re, collections
+import collections
+import json
+import os
+import re
 
 HERE = os.environ.get("TP_PARITY_OUT") or os.path.join(
     os.environ.get("TP_REPO", r"D:/item/ai-test"), "web", ".tmp", "parity")
@@ -196,10 +199,10 @@ tot = covered + gaps + oos
 md = ["# 缺口矩阵 A —— 后端能力：MeterSphere 权限点 ↔ TestPilot 模块（机械判定）", ""]
 md.append("| 结论 | 数量 | 占比 |")
 md.append("|---|---|---|")
-md.append("| TestPilot 已有 | %d | %.0f%% |" % (covered, 100.0 * covered / tot))
-md.append("| **缺** | **%d** | **%.0f%%** |" % (gaps, 100.0 * gaps / tot))
-md.append("| 业主裁定不做（第三方） | %d | %.0f%% |" % (oos, 100.0 * oos / tot))
-md.append("| 合计 (对象,动作) | %d |  |" % tot)
+md.append(f"| TestPilot 已有 | {covered} | {100.0 * covered / tot:.0f}% |")
+md.append(f"| **缺** | **{gaps}** | **{100.0 * gaps / tot:.0f}%** |")
+md.append(f"| 业主裁定不做（第三方） | {oos} | {100.0 * oos / tot:.0f}% |")
+md.append(f"| 合计 (对象,动作) | {tot} |  |")
 md.append("")
 md.append("> 判定口径：在该权限头**归属的 TestPilot 模块**语料（`@service` 服务名 + `routes.py` 裸路由 +")
 md.append("> 权限位词元）里，找同时含「实体词」与「动作词」的对象。命中即认为该能力后端已存在。")
@@ -210,16 +213,16 @@ md.append("## 未命中明细（= 后端要补的活，需人工复核）")
 md.append("")
 md.append("| MS 权限头 | 对象 | 动作 | MS 出现 | 建议归属模块 |")
 md.append("|---|---|---|---|---|")
-for head, obj, tok, cnt, st, hit in rows:
+for head, obj, tok, cnt, st, _hit in rows:
     if st != "**缺**":
         continue
     _, mods, _ = HEAD_MAP.get(head, (head, [], set()))
-    md.append("| %s | %s | %s | %d | %s |" % (head, obj, tok, cnt, ", ".join("`%s`" % m for m in mods) or "?"))
+    md.append(f"| {head} | {obj} | {tok} | {cnt} | {', '.join(f'`{m}`' for m in mods) or '?'} |")
 md.append("")
-md.append("> 命中 %d 项、裁定不做 %d 项不列出。" % (covered, oos))
+md.append(f"> 命中 {covered} 项、裁定不做 {oos} 项不列出。")
 
 with open(os.path.join(HERE, "gap-matrix.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(md) + "\n")
-print("covered=%d gaps=%d oos=%d total=%d" % (covered, gaps, oos, tot))
+print(f"covered={covered} gaps={gaps} oos={oos} total={tot}")
 print("未映射头:", [h for h in ms_head if h not in HEAD_MAP])
 print("未映射动作:", sorted({t for h in ms_head for t in ms_head[h] if t not in ACT_MAP}))

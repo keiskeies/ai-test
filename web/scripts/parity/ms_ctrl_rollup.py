@@ -1,6 +1,9 @@
 # 用途：把 .tmp/ms-endpoints.json 按「模块 → controller」压成摘要（含端点数、权限点集、路径样例），
 # 供逐 controller 判定 TestPilot 有无对应能力。输出 .tmp/ms-controllers.md
-import os, json, re, collections
+import collections
+import json
+import os
+import re
 
 HERE = os.environ.get("TP_PARITY_OUT") or os.path.join(
     os.environ.get("TP_REPO", r"D:/item/ai-test"), "web", ".tmp", "parity")
@@ -102,9 +105,7 @@ for mod in order:
         c = cand(v["perms"], paths, k[1])
         ps = " ".join(sorted(v["perms"])[:6]) + (" …" if len(v["perms"]) > 6 else "")
         samp = paths[0] if paths else ""
-        md.append("| %s | %d | `%s` | %s | %s | `%s` |" % (
-            k[1].replace(".java", ""), len(v["rows"]), pfx[0][0] if pfx else "",
-            ps or "—", ", ".join(c) or "**无候选**", samp))
+        md.append(f'| {k[1].replace(".java", "")} | {len(v["rows"])} | `{pfx[0][0] if pfx else ""}` | {ps or "—"} | {", ".join(c) or "**无候选**"} | `{samp}` |')
 
 with open(os.path.join(HERE, "ms-controllers.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(md) + "\n")

@@ -1,6 +1,8 @@
 # 用途：机械抽取 TestPilot **每个页面**的界面面（tab / 按钮 / 表格列 / testid / 空态 / 权限门 / 弹窗字段），
 # 口径与活站核对 MeterSphere 时一致，便于逐页对比。只读源码，输出到 .tmp。
-import os, re, json
+import json
+import os
+import re
 
 ROOT = os.environ.get("TP_REPO", r"D:/item/ai-test")
 OUT_DIR = os.environ.get("TP_PARITY_OUT") or os.path.join(ROOT, "web", ".tmp", "parity")
@@ -131,20 +133,19 @@ with open(os.path.join(OUT_DIR, "tp-pages.json"), "w", encoding="utf-8") as f:
     json.dump(out, f, ensure_ascii=False, indent=1)
 
 md = ["# TestPilot 页面面（机械抽取，口径同活站核对 MeterSphere）", ""]
-md.append("- 菜单分组 %d / 叶子 %d" % (len(menu), sum(len(g["leaves"]) for g in menu)))
-md.append("- 路由条目 %d；已挂页面 %d；pages/*.tsx %d；共享组件 %d" % (
-    len(routes), len(pages), len(all_page_files), len(shared)))
+md.append(f"- 菜单分组 {len(menu)} / 叶子 {sum(len(g['leaves']) for g in menu)}")
+md.append(f"- 路由条目 {len(routes)}；已挂页面 {len(pages)}；pages/*.tsx {len(all_page_files)}；共享组件 {len(shared)}")
 md.append("")
 for g in menu:
-    md.append("\n## %s（%s）" % (g["glabel"], g["gkey"]))
-    for l in g["leaves"]:
-        rt = (l["to"] or "").lstrip("/")
+    md.append(f"\n## {g['glabel']}（{g['gkey']}）")
+    for leaf in g["leaves"]:
+        rt = (leaf["to"] or "").lstrip("/")
         p = pages.get(rt)
-        md.append("\n### %s — `%s`%s" % (l["label"], l["to"] or "—", " 〔隐藏〕" if l["hidden"] else ""))
+        md.append(f"\n### {leaf['label']} — `{leaf['to'] or '—'}`{' 〔隐藏〕' if leaf['hidden'] else ''}")
         if not p:
             md.append("- 未挂页面或路由不匹配")
             continue
-        md.append("- 文件 `%s`（%d 行）" % (p["file"], p["lines"]))
+        md.append(f"- 文件 `{p['file']}`（{p['lines']} 行）")
         if p["tabs"]:
             md.append("- tab: " + " / ".join(p["tabs"][:14]))
         if p["buttons"]:
