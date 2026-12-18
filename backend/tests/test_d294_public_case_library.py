@@ -212,6 +212,14 @@ async def test_restricted_library_copy_requires_grant(client, make_user) -> None
                             json={"project_id": p2, "item_id": item["id"]}, headers=h)
     assert cp2.status_code == 201 and cp2.json()["num"] == 100001
 
+    # 清空授权 → 立刻回到不可见（授权名单是真的门，不是摆设）。
+    await client.post(_BASE + f"/public-libraries/{lib['id']}/grant", json={
+        "project_id": p1, "library_id": lib["id"], "project_ids": [],
+    }, headers=h)
+    items3 = await client.get(_BASE + f"/public-libraries/{lib['id']}/items",
+                              params={"project_id": p2}, headers=h)
+    assert items3.status_code == 404
+
 # ══════════ 5. D554 批量加入公共库（全有或全无） ══════════
 async def test_batch_add_items_all_or_nothing(client, make_user) -> None:
     _, h = await make_user("d294batch", admin=True)
@@ -246,13 +254,6 @@ async def test_batch_add_items_all_or_nothing(client, make_user) -> None:
         "project_id": pid, "library_id": lib["id"], "case_ids": [],
     }, headers=h)
     assert r3.status_code == 422
-    # 清空授权 → 立刻回到不可见（授权名单是真的门，不是摆设）。
-    await client.post(_BASE + f"/public-libraries/{lib['id']}/grant", json={
-        "project_id": p1, "library_id": lib["id"], "project_ids": [],
-    }, headers=h)
-    items3 = await client.get(_BASE + f"/public-libraries/{lib['id']}/items",
-                              params={"project_id": p2}, headers=h)
-    assert items3.status_code == 404
 
 
 # ══════════ 5. 角色权限门 ══════════
