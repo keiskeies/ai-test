@@ -1,14 +1,15 @@
 // suggest_open_page 卡 + toPageUrl 单测。钉的是**今天的契约**：route 白名单门在后端出口，
 // 卡片对 params 逐字透传（D119「Pilot 自家跳转不带 ?q=<id> 高亮参数」是待业主裁项——
-// 这里既不钉 q、也不许顺手改）。渲染走 renderCard 协议分派（QuestionCard/ScenarioPlansCard
-// 同纪律），不直连组件。导航断言选 vi.mock react-router-dom → 录制 useNavigate（ProjectGate/
+// 这里既不钉 q、也不许顺手改）。主体渲染走 renderCard 协议分派（QuestionCard/ScenarioPlansCard
+// 同纪律）证明 registry 接线；末尾另有一节**直挂默认导出**（payload+ctx 直传），证明组件
+// 本体的契约不借二手转译。导航断言选 vi.mock react-router-dom → 录制 useNavigate（ProjectGate/
 // CommandPalette 同款）：直接咬住 navigate 收到的字符串，证明「点击的 URL」与「屏显的 URL」
 // 是同一个值、不可能各说各话。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import "./index"; // 注册副作用：generic:open_page 进 registry
 import { renderCard } from "./registry";
-import { toPageUrl } from "./OpenPageCard";
+import OpenPageCard, { toPageUrl } from "./OpenPageCard";
 import type { CardPayload, OpenPagePayload } from "./types";
 
 // antd 响应式观察器要 matchMedia，jsdom 没有（每个测试文件自己补）
@@ -32,6 +33,11 @@ function view(p: OpenPagePayload, busy = false) {
 }
 const shownUrl = () => document.querySelector(".tp-mono")!.textContent!;
 const go = () => screen.getByTestId("open-page-go") as HTMLButtonElement;
+
+const PAYLOAD: OpenPagePayload = {
+  kind: "generic", form: "open_page", route: "scene/1", params: { q: "支付 场景", page: 2 },
+};
+const URL = "/scene/1?q=" + encodeURIComponent("支付 场景") + "&page=2";
 
 beforeEach(() => { cleanup(); nav.mockClear(); });
 
@@ -60,11 +66,6 @@ describe("toPageUrl（查询串拼接，纯函数）", () => {
 });
 
 describe("OpenPageCard（renderCard 协议分派）", () => {
-  const PAYLOAD: OpenPagePayload = {
-    kind: "generic", form: "open_page", route: "scene/1", params: { q: "支付 场景", page: 2 },
-  };
-  const URL = "/scene/1?q=" + encodeURIComponent("支付 场景") + "&page=2";
-
   it("走 generic:open_page 注册键渲染，屏显文本 = toPageUrl 的计算结果", () => {
     view(PAYLOAD);
     expect(screen.getByTestId("open-page-card")).toBeTruthy();
@@ -102,5 +103,24 @@ describe("OpenPageCard（renderCard 协议分派）", () => {
     view({ kind: "generic", form: "open_page" } as unknown as OpenPagePayload);
     expect(screen.getByTestId("open-page-card")).toBeTruthy();
     expect(shownUrl()).toBe("/"); // String(undefined ?? "") → "" → "/"，不是 "undefined"
+  });
+});
+
+describe("OpenPageCard（默认导出直挂）", () => {
+  // 注册分派那条路证明的是 registry 接线；这里直挂默认导出本体——payload+ctx 两个 prop
+  // 就是组件的完整契约，不借 renderCard 二手转译。
+  it("直挂渲染：屏显 URL = toPageUrl 结果，点[前往] navigate 收到同一条", () => {
+    render(<OpenPageCard payload={PAYLOAD} ctx={{ onUserMessage: () => undefined, busy: false }} />);
+    expect(screen.getByTestId("open-page-card")).toBeTruthy();
+    expect(shownUrl()).toBe(URL);
+    fireEvent.click(go());
+    expect(nav).toHaveBeenCalledTimes(1);
+    expect(nav).toHaveBeenCalledWith(URL);
+  });
+
+  it("busy 直挂同样生效：按钮 disabled + 「等本轮结束」在场", () => {
+    render(<OpenPageCard payload={PAYLOAD} ctx={{ onUserMessage: () => undefined, busy: true }} />);
+    expect(go().disabled).toBe(true);
+    expect(screen.getByTestId("card-busy-note").textContent).toBe("等本轮结束");
   });
 });
