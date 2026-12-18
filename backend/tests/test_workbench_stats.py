@@ -85,8 +85,13 @@ async def test_empty_project_returns_zeros_and_wellformed_series(client, session
     pid = await _proj(client, h, "工作台空项目")
     body = await _stats(client, h, pid)
 
+    # 【订正 2026-12-18】原断言漏了 ui_scenario，是这条测试没跟上 HEAD 而不是 HEAD 少了字段：
+    # AssetCounts 自 D238 起就有 ui_scenario（services.py:87），:492 也真在数
+    # UiScenario(status != "recycled")。:86 的注释写着「与 execution SUBJECT_TYPE_PATTERN 的
+    # ui_scenario 同尺——工作台统计卡/分节都不许漏」，那条注释说的就是这类漏断言。
+    # 用 == 而不是逐项 in 是对的：多一个键或少一个键都该红。
     assert body["assets"] == {"api_definition": 0, "api_case": 0, "scenario": 0,
-                              "ui_case": 0, "adb_case": 0}
+                              "ui_case": 0, "ui_scenario": 0, "adb_case": 0}
     assert body["runs_7d"] == 0
     assert body["pass_rate"] is None, "没有分母 → null（画「-」），不许是 0 或 NaN"
     assert body["top_fail"] is None
