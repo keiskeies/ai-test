@@ -1,0 +1,186 @@
+// 计划报告中心（缺口③，跨计划中心；后端 GET /plan-reports = testplan plan_report_cross_list）。
+//
+// 本页五条命门口径（写错就是假门/谎数，逐条对后端）：
+// ① 数字只进不出：七个计数 + 两率**全部从行直读直画**（后端 _report_row 纯函数投影，
+//    分母恒 total、空报告 0.0 不是 1.0）。页面一条除法都不做；百分数换算只走 shared/passRate
+//    的 ratePct（唯一算式副本），外壳不再 round 一遍（6b 状态卡 V1 变异教训）。
+// ② 行 = 报告头 + 所属计划名 + 创建人姓名（后端一次批量解析，零逐行 join）。plan_name 为
+//    null = 历史遗留孤儿报告（计划已删），画「—」不编名；created_by_name 同理。
+// ③ 三个筛选项 name/test_plan_name/creator 全可空（= 不过滤），后端 LIKE 模糊 + 组合 AND。
+//    筛不到回**空集**不是 404（空列表是合法答案）；空态分三路：取数失败 / 筛空 / 从来没有。
+// ④ 分页 = 页码制（current/size，PlanReportCrossListIn 逐字），后端 paginate_page 钳 size
+//    1..200，本端点压根没有 cursor——请求永远不许带 cursor 键。换档位回第 1 页（ListPager 口径）。
+// ⑤ 权限位：读门 testplan:report:read——无 :read **不发一条请求**、表格不渲染（PermEmpty）；
+//    删除走 **:delete**，缺位不渲染（不是禁用）。点行进 /plan-reports/:id 详情（本页只列不析）。
+// 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-reports" + PageHead 标题「计划报告」。
+import { useCallback, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, Input, Space, Tag, Tooltip, message, Modal } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { ReloadOutlined } from "../ui/icons";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ListPanel from "../ui/ListPanel";
+import AdminTable from "../ui/AdminTable";
+import RowActions from "../ui/RowActions";
+import EmptyState from "../ui/EmptyState";
+import PermEmpty from "../components/PermEmpty";
+import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import { ApiErr } from "../api/client";
+import { planApi, type PlanReportCrossRow } from "../api/plan";
+import { PLAN_DISPLAY } from "../shared/runVocab";
+import { fmtTime } from "../shared/timefmt";
+import { ratePct } from "../shared/passRate";
+import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
+import { columnsScrollX } from "../shared/listFilters";
+
+// 筛选项三件套（MS QueryTestPlanReportRequest 的前三个字段：name/testPlanName/creator）。
+type Filters = { name: string; testPlanName: string; creator: string };
+const EMPTY_FILTERS: Filters = { name: "", testPlanName: "", creator: "" };
+
+function statusTag(status: string) {
+  const m = PLAN_DISPLAY[status];
+  // 词表外的状态画原码（陌生值不编友好话——与后端 notify/template.REPORT_STATUS_LABEL 同纪律）。
+  return m ? <Tag color={m.color}>{m.label}</Tag> : <Tag>{status}</Tag>;
+}
+
+function PlanReportsWorkbench() {
+  const nav = useNavigate();
+  const { project, user } = useAuth();
+  const pid = project!.id;
+  const perms = patternsForProject(project, user?.is_system_admin);
+  const canRead = can(perms, "testplan:report:read");
+  const canDelete = can(perms, "testplan:report:delete");
+
+  const [current, setCurrent] = useState(1);
+  const [size, setSize] = useState(50);
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+
+  // query 必须 memo 化（useServerList 靠引用变不发请求）；筛选项空串归一成 undefined。
+  const query = useMemo(() => ({
+    current, size,
+    name: filters.name.trim() || undefined,
+    test_plan_name: filters.testPlanName.trim() || undefined,
+    creator: filters.creator.trim() || undefined,
+  }), [current, size, filters]);
+
+  const { rows, total, loading, error, reload } = useServerList<PlanReportCrossRow, typeof query>({
+    query,
+    enabled: canRead,
+    load: (q) => planApi.reportCrossList(pid, q).then((p) => ({ items: p.items, total: p.total ?? null })),
+    errorText: (e) => (e instanceof ApiErr ? e.message : "报告列表没取到"),
+  });
+
+  const hasFilter = Boolean(filters.name.trim() || filters.testPlanName.trim() || filters.creator.trim());
+
+  const openDetail = useCallback((r: PlanReportCrossRow) => {
+    nav("/plan-reports/" + r.id + "?from=plan-reports");
+  }, [nav]);
+
+  const remove = useCallback((r: PlanReportCrossRow) => {
+    Modal.confirm({
+      title: `删除报告「${r.name}」？`,
+      content: "报告头与它的明细行同事务删除，别的报告不受影响。此操作不可恢复。",
+      okText: "删除", okButtonProps: { danger: true }, cancelText: "取消",
+      onOk: async () => {
+        await planApi.deleteReport(r.id, { project_id: pid });
+        message.success("报告已删除");
+        await reload();
+      },
+    });
+  }, [pid, reload]);
+
+  const columns: ColumnsType<PlanReportCrossRow> = useMemo(() => {
+    const cols: ColumnsType<PlanReportCrossRow> = [
+      { title: "报告名称", dataIndex: "name", key: "name", width: 220,
+        render: (_v, r) => (
+          <a data-testid={`plan-report-row-name-${r.id}`} onClick={() => openDetail(r)}>{r.name}</a>
+        ) },
+      { title: "所属计划", dataIndex: "plan_name", key: "plan_name", width: 160,
+        // 孤儿报告（计划已删）plan_name 为 null：画「—」不编名（口径②）。
+        render: (v: string | null) => (v ?? "—") },
+      { title: "状态", dataIndex: "status", key: "status", width: 100,
+        render: (v: string) => statusTag(v) },
+      { title: "用例数", dataIndex: "total", key: "total", width: 90,
+        render: (v: number) => String(v) },
+      { title: "通过", dataIndex: "passed", key: "passed", width: 80,
+        render: (v: number) => String(v) },
+      { title: "失败", dataIndex: "failed", key: "failed", width: 80,
+        render: (v: number) => String(v) },
+      // 两率只走 ratePct（唯一算式副本），外壳不重算（口径①）。
+      { title: "通过率", dataIndex: "pass_rate", key: "pass_rate", width: 100,
+        render: (v: number) => ratePct(v) },
+      { title: "执行率", dataIndex: "execute_rate", key: "execute_rate", width: 100,
+        render: (v: number) => ratePct(v) },
+      { title: "创建人", dataIndex: "created_by_name", key: "created_by_name", width: 110,
+        render: (v: string | null) => (v ?? "—") },
+      { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170,
+        render: (v: string | null) => (fmtTime(v) ?? "—") },
+    ];
+    if (canDelete) {
+      cols.push({ title: "操作", key: "ops", width: 110,
+        render: (_v, r) => (
+          <RowActions testId={`plan-report-row-actions-${r.id}`}
+            primary={{ label: "查看", onClick: () => openDetail(r), testId: `plan-report-view-${r.id}` }}
+            items={[{ key: "delete", label: "删除", danger: true, separatorBefore: true,
+              onClick: () => remove(r), testId: `plan-report-delete-${r.id}` }]} />
+        ) });
+    }
+    return cols;
+  }, [openDetail, remove, canDelete]);
+
+  if (!canRead) {
+    return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：testplan:report:read", 403,
+      { perm: "testplan:report:read" })} projectName={project?.name ?? "当前项目"} context="计划报告中心" />;
+  }
+
+  return (
+    <div className="tp-fill tp-fill-body" data-testid="plan-reports-body">
+      <ListPanel toolbar={(
+        <>
+          {error && <Alert type="error" showIcon style={{ marginBottom: 12 }} message={error} />}
+          <Space wrap>
+            <Input.Search allowClear placeholder="报告名称" value={filters.name} style={{ width: 200 }}
+              onChange={(e) => { setFilters((f) => ({ ...f, name: e.target.value })); setCurrent(1); }} />
+            <Input.Search allowClear placeholder="所属计划" value={filters.testPlanName} style={{ width: 200 }}
+              onChange={(e) => { setFilters((f) => ({ ...f, testPlanName: e.target.value })); setCurrent(1); }} />
+            <Input.Search allowClear placeholder="创建人" value={filters.creator} style={{ width: 160 }}
+              onChange={(e) => { setFilters((f) => ({ ...f, creator: e.target.value })); setCurrent(1); }} />
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void reload()} /></Tooltip>
+          </Space>
+        </>
+      )}>
+        <AdminTable<PlanReportCrossRow> rowKey="id" loading={loading} dataSource={rows} columns={columns}
+          scroll={{ x: columnsScrollX(columns, 0, 220) }}
+          locale={{ emptyText: (
+            <EmptyState
+              variant={error ? "error" : hasFilter ? "filtered" : "first"}
+              title={error ? "报告没取到"
+                : hasFilter ? "当前筛选下没有报告"
+                  : "还没有计划报告，在计划详情里生成"}
+              desc={error ? undefined : hasFilter ? "换个关键词，或清除筛选看全部。"
+                : "报告是生成时刻的定格快照，生成后改用例、再执行都不动它。"}
+              primary={error
+                ? <Button size="small" data-testid="plan-reports-retry" onClick={() => void reload()}>重试</Button>
+                : hasFilter
+                  ? <Button size="small" data-testid="plan-reports-clear-filters"
+                      onClick={() => { setFilters(EMPTY_FILTERS); setCurrent(1); }}>清除筛选</Button>
+                  : undefined} />
+          ) }} />
+        <ListPager current={current} pageSize={size} total={total}
+          onPage={setCurrent} onPageSize={(s) => { setSize(s); setCurrent(1); }} />
+      </ListPanel>
+    </div>
+  );
+}
+
+export default function PlanReportsPage() {
+  return (
+    <div data-testid="page-plan-reports" className="tp-fill-stack">
+      <PageHead title="计划报告" desc="跨计划汇总所有测试计划的报告快照，支持按报告名、所属计划、创建人筛选。" />
+      <ProjectGate><PlanReportsWorkbench /></ProjectGate>
+    </div>
+  );
+}

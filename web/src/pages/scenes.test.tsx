@@ -54,6 +54,11 @@ function mockRows(items: Row[]) {
     const body = url.includes("/scenario-modules") ? { tree: [], recycled: [] }
       : url.includes("/envs?") ? { items: [{ id: "e9", project_id: "p1", name: "预发环境",
         position: 0, config: null }], next_cursor: null }
+      // P1③：运行弹窗的资源池候选（enabledOnly=true 由页面传，桩只回 enabled 的）
+      : url.includes("/resource-pools") ? { items: [
+        { id: "pool9", project_id: "p1", name: "本地池", kind: "local", description: null,
+          capacity: 5, enabled: true, created_by: null, created_at: null, updated_at: null },
+      ] }
       : url.includes("/members") ? { items: [], next_cursor: null }
       // D261：跨项目复制的项目候选（当前项目 p1 由页面自己过滤掉）
       : url.includes("/projects?") ? { items: [
@@ -96,6 +101,19 @@ function sceneServer(rows: Row[], opts: {
     const url = String(input);
     if (url.includes("/scenario-modules")) return resp({ tree: opts.tree ?? [], recycled: [] });
     if (url.includes("/members") || url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+    if (url.includes("/resource-pools")) return resp({ items: [
+      { id: "pool9", project_id: "p1", name: "本地池", kind: "local", description: null,
+        capacity: 5, enabled: true, created_by: null, created_at: null, updated_at: null },
+    ] });
+    // P1④：变量导出/导入桩。导出回一个固定变量数组；导入回 merged 计数 + notes。
+    if (url.includes("/scenario-variable-export")) return resp({
+      variables: [{ type: "CONSTANT", name: "baseUrl", value: "https://x", description: "" }],
+      exported: 1, notes: [],
+    });
+    if (url.includes("/scenario-variable-import")) return resp({
+      updated: { id: "s1", version: 2, variables: { baseUrl: "https://y" }, var_types: {} },
+      merged: 1, notes: ["合并 1 个变量：覆写 1 个、新增 0 个"],
+    });
     // D333 关注/取关：回执是「操作后现查」的，所以桩按库里现在有几行现算，不由调用方给。
     // 幂等靠「已在 set 里就不再计数」——真实后端是先查后插，桩复现的是那条契约 observable 的部分。
     if (/\/scenarios\/[^/]+\/(un)?follow$/.test(url)) {
@@ -176,7 +194,7 @@ async function openSceneRowMenu(scope: ParentNode = document): Promise<void> {
   if (!more) throw new Error("这一行没有 ⋯ 菜单（无权限或身份不对）");
   fireEvent.click(more);
   await waitFor(() => expect(document.querySelector(
-    '[data-testid="scene-delete"], [data-testid="scene-restore"], [data-testid="scene-tags-edit"], [data-testid="scene-convert-perf-s1"]',
+    '[data-testid="scene-delete"], [data-testid="scene-restore"], [data-testid="scene-tags-edit"], [data-testid="scene-convert-perf-s1"], [data-testid="scenario-var-export"], [data-testid="scene-row-open"]',
   )).toBeTruthy());
 }
 
@@ -483,6 +501,115 @@ describe("批量导出（D74）", () => {
   });
 });
 
+// P1⑥ 批量条 [导出 JMX]：与 D74 同手法——mock sceneApi.exportJmx、桩 createObjectURL 记 Blob、
+// spy anchor.click 钉下载。钉三件事：① 点钮 → 真调 exportJmx 且入参 = 勾选 id 原样；
+// ② 返回的 jmx 文本落盘成 .jmx（真能带走，不是 toast 空转）；③ notes 非空出 warning 不静默、
+// 无 scenario:read 隐藏。
+describe("批量导出 JMX（P1⑥）", () => {
+  const JMX_OUT = {
+    jmx: '<?xml version="1.0" encoding="UTF-8"?><jmeterTestPlan version="1.2"><hashTree/></jmeterTestPlan>',
+    exported: 1, notes: [],
+  };
+
+  function checkRows(...idx: number[]) {
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
+    for (const i of idx) fireEvent.click(boxes[i]);
+  }
+
+  it("勾选 1 行 → [导出 JMX] 入参 scenario_ids 恰好是该 id，jmx 文本落盘下载", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    const exp = vi.spyOn(sceneApi, "exportJmx").mockResolvedValue(JMX_OUT);
+    mockRows([scene()]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-export-jmx"));
+    await waitFor(() => expect(exp).toHaveBeenCalledTimes(1));
+    const body = exp.mock.calls[0][0];
+    expect(body.project_id).toBe("p1");
+    expect([...(body.scenario_ids ?? [])]).toEqual(["s1"]);
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    const blobArg = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls[0][0] as Blob;
+    expect(await blobArg.text()).toContain("jmeterTestPlan");
+    // 用 JMX 专属文案断言（D74 的「已导出 1 条（可在本页用「导入」回灌…）」toast 会残留 DOM，
+    // 两条都以「已导出 1 条」开头，泛匹配会撞——antd message 不自动清除是已知行为）
+    expect(await screen.findByText(/JMeter JMX，只含 HTTP 主干步骤/)).not.toBeNull();
+    clickSpy.mockRestore();
+  });
+
+  it("notes 非空（降级点名）→ warning 如实报，不静默", async () => {
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(sceneApi, "exportJmx").mockResolvedValue({
+      ...JMX_OUT, notes: ["场景「履约回归」 / 查库（sql_request）：JMX 无对应元件，未导出（如实降级）"],
+    });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-export-jmx"));
+    await waitFor(() => expect(warnSpy).toHaveBeenCalled());
+    expect(String(warnSpy.mock.calls[0][0])).toContain("sql_request");
+    warnSpy.mockRestore();
+  });
+
+  it("无 scenario:read → [导出 JMX] 不渲染（隐藏而非禁用）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["scenario:update"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    expect(screen.getByTestId("scene-batch-move")).not.toBeNull(); // 对照组：update 位在 → 移动在
+    expect(screen.queryByTestId("scene-batch-export-jmx")).toBeNull();
+  });
+});
+
+// P1④：场景变量导入导出（行操作「⋯」里）。导出=下载 JSON；导入=Modal 选文件 + 乐观锁 version。
+// 钉的是「真入口」：按钮在（canUpdate 门内）、导出真调 variableExport、导入 Modal 真开、
+// 409 如实提示刷新（不静默覆盖）。无 scenario:update 时两个入口都不渲染（隐藏非禁用）。
+describe("场景变量导入导出（P1④）", () => {
+  it("PROJECT_ADMIN：行操作有「导出变量」「导入变量」，导出真调 variableExport", async () => {
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    await openSceneRowMenu();
+    expect(screen.getByTestId("scenario-var-export")).not.toBeNull();
+    expect(screen.getByTestId("scenario-var-import")).not.toBeNull();
+    // 点导出 → 真调 /scenario-variable-export（桩回一个变量数组）
+    fireEvent.click(screen.getByTestId("scenario-var-export"));
+    await waitFor(() => expect((global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => String(c[0]).includes("/scenario-variable-export"))).toBe(true));
+  });
+
+  it("导入变量：点「导入变量」开 Modal，选文件后出现「已选」与导入按钮", async () => {
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    await openSceneRowMenu();
+    fireEvent.click(screen.getByTestId("scenario-var-import"));
+    const modal = await screen.findByTestId("scenario-var-import-modal");
+    expect(modal).not.toBeNull();
+    // 选一个合法 JSON 数组文件 → 「已选」出现、导入按钮可点
+    const fileInput = screen.getByTestId("scenario-var-import-file");
+    const file = new File([JSON.stringify([{ type: "CONSTANT", name: "baseUrl", value: "https://y", description: "" }])],
+      "vars.json", { type: "application/json" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText(/已选：vars\.json/)).not.toBeNull());
+  });
+
+  it("READONLY（无 scenario:update）：导出/导入变量入口都不渲染（隐藏非禁用）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: undefined } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    await openSceneRowMenu();
+    expect(screen.queryByTestId("scenario-var-export")).toBeNull();
+    expect(screen.queryByTestId("scenario-var-import")).toBeNull();
+  });
+});
+
 // D70 反向假门：批量「执行」曾是说谎的 disabled 钮（背后 scenario_run 端点早已注册）。
 // 这里钉的是「真入口」：可点（变异 A：改回 disabled / 摘 onClick 即红）、真调 sceneApi.run
 // 且入参带环境口径（变异 B：不带 env 门 / 绕过权限即红）、无 scenario:run 时不渲染（隐藏非禁用）。
@@ -518,7 +645,8 @@ describe("批量执行（D70 反向假门解禁）", () => {
     await waitFor(() => expect(batchRun).toHaveBeenCalledTimes(1));
     // D258：不再逐条 /scenarios/{id}/run，整批一次请求；勾选顺序原样进 scenario_ids
     expect(batchRun).toHaveBeenCalledWith(
-      { project_id: "p1", scenario_ids: ["s1", "s2"], env_id: "e9" });
+      { project_id: "p1", scenario_ids: ["s1", "s2"], env_id: "e9",
+        fail_fast: null, resource_pool_id: null });
     expect(run).not.toHaveBeenCalled();
     // 成功反馈：话术与相邻「已移动 N 个场景 / 已复制 N 个场景」同构，且说清投递语义
     expect(await screen.findByText(/已入队 2 个执行/)).not.toBeNull();
@@ -538,7 +666,8 @@ describe("批量执行（D70 反向假门解禁）", () => {
     expect(ok.disabled).toBe(false); // 场景自身 env_id 在 → 无覆写也许可执行
     fireEvent.click(ok);
     await waitFor(() => expect(batchRun).toHaveBeenCalledWith(
-      { project_id: "p1", scenario_ids: ["s1"], env_id: null }));
+      { project_id: "p1", scenario_ids: ["s1"], env_id: null,
+        fail_fast: null, resource_pool_id: null }));
   });
 
   it("无环境可跑（覆写未选且场景自身 env_id 空）→ 点名拦下，一次请求都不发（不许偷偷跑）", async () => {
@@ -2539,5 +2668,104 @@ describe("批量回收 8 秒撤销（B7）", () => {
     fireEvent.click(undoBtns[undoBtns.length - 1]);
     await waitFor(() => expect(restore).toHaveBeenCalled());
     expect(restore.mock.calls.some((c) => (c[0] as { scenario_ids?: string[] }).scenario_ids?.includes("s1"))).toBe(true);
+  });
+
+  // ── W2：批量编辑（镜像 api.tsx 的 KEEP/CLEAR 哨兵；场景侧含标签增删）
+
+  function checkFirstRow() {
+    const box = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
+    expect(box).not.toBeNull();
+    fireEvent.click(box!);
+  }
+
+  it("勾行 → 批量编辑 → 改可见性+追加标签 → batchUpdate body 带 project_public/tags_add，其余不发", async () => {
+    const upd = vi.spyOn(sceneApi, "batchUpdate").mockResolvedValue({ ok: true, affected: 2 });
+    mockRows([scene(), scene({ id: "s2", name: "登录接口集" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    checkFirstRow();
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-edit"));
+    await screen.findByTestId("scene-edit-public");
+    // 可见性选「仅负责人可见」；追加标签填一个
+    fireEvent.mouseDown(document.querySelector(".ant-modal .ant-select-selector")!);
+    fireEvent.click(await screen.findByText("仅负责人可见", { selector: ".ant-select-item-option-content" }));
+    // api.tsx 同款口径：testid 直接落在 <Input> 渲染出的 input 上（antd 把 props 透传给根元素）
+    fireEvent.change(screen.getByTestId("scene-edit-tags-add"),
+      { target: { value: "冒烟" } });
+    fireEvent.click(screen.getByTestId("scene-edit-ok"));
+    await waitFor(() => expect(upd).toHaveBeenCalledTimes(1));
+    const body = upd.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.project_id).toBe("p1");
+    expect(body.scenario_ids).toEqual(["s1", "s2"]);
+    expect(body.project_public).toBe(false);
+    expect(body.tags_add).toEqual(["冒烟"]);
+    // 没动的字段一个都不发：KEEP 哨兵不能变成 undefined 溜进 body
+    expect(body.version_set).toBeUndefined();
+    expect(body.version_id).toBeUndefined();
+    expect(body.tags_remove).toBeUndefined();
+    // 成功反馈 + 成功 toast
+    expect(await screen.findByText(/已更新 2 个场景/)).not.toBeNull();
+  });
+
+  it("批量编辑：版本选「解除版本绑定」→ version_set=true + version_id=null（CLEAR 哨兵）", async () => {
+    const upd = vi.spyOn(sceneApi, "batchUpdate").mockResolvedValue({ ok: true, affected: 1 });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkFirstRow();
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-edit"));
+    await screen.findByTestId("scene-edit-version");
+    // 版本下拉是弹窗里第二个 Select（可见性之后）
+    const sels = document.querySelectorAll(".ant-modal .ant-select-selector");
+    fireEvent.mouseDown(sels[1] as HTMLElement);
+    fireEvent.click(await screen.findByText("解除版本绑定", { selector: ".ant-select-item-option-content" }));
+    fireEvent.click(screen.getByTestId("scene-edit-ok"));
+    await waitFor(() => expect(upd).toHaveBeenCalledTimes(1));
+    const body = upd.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.version_set).toBe(true);
+    expect(body.version_id).toBeNull();
+    expect(body.priority).toBeUndefined();
+    expect(body.project_public).toBeUndefined();
+  });
+
+  it("批量编辑：一项都没改 → 本地先拦（empty_update 不该走到后端）", async () => {
+    const upd = vi.spyOn(sceneApi, "batchUpdate").mockResolvedValue({ ok: true, affected: 1 });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkFirstRow();
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-edit"));
+    await screen.findByTestId("scene-edit-public");
+    fireEvent.click(screen.getByTestId("scene-edit-ok"));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(upd).not.toHaveBeenCalled();
+    expect(await screen.findByText(/至少改一项/)).not.toBeNull();
+  });
+
+  it("自定义角色缺 scenario:update：批量编辑入口不渲染（无权限的按钮不画，不是置灰）", async () => {
+    // 只给 read + delete：update 缺位 → 移动/编辑都不在，回收站在（delete 在）
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM",
+      my_perms: ["scenario:read", "scenario:delete"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkFirstRow();
+    // 触发器在勾选后才出现，给一点时间让 React 把勾选状态落进 spec
+    const bar = await openSceneBatchMenu();
+    expect(bar).toBeTruthy();
+    expect(screen.queryByTestId("scene-batch-edit")).toBeNull();
+    expect(screen.queryByTestId("scene-batch-move")).toBeNull();
+    expect(screen.getByTestId("scene-batch-del")).not.toBeNull();
+  });
+
+  it("READONLY（只 *:read）：批量菜单里移动/编辑都不在（无权限的按钮不画）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkFirstRow();
+    const bar = await openSceneBatchMenu();
+    expect(bar).toBeTruthy();
+    expect(screen.queryByTestId("scene-batch-edit")).toBeNull();
+    expect(screen.queryByTestId("scene-batch-move")).toBeNull();
   });
 });

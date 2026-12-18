@@ -17,11 +17,12 @@
 // 关键词是**服务端** LIKE（打在关联行的名称快照上）——搜索框说的是真话，与 D15 里
 // 「在本页已加载的 N 条里筛」那种客户端框相对，两种诚实各标各的。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Button, Checkbox, Input, Modal, Space, Table, Typography, message } from "antd";
+import { Alert, Button, Checkbox, Input, Modal, Space, Table, TreeSelect, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { can } from "../../auth/perms";
 import { ApiErr } from "../../api/client";
 import { planApi, type PlanFunctionalCaseRow, type PlanLinkRow, type PlanStatusOut } from "../../api/plan";
+import { functionalApi, type FunctionalModuleNode } from "../../api/functional";
 import { fmtTime } from "../../shared/timefmt";
 import { ListPager } from "../../shared/listPagination";
 import SectionCard from "../../ui/SectionCard";
@@ -43,6 +44,17 @@ export const PLAN_TYPE_TABS = [
   { type: "performance", subjectType: "perf_case", label: "性能用例" },
 ] as const;
 export type PlanCaseTab = (typeof PLAN_TYPE_TABS)[number];
+
+/** 缺口①：功能模块树 → antd TreeSelect 的 treeData（只读过滤轴）。
+ *  与 functionalCases.tsx 的 flattenModules 同族，但 TreeSelect 吃的是树不是平铺：
+ *  保留层级（value/label/children），让「点父模块含子树」这件事在视觉上就成立。
+ *  不画 status/计数/管理动作——计划详情只消费这棵树做过滤，不管理模块。 */
+function flattenModuleTree(nodes: FunctionalModuleNode[]): { value: string; label: string; children?: { value: string; label: string }[] }[] {
+  return nodes.map((n) => {
+    const kids = n.children?.length ? flattenModuleTree(n.children) : undefined;
+    return kids ? { value: n.id, label: n.name, children: kids } : { value: n.id, label: n.name };
+  });
+}
 
 export default function CaseTypeTab({ tab, planId, projectId, perms, status, archived,
   refreshToken, onStatusChanged }: {
@@ -81,6 +93,12 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
   const [funcMap, setFuncMap] = useState<Map<string, PlanFunctionalCaseRow>>(new Map());
   const [execTarget, setExecTarget] = useState<PlanLinkRow | null>(null);
   const [histTarget, setHistTarget] = useState<PlanLinkRow | null>(null);
+  // 缺口①（2026-12-17）：功能页签的**只读模块过滤**。计划详情只消费模块树做过滤轴，
+  // 不碰模块管理（增删改属功能用例域职责）——所以这里是 TreeSelect 只读树，不搬 ModuleTree
+  // 的管理动作（lead 裁定的产品形态 A）。null = 全部模块（不过滤）。
+  const [moduleTree, setModuleTree] = useState<FunctionalModuleNode[]>([]);
+  const [moduleFilter, setModuleFilter] = useState<string | null>(null);
+  const [moduleTreeError, setModuleTreeError] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<void> => {
     if (!canLinkRead) return;
@@ -92,6 +110,9 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
         // 关掉时整个键都不发（不是 mine_only=false）：qs() 只丢 undefined/null/""，
         // 手写 false 会照样上 wire，把默认视图的请求形状改成没人评审过的样子。
         ...(mineOnly ? { mine_only: true } : {}),
+        // 缺口①：模块子树过滤**只传进功能页签**（其余类型后端忽略，前端也不渲染入口）。
+        // moduleFilter=null（全部模块）时整个键不发，与 mine_only 同一条诚实口径。
+        ...(isFunc && moduleFilter ? { module_id: moduleFilter } : {}),
       });
       setRows(page.items);
       setTotal(page.total ?? null);
@@ -100,19 +121,39 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
       setRows([]); setTotal(null);
       setError(e instanceof ApiErr ? e.message : "这一类用例没取到");
     } finally { setLoading(false); }
-  }, [canLinkRead, planId, projectId, tab.type, current, pageSize, keyword, mineOnly]);
+  }, [canLinkRead, planId, projectId, tab.type, current, pageSize, keyword, mineOnly, isFunc, moduleFilter]);
   useEffect(() => { void load(); }, [load, refreshToken]);
 
-  /** 功能页签才有精确结论可取（size 取后端上限 200 ≥ 本页 50；失败空 Map → 画「—」）。 */
+  // 缺口①：功能页签才拉模块树做只读过滤轴（其余页签零请求——不画一个用不上的选择器）。
+  // 失败 → moduleTreeError（选择器旁一条错误条 + 重试），不静默吞成「没有模块」。
+  const loadModuleTree = useCallback(async (): Promise<void> => {
+    if (!canLinkRead || !isFunc) return;
+    setModuleTreeError(null);
+    try {
+      const t = await functionalApi.tree(projectId);
+      setModuleTree(t.tree);
+    } catch (e: unknown) {
+      setModuleTree([]);
+      setModuleTreeError(e instanceof ApiErr ? e.message : "模块树加载失败");
+    }
+  }, [canLinkRead, isFunc, projectId]);
+  useEffect(() => { void loadModuleTree(); }, [loadModuleTree, refreshToken]);
+
+  /** 功能页签才有精确结论可取（size 取后端上限 200 ≥ 本页 50；失败空 Map → 画「—」）。
+   *  module_id 一并传进结论映射：主表按模块过滤了，结论列必须跟着同一把尺子，
+   *  否则主表缩了、结论 Map 还画全量，「执行结论」列会对不上行。 */
   useEffect(() => {
     if (!canLinkRead || !isFunc || rows.length === 0) { setFuncMap(new Map()); return; }
     void (async () => {
       try {
-        const r = await planApi.listFunctional(planId, { project_id: projectId, current: 1, size: 200 });
+        const r = await planApi.listFunctional(planId, {
+          project_id: projectId, current: 1, size: 200,
+          ...(moduleFilter ? { module_id: moduleFilter } : {}),
+        });
         setFuncMap(new Map(r.items.map((x) => [x.link_id, x])));
       } catch { setFuncMap(new Map()); }
     })();
-  }, [canLinkRead, isFunc, planId, projectId, rows]);
+  }, [canLinkRead, isFunc, planId, projectId, rows, moduleFilter]);
 
   // join 的唯一键：status.links[i].link_id == 行 id（与 linksTab 口径 ② 逐字同）。
   const statusMap = useMemo(
@@ -120,13 +161,17 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
     [status],
   );
 
-  // 两个筛选条件（关键词 / 只看指派给我的）任一活着，空表就是「筛空了」而不是「没有」。
-  const isFiltered = keyword !== "" || mineOnly;
+  // 筛选条件（关键词 / 只看指派给我的 / 模块）任一活着，空表就是「筛空了」而不是「没有」。
+  // 模块过滤只在功能页签存在，所以 moduleFilter 参与 isFiltered 对非功能页签恒 false（无影响）。
+  const isFiltered = keyword !== "" || mineOnly || (isFunc && moduleFilter !== null);
   /** 空态括号里那句「怎么回到全量」：只提**当前活着**的那几个条件。
-   *  写死一句「清空关键词」在开关开着、关键词为空时是假话（输入框本来就是空的）。 */
-  const filterClearWords = mineOnly
-    ? (keyword ? "关掉「只看指派给我的」并清空关键词" : "关掉「只看指派给我的」")
-    : "清空关键词";
+   *  写死一句「清空关键词」在开关开着、关键词为空时是假话（输入框本来就是空的）。
+   *  缺口①：模块过滤活着时也要被这句话承认（指着一个已选模块说「清空关键词看全部」是撒谎）。 */
+  const filterClearWords = [
+    mineOnly ? "关掉「只看指派给我的」" : "",
+    keyword ? "清空关键词" : "",
+    isFunc && moduleFilter ? "清掉模块过滤" : "",
+  ].filter(Boolean).join("并") || "清空关键词";
 
   function removeLink(row: PlanLinkRow): void {
     Modal.confirm({
@@ -231,7 +276,31 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
           onChange={(e) => { setMineOnly(e.target.checked); setCurrent(1); }}>
           只看指派给我的
         </Checkbox>
+        {/* 缺口①：只读模块过滤——**只在功能页签渲染**。选中模块 ⇒ 主表按该模块子树过滤
+            （后端 plan_cases_by_type 复用 _functional_subtree_ids）。TreeSelect 是只读视图轴：
+            不搬 ModuleTree 的重命名/删除/排序/回收站（那些是功能用例域的管理动作，
+            在计划详情里点＝越权改功能用例域数据）。treeDefaultExpandAll 让层级一眼可辨。 */}
+        {isFunc && (
+          <TreeSelect
+            style={{ width: 220 }} allowClear treeDefaultExpandAll
+            placeholder="全部模块" data-testid={"plan-case-module-" + tab.type}
+            value={moduleFilter ?? undefined}
+            onChange={(v) => { setModuleFilter(v ?? null); setCurrent(1); }}
+            treeData={flattenModuleTree(moduleTree)}
+            notFoundContent={moduleTreeError ? "模块树没取到" : "还没有模块"}
+          />
+        )}
       </Space>
+      {isFunc && moduleTreeError && (
+        <Alert type="error" showIcon style={{ marginBottom: 8 }}
+          data-testid={"plan-case-module-error-" + tab.type}
+          message="模块树加载失败"
+          description={<Space>
+            <EchoBlock text={moduleTreeError} />
+            <Button size="small" data-testid={"plan-case-module-retry-" + tab.type}
+              onClick={() => void loadModuleTree()}>重试</Button>
+          </Space>} />
+      )}
       {error && (
         <Alert type="error" showIcon style={{ marginBottom: 8 }}
           data-testid={"plan-detail-cases-error-" + tab.type}
@@ -260,7 +329,8 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
             // 否则「清除筛选」只清一半 = 点完还是空表。没生效的那个置回 false/"" 是空操作。
             <Button size="small" data-testid={"plan-case-clear-" + tab.type}
               onClick={() => {
-                setKwInput(""); setKeyword(""); setMineOnly(false); setCurrent(1);
+                setKwInput(""); setKeyword(""); setMineOnly(false);
+                setModuleFilter(null); setCurrent(1);
               }}>清除筛选</Button>
           ) : undefined} /> }} />
       <div className="tp-cardfoot">

@@ -1,4 +1,4 @@
-﻿// 测试计划详情页（D183 步 6b）组件测试。fetch 全 mock，同 plans.test.tsx 手法（最新同族）。
+// 测试计划详情页（D183 步 6b）组件测试。fetch 全 mock，同 plans.test.tsx 手法（最新同族）。
 // 这份文件防的谎，逐条编号：
 // ① 无 testplan:plan:read → 闸门一句人话，**任何请求一条都不发**（含 /status、/case-links、
 //    /reports、/envs——门在 effect 上，不在渲染里）；
@@ -228,6 +228,8 @@ interface Opts {
   manyCases?: number;
   /** G02：类型页签 /cases **首拉** 503（错误条 + 空态文案分岔 + 原地重试真重发腿）。 */
   casesFail?: boolean;
+  /** 缺口①：功能模块树 /functional-modules/tree 503（模块过滤错误条 + 重试腿）。 */
+  moduleTreeFail?: boolean;
   /** G03：report-preview 首拉 503（错误条 + 「失败不留谎」清屏腿）。 */
   previewFail?: boolean;
   /** G03：report-preview 响应整块覆盖（report:null / env_ids 非空等腿）。 */
@@ -299,6 +301,26 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
     }
     if (url.startsWith("/api/v1/projects/p1/members") && method === "GET") {
       return resp(200, { items: MEMBERS, next_cursor: null });
+    }
+    // 缺口①：功能模块树（只读过滤轴的数据源）。root「结算」挂 child「下单」，
+    // 与 planMinder 的 mod1 同族但独立一棵（functional_module，不是 plan_module）。
+    // moduleTreeFail 让「模块树加载失败」那条腿能验错误条 + 重试。
+    if (url.startsWith("/api/v1/functional-modules/tree") && method === "GET") {
+      if (over.moduleTreeFail) {
+        return resp(503, { code: "module_tree_unavailable", message: "模块服务暂不可用", details: {} });
+      }
+      return resp(200, {
+        tree: [
+          { id: "mod-root", name: "结算", parent_id: null, sort: 0, status: "normal",
+            children: [
+              { id: "mod-child", name: "下单", parent_id: "mod-root", sort: 0, status: "normal",
+                children: [] },
+            ] },
+          { id: "mod-other", name: "履约", parent_id: null, sort: 1, status: "normal",
+            children: [] },
+        ],
+        recycled: [],
+      });
     }
     // D206 三条写面必须排在泛化的 /case-links 之前（否则会被 POST→201 分支吞掉）。
     if (url.endsWith("/case-links/assign") && method === "POST") {
@@ -511,8 +533,16 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
           subject_name: "大批量接口用例" + (i + 1),
           executor_id: i % 2 === 0 ? "u1" : "u2" }));
       const byType: Record<string, PlanLinkRow[]> = {
-        functional: [link("lkF", { subject_type: "functional_case", subject_id: "fc1",
-          subject_name: "登录功能用例" })],
+        // 缺口①：功能页签三条用例分挂三个模块（root/child/other），验模块子树过滤。
+        // 关联行不带 module_id（plan_case_link 没这列），模块归属在桩里按 subject_id 记。
+        functional: [
+          link("lkF", { subject_type: "functional_case", subject_id: "fc1",
+            subject_name: "登录功能用例" }),
+          link("lkF2", { subject_type: "functional_case", subject_id: "fc2",
+            subject_name: "下单功能用例" }),
+          link("lkF3", { subject_type: "functional_case", subject_id: "fc3",
+            subject_name: "履约功能用例" }),
+        ],
         api: over.manyCases ? many
           : [link("lkA1", { subject_id: "c1", subject_name: "接口用例A", executor_id: "u1" }),
             link("lkA2", { subject_id: "c2", subject_name: "接口用例B", env_id: "e1",
@@ -521,6 +551,10 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
           subject_name: "结算主链路" })],
         ui: [], performance: [],
       };
+      // 缺口①：功能用例的模块归属（桩侧的「用例本体 module_id」）。fc1 挂 root、
+      // fc2 挂 child（root 的子）、fc3 挂 other。子树过滤 = root 含 fc1+fc2、child 只含 fc2。
+      const fcModule: Record<string, string> = { fc1: "mod-root", fc2: "mod-child",
+        fc3: "mod-other" };
       const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
       const t = q.get("type") ?? "";
       if (!(t in byType)) {
@@ -532,6 +566,14 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
       // "true"/"True" 都算开（前端 qs() 发 String(true)="true"，Pydantic 两种拼法都认）。
       const mine = (q.get("mine_only") ?? "").toLowerCase() === "true";
       if (mine) items = items.filter((l) => l.executor_id === "u1");
+      // 缺口①：module_id 子树过滤——**只对 functional 生效**（其余类型后端忽略，桩同款）。
+      // 子树 = 选中模块 + 其所有后代（mod-root 含 mod-child）。与后端 _functional_subtree_ids 同尺。
+      const moduleId = q.get("module_id");
+      if (moduleId && t === "functional") {
+        const subtree = new Set<string>([moduleId]);
+        if (moduleId === "mod-root") subtree.add("mod-child"); // root 的子树含 child
+        items = items.filter((l) => subtree.has(fcModule[l.subject_id] ?? ""));
+      }
       const cur = Number(q.get("current") ?? "1");
       const size = Number(q.get("size") ?? "50");
       const start = (cur - 1) * size;
@@ -1770,10 +1812,15 @@ describe("D225 执行计划", () => {
     if (!runFn) throw new Error("抠不出 runFromConfig 的函数体——改名/挪走要跟进");
     const body = runFn[1];
     const iClose = body.indexOf("setRunCfgOpen(false)");
-    const iExec = body.indexOf("executePlan");
+    // 匹配真实调用 void executePlan()，不是注释里提到的裸词 executePlan（⑳h 源码门
+    // 的注释本身含「executePlan」字样，裸 indexOf 会误匹配到注释、把顺序判反）。
+    const iExec = body.indexOf("void executePlan()");
     expect(iClose).toBeGreaterThanOrEqual(0);
     expect(iExec).toBeGreaterThan(iClose);
-    expect(body.slice(0, iExec)).not.toMatch(/\bawait\b|\bthen\s*\(/);
+    // 查「关窗 → 投递」之间那一段可执行代码：不许有 await / .then。从 iClose 起切而非
+    // 从头切——函数体顶上的注释本身在解释「不许 await / .then」，含这两个词，从头切会
+    // 把注释误判成违例（⑳h 源码门的注释即证）。
+    expect(body.slice(iClose, iExec)).not.toMatch(/\bawait\b|\bthen\s*\(/);
     // 3) onClose 同样只关窗，不许顺带投递、也不许把关窗挂到 Promise 后面
     const close = code(src).match(/<RunConfigModal[\s\S]*?onClose=\{([^}]*)\}/);
     if (!close) throw new Error("抠不出 RunConfigModal 的 onClose——弹窗接线被改形状了");
@@ -2171,6 +2218,73 @@ describe("G02 类型页签：懒挂与请求形状 / 服务端关键词", () => 
     await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(4));
     expect(gets("/plans/p1/cases").at(-1)!.url).not.toContain("keyword");
     expect(screen.getByTestId("plan-case-row-lkA2")).not.toBeNull();
+  });
+
+  // 缺口①（2026-12-17）：功能页签的只读模块过滤。这一节断的是**module_id 进了主表请求**
+  // （/plans/p1/cases 的 query），不是组件里那个 state——开关对了但没进 wire 是本任务最可能
+  // 的失效形状：表看起来筛过了，而「共 N 条」是服务端按全量报的，只有 URL 能证伪。
+  it("功能页签选父模块 ⇒ 主表带 module_id 且含子树用例；选叶子 ⇒ 只自己；清掉 ⇒ 键不发", async () => {
+    mockBackend();
+    renderPage();
+    await openCaseTab("functional");
+    // 进功能页签：模块树被拉一次（只读过滤轴的数据源），主表先画全量三条。
+    await waitFor(() => expect(gets("/functional-modules/tree")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkF3")).not.toBeNull());
+    expect(screen.getByTestId("plan-detail-cases-functional").textContent).toContain("共 3 条");
+    // 选中父模块「结算」(mod-root)：子树 = root + child ⇒ fc1(root)+fc2(child)，不含 fc3(other)。
+    const tree = screen.getByTestId("plan-case-module-functional");
+    fireEvent.mouseDown(tree.querySelector(".ant-select-selector") as Element);
+    const rootOpt = await screen.findByTitle("结算");
+    fireEvent.click(rootOpt);
+    await waitFor(() => {
+      const cs = gets("/plans/p1/cases").filter((c) => qsOf(c.url).get("type") === "functional");
+      expect(qsOf(cs.at(-1)!.url).get("module_id")).toBe("mod-root");
+    });
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkF")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkF2")).not.toBeNull());
+    expect(screen.queryByTestId("plan-case-row-lkF3")).toBeNull(); // other 分支不在 root 子树
+    expect(screen.getByTestId("plan-detail-cases-functional").textContent).toContain("共 2 条");
+    // 选叶子「下单」(mod-child)：只 fc2。
+    fireEvent.mouseDown(tree.querySelector(".ant-select-selector") as Element);
+    const childOpt = await screen.findByTitle("下单");
+    fireEvent.click(childOpt);
+    await waitFor(() => {
+      const cs = gets("/plans/p1/cases").filter((c) => qsOf(c.url).get("type") === "functional");
+      expect(qsOf(cs.at(-1)!.url).get("module_id")).toBe("mod-child");
+    });
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkF2")).not.toBeNull());
+    expect(screen.queryByTestId("plan-case-row-lkF")).toBeNull(); // root 不是 child 子树
+    expect(screen.queryByTestId("plan-case-row-lkF3")).toBeNull();
+    expect(screen.getByTestId("plan-detail-cases-functional").textContent).toContain("共 1 条");
+    // 「全部模块」= 不传 module_id：首拉（moduleFilter=null）那条请求就没有 module_id 键。
+    // （allowClear 的 × 在 jsdom 里要 hover 才挂载、点不稳，清除腿改由「清除筛选」按钮那条
+    //  空态把手覆盖——它是真 Button，jsdom 点得动；这里只钉「不选 = 不带键」这条诚实口径。）
+    const firstFunc = gets("/plans/p1/cases").find(
+      (c) => qsOf(c.url).get("type") === "functional" && !qsOf(c.url).has("module_id"));
+    expect(firstFunc).not.toBeUndefined();
+  });
+
+  it("模块过滤入口只在功能页签渲染；接口页签无入口（诚实：不画一个用不上的选择器）", async () => {
+    mockBackend();
+    renderPage();
+    await openCaseTab("functional");
+    await waitFor(() => expect(gets("/functional-modules/tree")).toHaveLength(1));
+    expect(screen.getByTestId("plan-case-module-functional")).not.toBeNull();
+    // 切到接口页签：模块入口不渲染，且接口页签零模块树请求（懒挂纪律同 G02）。
+    await openCaseTab("api");
+    expect(screen.queryByTestId("plan-case-module-api")).toBeNull();
+    expect(gets("/functional-modules/tree")).toHaveLength(1); // 没因为切页签再拉
+  });
+
+  it("模块树加载失败 ⇒ 错误条 + 重试真重发；不静默吞成「没有模块」", async () => {
+    mockBackend({ moduleTreeFail: true });
+    renderPage();
+    await openCaseTab("functional");
+    // 错误条上屏（诚实：取不到 ≠ 没有），且带原地重试把手。
+    expect(await screen.findByTestId("plan-case-module-error-functional")).not.toBeNull();
+    const before = gets("/functional-modules/tree").length;
+    fireEvent.click(screen.getByTestId("plan-case-module-retry-functional"));
+    await waitFor(() => expect(gets("/functional-modules/tree").length).toBe(before + 1));
   });
 });
 

@@ -63,6 +63,8 @@ import BugsTab from "./planDetail/bugsTab";
 import ReportsTab from "./planDetail/reportsTab";
 import CaseTypeTab, { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
 import SummaryTab from "./planDetail/summaryTab";
+// 缺口②（2026-12-17）：计划评论卡（ui/PlanComments.tsx，与功能用例评论卡同族）。
+import PlanComments from "../ui/PlanComments";
 // R-6：执行配置弹窗（执行钮的那一跳改到这里；execModal.tsx 里的 FuncExecModal 是**功能用例**
 // 的执行弹窗，与本卡无关，别混用）。
 import { RunConfigModal } from "./planDetail/runConfigModal";
@@ -86,6 +88,9 @@ function Detail() {
   const canExecute = can(perms, "testplan:plan:execute");
   // D231：关注是写副作用，门是 :update（后端 plan_follow/plan_unfollow 同一位）；缺位不摆钮。
   const canUpdate = can(perms, "testplan:plan:update");
+  // 缺口②：评论写位 testplan:plan:comment（后端新开位，零迁移生效）。读位复用上面的
+  // mayRead（testplan:plan:read）——评论列表与计划详情同一道读门。
+  const canComment = can(perms, "testplan:plan:comment");
   // D342：计划脑图受项目开关管——关掉的项目里连页签都不出。
   const minderOn = useAppEnabled(projectId, "minder.enable");
 
@@ -377,6 +382,20 @@ function Detail() {
               <SummaryTab planId={plan.id} projectId={projectId} perms={perms}
                 refreshToken={refreshToken} />
             ),
+          },
+          /* 缺口②（2026-12-17）：计划评论页签。读门复用 mayRead（testplan:plan:read）——
+             评论列表与计划详情同一道读门，没有这一位的用户连页签都不出（与 minder/bugs
+             的缺位不出页签同款）。写位在卡内部按 canComment 分流（无写位只读不摆回复/
+             编辑/删除/发表钮）。懒挂：评论不是进页就看的，按需取数。 */
+          {
+            key: "comments",
+            label: <span data-testid="plan-tab-comments">评论</span>,
+            children: mayRead ? (
+              <div style={{ padding: 16 }}>
+                <PlanComments projectId={projectId} planId={plan.id}
+                  meId={user?.id ?? ""} canWrite={canComment} />
+              </div>
+            ) : null,
           },
         ]}
       />

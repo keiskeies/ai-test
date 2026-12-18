@@ -1,4 +1,4 @@
-﻿// 定时任务管理（§11.4.17，1E 前端补记；后端 schedule/service.py + schemas.py 为准）。
+// 定时任务管理（§11.4.17，1E 前端补记；后端 schedule/service.py + schemas.py 为准）。
 //
 // 本页四条命门口径（写错就是假门，逐条对后端）：
 // ① cron 合法性的唯一裁判是后端（5 段式否则 422、crontab 原话进 message）——前端**零校验**、
@@ -44,6 +44,7 @@ import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { useAuth } from "../auth/store";
+import { analysisApi } from "../api/analysis";
 import { can, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
 import { syncApi } from "../api/apiSync";
@@ -109,20 +110,32 @@ export interface Next5Out {
 // D345 增 openapi_sync（OpenAPI 在线同步源到点拉取，走 api_test 的 openapi_sync_run 引擎）。
 // D390 增 retention_cleanup（到点按项目做保留期清理＝MS CLEAN_UP_REPORT；subject_id 哨兵存
 // project_id，全项目维护、无任务级对象/环境）。
-// 只有 Scenario 可绑任务级环境（perf_case / openapi_sync / retention_cleanup 引擎不读任务级
-// env，与 plan 同理）；非 scenario 切过去时抽屉隐藏环境框并把 env_id 提交为 null（后端复核）。
+// 可绑任务级环境的主体 = scenario / perf_case / ui_case（与后端 _check_env_binding 同尺，
+// 见 SUBJECT_CAN_BIND_ENV）；plan / plan_report / openapi_sync / retention_cleanup 不绑，
+// 切过去时抽屉隐藏环境框并把 env_id 提交为 null（后端复核）。
 const SUBJECT_OPTIONS = [
   { value: "scenario", label: "场景（scenario）" },
   { value: "plan", label: "测试计划（plan）" },
   { value: "plan_report", label: "计划报告（plan_report）" },
   { value: "perf_case", label: "性能（perf_case）" },
+  // MeterSphere 复刻 W1：UI 用例定时执行（后端 schedule SUBJECT_TYPES 同步加了 ui_case）。
+  { value: "ui_case", label: "UI 用例（ui_case）" },
   { value: "openapi_sync", label: "OpenAPI同步（openapi_sync）" },
   { value: "retention_cleanup", label: "保留期清理（retention_cleanup）" },
+  // G30（W2 dev-report）：企业邮件报告（到点把某报表定义发成邮件；subject_id 即报表定义 id）。
+  { value: "report_email", label: "企业邮件报告（report_email）" },
 ];
 const SUBJECT_LABEL: Record<string, string> = {
   scenario: "场景", plan: "测试计划", plan_report: "计划报告", perf_case: "性能",
-  openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
+  ui_case: "UI 用例", openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
+  report_email: "企业邮件报告",
 };
+// 可绑任务级环境的主体（与后端 schedule/service.py 的 _check_env_binding 同尺）：
+// 后端只拦 plan/plan_report/openapi_sync/retention_cleanup 四类（422），其余主体都可绑。
+// 之前前端写死「只有 scenario」，与后端不同尺——ui_case/perf_case 定时执行其实读 env_id。
+// MeterSphere 复刻 W1：改成显式排除集，前后端同尺。
+const SUBJECT_NO_ENV = new Set(["plan", "plan_report", "openapi_sync", "retention_cleanup"]);
+const SUBJECT_CAN_BIND_ENV = new Set(["scenario", "perf_case", "ui_case"]);
 
 /** 高级搜索的候选值：主体类型复用页面同一份 SUBJECT_OPTIONS（不另抄一份词表）。 */
 const SCHEDULE_FILTER_OPTIONS: Record<string, Option[]> = {
@@ -394,7 +407,7 @@ function shortId(id: string): string {
 
 interface Cands { options: Option[]; error: string | null; is403?: boolean }
 
-function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perfCases, syncSources, onClose, onSaved }: {
+function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perfCases, uiCases, syncSources, reportDefs, onClose, onSaved }: {
   open: boolean;
   editing: TaskRow | null;
   projectId: string;
@@ -405,8 +418,12 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
   plans: Cands | null;
   /** 性能用例候选（D366）：同上，主体类型 = perf_case 时用。 */
   perfCases: Cands | null;
+  /** UI 用例候选（MeterSphere 复刻 W1）：同上，主体类型 = ui_case 时用。 */
+  uiCases: Cands | null;
   /** OpenAPI 同步源候选（D345）：同上，主体类型 = openapi_sync 时用。 */
   syncSources: Cands | null;
+  /** 企业邮件报告候选（G30 W2 dev-report）：报表定义 id 即 subject_id，页体拉一次共用。 */
+  reportDefs: Cands | null;
   onClose: () => void;
   onSaved: (row: TaskRow) => void;
 }) {
@@ -522,8 +539,10 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
       subject_type: subjectType,
       subject_id: effSubjectId,
       cron: planCron,
-      // plan 不绑任务级环境（后端同尺 422）；切主体时界面上也藏了环境框。
-      env_id: subjectType === "scenario" ? envId : null,
+      // 环境绑定与后端 _check_env_binding 同尺：只拦 plan/plan_report/openapi_sync/
+      // retention_cleanup 四类（它们没有任务级环境或语义不同），其余主体（scenario/
+      // perf_case/ui_case）都可绑。MeterSphere 复刻 W1：ui_case 定时执行读 env_id。
+      env_id: SUBJECT_CAN_BIND_ENV.has(subjectType) ? envId : null,
       enabled,
       notify_channel_ids: channelIds,
     };
@@ -545,9 +564,13 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
   // 候选按主体类型各走各的名单（三张表 id 空间互不相通，混一份就绑错对象）：
   // 计划类走 plans（D377 isPlanSubject 三份同尺）；性能走 perfCases（D366）；
   // OpenAPI 同步源走 syncSources（D345）；其余（scenario）走 scenarios。
+  // G30（W2 dev-report）：企业邮件报告的 subject_id 是报表定义 id，候选走 reportDefs
+  // （/analysis/report-definitions），与场景/计划/性能/同步源的 id 空间互不相通。
   const cands = isPlanSubject(subjectType) ? plans
     : subjectType === "perf_case" ? perfCases
+    : subjectType === "ui_case" ? uiCases
     : subjectType === "openapi_sync" ? syncSources
+    : subjectType === "report_email" ? reportDefs
     : scenarios;
 
   return (
@@ -575,7 +598,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
               // 一条指向不存在对象的关联）；计划类主体不绑环境，切过去连带把 env 清空。
               setSubjectType(v);
               setSubjectId(null);
-              if (v !== "scenario") setEnvId(null);
+              if (!SUBJECT_CAN_BIND_ENV.has(v)) setEnvId(null);
             }} />
         </div>
         <div>
@@ -595,7 +618,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
               onChange={(v) => setSubjectId(v)} />
           )}
         </div>
-        {subjectType === "scenario" && (
+        {SUBJECT_CAN_BIND_ENV.has(subjectType) && (
           <div>
             <Typography.Text strong>环境（可选）</Typography.Text>
             <Select allowClear style={{ width: "100%" }} value={envId} placeholder={envs ? "不绑定环境" : "加载中…"}
@@ -740,6 +763,23 @@ function TasksPanel() {
   const [drawer, setDrawer] = useState<{ editing: TaskRow | null } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
+  // G30（W2 dev-report）：企业邮件报告候选 = 报表定义（subject_id 即报表定义 id）。
+  // 与 scenarios/plans 同款：页体拉一次，主体列名字 + 抽屉下拉共用。无 project_id 不拉。
+  const [reportDefs, setReportDefs] = useState<Cands | null>(null);
+  useEffect(() => {
+    if (!projectId) { setReportDefs(null); return; }
+    let dead = false;
+    void (async () => {
+      try {
+        const r = await analysisApi.reportDefinitions(projectId, "all");
+        if (!dead) setReportDefs({ options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null });
+      } catch (e) {
+        if (!dead) setReportDefs({ options: [], error: e instanceof ApiErr ? e.message : "报表定义列表加载失败" });
+      }
+    })();
+    return () => { dead = true; };
+  }, [projectId]);
+
   // 场景候选拉在页体（size=200 一页，与 reports.tsx 筛选项同口径）：主体列的「场景名」
   // 和抽屉的选场景下拉共用这一份——列里每行再发一次请求是 N+1，抽屉自己再拉一份是两套真相。
   // 静默拉：失败只留错误原话给抽屉控件；主体列自然降级成截断 id。
@@ -805,6 +845,27 @@ function TasksPanel() {
     return m;
   }, [perfCases]);
 
+  // MeterSphere 复刻 W1：UI 用例候选同款拉在页体（ui_case 主体列的名字 + 抽屉下拉共用）。
+  const [uiCases, setUiCases] = useState<Cands | null>(null);
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      try {
+        const r = await get<Page<{ id: string; name: string }>>(
+          "/ui-cases?" + new URLSearchParams({ project_id: projectId, size: "200" }), { silent: true });
+        if (!dead) setUiCases({ options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null });
+      } catch (e) {
+        if (!dead) setUiCases({ options: [], error: e instanceof ApiErr ? e.message : "UI 用例列表加载失败" });
+      }
+    })();
+    return () => { dead = true; };
+  }, [projectId]);
+  const uiCaseName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const o of uiCases?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);
+    return m;
+  }, [uiCases]);
+
   // D345：OpenAPI 在线同步源候选（openapi_sync 主体列 + 抽屉下拉共用）。url 展示为标签。
   // G15 起改走 api/apiSync.ts 共享客户端（apiSyncSources.tsx 管理页同一份，形状不再两处手写）。
   // 取数前按 api:def:create 自闸：这条 GET 的派发层验的就是它（core/service.py 对 GET 也
@@ -833,6 +894,13 @@ function TasksPanel() {
     for (const o of syncSources?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);
     return m;
   }, [syncSources]);
+  // G30：企业邮件报告主体列名字（报表定义名）。reportDefs 在抽屉候选区声明（cands 之前），
+  // 这里只建 id→名映射，与 subjectName/planName 等同区。
+  const reportEmailName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const o of reportDefs?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);
+    return m;
+  }, [reportDefs]);
 
   // Ctrl+K 直达落点（?q=<任务id>）：那一条标出来。形状逐字抄 uiElements.tsx:70-78，
   // 三条来由在那边的注释里都挨过打，这里一条都不能丢：
@@ -972,10 +1040,13 @@ function TasksPanel() {
         // plan_report 的 subject_id 也是 plan_id，与 plan 共用 /plans 那份名单）。
         // D390：retention_cleanup 的 subject_id 是项目哨兵，不在任何对象名单里——直接画
         // 截断哨兵（不查名单），其余类型照旧各查各的名单（plan/scenario id 空间不同）。
+        // G30：企业邮件报告主体列查 reportEmailName（报表定义名），不落到场景名单。
         const name = r.subject_type === "retention_cleanup" ? null
           : (isPlanSubject(r.subject_type) ? planName
             : r.subject_type === "perf_case" ? perfCaseName
+            : r.subject_type === "ui_case" ? uiCaseName
             : r.subject_type === "openapi_sync" ? syncSourceName
+            : r.subject_type === "report_email" ? reportEmailName
             : subjectName).get(r.subject_id) ?? null;
         return (
           <span data-testid={"schedule-subject-" + r.id}>
@@ -1139,7 +1210,7 @@ function TasksPanel() {
 
       <TaskDrawer open={drawer !== null} editing={drawer?.editing ?? null} projectId={projectId}
         canWrite={canUpdate} scenarios={scenarios} plans={plans} perfCases={perfCases}
-        syncSources={syncSources}
+        uiCases={uiCases} syncSources={syncSources} reportDefs={reportDefs}
         onClose={() => setDrawer(null)} onSaved={upsert} />
     </div>
   );

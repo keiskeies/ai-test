@@ -1,4 +1,4 @@
-﻿// 场景列表页（§11.4.8 / §11.5.6，T17）：左 scenario_module 树 + 右列表 + 批量条。
+// 场景列表页（§11.4.8 / §11.5.6，T17）：左 scenario_module 树 + 右列表 + 批量条。
 // 契约（nav.spec.mjs 钉死，替换本文件时必须保留）：
 //   ① 根节点 data-testid="page-scene"；② PageHead 标题「场景编排」。
 // D47-b 步5b（照接口页 8670d4c 同法）：页码分页、关键词、模块筛选全部下推到后端
@@ -49,6 +49,7 @@ import type { ModNode } from "../api/ModuleTree";
 import { downloadBlob } from "../api/ImportWizard";
 import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { sceneApi, type ScenarioImportEntry, type ScenarioListQuery, type ScenarioListRow } from "../api/scene";
+import { platformOpsApi, type Pool } from "../api/platformOps";
 import { perfApi, type PerfCaseConvertOut } from "../api/performance";
 import { announceBatch, runEach } from "../shared/batchRun";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -77,6 +78,7 @@ import { MasterDetailRow } from "../ui/MasterDetail";
 import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, MemberRow, Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
+import EditorField from "../ui/EditorField";
 // F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
 import PlanPickerModal from "../ui/PlanPickerModal";
 
@@ -200,7 +202,9 @@ function ScenesWorkbench() {
   const [refsRow, setRefsRow] = useState<Row | null>(null);
   const narrowCols = useNarrowColumns();
   /** 批量执行部分投递失败：只记失败 id 与当次环境，给「重试失败项」。 */
-  const [runRetry, setRunRetry] = useState<{ ids: string[]; envId: string | null } | null>(null);
+  const [runRetry, setRunRetry] = useState<{
+    ids: string[]; envId: string | null; failFast: boolean | null; poolId: string | null;
+  } | null>(null);
   // 命令面板动作挂在这里、回调走 ref：reload 由下面的 useServerList 产出（在其后声明），
   // effect 注册时只认 ref，避免「依赖数组引用 TDZ」。
   const reloadRef = useRef<() => Promise<void>>(async () => {});
@@ -328,6 +332,12 @@ function ScenesWorkbench() {
   // confirmLoading（blank/gen/move/run/copy-to），批量跑在 Modal.confirm 的 onOk 里，
   // 混用会让那五枚窗在批量在途时凭空转圈。
   const [perfBatchBusy, setPerfBatchBusy] = useState(false);
+  // P1④：场景变量导入导出。导出=行操作直接下载 JSON；导入=Modal 选文件 + 乐观锁 version。
+  const [varImportOpen, setVarImportOpen] = useState(false);
+  const [varImportRow, setVarImportRow] = useState<ScenarioListRow | null>(null);
+  const [varImportFile, setVarImportFile] = useState<{ name: string; variables: unknown[] } | null>(null);
+  const [varImportBusy, setVarImportBusy] = useState(false);
+  const [varImportErr, setVarImportErr] = useState<string | null>(null);
   // 三态：加载中/拉挂了下不了结论，别把真成员判成「非项目成员」（shared/ownerName.ts）
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
   // 取数失败与「项目里真的没有场景」是两句话：把失败画成实测零，是把故障演成空数据
@@ -590,6 +600,47 @@ function ScenesWorkbench() {
   const [purging, setPurging] = useState(false);
   const [move, setMove] = useState(false);
   const [moveTarget, setMoveTarget] = useState<string | null>(null);
+  // W2：批量编辑（镜像 api.tsx:1156 的三态哨兵——「不改动」与「清成空」是两件事，
+  // 混在一个 undefined 上就会误改 N 行的版本/可见性）。
+  const KEEP = "__keep__";
+  const CLEAR = "__clear__";
+  const [editOpen, setEditOpen] = useState(false);
+  const [editPublic, setEditPublic] = useState<string>(KEEP);
+  const [editVersion, setEditVersion] = useState<string>(KEEP);
+  const [editTagsAdd, setEditTagsAdd] = useState("");
+  const [editTagsRemove, setEditTagsRemove] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const splitTagsInput = (raw: string): string[] =>
+    raw.split(/[,，\s]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+  async function submitEdit(): Promise<void> {
+    const body: Record<string, unknown> = { project_id: pid, scenario_ids: sel };
+    if (editPublic !== KEEP) body.project_public = editPublic === "public";
+    if (editVersion !== KEEP) {
+      body.version_set = true;
+      body.version_id = editVersion === CLEAR ? null : editVersion;
+    }
+    const add = splitTagsInput(editTagsAdd);
+    const drop = splitTagsInput(editTagsRemove);
+    if (add.length > 0) body.tags_add = add;
+    if (drop.length > 0) body.tags_remove = drop;
+    // 后端 empty_update 会 422，但那一屏用户看不到「哪里没填」——本地先挡一次并说清楚
+    if (Object.keys(body).length <= 2) {
+      message.warning("至少改一项：公开性、所属版本或标签增删");
+      return;
+    }
+    setEditBusy(true);
+    try {
+      const r = await sceneApi.batchUpdate(body as Parameters<typeof sceneApi.batchUpdate>[0]);
+      message.success("已更新 " + r.affected + " 个场景");
+      setEditOpen(false);
+      setEditTagsAdd(""); setEditTagsRemove("");
+      setEditPublic(KEEP); setEditVersion(KEEP);
+      clearSel();
+      await reload();
+    } catch { /* client 已 toast */ }
+    finally { setEditBusy(false); }
+  }
+
   // D284：单行标签编辑弹窗（行上有 version，保存带乐观锁；冲突由 client 统一弹 409 原因）
   const [tagRow, setTagRow] = useState<Row | null>(null);
   const [tagDraft, setTagDraft] = useState<string[]>([]);
@@ -763,6 +814,20 @@ function ScenesWorkbench() {
     } catch { /* toast 在 client */ } finally { setExporting(false); }
   }
 
+  // P1⑥ 场景 JMX 导出：与 exportSelected 同口径（批量条恒带 sel），但产出 JMeter JMX 文本，
+  // 落盘成 .jmx。只导 HTTP 主干（http_direct→HTTPSampler、容器→控制器、sleep→定时器、assert→断言）；
+  // 其余 kind（sql/tcp/ui/adb/资产引用/子场景/脚本等）JMX 无对应元件，后端逐条点名降级在 notes，
+  // 前端如实展开（不谎称无损）。
+  async function exportJmxSelected(): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await sceneApi.exportJmx({ project_id: pid, scenario_ids: sel });
+      downloadBlob(new Blob([out.jmx], { type: "application/xml" }), "testpilot-scenario-export.jmx");
+      if (out.notes.length > 0) message.warning("导出 " + out.exported + " 条 JMX，另有 " + out.notes.length + " 条说明：\n" + out.notes.join("\n"));
+      else message.success("已导出 " + out.exported + " 条（JMeter JMX，只含 HTTP 主干步骤）");
+    } catch { /* toast 在 client */ } finally { setExporting(false); }
+  }
+
   // 导入（D274）：本平台导出的 JSON 快照 → /scenario-import。只认 `scenarios` 数组，
   // 不猜 MS/JMeter 格式；422 的逐条校验明细要展开到 toast（后端整批不写，用户需要知道
   // 是哪几条挡住的）。input 每次清空 value，同一份文件可以连续选两次。
@@ -803,6 +868,74 @@ function ScenesWorkbench() {
       }
       // 其余错误 client 已统一 toast
     } finally { setImporting(false); }
+  }
+
+  // —— P1④：场景变量导入导出（行操作「⋯」里）——
+  // 导出：行操作直接下载该场景的变量 JSON（敏感值已降级 ***、CSV 不导，notes 如实报）。
+  async function exportVars(row: ScenarioListRow): Promise<void> {
+    try {
+      const out = await sceneApi.variableExport({ project_id: pid, scenario_id: row.id });
+      downloadBlob(new Blob([JSON.stringify(out.variables, null, 2)], { type: "application/json" }),
+        "scenario-" + row.name + "-variables.json");
+      if (out.notes.length > 0) message.warning("已导出 " + out.exported + " 个变量：\n" + out.notes.join("\n"));
+      else message.success("已导出 " + out.exported + " 个变量");
+    } catch { /* toast 在 client */ }
+  }
+
+  // 导入：打开 Modal（选文件 + 乐观锁 version）。文件解析在 onChange 里做，
+  // 解析失败当场报错不关窗；version 用打开时的行版本，409 如实提示刷新。
+  function openVarImport(row: ScenarioListRow): void {
+    setVarImportRow(row);
+    setVarImportFile(null);
+    setVarImportErr(null);
+    setVarImportOpen(true);
+  }
+
+  async function onVarImportFile(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setVarImportErr(null);
+    let parsed: unknown;
+    try { parsed = JSON.parse(await file.text()); } catch {
+      setVarImportErr("文件不是合法 JSON");
+      return;
+    }
+    // 导出文件是变量数组（不是 {scenarios:[...]} 对象）——数组即合法。
+    if (!Array.isArray(parsed)) {
+      setVarImportErr("这不是变量导出文件：应是一个数组 [{type,name,value,description}]");
+      return;
+    }
+    setVarImportFile({ name: file.name, variables: parsed as unknown[] });
+  }
+
+  async function submitVarImport(): Promise<void> {
+    if (!varImportRow || !varImportFile) return;
+    setVarImportBusy(true);
+    setVarImportErr(null);
+    try {
+      const out = await sceneApi.variableImport({
+        project_id: pid, scenario_id: varImportRow.id,
+        version: varImportRow.version,
+        variables: varImportFile.variables as never[],
+      });
+      // 如实报：合并 N 个；notes 里的「敏感键保留旧值」要让用户看见（别谎称全部导入）。
+      const sensitive = out.notes.filter((n) => n.includes("敏感"));
+      if (sensitive.length > 0) message.warning("导入 " + out.merged + " 个变量：\n" + sensitive.join("\n"));
+      else message.success("已导入 " + out.merged + " 个变量");
+      setVarImportOpen(false);
+      await reload();
+    } catch (err) {
+      if (err instanceof ApiErr && err.status === 409) {
+        setVarImportErr("场景已被他人修改，请关闭后刷新重试（不静默覆盖）");
+      } else if (err instanceof ApiErr && err.status === 422) {
+        const items = (err.details as { items?: { index: number; reason: string }[] } | null)?.items;
+        setVarImportErr(items?.length
+          ? "导入取消（未写入任何一条）：\n" + items.map((i) => "第 " + (i.index + 1) + " 项：" + i.reason).join("\n")
+          : "导入取消：有变量不合法");
+      }
+      // 其余错误 client 已统一 toast
+    } finally { setVarImportBusy(false); }
   }
 
   // —— D291/D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）——
@@ -852,9 +985,16 @@ function ScenesWorkbench() {
   const [envsLoaded, setEnvsLoaded] = useState(false);
   // 环境取失败：placeholder 与窗内提示都要改口，且下次开窗要重试（见下面 finally）
   const [envsFailed, setEnvsFailed] = useState(false);
+  // P1③ 运行模式弹窗的诚实切片：失败停止覆写（run 级，不选=继承各场景保存的）+ 资源池
+  // （本次运行想用的池，不选=不绑池）。串行是事实（worker --pool=solo），不给并行假单选钮。
+  const [runFailFast, setRunFailFast] = useState<boolean | null>(null);
+  const [runPoolId, setRunPoolId] = useState<string | null>(null);
+  const [pools, setPools] = useState<Pool[]>([]);
+  const [poolsLoaded, setPoolsLoaded] = useState(false);
+  const [poolsFailed, setPoolsFailed] = useState(false);
 
   async function openRunModal(): Promise<void> {
-    setRunOpen(true); setRunEnvId(null);
+    setRunOpen(true); setRunEnvId(null); setRunFailFast(null); setRunPoolId(null);
     if (!envsLoaded) {
       try {
         const r = await get<Page<EnvRow>>("/envs?project_id=" + encodeURIComponent(pid)
@@ -867,6 +1007,17 @@ function ScenesWorkbench() {
         // 失败不置 envsLoaded：置了就是「一次失败永久定性」。原来这句注释写的是
         // 「失败不假装环境列表为空是同一句话」，而它描述的正是假装本身——
         // envs=[] + envsLoaded=true 让 placeholder 从此只可能喊「还没有环境」。
+      }
+    }
+    // 资源池同款口径：只拉启用的（enabledOnly），失败不置 loaded、下次开窗重试。
+    if (!poolsLoaded) {
+      try {
+        const r = await platformOpsApi.pools(pid, undefined, true);
+        setPools(r.items);
+        setPoolsFailed(false);
+        setPoolsLoaded(true);
+      } catch {
+        setPools([]); setPoolsFailed(true);
       }
     }
   }
@@ -891,19 +1042,24 @@ function ScenesWorkbench() {
     } catch { /* client 已 toast */ }
   }
 
-  async function submitBatchRun(ids: string[] = sel, envId: string | null = runEnvId): Promise<void> {
+  async function submitBatchRun(ids: string[] = sel, envId: string | null = runEnvId,
+    failFast: boolean | null = runFailFast, poolId: string | null = runPoolId): Promise<void> {
     setBusy(true);
     try {
       // D258：一次请求投递整批。预检（存在/状态/重复/环境可解析）全有或全无；
       // 投递本身逐条 commit，broker 中途挂掉时回包用 failed[] 如实说明——
       // 所以提示不能只说勾选数，必须说「已入队几个」并点出没投递的那几条。
-      const r = await sceneApi.batchRun({ project_id: pid, scenario_ids: ids, env_id: envId });
+      // P1③：fail_fast / resource_pool_id 同款透传（null=没覆写，后端不落键）。
+      const r = await sceneApi.batchRun({
+        project_id: pid, scenario_ids: ids, env_id: envId,
+        fail_fast: failFast, resource_pool_id: poolId,
+      });
       const n = r.run_ids.length;
       if (r.failed.length === 0) {
         setRunRetry(null);
         message.success("已入队 " + n + " 个执行，进度看报告中心");
       } else {
-        setRunRetry({ ids: r.failed.map((f) => f.scenario_id), envId });
+        setRunRetry({ ids: r.failed.map((f) => f.scenario_id), envId, failFast, poolId });
         message.warning("已入队 " + n + " 个，" + r.failed.length + " 个没投递成功："
           + r.failed.map((f) => f.message).join("；"));
       }
@@ -1095,6 +1251,14 @@ function ScenesWorkbench() {
             onClick: () => { setMove(true); setMoveTarget(null); },
           },
           {
+            key: "edit", label: "批量编辑", testId: "scene-batch-edit",
+            onClick: () => {
+              setEditPublic(KEEP); setEditVersion(KEEP);
+              setEditTagsAdd(""); setEditTagsRemove("");
+              setEditOpen(true);
+            },
+          },
+          {
             key: "copy", label: "复制", testId: "scene-batch-copy",
             onClick: () => void batchDuplicate(),
           },
@@ -1121,6 +1285,10 @@ function ScenesWorkbench() {
         ...(canRead ? [{
           key: "export", label: "导出", testId: "scene-batch-export",
           onClick: () => void exportSelected(),
+        }] : []),
+        ...(canRead ? [{
+          key: "export-jmx", label: "导出 JMX", testId: "scene-batch-export-jmx",
+          onClick: () => void exportJmxSelected(),
         }] : []),
         ...(canDelete ? [{
           key: "del", label: "回收站", danger: true as const, separatorBefore: true, testId: "scene-batch-del",
@@ -1296,7 +1464,8 @@ function ScenesWorkbench() {
             message={`${runRetry.ids.length} 个场景没投递成功`}
             description="其余已入队。可以只重试没投递成功的这几条。"
             action={<Button size="small" data-testid="scene-run-retry-btn" loading={busy}
-              onClick={() => void submitBatchRun(runRetry.ids, runRetry.envId)}>重试失败项</Button>}
+              onClick={() => void submitBatchRun(runRetry.ids, runRetry.envId, runRetry.failFast,
+          runRetry.poolId)}>重试失败项</Button>}
             onClose={() => setRunRetry(null)} />
         )}
         {loadError && (
@@ -1470,6 +1639,15 @@ function ScenesWorkbench() {
                     key: "tags", label: "编辑标签", testId: "scene-tags-edit",
                     onClick: () => { setTagRow(r); setTagDraft(r.tags ?? []); },
                   }] : []),
+                  // P1④：变量导入导出（读/写都在 canUpdate 门内——导出是读但跟改写动作一起放，
+                  // 导入是写必须 canUpdate；两个都收进 ⋯，不占主操作位）。
+                  ...(canUpdate ? [{
+                    key: "var-export", label: "导出变量", testId: "scenario-var-export",
+                    onClick: () => void exportVars(r),
+                  }, {
+                    key: "var-import", label: "导入变量", testId: "scenario-var-import",
+                    onClick: () => openVarImport(r),
+                  }] : []),
                   ...(canDelete ? [{
                     key: "del", label: "回收", danger: true, separatorBefore: true, testId: "scene-delete",
                     onClick: () => removeOne(r),
@@ -1623,6 +1801,43 @@ function ScenesWorkbench() {
           options={flatten(tree)} onChange={(v) => setMoveTarget(v ?? null)} />
       </Modal>
 
+      {/* W2：批量编辑（镜像 api.tsx:2033 的弹窗）。四项各自独立三态，「不改动」是显式 KEEP，
+          版本额外有 CLEAR（解绑）——用 undefined 兼职「清除」会误改 N 行的版本。 */}
+      <ModalShell centered open={editOpen} title={"批量编辑 " + sel.length + " 个场景"}
+        okText="应用" cancelText="取消" confirmLoading={editBusy} destroyOnHidden size="sm"
+        okButtonProps={{ "data-testid": "scene-edit-ok" }}
+        onOk={() => void submitEdit()} onCancel={() => setEditOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只改你动过的那几项，其余保持各场景原值；全有或全无，标签是增删不是覆盖。
+        </Typography.Paragraph>
+        <EditorField label="可见性">
+          <Select data-testid="scene-edit-public" style={{ width: "100%" }} value={editPublic}
+            onChange={setEditPublic}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: "public", label: "项目内公开" },
+              { value: "private", label: "仅负责人可见" },
+            ]} />
+        </EditorField>
+        <EditorField label="所属版本">
+          <Select data-testid="scene-edit-version" style={{ width: "100%" }} value={editVersion}
+            onChange={setEditVersion}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: CLEAR, label: "解除版本绑定" },
+              ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
+            ]} />
+        </EditorField>
+        <EditorField label="追加标签">
+          <Input data-testid="scene-edit-tags-add" value={editTagsAdd} placeholder="逗号分隔，原有标签保留"
+            onChange={(e) => setEditTagsAdd(e.target.value)} />
+        </EditorField>
+        <EditorField label="移除标签">
+          <Input data-testid="scene-edit-tags-remove" value={editTagsRemove} placeholder="逗号分隔"
+            onChange={(e) => setEditTagsRemove(e.target.value)} />
+        </EditorField>
+      </ModalShell>
+
       {/* 批量执行（D70）：选环境 → 逐个 enqueue。不选 = 各自用场景配置的环境（与编辑器
           scene-env 的 allowClear 同一语义，后端 scenario_run 的 env_id or s.env_id）；
           「无环境可跑」在前端点名拦下，不投递注定失败的 run。 */}
@@ -1649,8 +1864,29 @@ function ScenesWorkbench() {
                 : "其中 " + runBlocked.length + " 个场景没有配置环境：选一个覆写环境，或取消勾选它们"}
             </Typography.Text>
           )}
-          <Typography.Text className="tp-text-sm" type="secondary">
-            执行跑库里已保存的场景，逐个投递入队（trigger=manual），进度与结果见报告中心。
+          {/* P1③ 运行模式：失败停止覆写 + 资源池。串行是事实（worker --pool=solo 单进程一次一个），
+              所以这里不给并行假单选钮——R-6 裁定：并行没有执行体，界面只如实显示「串行」。 */}
+          <Select allowClear data-testid="scene-run-fail-fast" style={{ width: "100%" }}
+            value={runFailFast ?? undefined}
+            placeholder="失败停止（不选=各场景自带的设置）"
+            options={[
+              { value: true, label: "失败即停止（本批后续不再投递）" },
+              { value: false, label: "失败继续（本批跑完全部）" },
+            ]}
+            onChange={(v) => setRunFailFast(v ?? null)} />
+          <Select allowClear data-testid="scene-run-pool" style={{ width: "100%" }}
+            value={runPoolId ?? undefined}
+            placeholder={poolsFailed ? "资源池没取到，关掉重开可重试"
+              : poolsLoaded && pools.length === 0 ? "还没有启用的资源池" : "运行资源池（不选=不绑池）"}
+            options={pools.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={(v) => setRunPoolId(v ?? null)} />
+          {poolsFailed && (
+            <Typography.Text type="danger" data-testid="scene-run-pool-failed">
+              资源池列表没取到，这句「没有资源池」不作数——关掉本窗再点一次[执行]会重新拉。
+            </Typography.Text>
+          )}
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-run-serial-note">
+            执行方式：串行（一次一个，进度与结果见报告中心）。执行跑库里已保存的场景，逐个投递入队（trigger=manual）。
           </Typography.Text>
         </Space>
       </Modal>
@@ -1781,6 +2017,29 @@ function ScenesWorkbench() {
           <Typography.Text className="tp-text-sm" type="secondary">
             标签按精确值筛选（「bug1」不会被「bug」命中）；列表页工具栏的「标签（精确）」即此值。
           </Typography.Text>
+        </Space>
+      </ModalShell>
+      {/* P1④：导入变量 Modal（选文件 + 乐观锁 version；409 如实提示刷新，不静默覆盖） */}
+      <ModalShell centered open={varImportOpen} size="sm" destroyOnHidden
+        title={"导入变量：" + (varImportRow?.name ?? "")}
+        okText="导入" cancelText="取消"
+        okButtonProps={{ loading: varImportBusy, "data-testid": "scenario-var-import-modal", disabled: varImportFile === null }}
+        onOk={() => void submitVarImport()}
+        onCancel={() => { setVarImportOpen(false); setVarImportErr(null); }}>
+        <Space direction="vertical" style={{ width: "100%" }} size={8}>
+          <Typography.Text className="tp-text-sm" type="secondary">
+            选择本平台「导出变量」产出的 JSON 数组文件；同 name 覆写、新 name 追加，敏感键已存在保留旧值。
+          </Typography.Text>
+          <input type="file" accept=".json,application/json" data-testid="scenario-var-import-file"
+            style={{ width: "100%" }} onChange={(ev) => void onVarImportFile(ev)} />
+          {varImportFile !== null ? (
+            <Typography.Text className="tp-text-sm">
+              已选：{varImportFile.name}（{Array.isArray(varImportFile.variables) ? varImportFile.variables.length : 0} 项）
+            </Typography.Text>
+          ) : null}
+          {varImportErr !== null ? (
+            <Alert type="error" showIcon message={varImportErr} data-testid="scenario-var-import-err" />
+          ) : null}
         </Space>
       </ModalShell>
       </div>
