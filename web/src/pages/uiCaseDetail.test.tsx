@@ -828,7 +828,8 @@ describe("P0-5 执行入队", () => {
     // 顺序即口径：worker 跑库里那份，脏草稿必须先落库——run 排在 patch 前面就是撒谎。
     expect(state.seq).toEqual(["patch", "run"]);
     expect(state.patched[0]).toMatchObject({ name: "登录用例改", steps_set: true });
-    expect(toasts().some((t) => t.includes("本次发起前已代为保存屏幕上的修改"))).toBe(true);
+    // toast 是 antd message 异步渲染的：等「已代为保存」这条真出现再断言（同 P0-5 上一条）。
+    await waitFor(() => expect(toasts().some((t) => t.includes("本次发起前已代为保存屏幕上的修改"))).toBe(true));
   });
 
   it("保存失败就不入队：PATCH 挂了 → 零 run、不跳转", async () => {
