@@ -20,8 +20,10 @@ import { ApiErr, get } from "../api/client";
 import type { Page } from "../api/api";
 import { MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { perfApi } from "../api/performance";
+import type { PerfRunSort } from "../api/performance";
 import type { PerfRun } from "../api/performance";
 import { fmtTime, parseUtc } from "../shared/timefmt";
+import { NO_DATA } from "../shared/numfmt";
 import ModalShell from "../ui/ModalShell";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
@@ -106,6 +108,10 @@ const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
   // 「执行时间」→「创建时间」（裁定 3）：这一格装的一直是 `created_at`（dataIndex 就写在那列上），
   // 旧标题是给创建时间贴「执行」的标签。列头说的是假话比不说更糟。
   { key: "created_at", label: "创建时间" },
+  // D604：起止时刻两列，默认收起（首屏 ≤8 列）。label 与表头 title 同名——同一列两张
+  // 身份证是本仓踩过的坑（见上面 case_name 那段）。
+  { key: "started_at", label: "开始时刻", defaultHidden: true },
+  { key: "ended_at", label: "结束时刻", defaultHidden: true },
 ];
 const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
 
@@ -127,6 +133,31 @@ const PERF_EXPORT_INDEX: Partial<Record<string, string>> = {
 
 /** 模板那四列里本页默认收起的 —— 与 PERF_REPORT_COL_CHOICES 里 `actual_seconds` 的
  *  defaultHidden 必须是同一个判断，两处各写一套就是「面板说隐藏、表格里还在」。 */
+/** D604：可排序的列 key。与后端 services.PERF_RUN_SORTS 一一对应——**前端只列后端认的轴**，
+ *  多一根就会画出「点了报 422」的箭头。后端白名单里有 error / p95_ms / concurrency 等轴，
+ *  这里只挂本页实际画出来的列：列不在表上，排序入口就无处安放（不为了凑数加隐藏轴）。 */
+const SORTABLE_KEYS = new Set<string>([
+  "case_name", "status", "total_requests", "success", "failed", "error", "rps",
+  "error_rate", "avg_ms", "p95_ms", "concurrency", "actual_seconds",
+  "created_at", "started_at", "ended_at",
+]);
+
+/** 挂表头排序。`sorter: true` 是**声明可排**（不给比较函数）——比较在服务端做，
+ *  客户端再排一次会把服务端的轴盖掉。方向由 AdminTable 的 onChange 收（见下面 onTableChange）：
+ *  antd 给 order=undefined 表示取消排序 → 回到 null（后端默认序 + 本页 created_at 降序）。 */
+type SortableCol<T> = ColumnsType<T>[number] & { defaultHidden?: boolean };
+
+function withSorter<T>(col: SortableCol<T>): SortableCol<T> {
+  return {
+    ...col,
+    sorter: true,
+    sortDirections: ["ascend", "descend"],
+    // 不给 sortOrder：受控排序要跟着 sort 状态回写，而 sort 变化会重拉整表——
+    // 让 antd 自己管当前排序指示，避免「点了箭头闪一下又被状态改回去」的抖动。
+    showSorterTooltip: { title: "点击排序" },
+  };
+}
+
 const PERF_DEFAULT_HIDDEN = new Set<string>(
   PERF_REPORT_COL_CHOICES.filter((c) => c.defaultHidden).map((c) => c.key),
 );
@@ -235,6 +266,10 @@ function ReportsWorkbench() {
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
   const [since, setSince] = useState<string>("");   // yyyy-MM-dd（含当天 00:00）
   const [until, setUntil] = useState<string>("");   // yyyy-MM-dd（不含当天，半开）
+  // D604：排序轴。null = 没排过（沿用后端默认序 + 本页 created_at 降序的旧观感）。
+  // 只认后端白名单里的 13 根轴（services.PERF_RUN_SORTS）；表头 sorter 挂在同一批 key 上，
+  // 不在白名单的列不给 sorter —— 给了会被后端 422 挡回来，等于画个点了没反应的箭头。
+  const [sort, setSort] = useState<PerfRunSort | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
   // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
@@ -250,18 +285,23 @@ function ReportsWorkbench() {
       const all: PerfRun[] = [];
       let cursor: string | undefined;
       for (let i = 0; i < 10; i++) {
-        const page = await perfApi.runs(pid, undefined, cursor);
+        // D604：排序轴交给后端（服务端 ORDER BY + 复合键集游标）。原来这里是
+        // 「拉全量再 sort(created_at desc)」——报告一多就是先全搬回来再排，而且
+        // 排序轴写死创建时间，用户点表头换不了轴。
+        const page = await perfApi.runs(pid, undefined, cursor, sort ?? undefined);
         all.push(...page.items);
         if (!page.next_cursor) break;
         cursor = page.next_cursor;
       }
-      all.sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+      // 不传排序轴时保留旧默认观感：最新的排最前（created_at 降序）。
+      // 传了轴就**不再客户端重排**——服务端已经按轴排好，再排一次会把用户的轴盖掉。
+      if (!sort) all.sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
       setRows(all);
       setSelected((old) => old.filter((id) => all.some((r) => r.id === id)));
     } catch {
       setRows([]); setFailed(true);
     } finally { setLoading(false); }
-  }, [pid]);
+  }, [pid, sort]);
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
   // D602：成员表拉一次（创建人选项要名字）。与 load 同挂 canRead——没读位连成员都不该拉。
   useEffect(() => {
@@ -291,13 +331,18 @@ function ReportsWorkbench() {
     : "";
 
   function exportCsv(): void {
-    const headers = ["报告ID", "用例", "结果", "总请求", "成功", "失败", "错误", "RPS", "错误率%", "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间"];
+    // D604：补开始时刻 / 结束时刻两格。导出**不随可见列变**（列可以收起，导出口径不能漂：
+    // 「我导出的是全量口径」这句话得一直成立）。null 出空串不是 NO_DATA —— CSV 是给
+    // Excel 看的，"-" 会被当文本参与后续计算，空单元格才是「这一格没有」的正确编码。
+    const headers = ["报告ID", "用例", "结果", "总请求", "成功", "失败", "错误", "RPS", "错误率%",
+      "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间", "开始时刻", "结束时刻"];
     const lines = [headers.join(",")];
     for (const r of filtered) {
       lines.push([r.id, r.case_name, STATUS[r.status]?.label ?? r.status, r.total_requests,
         r.success, r.failed, r.error, r.rps.toFixed(2), (r.error_rate * 100).toFixed(2),
         r.avg_ms.toFixed(2), r.p95_ms.toFixed(2), r.p99_ms.toFixed(2), r.concurrency,
-        r.actual_seconds.toFixed(2), fmtTime(r.created_at) ?? ""].map(csvCell).join(","));
+        r.actual_seconds.toFixed(2), fmtTime(r.created_at) ?? "",
+        fmtTime(r.started_at) ?? "", fmtTime(r.ended_at) ?? ""].map(csvCell).join(","));
     }
     const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -428,11 +473,17 @@ function ReportsWorkbench() {
     { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, render: (v: number) => v.toFixed(1) + " ms" },
     { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 70, defaultHidden: true },
     templateCols[2],
+    // D604：开始时刻 / 结束时刻。默认收起（首屏 ≤8 列的门不能破，见 PERF_REPORT_COL_CHOICES）。
+    // null 画哨兵不画 created_at：加列前跑的 run 两格都是 null，「推不出来」必须看得出来。
+    { title: "开始时刻", dataIndex: "started_at", key: "started_at", width: 168, defaultHidden: true,
+      render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
+    { title: "结束时刻", dataIndex: "ended_at", key: "ended_at", width: 168, defaultHidden: true,
+      render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
     // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
     // 条件保持原样（`performanceReports.d426.test.tsx` 的窄档例逐字钉这两根在窄档缺席）。
     ...(narrowCols ? [] : [templateCols[3]]),
     templateCols[4],
-  ];
+  ].map((c) => (c && SORTABLE_KEYS.has(String(c.key)) ? withSorter<PerfRun>(c) : c));
   const shownCols = applyColumnPrefs(cols, colPref);
 
   if (!canRead) {
@@ -487,6 +538,14 @@ function ReportsWorkbench() {
         </>
       )}>
         <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={filtered} columns={shownCols}
+          // D604：表头排序统一在这一处收（不是每列各挂一个 onClick）。换轴即重拉：
+          // 游标是按上一轴编码的，旧游标不能喂给新轴（后端会挡 400 bad_cursor）。
+          onChange={(_pag, _filters, sorter) => {
+            const one = Array.isArray(sorter) ? sorter[0] : sorter;
+            const field = one && !Array.isArray(one.field) ? String(one.field ?? "") : "";
+            const order = one ? (one.order as "ascend" | "descend" | undefined) : undefined;
+            setSort(field && order ? { field, order } : null);
+          }}
           batchMenu={selected.length === 0 ? null : {
             count: selected.length,
             onClear: () => setSelected([]),

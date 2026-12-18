@@ -111,8 +111,16 @@ export type PerfRun = {
   error_message?: string | null;
   created_by?: string | null;
   created_at?: string | null;
+  // D604：起止时刻（后端 0121 迁移）。null = 加列前跑的，推不出来 —— 画哨兵，
+  // 不拿 created_at 兜底（那是排队时刻）。queued 的行两格都是 null（还没开跑）。
+  started_at?: string | null;
+  ended_at?: string | null;
   samples: PerfSample[];
 };
+
+/** D604：报告列表排序参数。order 只用 antd sorter 的 ascend/descend 两值 —— 后端白名单
+ *  校验（services.PERF_RUN_SORTS / _sort_axes），第三值一律 422，不静默回落到默认序。 */
+export type PerfRunSort = { field: string; order: "ascend" | "descend" };
 
 /** D591：单份性能报告导出的 JSON 载体（content 是自包含 HTML 文本，前端 downloadBlob 落地为 .html）。 */
 export type PerfReportExport = { filename: string; media_type: string; content: string; sample_count: number };
@@ -393,8 +401,12 @@ export const perfApi = {
   stop: (runId: string, body: { project_id: string; run_id: string; mode?: PerfStopMode }) =>
     post<PerfRunStopOut>("/performance-runs/" + enc(runId) + "/stop", body),
 
-  runs: (projectId: string, caseId?: string, cursor?: string) =>
-    get<Page<PerfRun>>("/performance-runs?" + qs({ project_id: projectId, case_id: caseId, cursor, size: 200 }), { silent: true }),
+  // D604：排序下推。sort 缺省 = 后端默认序（id 升序），不传就逐字是既有行为。
+  // 换轴时调用方必须**丢掉旧游标**重查：游标是按上一轴的键集编码的，拿旧游标翻新轴
+  // 会被后端挡成 400 bad_cursor（见 services._decode_run_cursor），不在这里兜。
+  runs: (projectId: string, caseId?: string, cursor?: string, sort?: PerfRunSort) =>
+    get<Page<PerfRun>>("/performance-runs?" + qs({ project_id: projectId, case_id: caseId,
+      cursor, size: 200, sort_field: sort?.field, sort_order: sort?.order }), { silent: true }),
 
   report: (runId: string, projectId: string) =>
     get<PerfRun>("/performance-reports/" + enc(runId) + "?project_id=" + enc(projectId)),

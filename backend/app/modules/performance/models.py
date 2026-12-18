@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import JSON, Boolean, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
+from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
 
 class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
@@ -139,6 +141,14 @@ class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
     # 本次执行的配置快照（并发/时长/线程组…生成时刻的副本）。改过用例回看旧报告对不上
     # 当时的参数——报告「测试配置」页签读它（D605），用例后来改了不回头动历史报告的说法。
     config_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # ── 0121 起止时刻两列（D604）：真发第一个请求的时刻 / 落终态的时刻。
+    # 为什么 created_at 顶不上：run 行是**预建**的（services.py:_enqueue_perf_case 先落 queued 行
+    # 再投递），created_at 是**排队时刻**——worker 忙时能差出几分钟到几小时，跨天跑与定时跑
+    # 的时序靠它核不出来。actual_seconds 也顶不上：那是发请求的净时长，不含排队。
+    # 全可空、零回填：存量 run 是加列前跑的，这两格当时不存在——NULL 是有读法的一档
+    # 「加列前跑的，推不出来」，与「算出来是空跑」分开说（同上面 0111 三列的口径）。
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class PerfRunSample(ProjectScopedMixin, TimestampMixin, Base):

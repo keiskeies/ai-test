@@ -101,10 +101,13 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间"]);
     // 勾选列 + 操作列（title 为空串的这根）：合计 8，硬尺上限。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
-    // 7 根收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
+    // 收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
+    // 13 → 15 是 D604 加了开始/结束时刻两根（都 defaultHidden，所以 th 仍是 8 根）。
+    // 这条数不是魔数：它由 performanceReports.tsx 的 PERF_REPORT_COL_CHOICES 条数决定，
+    // 加一根可配列就必须同步这里——不同步就是「面板里少了两根」的假把手。
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(13);
+    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(15);
   });
 
   it("勾回「总请求」：表头出现且表宽差值恰是其声明宽（scroll.x 现算，不写死）", async () => {
@@ -149,16 +152,21 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     // 偏好改成「数据列全收起」（挂载时读）：只剩勾选 + 操作两根 th——导出必须不受牵连。
     localStorage.setItem("tp.listCols.perf_report", JSON.stringify({
+      // D604：新增的 started_at / ended_at 也在这里收起——「数据列全收起」这句话
+      // 得真的全收起，漏一根就是「偏好说收起、表格里还站着」的假把手。
       hidden: ["case_name", "status", "total_requests", "success", "failed", "error",
-        "rps", "error_rate", "avg_ms", "p95_ms", "concurrency", "actual_seconds", "created_at"],
+        "rps", "error_rate", "avg_ms", "p95_ms", "concurrency", "actual_seconds", "created_at",
+        "started_at", "ended_at"],
     }));
     await renderPage();
     fireEvent.click(document.querySelector('[aria-label="导出 CSV"]') as HTMLElement);
     await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
     const text = await blobs[0].text();
     const header = text.replace(/^\ufeff/, "").split("\r\n")[0];
+    // 15 → 17 是 D604 补的起止时刻两格。导出口径与可见列无关，所以这条必须跟着源码走。
     expect(header.split(",")).toEqual(["报告ID", "用例", "结果", "总请求", "成功", "失败", "错误",
-      "RPS", "错误率%", "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间"]);
+      "RPS", "错误率%", "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间",
+      "开始时刻", "结束时刻"]);
     clickSpy.mockRestore();
   });
 });

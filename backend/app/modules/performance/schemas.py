@@ -346,6 +346,10 @@ class PerfRunOut(BaseModel):
     error_message: str | None = None
     created_by: str | None = None
     created_at: str | None = None
+    # D604：起止时刻（0121 迁移）。NULL = 加列前跑的，推不出来 —— 前端画哨兵，
+    # 不拿 created_at 兜底（那是排队时刻，含排队时长，与真开跑时刻不是一回事）。
+    started_at: str | None = None
+    ended_at: str | None = None
     samples: list[PerfSampleOut] = []
 
 
@@ -373,6 +377,11 @@ class PerfRunListIn(BaseModel):
     created_by: str | None = None
     since: datetime | None = None
     until: datetime | None = None
+    # D604：排序下推。sort_field 缺省 = 沿用既有默认序（id 升序），前端不传就逐字不变；
+    # 给了 field 必须同时给合法 order，非法值由服务层挡 422（白名单见 services.PERF_RUN_SORTS）。
+    # **order 不是自由串**：只认 antd sorter 的 ascend/descend 两值，避免再造一套方向词表。
+    sort_field: str | None = None
+    sort_order: str = "ascend"
     cursor: str | None = None
     size: int = Field(default=50, ge=1, le=200)
 

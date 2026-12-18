@@ -22,15 +22,22 @@ import os
 import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import column, func, or_, select, table
+from sqlalchemy import and_, column, func, or_, select, table
 
 from app.core.db import new_id
-from app.core.errors import ApiError, Page, paginate, paginate_page
+from app.core.errors import (
+    ApiError,
+    Page,
+    decode_cursor,
+    encode_cursor,
+    paginate,
+    paginate_page,
+)
 from app.core.permissions import match_perm
 from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
@@ -274,9 +281,17 @@ async def _execute_claimed(run_id: str, *, actor: dict | None, transport: Any, m
         if c is None or c.status != "normal":
             r.status = "error"
             r.error_message = "性能用例不存在" if c is None else "性能用例在回收站"
+            # D604：这条早退分支也要有结束时刻，但它**没有开跑时刻**——用例在回收站时
+            # 一个请求都没发出去。所以只写 ended_at、started_at 留 NULL：
+            # 「排队后被判死」与「跑了一半失败」在列表里是两句不同的话。
+            r.ended_at = datetime.now(UTC)
             await db.commit()
             return
         r.status = "running"
+        # D604：开跑时刻。这一行与 status=running 同一次 commit —— 分成两次写会让
+        # 「running 但 started_at 为空」成为可能，而那个中间态在列表里读不出来是
+        # 「还没跑」还是「跑丢了」。queued 行的 started_at 保持 NULL（还没开跑）。
+        r.started_at = datetime.now(UTC)
         await db.commit()
         from app.core.service import ctx_from_actor
         stop_signal = perf_stop_signal_factory(run_id)
@@ -292,6 +307,8 @@ async def _execute_claimed(run_id: str, *, actor: dict | None, transport: Any, m
         except Exception as e:  # noqa: BLE001  执行期异常记进 error 行，不抛回任务壳
             r.status = "error"
             r.error_message = str(e)[:500]
+            # D604：跑挂了也有结束时刻（started_at 已在上面写过，两格都齐）。
+            r.ended_at = datetime.now(UTC)
             await db.commit()
             return
         finally:
@@ -312,6 +329,9 @@ async def _finish_run(db, r: PerfRun, c: PerfCase, metrics: dict[str, Any]) -> N
     r.duration_seconds = int(metrics.get("duration_seconds") or c.duration_seconds)
     r.concurrency = int(metrics.get("concurrency") or c.concurrency)
     r.error_message = metrics["error_message"]
+    # D604：结束时刻。error 行也要有——失败的那次跑「什么时候结束的」照样要问得出来。
+    # 与终态指标同一次 commit（本函数末尾统一 commit），不产生「终态但无结束时刻」的中间态。
+    r.ended_at = datetime.now(UTC)
     r.request_stats = metrics.get("request_stats")
     r.error_log = metrics.get("error_log")
     r.config_snapshot = metrics.get("config_snapshot")
@@ -1319,6 +1339,119 @@ async def amain_perf_case(project_id: str, case_id: str, *,
         await eng.dispose()  # NullPool：不 dispose 会把连接泄漏在这个任务的循环里（同 scenario）
 
 
+# D604：报告列表的排序轴白名单（列 key → 列对象）。**白名单而不是自由字段名**：
+# 自由字段名会把 `getattr(PerfRun, 用户输入)` 这种口子开进 ORM——能排序的列只有这几根，
+# 其余列传进来一律 422（不静默回落到默认序：回落等于把「你要的排序没生效」藏起来）。
+#
+# 每根轴都**必须**带 id 兜底：报告列表允许同秒建多条（同一用例连点两次），只按值排
+# 会出现并列——并列行在键集分页里会被反复取到或整段跳过。id 是 CHAR(36) 唯一键，
+# 拼在轴后面当第二排序键，翻页才稳定。
+PERF_RUN_SORTS: dict[str, Any] = {
+    "created_at": PerfRun.created_at,
+    "started_at": PerfRun.started_at,
+    "ended_at": PerfRun.ended_at,
+    "actual_seconds": PerfRun.actual_seconds,
+    "total_requests": PerfRun.total_requests,
+    "success": PerfRun.success,
+    "failed": PerfRun.failed,
+    "error": PerfRun.error,
+    "rps": PerfRun.rps,
+    "error_rate": PerfRun.error_rate,
+    "avg_ms": PerfRun.avg_ms,
+    "p95_ms": PerfRun.p95_ms,
+    "concurrency": PerfRun.concurrency,
+}
+
+
+def _sort_axes(field: str | None, order: str):
+    """排序轴解析 → (排序键列表, 游标键列表, 是否倒序)。非法输入 422，不静默回落。
+
+    order 缺省 asc 只在 field 缺省时一并生效：给了 field 却不给 order 时按 asc，
+    因为 antd 的 sorter 点第一次就是升序。order 非法 → 422（同 field 的口径）。
+    """
+    if field is None:
+        if order not in ("ascend", "descend"):
+            raise ApiError("validation_error", "排序方向只认 ascend / descend", 422, {"order": order})
+        # 默认序保持既有行为不变：按 id 升序（老游标口径，前端不传排序时逐字不变）。
+        return [PerfRun.id], ["id"], False
+    col = PERF_RUN_SORTS.get(field)
+    if col is None:
+        raise ApiError("validation_error", "不支持按该列排序：" + str(field), 422,
+                       {"field": field, "allowed": sorted(PERF_RUN_SORTS)})
+    if order not in ("ascend", "descend"):
+        raise ApiError("validation_error", "排序方向只认 ascend / descend", 422, {"order": order})
+    return [col, PerfRun.id], [field, "id"], order == "descend"
+
+
+def _decode_run_cursor(cursor: str, key_names: list[str]) -> list[str]:
+    """游标 → 值列表。长度与排序键不符 → bad_cursor 400（不静默按新键集读旧游标：
+    那会把「换了排序轴后拿旧游标翻页」演成一份看似正常、实则错位的数据）。
+
+    换了排序轴时前端必须丢游标重查（见 web/src/pages/performanceReports.tsx 的 onChange）；
+    这里挡的是绕过前端直接调接口的路径。
+    """
+    try:
+        parts = json.loads(decode_cursor(cursor))
+        if not isinstance(parts, list) or len(parts) != len(key_names):
+            raise ValueError("游标长度与排序键不符")
+        return [str(p) for p in parts]
+    except ApiError:
+        raise
+    except (ValueError, TypeError) as e:
+        raise ApiError("bad_cursor", "游标非法", 400, {"cursor": cursor}) from e
+
+
+def _keyset_conds(axes: list, vals: list[str], desc: bool):
+    """复合键集谓词：升序 (a>v) 或 (a=v 且 b>w)；倒序同形换 <。
+
+    与 core/errors.py:_desc_conds 同形，但那份写死全列降序且用 SQLA 列比较；这里比的是
+    **游标里的字符串值**，要按轴的类型转回可比值（数字轴转数、时间轴转 iso 串）——
+    直接把 "12" 拿去和 Integer 列比，MySQL 会做隐式转换，跨版本行为不稳。
+    """
+    conds = []
+    for i, col in enumerate(axes):
+        target = _coerce_axis_value(col, vals[i])
+        parts = [axes[j] == _coerce_axis_value(axes[j], vals[j]) for j in range(i)]
+        parts.append(col > target if not desc else col < target)
+        conds.append(and_(*parts))
+    return or_(*conds)
+
+
+def _coerce_axis_value(col: Any, raw: str):
+    """游标字符串 → 列可比值。时间轴走 iso 串（字典序 == 时间序，见 _run_cursor_key）；
+    数字轴转 int/float；转不动就原样比（id 这类 CHAR(36) 轴）。
+    """
+    name = col.name
+    if raw == "" and name in ("started_at", "ended_at"):
+        return None
+    if name in ("created_at", "started_at", "ended_at"):
+        return datetime.fromisoformat(raw) if raw else None
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        return raw
+
+
+def _run_cursor_key(r: PerfRun, keys: list[str]) -> list[str]:
+    """行 → 游标值列表（顺序与 keys 一致）。时间列走 iso 串：字典序 == 时间序
+    （UTC ISO 带 Z 的定长串），省一次 datetime 往返；NULL 轴（起止时刻的空值）用空串。
+    """
+    out: list[str] = []
+    for k in keys:
+        v = getattr(r, k)
+        if v is None:
+            out.append("")
+        elif k in ("created_at", "started_at", "ended_at"):
+            out.append(schemas.iso(v) or "")
+        else:
+            out.append(str(v))
+    return out
+
+
 @service(
     perm="performance:report:read", effect="read", name="perf_run_list",
     description="列出性能执行记录（可按 case_id 过滤；用例列表的「最近结果」由用例出口单独现查）",
@@ -1341,10 +1474,27 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
         stmt = stmt.where(PerfRun.created_at >= payload.since.replace(tzinfo=UTC))
     if payload.until is not None:
         stmt = stmt.where(PerfRun.created_at < payload.until.replace(tzinfo=UTC))
-    stmt = stmt.order_by(PerfRun.id)
-    page = await paginate(ctx.db, stmt, cursor_col=PerfRun.id, row_key=lambda r: r.id,
-                          cursor=payload.cursor, size=payload.size)
-    return Page(items=[_run_out(r) for r in page.items], next_cursor=page.next_cursor)
+    # D604：排序轴下推 + 复合键集游标。原实现固定 `order_by(PerfRun.id)` + 单列游标；
+    # 换成用户选的轴之后**游标必须跟着换**，否则第二页的谓词还是「id > 上页末位 id」，
+    # 而 ORDER BY 已经是别的列——那是「翻页错位」的教科书写法（同页重复行 / 整段跳过）。
+    #
+    # 谓词按方向生成：升序 (a > v) 或 (a = v 且 b > w)；倒序把两处 > 换成 <。
+    # 与 core/errors.py:_desc_conds 同形，但那份**只支持全列降序**，这里的轴可升可降，
+    # 所以不复用也不改它（改 core 会影响别的列表页，超出本条范围）。
+    axes, key_names, desc = _sort_axes(payload.sort_field, payload.sort_order)
+    stmt = stmt.order_by(*(a.desc() if desc else a.asc() for a in axes))
+    if payload.cursor:
+        vals = _decode_run_cursor(payload.cursor, key_names)
+        stmt = stmt.where(_keyset_conds(axes, vals, desc))
+    size = max(1, min(int(payload.size or 50), 200))
+    stmt = stmt.limit(size + 1)
+    res = await ctx.db.execute(stmt)
+    rows = list(res.scalars().unique().all())
+    has_more = len(rows) > size
+    rows = rows[:size]
+    nxt = (encode_cursor(json.dumps(_run_cursor_key(rows[-1], key_names), ensure_ascii=False))
+           if has_more and rows else None)
+    return Page(items=[_run_out(r) for r in rows], next_cursor=nxt)
 
 
 def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.PerfRunOut:
@@ -1359,6 +1509,9 @@ def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.
         duration_seconds=r.duration_seconds, actual_seconds=r.actual_seconds,
         concurrency=r.concurrency, env_id=r.env_id, error_message=r.error_message,
         created_by=r.created_by, created_at=schemas.iso(r.created_at),
+        # D604：起止时刻。NULL 原样出 NULL（不填 created_at 兜底）——「推不出来」不许
+        # 假装成「排队时刻」，前端据此画哨兵。
+        started_at=schemas.iso(r.started_at), ended_at=schemas.iso(r.ended_at),
         samples=[] if samples is None else [schemas.PerfSampleOut(
             id=s.id, run_id=s.run_id, second=s.second, requests=s.requests,
             success=s.success, failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
