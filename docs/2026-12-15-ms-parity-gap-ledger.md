@@ -75,7 +75,7 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 | 已完（后端） | D675 | `ef271d2` — **界面真零把手** |
 | 已完（后端）+ 界面走的是别的路 | D676 · D681 | `2e23f5e` · `1c89993` |
 | 已完（后端）· 界面把手待接 | D671 · D677 · D678 · D679 | `bfb7022` · `de27b3a` |
-| 未开 | D672 | 落点已缩小，见上表 |
+| 已完（后端 + 界面） | D672 | `cdf6720` · `b311f53` — 见下方「D672 落地记录」 |
 | 裁定不做 | D674 · D680 | 见下方剔除清单 |
 
 > **本表上一版把这四刀全写成「界面零把手」，是错的**：只查了 `git log` 里有没有对应的
@@ -273,6 +273,43 @@ T3 落地后 `run_record.report_id` 指向一份 `plan_report` 容器，删 run 
 **不许在 `_finalize_report` / `plan_run_terminal` 里自己 `commit`** —— 那条桥用 savepoint 包住收尾
 再 RELEASE + commit，在里面 commit 会让半份聚合变成 savepoint 也撤不回的事实，而异常照样被桥
 吞成一行日志。D672 若要在删除后重算收尾，事务边界要落在**调用方**。
+
+### D672 落地记录（`cdf6720` 后端 + `b311f53` 界面）
+
+上面三条约束逐条变成了判据，一条不落：
+
+- **执行中不许删**：`status in INFLIGHT_STATUSES` → 409 `conflict`，判据与收尾 ④ 同源
+  （共用 `INFLIGHT_STATUSES`，不另立第二套词表）。**没有「强制删除」按钮** ——
+  正在跑的 run 被删，worker 跑完回来写结果时行已没了，用户看到的是「我明明跑了，
+  报告里没有」。把静默消失做成一个按钮不是产品功能。
+- **删完重算容器收尾**：`_finalize_report(db, project_id, str(rep.plan_id), str(rep.id))`。
+  事务边界落在 `run_record_delete` 自己（照上面那条实现陷阱），`_finalize_report` 只 flush。
+- **`link.last_report_id` 不动**：全仓那个键零读侧消费（本轮复验），清空换不来任何正确性，
+  只会销毁一份已经发生过的历史事实。等真有读侧了再按那时的需要定口径。
+
+**顺带补掉 T3 留的一处漏项**：`execution/models.py:38-39` 明写「报告被删时由计划侧置回 NULL
+（**T3 的活**）」，但 `plan_report_delete` 从没碰过 `run_record.report_id` —— 删一份报告后它名下
+的 run 行仍指着不存在的 id，是真死链（当前零读侧所以看不见）。现在同事务置回 NULL。
+NULL = 「未纳入执行容器」，不猜别的值（0092 同款纪律）。
+
+**为什么实现走反射表而不是 import `RunRecord`**：领域模块间零横向 import（import-linter 契约 1），
+所以 testplan 侧用已备的 `RUN_RECORD = table(...)`，`lint-imports` 仍是 4 kept 0 broken。
+代价是 `table()` 少一列**不会**在导入时炸，会在第一次执行 SQL 时炸 —— 所以单测里有一条零依赖
+的源码门（腿 E2）把那个时机提前。
+
+**界面落点不在计划报告明细页，在运行记录页**（`web/src/pages/runs.tsx`）：明细行
+（`PlanReportItemOut`）**不存 run 指针**，它是「生成时刻的结论快照」，删它等于改写历史；
+`run_record` 才是执行事实本身。D424 裁定表当时明确不渲染这一项，理由逐字写在该处注释里
+（「后端没有单条删除的写路径……等接口落地再补」），D672 就是那次落地。
+权限位复用 `testplan:report:delete`（与「删一份报告」同一位）—— 前端另立一位会立刻对不上，
+有 `testplan:run:delete` 的人后端照样 403。
+
+**验证**：后端 `tests/test_d672_run_record_delete.py` 六条（腿 A–E）6 passed；
+变异实测两条 —— 摘掉执行中判据 ⇒ 只红腿 A；摘掉 `_finalize_report` ⇒ 腿 B 与腿 E1 双红。
+前端 `runs.test.tsx` 43 passed（+2）；变异实测 —— `canDeleteRun` 改恒真 ⇒ 只红「无权限不渲染」。
+真浏览器已看：⋯ 菜单三项「复制链接 / 请解释这次失败 / 删除」，删除置底，确认框文案与红色
+危险钮正确；并真删了一条 2026-12-12 的调试记录（13 → 12 条，`run_row_left = 0`）——
+那一击是我在界面上先点了确认钮才想取消，属操作失手，但它恰好把「删除真能跑通」验证到了。
 
 ## 5. 开发期验收口径（业主第 4 条）
 
