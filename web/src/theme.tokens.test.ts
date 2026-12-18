@@ -93,8 +93,25 @@ function stripComments(src: string): string {
 }
 
 /** 一个文件里的手抄次数（注释不计，见 stripComments）。hex 比对两边都转大写，rgba 串按原样比。 */
+/**
+ * `var(--x, #fallback)` 里的回退值**不是**手抄 Token，先整段挖掉再数。
+ *
+ * 为什么必须有这一条（2026-12-18 实撞）：`RelationGraphDrawer.tsx` 写
+ * `color: "var(--tp-func-warning, #d48806)"` —— 它**正是**在用 Token，那个 hex 只是
+ * CSS 变量取不到时的兜底。原来的实现直接对全文 split 计数，把它算成手抄，于是
+ * BASELINE=0 的棘轮红了，而报错还反过来催「把基线调下来」—— 那是**反的**：
+ * 棘轮不许调大，但也不该为一次误报去动基线。修判据、不动基线。
+ *
+ * 为什么不能简单地把 `var(...)` 整行放过：那样 `color: "var(--a), #1677ff"` 这种
+ * 逗号在括号**外**的真手抄也会被一起豁免掉，等于给棘轮开了个后门。
+ * 这里的正则要求 hex 落在同一对括号内，且括号里有 `--` 开头的自定义属性。
+ */
+function stripVarFallbacks(src: string): string {
+  return src.replace(/var\(\s*--[\w-]+\s*,[^()]*(?:\([^()]*\)[^()]*)*\)/g, "var(--x)");
+}
+
 function handCopies(raw: string, vals: { hexes: Set<string>; rgbs: Set<string> }): number {
-  const stripped = stripComments(raw);
+  const stripped = stripVarFallbacks(stripComments(raw));
   const upper = stripped.toUpperCase();
   let n = 0;
   for (const v of vals.hexes) n += upper.split(v).length - 1;
@@ -192,6 +209,23 @@ describe("手抄 Token 棘轮（只减不增）", () => {
       handCopies('const URL_RE = /^https?:\\/\\/\\S+$/; const c = "#1D7257"; // 注释里的 #2BA47D', vals),
       "正则字面量里的 \\/\\/ 被当成了行注释，后面的真码跟着掉",
     ).toBe(1);
+  });
+
+  it("var(--x, #fallback) 的回退值不算手抄，但括号外的真手抄照算", () => {
+    // 【钉的是 2026-12-18 那次误报的判据，防它被当成累赘删掉】
+    // ① 括号内回退值：0。RelationGraphDrawer.tsx 的 `var(--tp-func-warning, #d48806)`
+    //    就是这个形状，它**在用** Token，不是绕过 Token。
+    expect(
+      handCopies('const c = "var(--tp-func-warning, #d48806)";', vals),
+      "括号内的回退值被算成手抄了——棘轮会因此误报，而它的报错还会反向催你调大基线",
+    ).toBe(0);
+    // ② 括号**外**的 hex：照算 1。若把整行含 var( 的都放过，这条就是后门。
+    expect(
+      handCopies('const c = "var(--tp-func-warning), #d48806";', vals),
+      "括号外的真手抄被一起豁免了——棘轮开了后门",
+    ).toBe(1);
+    // ③ 没有 var() 的裸手抄：照算 1（回归防线）。
+    expect(handCopies('const c = "#d48806";', vals), "裸手抄漏计").toBe(1);
   });
 
   it(`手抄 Token 不超过基线 ${BASELINE}（当前 ${total}）`, () => {

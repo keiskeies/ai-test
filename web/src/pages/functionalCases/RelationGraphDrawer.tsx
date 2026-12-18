@@ -83,7 +83,10 @@ function GraphNode(props: NodeProps) {
   return (
     <div data-testid={"rg-node-" + d.node.id}
       style={{
-        width: NODE_W, height: NODE_H, background: "var(--tp-bg-container)", borderRadius: 6,
+        width: NODE_W, height: NODE_H, background: "var(--tp-bg-container)",
+        // 6px 就是 --tp-radius-lg（styles.css:125）。写裸数字会撞 styleTokens 契约门，
+        // 而那条门是对的：Token 改名或调值时，写死的地方不会跟着变。
+        borderRadius: "var(--tp-radius-lg)",
         border: "1px solid " + (d.node.role === "cur" ? meta.color : "var(--tp-border)"),
         boxShadow: "var(--tp-shadow-s1)", display: "flex", alignItems: "stretch", position: "relative",
       }}>
@@ -170,7 +173,8 @@ export default function RelationGraphDrawer({ open, projectId, caseId, caseName,
           导出图片
         </Button>
       </>}>
-      <div ref={wrapRef} data-testid="rg-canvas" style={{ width: "100%", height: 460, background: "var(--tp-bg-layout)", borderRadius: 6 }}>
+      <div ref={wrapRef} data-testid="rg-canvas" style={{ width: "100%", height: 460,
+        background: "var(--tp-bg-layout)", borderRadius: "var(--tp-radius-lg)" }}>
         {err ? (
           // D417：错误态空态自带「重试」把手，本就不在「无把手」之列；写明理由免误读。
           <EmptyState variant="error" testId="rg-error" title={err}
