@@ -1,4 +1,4 @@
-﻿// 测试计划列表页（D183 步 6a）组件测试。fetch 全 mock，同 schedules.test.tsx 手法。
+// 测试计划列表页（D183 步 6a）组件测试。fetch 全 mock，同 schedules.test.tsx 手法。
 // 这份文件防的谎，逐条编号：
 // ① 无 testplan:plan:read → 表格压根不渲染、列表请求压根不发（不演假空表）；
 // ② 写动作缺位一律不渲染（不是禁用）：无 :create 没有[新建]；无 :update/:delete/:manage 时
@@ -1145,5 +1145,72 @@ describe("D395 表头全选范围", () => {
     });
     expect((await openBatchMenu()).textContent).toContain("批量处理（选中 50 项）");
     expect(size200PlanCalls()).toBe(before);
+  });
+});
+
+// D563：计划行内「定时任务」入口——与定时任务管理页、压测用例页共用 ui/ScheduleTaskDrawer.tsx
+// （lockedSubject 形态：主体类型 plan 与对象定死，候选由抽屉自拉单份）。
+describe("plans 行内定时任务入口（D563）", () => {
+  function mockWithSchedule() {
+    const base = global.fetch;
+    mockBackend();
+    // 覆盖 fetch：在兜底前插 /envs、/notify-channels、POST /schedule-tasks 三条。
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ url, method, body });
+      const resp = (status: number, json: unknown) => ({
+        ok: status < 400, status,
+        json: async () => JSON.parse(JSON.stringify(json)) as unknown,
+      }) as unknown as Response;
+      if (url.includes("/envs?") && method === "GET") {
+        return resp(200, { items: [{ id: "env-1", name: "本地", project_id: "p1" }], next_cursor: null, total: 1 });
+      }
+      if (url.includes("/notify-channels?") && method === "GET") {
+        return resp(200, { items: [{ id: "ch1", name: "邮件组" }], next_cursor: null, total: 1 });
+      }
+      if (url.endsWith("/schedule-tasks") && method === "POST") {
+        return resp(200, { ...body, id: "st1" });
+      }
+      return (base as unknown as ReturnType<typeof vi.fn>)(input, init);
+    }) as unknown as typeof fetch;
+  }
+
+  it("行菜单出现「定时任务」项，点开是 lockedSubject 抽屉（类型/对象只读定死）", async () => {
+    mockWithSchedule();
+    renderPage();
+    await screen.findByText("结算回归");
+    await openRowMenu(0, "plans-schedule-p1");
+    fireEvent.click(screen.getByTestId("plans-schedule-p1"));
+    // 抽屉开：类型锁定为「测试计划」、对象锁定为 p1 的名字（候选自拉 /plans?）。
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_type-locked")).not.toBeNull());
+    expect(screen.getByTestId("schedule-field-subject_type-locked").textContent).toContain("测试计划");
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_id-locked").textContent).toContain("结算回归"));
+    // 锁定形态下主体类型/对象都不是可改的 Select。
+    expect(screen.queryByTestId("schedule-field-subject_type")).toBeNull();
+    expect(screen.queryByTestId("schedule-field-subject_id")).toBeNull();
+    // 候选自拉：lockedSubject 形态抽屉自己打 /plans?（页体供候选的名单本页没有）。
+    await waitFor(() => expect(calls.some((c) => c.method === "GET" && c.url.includes("/plans?"))).toBe(true));
+  });
+
+  it("保存发 POST /schedule-tasks：subject_type=plan、subject_id=p1、cron 是默认 02:00", async () => {
+    mockWithSchedule();
+    renderPage();
+    await screen.findByText("结算回归");
+    await openRowMenu(0, "plans-schedule-p1");
+    fireEvent.click(screen.getByTestId("plans-schedule-p1"));
+    await waitFor(() => expect(screen.getByTestId("schedule-save")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("schedule-field-name"), { target: { value: "每日回归" } });
+    fireEvent.click(screen.getByTestId("schedule-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/schedule-tasks"))).toBe(true));
+    const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/schedule-tasks"))!;
+    expect(post.body).toMatchObject({
+      project_id: "p1",
+      name: "每日回归",
+      subject_type: "plan",
+      subject_id: "p1",
+      cron: "0 2 * * *",
+    });
   });
 });

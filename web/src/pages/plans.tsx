@@ -1,4 +1,4 @@
-﻿// 测试计划列表（D183 步 6a，§11.1 任务中心「测试计划」；后端 app/modules/testplan/ 为准）。
+// 测试计划列表（D183 步 6a，§11.1 任务中心「测试计划」；后端 app/modules/testplan/ 为准）。
 //
 // 本页四条命门口径（写错就是假门/谎数，逐条对后端）：
 // ① 列表行 = PlanOut 九字段；「这个计划跑到哪了」由 **D275 批量摘要**回答
@@ -44,6 +44,9 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty, timeFromLocalInput, timeT
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+// D563：行内「定时任务」入口——与定时任务管理页、压测用例页共用 ui/ScheduleTaskDrawer.tsx
+// （lockedSubject 形态：主体类型 plan 与对象定死，候选由抽屉自拉单份）。
+import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 
 // D212：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是
 // 「面板能勾、表头不动」的假把手——plans.test.tsx 的勾掉列用例钉这一环）。
@@ -385,6 +388,8 @@ function PlansPanel() {
   const [pageSize, setPageSize] = useState(50); // = 后端 PlanListIn 的 size 默认，起步不钳不漂
   const [modal, setModal] = useState<{ editing: PlanOut | null } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  // D563：行内定时任务抽屉的目标行（null = 关）。open 只认它是否为空，不另设布尔。
+  const [scheduleRow, setScheduleRow] = useState<PlanRow | null>(null);
   // D209：批量删的勾选集。只存 id（不存行对象——行对象会随刷新变成陈旧副本）。
   const [selected, setSelected] = useState<string[]>([]);
   // D395：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
@@ -913,6 +918,10 @@ function PlansPanel() {
           primary={{ label: "打开", testId: "plans-open-" + row.id, disabled: busyId === row.id,
             onClick: () => nav("/plans/" + row.id) }}
           items={[
+            // D563：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
+            // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
+            ...(can(perms, "schedule:task:create") ? [{ key: "schedule", label: "定时任务",
+              testId: "plans-schedule-" + row.id, onClick: () => setScheduleRow(row) }] : []),
             ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "plans-edit-" + row.id,
               disabled: busyId === row.id, onClick: () => setModal({ editing: row }) }] : []),
             /* 复制与新建同一位（后端 plan_copy 收 testplan:plan:create，MS 的 copy 亦然）；
@@ -1136,6 +1145,13 @@ function PlansPanel() {
       <PlanFormModal open={modal !== null} editing={modal?.editing ?? null} projectId={projectId}
         moduleId={filter.kind === "module" ? filter.id : null}
         onClose={() => setModal(null)} onSaved={() => void reload()} />
+
+      {/* D563：行内定时任务——lockedSubject 形态：主体类型 plan 与对象定死，
+          候选名单由抽屉自拉单份（页体供候选的名单本页没有也不该有）。 */}
+      <ScheduleTaskDrawer open={scheduleRow !== null} editing={null} projectId={projectId}
+        lockedSubject={{ type: "plan", subjectId: scheduleRow?.id ?? null }}
+        onClose={() => setScheduleRow(null)}
+        onSaved={() => setScheduleRow(null)} />
     </div>
   );
 }
