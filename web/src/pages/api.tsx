@@ -353,6 +353,8 @@ function ApiWorkbench() {
   // 任一筛选（模块/已提交关键词/高级搜索/回收站开关）变化必回第 1 页：停在第 7 页改筛选，
   // 落的是新条件下无关的切片甚至空页（runs.tsx:84 同款 hazard，listPagination.tsx 注释③）。
   // 四类筛选只有 patchFilters 这一个写入口，回页钉在唯一入口处——各自 setState 漏接一个 reset 没人拦得住。
+  // D513：useSearchParams 提前到 patchFilters 之前——协议轴要在 patchFilters 里写回 URL。
+  const [sp, setSp] = useSearchParams();
   const patchFilters = useCallback((p: {
     moduleId?: string | null; kw?: string; tag?: string; advFilter?: FilterDoc; inRecycled?: boolean;
     followedOnly?: boolean; protocol?: string | null;
@@ -363,9 +365,18 @@ function ApiWorkbench() {
     if ("advFilter" in p) setAdvFilter(p.advFilter!);
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
     if ("followedOnly" in p) setFollowedOnly(p.followedOnly!);
-    if ("protocol" in p) setFilterProtocol(p.protocol!);
+    if ("protocol" in p) {
+      setFilterProtocol(p.protocol!);
+      // D513：协议轴写回 URL（replace 不堆历史）——刷新/分享后仍停在同一协议档。
+      setSp((prev) => {
+        const n = new URLSearchParams(prev);
+        if (p.protocol) n.set("protocol", p.protocol);
+        else n.delete("protocol");
+        return n;
+      }, { replace: true });
+    }
     setCurrent(1);
-  }, []);
+  }, [setSp]);
   // 五个快捷筛选（关键词/标签/版本/环境/我关注的）合计约 900px，与三件套同一行必然折成
   // 两行以上——接口页是 1440 视口里最明显的三行工具栏（业主 2026-12-02 截图）。
   // 收进「筛选」层后工具栏恒定一行，生效条数显示在按钮上。
@@ -429,12 +440,21 @@ function ApiWorkbench() {
   // （按 id 取回的形状与列表行同为 ApiDefOut），取到就开抽屉；取不到不编行，
   // 老实弹后端原话（client 非 silent 自弹）后翻篇。firstLoaded 保证「首帧列表已落地」
   // 之后才消费（含失败落地：列表都没取到时按 id 再试一次同样诚实）。
-  const [sp] = useSearchParams();
   // D296：URL 只做进场口径（版本视图页的「查看」带 ?version_id= 跳过来）
   useEffect(() => {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
+  // D513：协议筛选进 URL（?protocol=）——刷新/分享/回退都还原协议轴。进场读一次；
+  // 之后以 patchFilters 的写为准（写回 URL 在 patchFilters 里，避免双写打架）。
+  // 只认首帧：sp 后续变化（别的参数写入）不再重灌 filterProtocol，否则用户切协议会被打回。
+  const protoReadRef = useRef(false);
+  useEffect(() => {
+    if (protoReadRef.current) return;
+    protoReadRef.current = true;
+    const p = sp.get("protocol");
+    if (p) setFilterProtocol(p);
+  }, [sp]);
   const deepRef = useRef<{ consumed: boolean; target: string | null }>({ consumed: false, target: null });
   const [firstLoaded, setFirstLoaded] = useState(false);
   const [deepIntent, setDeepIntent] = useState<{ defId: string; tab: string | null; caseId: string | null }>(

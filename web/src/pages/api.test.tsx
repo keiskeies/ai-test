@@ -6,7 +6,7 @@
 // ③ notes 非空时不假装干净（出 warning 口径的 message，不静默吞）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { ConfigProvider, Modal, message } from "antd";
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
@@ -78,6 +78,13 @@ function serverMock(rows: ApiDef[], opts: { tree?: ModNode[]; recycled?: ModNode
     if (url.includes("/api-modules")) {
       return resp({ tree: opts.tree ?? [], recycled: opts.recycled ?? [] });
     }
+    // D513：协议词表（useProtocols 的唯一来源）。给 http+tcp 两档，tcp 已上线。
+    if (url.includes("/api-protocols")) {
+      return resp({ items: [
+        { value: "http", label: "HTTP/HTTPS", enabled: true, batch: "已支持" },
+        { value: "tcp", label: "TCP", enabled: true, batch: "已支持" },
+      ], batch: "已支持" });
+    }
     if (/\/api-definitions\?/.test(url)) {
       listUrls.push(url);
       const q = new URL(url, "http://x").searchParams;
@@ -86,10 +93,13 @@ function serverMock(rows: ApiDef[], opts: { tree?: ModNode[]; recycled?: ModNode
       const kw = (q.get("keyword") ?? "").toLowerCase();
       const mids = q.getAll("module_ids");
       const wantRecycled = q.get("recycled") === "true";
+      const proto = q.get("protocol");
       const hit = rows.filter((d) => {
         if ((d.status === "recycled") !== wantRecycled) return false;
         if (mids.length && !mids.includes(d.module_id ?? "__none")) return false;
         if (kw && !(d.name.toLowerCase().includes(kw) || d.path.toLowerCase().includes(kw))) return false;
+        // D513：协议轴下推后端（缺省 protocol 视为 http，与后端 buildListQuery 同口径）
+        if (proto && (d.protocol ?? "http") !== proto) return false;
         return true;
       });
       return resp({ items: hit.slice((current - 1) * size, (current - 1) * size + size),
@@ -3754,5 +3764,61 @@ describe("接口列表 403 与加载失败分流 + 整页锁（D-4）", () => {
     expect(screen.queryByTestId("apidef-no-gate")).toBeNull();
     const alert = await screen.findByTestId("api-def-load-error");
     expect(alert.textContent).toContain(DENIED_MSG);
+  });
+});
+
+// D513：接口列表协议筛选器进 URL。协议下拉本身在 ModuleTree 顶栏（D399 已落地），
+// 这一刀补的是「URL 双向同步」：进场读 ?protocol= 还原协议轴，切换写回 URL（replace）。
+// 验收口径：选 TCP 后列表只剩 TCP 且 URL 带 ?protocol=tcp，刷新后仍在。
+/** 路由探针：MemoryRouter 不动 window.location，断言 URL 必须读路由自己的 location。 */
+function LocationProbe(): null {
+  const loc = useLocation();
+  (globalThis as Record<string, unknown>).__tpLoc = loc.search;
+  return null;
+}
+
+describe("D513 接口列表协议筛选器（URL 双向同步）", () => {
+  function lastDropdown(): HTMLElement {
+    const dds = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    return dds[dds.length - 1] as HTMLElement;
+  }
+  function clickOption(label: string): void {
+    const el = Array.from(lastDropdown().querySelectorAll(".ant-select-item-option-content"))
+      .find((n) => n.textContent === label) as HTMLElement;
+    fireEvent.click(el);
+  }
+
+  it("进场读 ?protocol=tcp：协议下拉回显 TCP，列表请求带 protocol=tcp 且只剩 TCP 行", async () => {
+    const h = serverMock([
+      def({ id: "d1", name: "HTTP 接口", protocol: "http" }),
+      def({ id: "d2", name: "TCP 口", protocol: "tcp", method: "TCP" }),
+    ]);
+    render(<MemoryRouter initialEntries={["/api?protocol=tcp"]}><ApiPage /></MemoryRouter>);
+    // 协议下拉回显 TCP（ModuleTree 顶栏的 module-protocol）
+    const sel = await screen.findByTestId("module-protocol");
+    await waitFor(() => expect(sel.querySelector(".ant-select-selection-item")?.textContent).toBe("TCP"));
+    // 列表请求带 protocol=tcp，且只剩 TCP 行
+    await waitFor(() => expect(h.listUrls.length).toBeGreaterThan(0));
+    expect(lastListQ(h).get("protocol")).toBe("tcp");
+    await waitFor(() => expect(screen.queryAllByTestId("api-row")).toHaveLength(1));
+    expect(screen.getByTestId("api-row").textContent).toContain("TCP 口");
+  });
+
+  it("切换协议写回 URL：选 TCP 后地址带 ?protocol=tcp，列表请求同带", async () => {
+    const h = serverMock([
+      def({ id: "d1", name: "HTTP 接口", protocol: "http" }),
+      def({ id: "d2", name: "TCP 口", protocol: "tcp", method: "TCP" }),
+    ]);
+    render(<MemoryRouter><LocationProbe /><ApiPage /></MemoryRouter>);
+    const sel = await screen.findByTestId("module-protocol");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    clickOption("TCP");
+    // 地址栏带 protocol=tcp（replace 写入，不堆历史）——读路由自己的 location
+    await waitFor(() => expect((globalThis as Record<string, unknown>).__tpLoc).toContain("protocol=tcp"));
+    // 列表请求也带 protocol=tcp，且只剩 TCP 行
+    await waitFor(() => expect(lastListQ(h).get("protocol")).toBe("tcp"));
+    await waitFor(() => expect(screen.queryAllByTestId("api-row")).toHaveLength(1));
+    expect(screen.getByTestId("api-row").textContent).toContain("TCP 口");
   });
 });
