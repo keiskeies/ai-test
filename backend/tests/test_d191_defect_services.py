@@ -60,8 +60,11 @@ async def test_defect_service_tables_shape(conn) -> None:
     got = await conn.run_sync(_read)
     assert {"defect_follower", "defect_comment"} <= got["tables"]
     assert {"tags", "delete_user", "delete_time", "num", "template_id"} <= got["cols"]
-    # D192 之后 num/template_id 已建；仍未到位的列不许出现
-    assert not ({"platform", "platform_bug_id", "pos"} & got["cols"])
+    # D192 之后 num/template_id 已建；缺口⑧翻案（D187 步1「不建」被 models.py:94-99 翻案）后
+    # platform/external_key/platform_status 三列已建且有真实读写方（defect_platform_sync 幂等落库，
+    # services.py:1842-1864 写、:367-368 读）。仍未到位的列不许出现。
+    assert {"platform", "external_key", "platform_status"} <= got["cols"]
+    assert not ({"platform_bug_id", "pos"} & got["cols"])
     assert got["fpk"] == ("defect_id", "user_id"), "关注表复合主键必须是 (defect_id,user_id)"
     assert {"parent_id", "reply_user_id", "content", "created_by"} <= got["ccols"]
     assert "notifier" not in got["ccols"], "富文本 @ 未落地，notifier 是有列没写入方"

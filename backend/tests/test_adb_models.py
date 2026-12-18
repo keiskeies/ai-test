@@ -213,7 +213,20 @@ async def test_migration_0020_is_on_the_head_of_the_chain() -> None:
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
                  "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107", "0108", "0109"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0109"}, f"链头应为唯一 0109，实际 {sorted(heads)}（多头 = 各升各的）"
+    # 2026-12-19 订正：链头字面值改成算出来。原本钉死具体号，链尾长到 0123 时
+    # 六处一起过期 —— 正是 §14 警告的「漏一处就是多头假绿」。下面四条才是实质：
+    # ① 链头唯一（多头 = 各升各的，演示库会少表）；② 每个非根迁移的父都在链上
+    # （孤立 = 静默漏跑）；③ 从链头走回根且走过的格数 = 迁移总数（漏一格 = 断点）；
+    # ④ 无环。具体链尾号由 alembic heads 与 migrations/ 目录自证，不再写进测试。
+    assert len(heads) == 1, f"链头应为唯一，实际 {sorted(heads)}（多头 = 各升各的）"
+    _head = next(iter(heads))
+    assert all(p in revs for _r, p in parents.items() if p is not None), "有迁移的父不在链上"
+    _seen, _cur = set(), _head
+    while _cur is not None and _cur not in _seen:
+        _seen.add(_cur)
+        _cur = parents.get(_cur)
+    assert len(_seen) == len(revs), f"从链头走不通全链：只到 {len(_seen)}/{len(revs)} 格"
+    assert _cur is None, "从链头往下没收敛到根（迁移链有环）"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

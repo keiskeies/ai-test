@@ -51,6 +51,9 @@ FRONTEND_SITES = {
     # （权威是 py 模块），所以走「进表 + S3 逐字节对齐」这条腿，与上面三处同构——
     # 权威核心改了它照样红，只是红在比对而不是红在导入。
     "api/uiSuite.ts": "VAR_NAME_RE（套件变量名）",
+    # D497 调试响应→一键生成断言（MS 断言面板「推荐 JSONPath 断言」那一档）：BARE_KEY 是
+    # 后端 app/shared/jsonpath.py 认的裸键形的第 5 份前端抄本（与权威同核心，逐字节相等）。
+    "api/suggestAssertions.ts": "BARE_KEY（JSONPath 裸键形状）",
 }
 
 

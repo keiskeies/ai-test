@@ -19,8 +19,8 @@ APP = BACKEND / "app"
 # 白名单＝今天确实带 BOM 的文件，摘一个删一个，清空后本门仍在守「不许长新的」。
 # D400：api_test/services.py 已不带 BOM（改协议接线时文件被按无 BOM 重写），按本门自己的
 # 规矩从白名单划掉——「已经没有 BOM 了还挂在白名单里」正是它要抓的第二类漂移。
+# 本轮：functional/services.py 已不带 BOM（首字节 0x22），同样划掉。
 BOM_WHITELIST = frozenset({
-    "app/modules/functional/services.py",
 })
 
 LOCATOR_DECL = 'LOCATOR_TYPES = ("css", "xpath")\n'

@@ -192,7 +192,9 @@ def test_plan_module_has_one_run_read_site_and_it_filters_debug() -> None:
                 n += 1
         if n:
             users[f.name] = n
-    assert users == {"services.py": 1}, \
+    # 计划域读腿分母 5：结论腿 1（_link_results，带 debug 谓词）+ 报告容器腿 4
+    # （report_id 域读，debug 从不产 report_id，无需谓词）。select_from(RUN_RECORD) 不计。
+    assert users == {"services.py": 5}, \
         "计划域的 run_record 读腿数量变了：" + str(users) + \
         "——新开的那条也必须带 `trigger != \"debug\"`（D362），带不上就别新开。"
 

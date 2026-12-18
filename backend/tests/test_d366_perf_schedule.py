@@ -11,7 +11,7 @@ scenario 表、回执『场景不存在』」。D366 就是把 `perf_case` **正
    这里再钉「词在」这件事本身）。
 2. S2 派发器有**显式分支**：`fire_task` 体里对 `subject_type == "perf_case"` 有 `==` 比较
    （不能落 scenario 兜底）。判据形状取自 D377 的 `_strings_eq_subject_type`：只数 `==` 字面量。
-3. S3 前端下拉有项：`schedules.tsx` 的 `SUBJECT_OPTIONS` 里 `value: "perf_case"`。
+3. S3 前端下拉有项：`ScheduleTaskDrawer.tsx` 的 `SUBJECT_OPTIONS` 里 `value: "perf_case"`。
 4. S4 worker 任务已登记：`perf_case.run in worker.celery_app.tasks`（投递口认得这个名，
    否则 `send_task("perf_case.run")` 落进 broker 也没 worker 认领 ⇒ 回执 ok 但 run 永远不跑）。
 
@@ -39,7 +39,7 @@ BACKEND = _SVC_PATH.parents[3]                      # …/schedule→modules→a
 assert (BACKEND / "app" / "modules" / "schedule" / "service.py").samefile(_SVC_PATH), \
     "路径层级推导错位：BACKEND = " + str(BACKEND)
 SVC_SRC = _SVC_PATH.read_text(encoding="utf-8")
-TSX_SRC = (BACKEND.parent / "web" / "src" / "pages" / "schedules.tsx").read_text(encoding="utf-8")
+TSX_SRC = (BACKEND.parent / "web" / "src" / "ui" / "ScheduleTaskDrawer.tsx").read_text(encoding="utf-8")
 WORD = "perf_case"
 
 
@@ -90,7 +90,7 @@ def test_s2_fire_task_has_explicit_branch() -> None:
 
 def test_s3_front_subject_options_has_word() -> None:
     assert WORD in _tsx_subject_options(), (
-        "前端 schedules.tsx 的 SUBJECT_OPTIONS 没有 perf_case：下拉选不出、后端却认，"
+        "前端 ScheduleTaskDrawer.tsx 的 SUBJECT_OPTIONS 没有 perf_case：下拉选不出、后端却认，"
         "用户照着下拉永远建不出这条定时。")
 
 

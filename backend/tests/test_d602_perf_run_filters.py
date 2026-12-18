@@ -87,7 +87,13 @@ async def test_perf_run_list_filters(client, session, make_user) -> None:
     # created_at 秒部分等于 until 的秒部分、微秒为 0——不截断的话 until 微秒>0
     # 会让 c < until 成立，c 漏进区间（合跑时真红过）。
     c_sec = c_created.split(".")[0] + "+00:00"
-    edge = await _list(client, h, pid, since=(now - day).isoformat(), until=c_sec)
+    # 下界同样截断到秒：生产 since 过滤是 `created_at >= payload.since.replace(tzinfo=UTC)`，
+    # 而库列是 DATETIME(0)（秒精度，实测 information_schema.DATETIME_PRECISION=0）。
+    # 内存 now 带微秒 ⇒ (now-day) 的微秒 > 0 时，下界会晚于 a 在库里的秒级值，
+    # `>=` 不成立 ⇒ a 被排除（合跑时真红过，edge=[]）。截断到秒后下界 ≤ a 秒级值，
+    # 与上界同一把尺子。
+    a_sec = (now - day).replace(microsecond=0).isoformat()
+    edge = await _list(client, h, pid, since=a_sec, until=c_sec)
     assert c.id not in edge
     assert a.id in edge
 

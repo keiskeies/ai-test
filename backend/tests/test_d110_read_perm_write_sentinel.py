@@ -103,6 +103,16 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     # D109 的两条（notify_channel_test / model_cfg_probe）已于 D319 修掉：权限位改成写类、
     # effect 如实声明，自动离开本名单。现在由 test_d319_adjudicated_writes_stay_write_class
     # 反向钉住（谁退回 :read 谁红），别把条目加回来。
+    # —— P1 导出/调试/对比族（本轮新增，函数体逐行核过：零 add/flush/commit、零外呼）——
+    # 与上面导出族同一把尺子：POST 只为承载筛选/勾选 id（GET 装不下 list 会 422），
+    # 函数体只 select + 纯折叠。每条都给行号，可打开核对。
+    "api_jmx_export": "接口 JMX 导出：select + build_jmx_doc 纯折叠（export_services.py:502-519），零写入零外呼；POST 承载勾选 id。",
+    "api_test_data_generate": "测试数据生成：stdlib 纯函数（export_services.py:532-540），不落库不发外呼；POST 承载 JSON Schema 文本。",
+    "functional_case_diff": "用例字段级并排对比：select 两个版本行后纯算 diff（services.py:2200-2254），零写入；POST 承载 left/right id。",
+    "public_script_debug": "公共脚本调试：受限沙箱 exec（sandbox.run_script），脚本内容与 run 行都不落库（services.py:519-535），零写入；POST 承载输入变量。",
+    "scenario_jmx_export": "场景 JMX 导出：select 场景后 build_scenario_threadgroup 纯折叠（export_services.py:146-183），零写入零外呼；POST 承载勾选 id。",
+    "scenario_variable_export": "场景变量导出：select 场景后变量投影（敏感值降级）（variable_services.py:81-113），零写入；POST 承载 scenario_id。",
+    "ui_element_export": "UI 元素导出：select + 元素快照折叠（element_services.py:583-615），零写入零外呼；POST 承载勾选 id。",
 }
 
 

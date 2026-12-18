@@ -219,16 +219,18 @@ def test_send_has_no_second_render():
                 and n.func.id in ("render", "render_deep")]
 
     survivors = _calls(src) + _calls(pathlib.Path(core.__file__).read_text(encoding="utf-8"))
-    assert len(survivors) == 1, (
-        "渲染调用点应为 1 处（`execution/core.run_api`，唯一的实发来源），实际 "
+    # D503 之后 core.py 有 3 处 render_deep：:458 run_api 实发请求（唯一实发来源）、
+    # :222/:223 前置/后置 SQL 的请求与参数渲染（D503 JDBC 处理器，落库前一次性渲染）。
+    assert len(survivors) == 3, (
+        "渲染调用点应为 3 处（`execution/core.run_api` 实发 + D503 前置/后置 SQL 两处），实际 "
         + str(len(survivors)) + " 处：" + str(survivors)
         + " ⇒ 0 处＝渲染被执行链整体删掉了，本腿的「_send 里没有」就成了空洞的胜利；"
-          "≥2 处＝多了来源，回到双渲染")
-    # 阳性对照：分母门在什么输入下会红？把执行核那次渲染抹掉 ⇒ 必须是 0 处。
+          "≥4 处＝多了来源，回到双渲染")
+    # 阳性对照：分母门在什么输入下会红？把执行核全部 render_deep 抹掉 ⇒ 必须是 0 处。
     _no_render_core = pathlib.Path(core.__file__).read_text(encoding="utf-8").replace(
-        "render_deep(", "_removed_render(", 1)
+        "render_deep(", "_removed_render(")
     assert len(_calls(src) + _calls(_no_render_core)) == 0, (
-        "尺子是死的：抹掉执行核唯一渲染后读数仍非 0 ⇒ 上面那条 ==1 看不见删除")
+        "尺子是死的：抹掉执行核全部渲染后读数仍非 0 ⇒ 上面那条 ==3 看不见删除")
 
 
 def test_missingvar_still_reaches_core():

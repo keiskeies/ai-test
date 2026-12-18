@@ -40,14 +40,17 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 APP = _ROOT / "backend" / "app"
 
-# 调用面分母：grep -rn "sync_automation_case_status(" app 于 2026-11-29 实测
-# = 定义 1（core/automation_sync.py）+ 调用 7（adb 3 / api 1 / scenario 1 / ui 2）
+# 调用面分母：grep -rn "sync_automation_case_status(" app 于本轮实测
+# = 定义 1（core/automation_sync.py）+ 调用 10（adb 3 / api 1 / scenario 2 / ui 4）
 # adb 的第 3 处是 D373 领取点兜底新增的（下方 seen 里有逐处理由）。
+# scenario 的第 2 处是 D359 单步重跑补调回填桥（engine/runner.py:901，传 actor）。
+# ui 从 2 涨到 4：场景运行新增（426/915 = 不可执行 error 腿，508/991 = 正常终态腿），全部传 actor。
 _CALLERS = [
     "core/automation_sync.py",
     "modules/adb_test/debug_services.py",
     "modules/api_test/case_services.py",
     "modules/scenario/orchestration.py",
+    "modules/scenario/engine/runner.py",
     "modules/ui_test/debug_services.py",
 ]
 SENTINEL = "d361-sentinel-not-a-user"
@@ -92,10 +95,14 @@ def test_every_sync_bridge_call_site_passes_actor() -> None:
         "modules/adb_test/debug_services.py": 3,
         "modules/api_test/case_services.py": 1,
         "modules/scenario/orchestration.py": 1,
-        "modules/ui_test/debug_services.py": 2,
+        # D359：单步重跑的新 run 落终态后补调回填桥（runner.py:901），传 actor。
+        "modules/scenario/engine/runner.py": 1,
+        # ui 4 处：426/915 = 场景运行不可执行 error 腿，508/991 = 正常终态腿，全部传 actor。
+        "modules/ui_test/debug_services.py": 4,
     }, f"调用面与本门分母不一致（新增执行域？补 _CALLERS 并逐处传 actor）：{seen}"
     fe_rel = "modules/adb_test/debug_services.py"
     fe = _calls_named(fe_rel, "_finish_error")
+    # 分母 2：problems 腿（505）+ 设备 problem 腿（523）——全部传 actor（360 是定义行）。
     assert len(fe) == 2, (
         f"_finish_error 调用点是 {len(fe)} 处（分母 2：problems 腿 + 设备 problem 腿）"
         f"——调用面变了要同步改本门与 async 腿：{fe_rel}")

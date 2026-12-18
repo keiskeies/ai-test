@@ -89,6 +89,17 @@ SYNTH_ADMIN_ALLOWED: dict[tuple[str, str], str] = {
     # 直调注册表时造的合成假人 'u'——库里没有这个人，测的是 resolve 出参契约（变量注入/场景化
     # 增列），不是权限链；权限链另有 test_g04 的 HTTP 档与 d164 那组专判（与 'd351-sys' 同档）。
     ("test_g04_scene_exec.py", "'u'"): "resolve 内部件直调的合成假人，无 DB 行，只短路成员校验测出参契约",
+    # D682 缺陷现场卡：观察员合成假人 'obs-user'（库里无行，只短路 ensure_project_access）。
+    ("test_d682_defect_run_scene.py", "'obs-user'"): "缺陷现场卡观察员合成假人，无 DB 行，只短路成员校验",
+    # W2 企业邮件报告：合成假人 'u1'（邮件订阅档）与 'u-admin'（管理员收件人档），库里均无行。
+    ("test_w2_report_email.py", "'u1'"): "企业邮件报告订阅档的合成假人，无 DB 行，只判邮件发送链路",
+    ("test_w2_report_email.py", "'u-admin'"): "企业邮件报告管理员收件人档的合成假人，无 DB 行",
+    # gap8/W2 直调注册表档：user 来自 make_user("…", admin=True)——库里确有该行且确是管理员，
+    # 但本档判的是同步/授权链路本身，成员权限链另有专档（d164 那组）判。
+    ("test_gap8_defect_platform.py", "user.id"): "缺陷平台同步直调注册表档：真管理员行，判同步链路不判成员权限链",
+    ("test_w2_auth_providers.py", "user.id"): "认证供应商 CRUD 直调注册表档：真管理员行，判增删改查不判成员权限链",
+    # D672 删执行记录档：_ctx() 的参数 user_id 由调用方传 make_user 真 uid。
+    ("test_d672_run_record_delete.py", "user_id"): "删执行记录档：_ctx() 参数由调用方传真管理员 uid，判删除链路不判成员权限链",
 }
 
 # ── 白名单：真人 id + `{"*"}` 但管理员标志缺席/False（= 自授位）──
@@ -165,6 +176,12 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_g04_scene_exec.py": 2,
     "test_g25_quota_gate.py": 1,
     "test_g2_project_lifecycle.py": 1,
+    # D672/D682/gap8/W2 五张新档（删执行记录 / 缺陷现场卡 / 缺陷平台同步 / 认证供应商 / 企业邮件报告）。
+    "test_d672_run_record_delete.py": 1,
+    "test_d682_defect_run_scene.py": 1,
+    "test_gap8_defect_platform.py": 2,
+    "test_w2_auth_providers.py": 4,
+    "test_w2_report_email.py": 3,
     "test_mcp_server.py": 2,
     "test_mqtt_step.py": 1,
     "test_registry.py": 1,
@@ -190,8 +207,10 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=False-literal uid=real-row wild=False": 5,
     "flag=False-literal uid=synthetic wild=False": 3,
     "flag=False-literal uid=synthetic wild=True": 1,
-    "flag=True-literal uid=expr wild=False": 1,
-    "flag=True-literal uid=synthetic wild=True": 9,
+    "flag=True-literal uid=expr wild=False": 2,
+    "flag=True-literal uid=real-row wild=False": 6,
+    "flag=True-literal uid=synthetic wild=False": 3,
+    "flag=True-literal uid=synthetic wild=True": 10,
     "flag=absent uid=expr wild=False": 1,
     "flag=absent uid=real-row wild=False": 6,
     "flag=absent uid=real-row wild=True": 9,

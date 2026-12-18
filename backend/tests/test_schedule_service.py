@@ -121,13 +121,13 @@ async def test_update_bad_cron_422_row_untouched(client, admin_h) -> None:
 async def test_subject_type_whitelist_explicit_reject(client, admin_h) -> None:
     pid = await _mk_project(client, admin_h, "sch_d30")
     # 四值全拒（自 1e 的循环表去重并入，一行不砍）+ 人话点名收到的值，不装看不见
-    for st in ("ui_case", "adb_case", "api_case", "nope"):
+    for st in ("api_case", "adb_case", "inline", "nope"):
         r = await _create(client, admin_h, pid, subject_type=st)
         assert r.status_code == 422 and r.json()["code"] == "validation_failed", st + " 应拒：" + r.text
         assert st in r.json()["message"], st + " 点名缺失：" + r.text
     # update 同样：422 且原行纹丝不动（「不静默改值」的自证）
     tid = (await _create(client, admin_h, pid)).json()["id"]
-    r2 = await client.patch(BASE + "/" + tid, json={"project_id": pid, "subject_type": "ui_case"},
+    r2 = await client.patch(BASE + "/" + tid, json={"project_id": pid, "subject_type": "api_case"},
                             headers=admin_h)
     assert r2.status_code == 422, r2.text
     g = await client.get(BASE + "/" + tid + "?project_id=" + pid, headers=admin_h)

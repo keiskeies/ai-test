@@ -20,7 +20,7 @@
    真 bug。这条选择由 `test_positive_control_s1_is_subset_not_equality` 自己钉着。
 2. **S2 「计划类」子集三份一致**：后端两份手抄（`:109` 裸名、`:263` `payload.`）+ 前端
    `isPlanSubject` 必须同为 `{plan, plan_report}`。
-3. **S3 前后端值集合相等**：`SUBJECT_TYPES` ↔ `web/src/pages/schedules.tsx` 的
+3. **S3 前后端值集合相等**：`SUBJECT_TYPES` ↔ `web/src/ui/ScheduleTaskDrawer.tsx` 的
    `SUBJECT_OPTIONS`。
 4. **S4 422 文案对当前白名单兑现**：把 `SUBJECT_TYPES` / `SUBJECT_LABELS` 当场加宽一项，
    再拿一个不存在的名字去撞 422，消息必须把**加宽后**的名录全数列出。今天硬编码 ⇒ 红；
@@ -64,7 +64,7 @@ BACKEND = _SVC_PATH.parents[3]                      # …/schedule→modules→a
 assert (BACKEND / "app" / "modules" / "schedule" / "service.py").samefile(_SVC_PATH), \
     "路径层级推导错位：BACKEND = " + str(BACKEND)
 SVC_SRC = _SVC_PATH.read_text(encoding="utf-8")
-TSX_SRC = (BACKEND.parent / "web" / "src" / "pages" / "schedules.tsx").read_text(encoding="utf-8")
+TSX_SRC = (BACKEND.parent / "web" / "src" / "ui" / "ScheduleTaskDrawer.tsx").read_text(encoding="utf-8")
 
 # (a) 的兜底文案标记。S1b 认它作为「兜底说人话」的证据；措辞改了要同步改这里——
 # 那会读到红，这是想要的：证据链断了必须重连，不许静默放行。
@@ -128,7 +128,7 @@ def _front_values() -> set[str]:
 
 
 def _front_plan_subset() -> set[str]:
-    line = next(ln for ln in TSX_SRC.splitlines() if ln.startswith("const isPlanSubject"))
+    line = next(ln for ln in TSX_SRC.splitlines() if "const isPlanSubject" in ln)
     return set(re.findall(r'"([^"]+)"', line))
 
 
