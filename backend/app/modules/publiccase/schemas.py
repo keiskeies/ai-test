@@ -146,6 +146,20 @@ class ItemCopyOut(BaseModel):
     name: str
 
 
+class BatchItemAddIn(BaseModel):
+    """D554：批量把功能用例复制成库快照。全有或全无——任一条源用例不存在/已回收，
+    整批都不写入（与功能用例批量移动/删除同口径，不做「能加几条加几条」的半截事）。"""
+
+    project_id: str  # 源项目 = 库归属项目
+    library_id: str
+    case_ids: list[str]
+
+
+class BatchItemAddOut(BaseModel):
+    ok: bool = True
+    added: int
+
+
 class ItemUpdateIn(BaseModel):
     """就地编辑一条库快照（缺口④，仅归属项目成员）。project_id = 库归属项目。
 

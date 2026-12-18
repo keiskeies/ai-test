@@ -36,6 +36,9 @@ export interface PublicLibraryPickerProps {
   open: boolean;
   projectId: string;
   caseId: string;
+  /** D554：批量加入。给了就走 batchAddItems（全有或全无）；缺省走单条 addItem。
+   *  caseId/caseName 在批量态只进提示文案（「这批 N 条」）。 */
+  caseIds?: string[];
   /** 只进提示文案，不进请求体；缺省时文案退化成不带名称的那句。 */
   caseName?: string;
   onClose: () => void;
@@ -43,7 +46,7 @@ export interface PublicLibraryPickerProps {
 }
 
 export default function PublicLibraryPicker({
-  open, projectId, caseId, caseName, onClose, onAdded,
+  open, projectId, caseId, caseIds, caseName, onClose, onAdded,
 }: PublicLibraryPickerProps) {
   const nav = useNavigate();
   const [loading, setLoading] = useState(false);
@@ -95,16 +98,25 @@ export default function PublicLibraryPicker({
     setBusy(true);
     setAddErr(null);
     try {
-      await publicCaseApi.addItem(pickedLib.id, {
-        project_id: projectId, library_id: pickedLib.id, case_id: caseId,
-      });
+      // D554：批量态走 batchAddItems（全有或全无），单条态保持原 addItem。
+      const many = (caseIds?.length ?? 0) > 1;
+      if (many) {
+        await publicCaseApi.batchAddItems(pickedLib.id, {
+          project_id: projectId, library_id: pickedLib.id, case_ids: caseIds ?? [],
+        });
+      } else {
+        await publicCaseApi.addItem(pickedLib.id, {
+          project_id: projectId, library_id: pickedLib.id, case_id: caseId,
+        });
+      }
       // 必须说「快照」：库里存的是当时的内容拷贝（services.py:302-331 逐字段复制行），
       // 之后改用例不会同步过去。让人以为加了个引用，是这条动作最贵的一种误解。
-      message.success(`已加入「${pickedLib.name}」，库内存的是当时的内容快照，之后改用例不会同步过去`);
+      const n = many ? (caseIds?.length ?? 0) : 1;
+      message.success(`已加入 ${n} 条到「${pickedLib.name}」，库内存的是当时的内容快照，之后改用例不会同步过去`);
       onAdded?.(pickedLib);
       onClose();
     } catch (e) {
-      if (isConflict(e)) setAddErr("这条用例已经在这个库里了");
+      if (isConflict(e)) setAddErr(many ? "这批里有用例已经在这个库里了" : "这条用例已经在这个库里了");
       else if (isForbidden(e)) {
         // 不是死代码，只有一种到达方式：候选列表拿回来之后、按下确认之前，这个库被移交给了
         // 别的项目。can_write 是「取列表那一刻」的结论，确认那一刻的真相在后端手里。
@@ -113,7 +125,8 @@ export default function PublicLibraryPicker({
     } finally { setBusy(false); }
   }
 
-  const nameHint = caseName ? `「${caseName}」` : "这条用例";
+  const many = (caseIds?.length ?? 0) > 1;
+  const nameHint = many ? `这批 ${caseIds?.length ?? 0} 条用例` : (caseName ? `「${caseName}」` : "这条用例");
 
   return (
     <ModalShell open={open} size="md" title="添加到公共用例库"

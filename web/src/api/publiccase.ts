@@ -105,6 +105,9 @@ export const publicCaseApi = {
     get<ItemPage>("/public-libraries/" + enc(q.library_id) + "/items" + qs(q)),
   addItem: (libraryId: string, body: { project_id: string; library_id: string; case_id: string }) =>
     post<ItemRow>("/public-libraries/" + enc(libraryId) + "/items", body),
+  /** D554：批量把功能用例复制成库快照（全有或全无）。 */
+  batchAddItems: (libraryId: string, body: { project_id: string; library_id: string; case_ids: string[] }) =>
+    post<{ ok: boolean; added: number }>("/public-libraries/" + enc(libraryId) + "/items/batch", body),
   copyItem: (itemId: string, body: { project_id: string; item_id: string }) =>
     post<CopyResult>("/public-cases/" + enc(itemId) + "/copy", body),
   /** 就地编辑一条库快照（缺口④，仅归属项目成员）。 */

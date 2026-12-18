@@ -311,6 +311,10 @@ function mockBackend(): void {
         tags: [], source_project_id: "p1", source_case_id: "c9", added_by: "u1",
         added_by_name: "张三", created_at: null });
     }
+    // D554：批量加入公共库（全有或全无）。回执 added=条数。
+    if (/\/public-libraries\/l1\/items\/batch$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, added: (body.case_ids as string[]).length });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
 }
@@ -877,6 +881,32 @@ describe("D552 批量移动到模块", () => {
       const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-move$/.test(x.url));
       expect(c).toBeTruthy();
       expect(c!.body).toEqual({ project_id: "p1", case_ids: ["c1", "c2"] });
+    });
+  });
+});
+
+// ── D554：批量加入公共库 ────────────────────────────────────────────────────
+describe("D554 批量加入公共库", () => {
+  it("勾选两条批量加入：开选库框 → 选库 → POST items/batch 带两条 case_ids", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-add-lib"));
+    // 选库框打开并取回候选（size=200 口径）。
+    await waitFor(() => expect(screen.getByTestId("plp-modal")).toBeTruthy());
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/public-libraries?"))).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("plp-lib-l1")).toBeTruthy());
+    // 选「回归公共库」（l1，can_write），确认加入。
+    fireEvent.click(screen.getByTestId("plp-lib-l1").querySelector("input") as HTMLElement);
+    await waitFor(() => expect((screen.getByTestId("plp-ok") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("plp-ok"));
+
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST"
+        && /\/public-libraries\/l1\/items\/batch$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", library_id: "l1", case_ids: ["c1", "c2"] });
     });
   });
 });

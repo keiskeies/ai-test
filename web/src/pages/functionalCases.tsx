@@ -585,6 +585,8 @@ function CasesList() {
   // F-2：抽屉脚部那条「保存并添加到公共用例库」——用例建好后抽屉就关了（destroyOnHidden），
   // 所以要把新用例的 id 接到抽屉之外，否则选库框不知道该往库里放什么。
   const [libraryPickFor, setLibraryPickFor] = useState<CaseRow | null>(null);
+  // D554：批量加入公共库。勾选多条后从批量菜单开同一个选库框（caseIds 传勾选集）。
+  const [batchLibOpen, setBatchLibOpen] = useState(false);
   /** 行详情抽屉（2026-12-03）：列表里先看，完整编辑再跳页。 */
   const [preview, setPreview] = useState<CaseRow | null>(null);
   const narrowCols = useNarrowColumns();
@@ -1195,6 +1197,11 @@ function CasesList() {
         onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); },
       }] : []),
       ...(canCreate ? [{ key: "copy", label: "批量复制", testId: "fc-copy", onClick: openCopy }] : []),
+      // D554：批量加入公共库（门控 publiccase:item:add，与单条加入同一位）。
+      ...(canAddPublicCase ? [{
+        key: "add-lib", label: "批量加入公共库", testId: "fc-batch-add-lib",
+        onClick: () => setBatchLibOpen(true),
+      }] : []),
     ],
   };
 
@@ -1620,6 +1627,13 @@ function CasesList() {
         <PublicLibraryPicker open={libraryPickFor !== null} projectId={pid}
           caseId={libraryPickFor?.id ?? ""} caseName={libraryPickFor?.name}
           onClose={() => setLibraryPickFor(null)} />
+
+        {/* D554：批量加入公共库——对勾选的多条开同一个选库框。caseIds 传勾选集，
+            多条走 batchAddItems（全有或全无）。关闭时清掉勾选态没有意义：加库是
+            快照复制，不动源用例，勾选保留反而方便接着做别的批量动作。 */}
+        <PublicLibraryPicker open={batchLibOpen} projectId={pid}
+          caseId="" caseIds={selectedIds}
+          onClose={() => setBatchLibOpen(false)} />
 
         <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
           size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"

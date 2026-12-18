@@ -212,6 +212,40 @@ async def test_restricted_library_copy_requires_grant(client, make_user) -> None
                             json={"project_id": p2, "item_id": item["id"]}, headers=h)
     assert cp2.status_code == 201 and cp2.json()["num"] == 100001
 
+# ══════════ 5. D554 批量加入公共库（全有或全无） ══════════
+async def test_batch_add_items_all_or_nothing(client, make_user) -> None:
+    _, h = await make_user("d294batch", admin=True)
+    pid = await _proj(client, h, "D294批量")
+    c1 = await _case(client, h, pid, "批量一", priority="P0")
+    c2 = await _case(client, h, pid, "批量二", priority="P1")
+    lib = await _lib(client, h, pid, "批量库")
+
+    # 正常批量：两条都进库，回执 added=2。
+    r = await client.post(_BASE + f"/public-libraries/{lib['id']}/items/batch", json={
+        "project_id": pid, "library_id": lib["id"], "case_ids": [c1["id"], c2["id"]],
+    }, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "added": 2}
+    items = await client.get(_BASE + f"/public-libraries/{lib['id']}/items",
+                             params={"project_id": pid}, headers=h)
+    assert items.json()["total"] == 2
+
+    # 全有或全无：混进一条不存在的 id，整批 404，且库里条目数不变（不写半截）。
+    r2 = await client.post(_BASE + f"/public-libraries/{lib['id']}/items/batch", json={
+        "project_id": pid, "library_id": lib["id"],
+        "case_ids": [c1["id"], "no-such-case"],
+    }, headers=h)
+    assert r2.status_code == 404 and r2.json()["code"] == "not_found"
+    assert r2.json()["details"]["missing"] == ["no-such-case"]
+    items2 = await client.get(_BASE + f"/public-libraries/{lib['id']}/items",
+                              params={"project_id": pid}, headers=h)
+    assert items2.json()["total"] == 2  # 还是那两条，没多也没少
+
+    # 空 case_ids：422（不拿空数组去问后端）。
+    r3 = await client.post(_BASE + f"/public-libraries/{lib['id']}/items/batch", json={
+        "project_id": pid, "library_id": lib["id"], "case_ids": [],
+    }, headers=h)
+    assert r3.status_code == 422
     # 清空授权 → 立刻回到不可见（授权名单是真的门，不是摆设）。
     await client.post(_BASE + f"/public-libraries/{lib['id']}/grant", json={
         "project_id": p1, "library_id": lib["id"], "project_ids": [],

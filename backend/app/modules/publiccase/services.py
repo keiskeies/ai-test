@@ -344,6 +344,43 @@ async def public_library_item_add(payload: schemas.ItemAddIn, ctx) -> schemas.It
 
 
 @service(
+    perm="publiccase:item:add", effect="write", name="public_library_batch_item_add",
+    description="批量把功能用例复制成库快照（全有或全无：任一条源用例不存在/已回收，整批不写）",
+    http={"method": "POST", "path": "/public-libraries/{library_id}/items/batch", "tags": ["publiccase"], "status": 200},
+)
+async def public_library_batch_item_add(payload: schemas.BatchItemAddIn, ctx) -> schemas.BatchItemAddOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("publiccase:item:add")
+    assert ctx.db is not None
+    if not payload.case_ids:
+        raise ApiError("invalid", "case_ids 不能为空", 422)
+    lib = await _library(ctx.db, payload.library_id)
+    _assert_owner(lib, payload.project_id)
+    # 全有或全无：先把全部源用例查回来，任一条缺失/已回收就整批 404（不写半截）。
+    rows = (await ctx.db.execute(select(
+        FUNCTIONAL_CASE.c.id, FUNCTIONAL_CASE.c.name, FUNCTIONAL_CASE.c.priority,
+        FUNCTIONAL_CASE.c.description, FUNCTIONAL_CASE.c.precondition, FUNCTIONAL_CASE.c.steps,
+        FUNCTIONAL_CASE.c.remark, FUNCTIONAL_CASE.c.case_status, FUNCTIONAL_CASE.c.tags,
+    ).where(FUNCTIONAL_CASE.c.id.in_(payload.case_ids),
+            FUNCTIONAL_CASE.c.project_id == lib.project_id,
+            FUNCTIONAL_CASE.c.status == "normal"))).mappings().all()
+    found = {r["id"]: r for r in rows}
+    missing = [cid for cid in payload.case_ids if cid not in found]
+    if missing:
+        raise ApiError("not_found", "源功能用例不存在或已回收", 404, {"missing": missing})
+    for cid in payload.case_ids:
+        src = found[cid]
+        ctx.db.add(PublicCaseItem(
+            library_id=lib.id, case_name=src["name"], priority=src["priority"],
+            description=src["description"], precondition=src["precondition"], steps=src["steps"],
+            remark=src["remark"], case_status=src["case_status"] or "prepare", tags=src["tags"],
+            source_project_id=lib.project_id, source_case_id=cid, added_by=ctx.user_id,
+        ))
+    await ctx.db.commit()
+    return schemas.BatchItemAddOut(added=len(payload.case_ids))
+
+
+@service(
     perm="publiccase:item:copy", effect="write", name="public_case_copy",
     description="把库条目复制成当前项目一条新的功能用例（新 num/id，来源写在描述末尾）",
     http={"method": "POST", "path": "/public-cases/{item_id}/copy", "tags": ["publiccase"], "status": 201},
