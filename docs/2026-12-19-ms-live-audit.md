@@ -120,6 +120,29 @@ MS 测试跟踪 6 页：首页/功能用例/用例评审/测试计划/缺陷管�
 - MS 缺陷路由 /track/issue = 我方 /defects
 - MS 计划列表路由 /track/plan/list = 我方 /plans
 
+
+## 六、项目设置深水区源码交叉验证（第2轮，lead，2026-12-19）
+
+MS project-management/router/modules/project.js 共 13 条路由，逐条对我方：
+
+| MS 路由 | MS 页面 | 我方状态 | 证据 |
+|---|---|---|---|
+| /project/home | 项目首页 | ✅ | projectHome.tsx（统计看板，显式带 project_id）|
+| /project/member | 项目成员 | ✅ | settings/MembersTab.tsx |
+| /project/usergroup | 用户组 | ✅ | settings/UserGroupsTab.tsx |
+| /project/env | 项目环境 | ✅ | settings/EnvGroupsPanel.tsx + environments 路由 |
+| /project/file/manage | 文件管理 | ✅ | files 路由 + filelib 模块 |
+| /project/log | 操作日志 | ✅ | system/audit-logs + AuditTab.tsx |
+| /project/code/segment | 代码片段 | ✅ | settings/ScriptsPanel.tsx（公共脚本，上轮已证）|
+| /project/app | 应用管理（模块开关）| ✅ | settings/ProjectSettingsTab.tsx（D199 应用开关 + 误报库）+ shared/projectApps.ts（D318，7 flag）|
+| /project/template | 模版设置 | ✅ | settings/ProjectMetaTab.tsx（D192，上轮已证更优）|
+| /project/messagesettings | 消息设置 | ✅ | settings/NotifySubscriptionTab.tsx + notify/channels |
+| /project/version | 版本管理 | ✅ | project-versions 路由 + ProjectVersionsPage |
+| /project/errorreportlibrary | 误报库 | ✅ | ProjectSettingsTab.tsx 内（D199）|
+
+**结论：项目设置 13 条路由全部有我方实现，无真缺口。**
+MS AppManage 是 5 个模块（工作台/测试跟踪/接口/UI/性能）的功能开关容器；我方 ProjectSettingsTab 的「应用开关」区 + projectApps store（7 flag：functional.re_review/api.test/ui.test/testplan.enable/mock.enable/share.enable/minder.enable）覆盖且更细，还多误报库一块。
+
 ## 二、待三路扫描 agent 回填
 
 - [ ] 接口模块其余页面（用例列表/场景/报告/环境/Mock/文档）
