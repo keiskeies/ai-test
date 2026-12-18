@@ -1,0 +1,124 @@
+// D603 性能报告对比的叠加曲线（负载 RPS + 响应耗时 avg_ms）。
+//
+// 为什么单独一个文件、单独 lazy 进：echarts 只在这里按需注册（echarts/core +
+// LineChart + Grid + Tooltip + Legend + CanvasRenderer），不引全量包；列表页本身
+// 不背这坨依赖——只有勾满两份、点开对比弹窗才付这份成本（同 workbenchTrend /
+// analysis/ReportChartTable 的口径）。
+//
+// 数据腿：perfApi.report 已经带 samples（perf_run_sample 逐秒桶，含空桶），
+// 这里只做「把两份报告的 samples 叠到同一根时间轴」，不重算、不补数。
+// 颜色取 theme.ts 的 chart 色板（tokensFor(mode).chart），不另起一套：echarts 把色
+// 画进 canvas 不认 CSS 变量，必须给具体值，并把 mode 放进依赖，切主题时旧图重画。
+//
+// 诚实口径：两份报告都没采样 → 画「暂无每秒采样」，不画一条假平线；只有一份有采样
+// → 照常画，没有的那条线自然缺席（不编 0）。
+import { useEffect, useMemo, useRef } from "react";
+import * as echarts from "echarts/core";
+import { LineChart } from "echarts/charts";
+import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import { tokensFor } from "../../theme";
+import { useTheme } from "../../ui/themeMode";
+import type { PerfSample } from "../../api/performance";
+
+echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
+
+export interface CompareSeries {
+  /** 图例名：用报告名（自有名优先，调用方已回落 case_name）。 */
+  label: string;
+  samples: PerfSample[];
+}
+
+/** 一条线要画的值：i===0 取 RPS（负载），i===1 取 avg_ms（响应耗时）。 */
+type Metric = "rps" | "avg_ms";
+
+/** 两份报告的采样按 second 对齐成一根时间轴（并集，升序）。空桶也在轴上——
+ *  0 请求也要画得出来，与详情页 RpsChart「含空桶」同一口径。 */
+function unionSeconds(a: PerfSample[], b: PerfSample[]): number[] {
+  const set = new Set<number>();
+  for (const s of a) set.add(s.second);
+  for (const s of b) set.add(s.second);
+  return [...set].sort((x, y) => x - y);
+}
+
+/** 一条线：按 second 建索引，轴上没有的秒是 null（断点，不连线）。 */
+function seriesFor(samples: PerfSample[], axis: number[], metric: Metric): Array<number | null> {
+  const bySecond = new Map<number, number>();
+  for (const s of samples) bySecond.set(s.second, s[metric]);
+  return axis.map((sec) => (bySecond.has(sec) ? bySecond.get(sec)! : null));
+}
+
+function OneChart({ title, unit, a, b, metric, palette, testId }: {
+  title: string; unit: string; a: CompareSeries; b: CompareSeries; metric: Metric;
+  palette: string[]; testId: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const mode = useTheme((s) => s.mode);
+  const tp = tokensFor(mode);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const axis = unionSeconds(a.samples, b.samples);
+    const chart = echarts.init(el);
+    chart.setOption({
+      textStyle: { fontFamily: tp.font },
+      legend: { data: [a.label, b.label], textStyle: { color: tp.text[3] } },
+      tooltip: { trigger: "axis" },
+      grid: { left: 48, right: 16, top: 34, bottom: 24 },
+      xAxis: {
+        type: "category", data: axis.map((sec) => String(sec)),
+        axisLine: { lineStyle: { color: tp.split } },
+        axisTick: { show: false },
+        axisLabel: { color: tp.text[3] },
+      },
+      yAxis: {
+        type: "value", min: 0,
+        axisLabel: { color: tp.text[3] },
+        splitLine: { lineStyle: { color: tp.split } },
+      },
+      series: [
+        { name: a.label, type: "line", smooth: false, connectNulls: false,
+          data: seriesFor(a.samples, axis, metric),
+          lineStyle: { color: palette[0], width: 2 }, itemStyle: { color: palette[0] } },
+        { name: b.label, type: "line", smooth: false, connectNulls: false,
+          data: seriesFor(b.samples, axis, metric),
+          lineStyle: { color: palette[1], width: 2 }, itemStyle: { color: palette[1] } },
+      ],
+    });
+    const onResize = () => chart.resize();
+    window.addEventListener("resize", onResize);
+    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+  }, [a, b, metric, palette, tp]);
+
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: tp.text[3], marginBottom: 4 }}>{title}（{unit}）</div>
+      <div ref={ref} data-testid={testId} style={{ height: 200, width: "100%" }} />
+    </div>
+  );
+}
+
+/** 对比弹窗的两条叠加曲线：负载（RPS）与响应耗时（avg_ms）。两份报告叠同一根轴。 */
+export default function CompareCharts({ a, b }: { a: CompareSeries; b: CompareSeries }) {
+  const mode = useTheme((s) => s.mode);
+  const tp = tokensFor(mode);
+  // 色板是 theme.ts 的既有 Token（tp.chart），这里只取前两格给两份报告；memo 化是为了
+  // 让下面 effect 的依赖稳定（palette 数组每次渲染都新建会让图反复重建）。
+  const palette = useMemo(() => [tp.chart[0], tp.chart[1]], [tp]);
+  if (a.samples.length === 0 && b.samples.length === 0) {
+    return (
+      <div data-testid="perf-compare-chart-empty" style={{ padding: 16, textAlign: "center" }}>
+        <span style={{ color: tp.text[3] }}>两份报告都没有每秒采样，画不出时间轴</span>
+      </div>
+    );
+  }
+  return (
+    <div data-testid="perf-compare-charts" style={{ display: "grid", gap: 16 }}>
+      <OneChart title="负载" unit="req/s" a={a} b={b} metric="rps" palette={palette}
+        testId="perf-compare-chart-rps" />
+      <OneChart title="响应耗时" unit="ms" a={a} b={b} metric="avg_ms" palette={palette}
+        testId="perf-compare-chart-ms" />
+    </div>
+  );
+}

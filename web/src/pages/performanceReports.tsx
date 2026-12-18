@@ -1,7 +1,7 @@
 // 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, Select, Table, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Select, Spin, Table, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -26,6 +26,8 @@ import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/l
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey } from "../ui/reportColumns";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+// D603：对比曲线带 echarts，只在打开对比弹窗时才付这份依赖（lazy，不进列表页首屏）。
+const CompareCharts = lazy(() => import("./performance/CompareCharts"));
 
 const STATUS: Record<string, { color: string; label: string }> = {
   // 异步化（W1）后 run 行预建即 queued/running，worker 收口才落终态——列表会真实出现
@@ -163,6 +165,7 @@ function CompareModal({ runIds, projectId, onClose }: {
       {error && <Alert type="error" showIcon message={error} />}
       {!reports && !error && <Typography.Text>正在加载两份报告…</Typography.Text>}
       {reports && (
+        <>
         <Table size="small" rowKey="metric" pagination={false}
           dataSource={metrics.map(([label]) => ({ metric: label }))}
           columns={[
@@ -172,6 +175,16 @@ function CompareModal({ runIds, projectId, onClose }: {
             { title: reports[1].case_name, key: "b",
               render: (_: unknown, row) => metrics.find(([label]) => label === row.metric)?.[1](reports[1]) },
           ]} />
+        // D603：数字并排之外补两条叠加时间轴（负载 RPS + 响应耗时）。samples 来自
+        // perfApi.report 的逐秒桶；两份都空时 CompareCharts 自己画「暂无」，不画假平线。
+        <div style={{ marginTop: 16 }}>
+          <Suspense fallback={<Spin style={{ display: "block", margin: "24px auto" }} />}>
+            <CompareCharts
+              a={{ label: reports[0].name ?? reports[0].case_name, samples: reports[0].samples }}
+              b={{ label: reports[1].name ?? reports[1].case_name, samples: reports[1].samples }} />
+          </Suspense>
+        </div>
+        </>
       )}
     </ModalShell>
   );
