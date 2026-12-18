@@ -472,16 +472,145 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
 });
 
 // ── 2026-12-03 交互规范 §3：行操作两目标 ──────────────────────────────────────
-// 报告页没有行内写操作（后端无删除端点），所以操作列只有「打开」一枚、不画 ⋯。
-describe("行操作列（打开）", () => {
-  it("每行一枚「打开」直达 /reports/<id>，且没有多余的 ⋯", async () => {
+// P1-5（裁定 D）起报告页有了行内写面：重命名 + 移除（=hidden 投影）。所以操作列
+// 变成「打开 + ⋯」两目标——主操作仍是「打开」，两个写动作收进 ⋯（危险项置底）。
+// 真正的不变量换了：**没有 api:run:update 时整块 ⋯ 不渲染**（无权限的按钮不渲染，
+// 不是置灰），所以这一对测试各钉一头。
+describe("行操作列（打开 + ⋯）", () => {
+  it("每行一枚「打开」+ ⋯ 里的重命名/移除（有 api:run:update 时）", async () => {
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
     // 行本身没有 Router 上下文也能导航：这里只钉钮在位与数量（点行的那条腿在
     // reports.filters.test.tsx「点场景名链接」里钉）。
     expect(screen.getAllByTestId("reports-row-open")).toHaveLength(2);
-    expect(screen.queryAllByTestId("reports-row-actions-more")).toHaveLength(0);
-    fireEvent.click(screen.getAllByTestId("reports-row-open")[0]);
+    // 本项目 PROJECT.my_perms=["*"] ⇒ 持 api:run:update ⇒ ⋯ 在位，每行一枚。
+    expect(screen.getAllByTestId("reports-row-actions-more")).toHaveLength(2);
+    // 两个写锚点住在 ⋯ 的弹层里（RowActions 的 Dropdown 是按需挂载），所以先开再找：
+    // 不开弹层就 queryAll 恒 0，那是「没开」不是「没有」。
+    fireEvent.click(screen.getAllByTestId("reports-row-actions-more")[0]);
+    await waitFor(() => expect(screen.getByTestId("reports-row-rename-r1")).toBeTruthy());
+    expect(screen.getByTestId("reports-row-hide-r1")).toBeTruthy();
+  });
+
+  it("没有 api:run:update 时重命名/移除整块不渲染（无权限不摆禁用按钮）", async () => {
+    // 显式拒位：my_perms 给空表会**回落到角色兜底表**（patternsForProject 的空表兜底，
+    // 见 auth/perms.ts:48），PROJECT_ADMIN 兜底是 ["*"] —— 那等于还持 api:run:update。
+    // 要真判「没这个位」，得像后端 matchPerm 的拒绝优先那样显式写 -api:run:update。
+    useAuth.setState({ project: { ...PROJECT, my_perms: ["*:read", "-api:run:update"] } });
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    // 主操作照旧在（读得到的行仍打开得了），但 ⋯ 与两个写锚点一个都不该出现。
+    expect(screen.getAllByTestId("reports-row-open")).toHaveLength(2);
+    expect(screen.queryAllByTestId("reports-row-actions-more")).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^reports-row-rename-/)).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^reports-row-hide-/)).toHaveLength(0);
+  });
+});
+
+// ── P1-5 裁定 D：重命名 / 移除（隐藏投影）写面 ─────────────────────────────────
+// 钉的是**请求形状**与裁定语义，不是弹窗长相：
+//  · 重命名 → PATCH /reports/<id>，body 恰好 {project_id, title}（trim 后，无多余键）；
+//  · 移除 → PATCH /reports/<id>，body 恰好 {project_id, hidden: 1}——**没有 DELETE**，
+//    「删除」在这套语义里就是 hidden=1（run_record 永不物理删，§14 审计事实）；
+//  · 成功后重取列表（reload），不是本地乐观改一行。
+describe("P1-5 报告重命名 / 移除（写面）", () => {
+  /** 带 PATCH 记账的 fetch mock：GET 走原有形状，PATCH 记进 patches 后回 200。 */
+  function mockWithPatches(patches: Array<{ url: string; body: unknown }>) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const resp = (json: unknown) =>
+        ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
+      const page = (items: unknown[]) => ({ items, next_cursor: null });
+      if (url.includes("/reports?") || /^\/api\/v1\/reports\/r\d+$/.test(url.split("?")[0])) {
+        // 详情/写面同前缀：PATCH 落到写腿，GET 落详情（本页测试不开详情，只为形状齐）。
+        if (init?.method === "PATCH") {
+          patches.push({ url, body: JSON.parse(String(init.body ?? "{}")) });
+          return resp({ id: url.split("/").pop(), title: null, hidden: 0 });
+        }
+        return resp(page(ROWS));
+      }
+      if (url.includes("/filter-meta")) return resp(REPORT_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+      if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
+      if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
+      if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
+      throw new Error("未 mock 的请求: " + (init?.method ?? "GET") + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  /** 开某一行的 ⋯ 并点中目标项（菜单项按需挂载，不开弹层就找不到）。 */
+  async function openRowAction(rowId: string, itemTestId: string): Promise<void> {
+    const more = screen.getAllByTestId("reports-row-actions-more")
+      .find((el) => el.closest("tr")?.getAttribute("data-row-key") === rowId);
+    if (!more) throw new Error("这一行没有 ⋯");
+    fireEvent.click(more);
+    await waitFor(() => expect(screen.getByTestId(itemTestId)).toBeTruthy());
+  }
+
+  function confirmModal(keyword: string): HTMLElement {
+    const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
+      .find((el) => el.textContent?.includes(keyword));
+    if (!m) throw new Error("没找到确认框：" + keyword);
+    return m as HTMLElement;
+  }
+
+  it("重命名：确认后 PATCH /reports/r1 恰好 {project_id, title}（trim 后），成功后重取列表", async () => {
+    const patches: Array<{ url: string; body: unknown }> = [];
+    mockWithPatches(patches);
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    const before = patches.length;
+    await openRowAction("r1", "reports-row-rename-r1");
+    fireEvent.click(screen.getByTestId("reports-row-rename-r1"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("重命名报告");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    // 两端空格该被 trim 掉（后端 title.strip() or None 同尺），首尾空白不是名字的一部分。
+    fireEvent.change(within(modal).getByTestId("report-rename-input"), {
+      target: { value: "  新标题  " },
+    });
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = patches.find((p) => p.url.includes("/reports/r1"));
+      expect(c).toBeTruthy();
+      // 恰好这两键：不带 hidden（没给就不改），也不带 run_id（它住在路径上）。
+      expect(c!.body).toEqual({ project_id: "p1", title: "新标题" });
+    });
+    expect(patches.length).toBeGreaterThan(before);
+  });
+
+  it("移除：确认后 PATCH /reports/r1 带 {project_id, hidden:1}——没有 DELETE（记录永不物理删）", async () => {
+    const patches: Array<{ url: string; body: unknown }> = [];
+    const methods: string[] = [];
+    mockWithPatches(patches);
+    // 在 mock 外再包一层只记账不改行为：钉「全程没有 DELETE」这条裁定语义。
+    const inner = global.fetch as unknown as (i: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      methods.push(String(init?.method ?? "GET"));
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    await openRowAction("r1", "reports-row-hide-r1");
+    fireEvent.click(screen.getByTestId("reports-row-hide-r1"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("从报告列表移除");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    // 确认框的话必须是「移除/保留」而不是「彻底删除」——裁定 D 的诚实口径。
+    expect(modal.textContent).toContain("执行记录本身仍保留");
+    expect(modal.textContent).not.toContain("物理删除不可恢复");
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = patches.find((p) => p.url.includes("/reports/r1"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", hidden: 1 });
+    });
+    // 全程没有 DELETE：移除是隐藏投影，不是物理删。
+    expect(methods).not.toContain("DELETE");
   });
 });

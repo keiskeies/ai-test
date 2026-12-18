@@ -1,11 +1,15 @@
-﻿// 报告中心（T22，§11.4.15）：时间（默认近 7 天）/场景/触发/执行人/环境/结果筛选 +
+// 报告中心（T22，§11.4.15）：时间（默认近 7 天）/场景/触发/执行人/环境/结果筛选 +
 // 通过率环形进度 + 「含调试」开关（默认关——Review Focus 11：报告是结论，调试去运行记录页）。
-// 诚实条款：没有批量删除——后端没有报告删除端点（执行记录是审计事实，§14），
-// 所以勾选后的批量动作只有「导出所选」（exportRowsCsv）；计划里的「批量[删除]」随现实
+// 诚实条款（P1-5 裁定 D）：「移除」= 从报告列表隐藏的投影（run_record 置 hidden，执行记录
+// 本体永不物理删，§14 审计事实）；「重命名」= 只加 title 列（run 记录不可变，快照名仍在）。
+// 存储位 run_record.title/hidden（迁移 0113，lead 落）+ 写面 PATCH /reports/{run_id}
+// （execution/report_services.py::report_update，perm=api:run:update）。无 api:run:update 时
+// 行内 ⋯ 的重命名/移除两项整块不渲染（无权限的按钮不渲染，不是置灰）。
+// 勾选后的批量动作只有「导出所选」（exportRowsCsv）；计划里的「批量[删除]」随现实
 // 修正为不做，不做点了就 404/403 的假按钮。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Card, Progress, Select, Space, Switch, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Input, Modal, Progress, Select, Space, Switch, Tooltip, Typography, message } from "antd";
 import { InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -246,7 +250,9 @@ const REPORT_ROW_TEST_ID: Partial<Record<ReportColumnKey, string>> = {
 function reportSlot(r: ReportRow): ReportColumnRow {
   return {
     id: r.id,
-    name: r.subject_name,
+    // P1-5 裁定 A：重命名过的报告读 title，从未重命名的回落 subject_name 快照（§14 自包含：
+    // 用例删了历史名还在）。title 缺省（0113 未落/该行未改名）时 === null，?? 自然回落，不编造。
+    name: r.title ?? r.subject_name,
     status: r.status,
     trigger: r.trigger,
     elapsedMs: r.elapsed_ms,
@@ -403,6 +409,60 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
     .map((id) => seenRows.current.get(id))
     .filter((r): r is ReportRow => r != null);
 
+  // P1-5 裁定 D 两个动作（后端 report_update，perm=api:run:update）。语义诚实：
+  //  「重命名」只加 title（run_record 本体不可变，快照名仍在，历史可追溯）；
+  //  「删除」是 hidden=1 的隐藏投影，**执行记录永不物理删**（§14 审计事实）——所以确认框
+  //  的话说「从报告列表移除」，不说「彻底删除」。两处都 await reload() 再关弹窗
+  //  （useServerList 的 reload 可等待），避免「弹窗关了数据没来」。
+  function renameReport(row: ReportRow): void {
+    let next = row.title ?? row.subject_name;
+    Modal.confirm({
+      centered: true,
+      title: `重命名报告「${row.title ?? row.subject_name}」`,
+      // maxLength=200 与后端 ReportUpdateIn.title 的 max_length 同尺（超长后端 422，
+      // 本地先拦一道，不把人送到一次必然失败的请求上）。
+      content: (
+        <Input defaultValue={row.title ?? row.subject_name} maxLength={200}
+          data-testid="report-rename-input"
+          onChange={(ev) => { next = ev.target.value; }} />
+      ),
+      okText: "保存", cancelText: "取消",
+      okButtonProps: { "data-testid": "report-rename-ok" } as never,
+      onOk: async () => {
+        try {
+          await reportApi.update({ project_id: pid, run_id: row.id, title: next.trim() });
+          message.success("报告已重命名");
+          await reload();
+        } catch {
+          // 原话已由 client toast；这里 reject 保住弹窗让用户改了再交。
+          return Promise.reject(new Error("rename failed"));
+        }
+      },
+    });
+  }
+
+  function hideReport(row: ReportRow): void {
+    const shown = row.title ?? row.subject_name;
+    Modal.confirm({
+      centered: true,
+      title: `从报告列表移除「${shown}」？`,
+      // 这句话是裁定 D 的诚实口径：隐藏是投影，不是删除。说成「彻底删除」就是把
+      // 「记录还在库里、审计可查」这件事对使用者撒谎。
+      content: "报告将从列表移除，执行记录本身仍保留（审计事实，不物理删除）。",
+      okText: "移除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "report-hide-ok" } as never,
+      onOk: async () => {
+        try {
+          await reportApi.update({ project_id: pid, run_id: row.id, hidden: 1 });
+          message.success("报告已从列表移除");
+          await reload();
+        } catch {
+          return Promise.reject(new Error("hide failed"));
+        }
+      },
+    });
+  }
+
   // 场景/执行人筛选项走各自的权威列表：从已加载结果里现攒是假筛选
   // （没进过当前结果页的场景/人永远筛不到）。执行人选项=项目成员（value=user_id，
   // 与 run 表的 created_by 同口径）。
@@ -445,9 +505,19 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
       // 接线波不改锚点。报告类型 / 耗时两格旧实现压根没有锚点，落模板缺省的 report-col-*；
       // ops 同理（行操作自己的 testId 在 RowActions 身上，不靠列壳）。
       rowTestId: (key) => REPORT_ROW_TEST_ID[key] ?? "report-col-" + key,
+      // P1-5：重命名/移除收进行内 ⋯（交互规范 §3：每行最多两个点击目标，危险项置底加分隔线）。
+      // 无 api:run:update 时整块 ⋯ 不渲染——无权限的按钮不渲染，不是置灰（口径纪律）。
       renderActions: (r) => (
         <RowActions testId="reports-row-actions"
-          primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }} />
+          primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }}
+          {...(can(perms, "api:run:update") ? {
+            items: [
+              { key: "rename", label: "重命名", testId: "reports-row-rename-" + r.id,
+                onClick: () => renameReport(r) },
+              { key: "hide", label: "移除", danger: true, separatorBefore: true,
+                testId: "reports-row-hide-" + r.id, onClick: () => hideReport(r) },
+            ],
+          } : {})} />
       ),
     }, reportSlot).map((c) => ({
       ...c,

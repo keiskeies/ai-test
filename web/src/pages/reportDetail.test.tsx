@@ -2214,3 +2214,38 @@ describe("D682 ⑤ 标记为已知问题：真 api 层的接线与宿主换态",
     expect(screen.getByTestId("report-step-known-issue-open").textContent).toContain("标记为已知问题");
   });
 });
+
+// ── P1⑨：报告概览露出「资源池」一格 ──────────────────────────────────────────
+// ③ 把本次运行选的池（id+名）落进 request_snapshot，⑨ 由 report_services 从快照读出、
+// 概览卡露出。钉的是诚实口径：有池名显名、没选池画「—」（存量报告没落池键同此，不编
+// 「默认池」之类）；id 不显给用户（显名即可）。testid=report-detail-pool 钉在名字上。
+describe("P1⑨ 资源池露出（概览卡）", () => {
+  it("报告带池名 → 概览显池名（testid=report-detail-pool）", async () => {
+    mockBackend({ ...REPORT, resource_pool_id: "pool-1",
+      resource_pool_name: "压测池" } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    const cell = screen.getByTestId("report-detail-pool");
+    expect(cell.textContent).toBe("压测池");
+    // id 不显给用户：页面上不出现 pool-1 这串裸 id
+    expect(screen.queryByText("pool-1")).toBeNull();
+  });
+
+  it("报告没选池（name=null）→ 画「—」，不编池名", async () => {
+    mockBackend({ ...REPORT, resource_pool_id: null,
+      resource_pool_name: null } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.getByTestId("report-detail-pool").textContent).toBe("—");
+  });
+
+  it("存量报告缺池键（后端没发）→ 同样画「—」（缺字段不画名字）", async () => {
+    // 刻意不带 resource_pool_* 两键：模拟后端 diff 落地前的存量行 / 没选池的旧报告。
+    const { resource_pool_id: _a, resource_pool_name: _b, ...rest } = REPORT as ReportDetail & {
+      resource_pool_id?: string | null; resource_pool_name?: string | null; };
+    mockBackend(rest as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.getByTestId("report-detail-pool").textContent).toBe("—");
+  });
+});

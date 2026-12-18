@@ -1,4 +1,4 @@
-﻿// 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
+// 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Input, Select, Table, Tooltip, Typography, message, Modal } from "antd";
@@ -28,6 +28,10 @@ import type { ReportColumnKey } from "../ui/reportColumns";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 const STATUS: Record<string, { color: string; label: string }> = {
+  // 异步化（W1）后 run 行预建即 queued/running，worker 收口才落终态——列表会真实出现
+  // 这两种在途态，不画就会把「正在跑」显示成生码。词与报告详情/用例列表同源。
+  queued: { color: "default", label: "排队中" },
+  running: { color: "processing", label: "运行中" },
   passed: { color: "success", label: "通过" },
   failed: { color: "error", label: "失败" },
   error: { color: "warning", label: "错误" },

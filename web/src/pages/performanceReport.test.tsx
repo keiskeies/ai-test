@@ -53,6 +53,28 @@ const REPORT = {
   environment: { state: "bound", env_id: "e1", name: "性能预发", detail: "执行时绑定的环境" },
   resource_pool: { state: "not_collected", note: "未采集：本仓压测在后端进程内以协程执行，无资源池/执行器数据源" },
   summary_note: "汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算",
+  // W1 四页签数据（与后端 PerfReportDetailOut 同名同值；存量 run 为 NULL → 各自空结构）。
+  request_stats: [
+    { label: "下单", method: "POST", url: "http://x/orders", total: 1200, success: 1180,
+      failed: 12, error: 8, error_rate: 20 / 1200, avg_ms: 42.5, min_ms: 12.0, max_ms: 310.0,
+      p50_ms: 38.0, p90_ms: 76.0, p95_ms: 99.0, p99_ms: 180.0, throughput: 100.0,
+      req_bytes: 0, resp_bytes: 123456 },
+  ],
+  error_log: {
+    groups: [
+      { group: "断言失败：金额不等", kind: "断言失败", count: 12, status: 200, label: "下单", method: "POST", url: "http://x/orders" },
+      { group: "请求异常：连接超时", kind: "请求异常", count: 8, status: null, label: "下单", method: "POST", url: "http://x/orders" },
+    ],
+    top: [],
+    details: [
+      { no: 1, kind: "failed", reason: "金额不等", label: "下单", method: "POST", url: "http://x/orders", status: 200, sample: "" },
+    ],
+  },
+  sample_logs: [
+    { second: 1, requests: 100, success: 99, failed: 1, error: 0, rps: 100.0, avg_ms: 40 },
+    { second: 2, requests: 100, success: 98, failed: 1, error: 1, rps: 90.0, avg_ms: 45 },
+  ],
+  config_snapshot: { source: "request", concurrency: 10, duration_seconds: 60, think_time_seconds: 0 },
 };
 
 function mockReport(over: Record<string, unknown> = {}, status = 200) {
@@ -72,6 +94,31 @@ function mockReport(over: Record<string, unknown> = {}, status = 200) {
     throw new Error("未 mock 的请求: " + url);
   }) as unknown as typeof fetch;
   return calls;
+}
+
+/** 异步化轮询 + 停止的腿：detail 先回非终态（queued/running）再回终态，stop 回受理回执。
+ *  statuses 按调用顺序逐个消费，耗尽后恒回最后一个——轮询据此在终态停拍。 */
+function mockPolling(statuses: string[]) {
+  const detailCalls: string[] = [];
+  const stopCalls: string[] = [];
+  let i = 0;
+  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/stop")) {
+      stopCalls.push(url);
+      return { ok: true, status: 200,
+        json: async () => ({ ok: true, run_id: "r1", mode: "stoptest" }) } as unknown as Response;
+    }
+    if (url.includes("/performance-reports/")) {
+      detailCalls.push(url);
+      const st = statuses[Math.min(i, statuses.length - 1)];
+      i += 1;
+      return { ok: true, status: 200,
+        json: async () => ({ ...REPORT, status: st }) } as unknown as Response;
+    }
+    throw new Error("未 mock 的请求: " + url);
+  }) as unknown as typeof fetch;
+  return { detailCalls, stopCalls };
 }
 
 function renderPage(runId = "r1") {
@@ -225,6 +272,142 @@ function Landed({ at, seen }: { at: string; seen: string[] }) {
   useEffect(() => { seen.push(at); }, [at, seen]);
   return <div data-testid={"landed-" + at} />;
 }
+
+describe("W1 四页签：读 detail 已有列、空维度不编造", () => {
+  async function openTab(key: string): Promise<void> {
+    // antd Tabs 的页签头是 [role=tab]，按可读文案点（与 notifyInbox 的页签同法）。
+    const labels: Record<string, string> = {
+      reqstats: "请求统计", errlog: "错误日志", logdetails: "日志详情", config: "配置",
+    };
+    fireEvent.click(screen.getByRole("tab", { name: labels[key] }));
+  }
+
+  it("四个页签在场；概览默认展开且原有汇总卡 testid 未动", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    const tabs = screen.getByTestId("perf-report-tabs");
+    for (const name of ["概览", "请求统计", "错误日志", "日志详情", "配置"]) {
+      expect(tabs.textContent).toContain(name);
+    }
+  });
+
+  it("请求统计：逐 label 上屏（方法/地址/总数/成功/均值/吞吐），空数组说「没产出明细」", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("reqstats");
+    const grid = await screen.findByTestId("perf-tab-reqstats");
+    expect(grid.textContent).toContain("下单");
+    expect(grid.textContent).toContain("POST");
+    // 请求统计是原始数直读（不过 numfmt 千分位）：总数 1200 原样上屏。
+    expect(grid.textContent).toContain("1200");
+    // 空维度：存量 run 的 request_stats 为 NULL → 空数组，说「没产出」而不是画 0 行。
+    cleanup();
+    mockReport({ request_stats: [] });
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("reqstats");
+    expect((await screen.findByTestId("perf-tab-reqstats-empty")).textContent)
+      .toContain("没有产出请求级明细");
+  });
+
+  it("错误日志：分组计数上屏；无失败说「这是测量结果」", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("errlog");
+    const grid = await screen.findByTestId("perf-tab-errlog");
+    expect(grid.textContent).toContain("断言失败：金额不等");
+    expect(grid.textContent).toContain("12 条");
+    // 无失败：groups 空 → 说测量结果，不编造的 0%。
+    cleanup();
+    mockReport({ error_log: { groups: [], top: [], details: [] } });
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("errlog");
+    expect((await screen.findByTestId("perf-tab-errlog-empty")).textContent)
+      .toContain("没有断言失败");
+  });
+
+  it("日志详情：逐秒桶上屏；空采样说「没有逐秒采样日志」", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("logdetails");
+    const grid = await screen.findByTestId("perf-tab-logdetails");
+    expect(grid.textContent).toContain("第 2s");
+    cleanup();
+    mockReport({ sample_logs: [] });
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("logdetails");
+    expect((await screen.findByTestId("perf-tab-logdetails-empty")).textContent)
+      .toContain("没有逐秒采样日志");
+  });
+
+  it("配置：快照标量逐行画；空快照说「没有配置快照」", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("config");
+    const grid = await screen.findByTestId("perf-tab-config");
+    expect(grid.textContent).toContain("concurrency");
+    expect(grid.textContent).toContain("10");
+    cleanup();
+    mockReport({ config_snapshot: {} });
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("config");
+    expect((await screen.findByTestId("perf-tab-config-empty")).textContent)
+      .toContain("没有配置快照");
+  });
+});
+
+describe("W1 异步化：queued/running 轮询到终态 + 停止", () => {
+  it("queued → 轮询拍 detail，收口到终态后停拍", async () => {
+    // 先两拍非终态（queued、running），第三拍终态（passed）——轮询应在终态后不再发请求。
+    const { detailCalls } = mockPolling(["queued", "running", "passed"]);
+    renderPage();
+    // 首拍即非终态：先看到「运行中」提示与停止入口。
+    await screen.findByTestId("perf-report-running");
+    await screen.findByTestId("perf-report-stop");
+    // 等到第三拍（终态）落地：running 提示消失、状态 Tag 变「通过」。
+    await waitFor(() => expect(screen.getByTestId("perf-report-status").textContent).toBe("通过"),
+      { timeout: 10000 });
+    expect(screen.queryByTestId("perf-report-running")).toBeNull();
+    expect(detailCalls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("终态不轮询：只发一次 detail，没有运行中提示也没有停止入口", async () => {
+    const { detailCalls } = mockPolling(["passed"]);
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    // 给轮询可能的溢出留一点时间，确认没有第二拍。
+    await new Promise((r) => setTimeout(r, 2 * 1500 + 200));
+    expect(detailCalls.length).toBe(1);
+    expect(screen.queryByTestId("perf-report-running")).toBeNull();
+    expect(screen.queryByTestId("perf-report-stop")).toBeNull();
+  });
+
+  it("运行中点停止 → POST stop（mode=stoptest）并立即重拉一次 detail", async () => {
+    const { stopCalls, detailCalls } = mockPolling(["running", "running", "passed"]);
+    renderPage();
+    const stopBtn = await screen.findByTestId("perf-report-stop");
+    const before = detailCalls.length;
+    fireEvent.click(stopBtn);
+    // antd Modal.confirm 的静态弹窗挂 body 独立 root；okText「停止」两字之间 antd 会插空格，
+    // 匹配时剥光空白再比对（adbDevices.test.tsx:446 同款 findOk 手法）。
+    const findOk = () => Array.from(document.querySelectorAll<HTMLElement>(".ant-modal-confirm-btns button"))
+      .find((b) => (b.textContent ?? "").replace(/\s+/g, "") === "停止");
+    await waitFor(() => expect(findOk()).toBeTruthy(), { timeout: 5000 });
+    fireEvent.click(findOk() as HTMLElement);
+    await waitFor(() => expect(stopCalls.length).toBe(1), { timeout: 5000 });
+    expect(stopCalls[0]).toContain("/performance-runs/r1/stop");
+    // 停止受理后立刻重拉 detail（不等下一拍轮询）。
+    expect(detailCalls.length).toBeGreaterThan(before);
+  });
+});
 
 describe("L-4 返回按来源", () => {
   function renderWithSearch(search: string) {

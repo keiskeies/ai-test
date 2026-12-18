@@ -4,9 +4,9 @@
 // /performance-runs 列表行是同一行 perf_run 的同一次 SELECT——「与列表汇总一致」不靠
 // 两边算得一样，靠根本不重算。空样本场次分位是 0.0 占位（引擎 _percentile 空→0.0），
 // 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Space, Spin, Statistic, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Modal, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
@@ -16,8 +16,10 @@ import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
+import { perfApi } from "../api/performance";
+import type { PerfStopMode } from "../api/performance";
 import { perfReportApi } from "../api/perfReport";
-import type { PerfReportDetail, PerfReportPoint } from "../api/perfReport";
+import type { PerfReportDetail, PerfReportPoint, PerfReportSampleLog } from "../api/perfReport";
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
 
@@ -33,11 +35,20 @@ import { backTarget } from "../shared/deepLink";
  */
 export const PERF_REPORT_ORIGINS = ["/performance-reports", "/performance-cases"] as const;
 
+// 报告状态五态：异步化后 run 行预建即 queued/running，worker 收口才落终态。 queued/running
+// 期间本页轮询 detail 到终态（见 POLL_INTERVAL_MS / TERMINAL），并给「停止」入口。
+// 词与 runVocab.STATUSES 同义；此处沿用本页既有配色（passed=success 等），不另起一套。
 const STATUS_META: Record<string, { color: string; label: string }> = {
+  queued: { color: "default", label: "排队中" },
+  running: { color: "processing", label: "运行中" },
   passed: { color: "success", label: "通过" },
   failed: { color: "error", label: "失败" },
   error: { color: "warning", label: "错误" },
 };
+
+const TERMINAL_STATUSES = new Set(["passed", "failed", "error"]);
+// 轮询间隔：与后端停止旗标的轮询点（≤0.5s 收口）错开一个量级，避免和 worker 抢读。
+const POLL_INTERVAL_MS = 1500;
 
 function ms(v: number): string {
   return Number(v || 0).toFixed(1) + " ms";
@@ -134,6 +145,136 @@ function EnvironmentSection({ report }: { report: PerfReportDetail }) {
   );
 }
 
+/** ① 请求统计：按 label 聚合的统计数组（多采样器看得出哪个接口慢）。存量 run 为 NULL
+ *  → 空列表——「这次没产出该维度明细」与「占比 0%」分开说（D10），不画假 0% 柱。 */
+function RequestStatsTab({ rows }: { rows: Array<Record<string, unknown>> }) {
+  if (!rows.length) {
+    return (
+      <Typography.Text type="secondary" data-testid="perf-tab-reqstats-empty">
+        本次执行没有产出请求级明细（存量报告或单请求形态未聚合）
+      </Typography.Text>
+    );
+  }
+  const cols: ColumnsType<Record<string, unknown>> = [
+    { title: "接口", dataIndex: "label", key: "label", render: (v: unknown) => String(v ?? "") },
+    { title: "方法", dataIndex: "method", key: "method", width: 80, render: (v: unknown) => String(v ?? "") },
+    { title: "地址", dataIndex: "url", key: "url", ellipsis: true, render: (v: unknown) => String(v ?? "") },
+    { title: "总数", dataIndex: "total", key: "total", width: 80, render: (v: unknown) => Number(v ?? 0) },
+    { title: "成功", dataIndex: "success", key: "success", width: 80, render: (v: unknown) => Number(v ?? 0) },
+    { title: "失败", dataIndex: "failed", key: "failed", width: 80, render: (v: unknown) => Number(v ?? 0) },
+    { title: "异常", dataIndex: "error", key: "error", width: 80, render: (v: unknown) => Number(v ?? 0) },
+    { title: "均值", dataIndex: "avg_ms", key: "avg_ms", width: 100, render: (v: unknown) => ms(Number(v ?? 0)) },
+    { title: "吞吐/s", dataIndex: "throughput", key: "throughput", width: 100,
+      render: (v: unknown) => Number(v ?? 0).toFixed(1) },
+    { title: "响应字节", dataIndex: "resp_bytes", key: "resp_bytes", width: 110,
+      render: (v: unknown) => Number(v ?? 0) },
+  ];
+  return (
+    <Table<Record<string, unknown>> rowKey={(r) => String(r.label ?? "")} size="small"
+      pagination={false} dataSource={rows} columns={cols} data-testid="perf-tab-reqstats" />
+  );
+}
+
+/** ② 错误日志：失败原因聚合 {groups, top, details}。无失败 → 全空（空结构，不编造的 0%）。 */
+function ErrorLogTab({ log }: { log: Record<string, unknown> }) {
+  const groups = Array.isArray(log.groups) ? (log.groups as Array<Record<string, unknown>>) : [];
+  const details = Array.isArray(log.details) ? (log.details as Array<Record<string, unknown>>) : [];
+  if (!groups.length) {
+    return (
+      <Typography.Text type="secondary" data-testid="perf-tab-errlog-empty">
+        本次执行没有断言失败，也没有请求异常（这是测量结果，不是缺数据）
+      </Typography.Text>
+    );
+  }
+  return (
+    <div data-testid="perf-tab-errlog">
+      <Typography.Text strong>失败原因分组</Typography.Text>
+      <div style={{ marginTop: 8 }}>
+        {groups.map((g, i) => (
+          <div key={i} data-testid="perf-errlog-group" style={{ marginBottom: 6 }}>
+            <Space>
+              <Tag color={g.kind === "请求异常" ? "red" : "orange"}>{String(g.kind ?? "")}</Tag>
+              <Typography.Text>{String(g.group ?? "")}</Typography.Text>
+              <Typography.Text strong>{Number(g.count ?? 0)} 条</Typography.Text>
+            </Space>
+          </div>
+        ))}
+      </div>
+      {details.length > 0 && (
+        <>
+          <Typography.Text strong style={{ display: "block", marginTop: 12 }}>头部明细</Typography.Text>
+          <Table<Record<string, unknown>> rowKey={(r) => String(r.no ?? "")} size="small" style={{ marginTop: 8 }}
+            pagination={false} dataSource={details} data-testid="perf-errlog-details"
+            columns={[
+              { title: "#", dataIndex: "no", key: "no", width: 50 },
+              { title: "类型", dataIndex: "kind", key: "kind", width: 90,
+                render: (v: unknown) => (v === "error" ? "请求异常" : "断言失败") },
+              { title: "原因", dataIndex: "reason", key: "reason", ellipsis: true,
+                render: (v: unknown) => String(v ?? "") },
+              { title: "状态码", dataIndex: "status", key: "status", width: 90,
+                render: (v: unknown) => (v == null ? "—" : String(v)) },
+            ]} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** ③ 日志详情：perf_run_sample 逐条（逐秒桶）明细。与每秒采样表同源，字段更贴近「日志」语义。 */
+function LogDetailsTab({ rows }: { rows: PerfReportSampleLog[] }) {
+  if (!rows.length) {
+    return (
+      <Typography.Text type="secondary" data-testid="perf-tab-logdetails-empty">
+        本次执行没有逐秒采样日志
+      </Typography.Text>
+    );
+  }
+  const cols: ColumnsType<PerfReportSampleLog> = [
+    { title: "秒", dataIndex: "second", key: "second", width: 70, render: (v: number) => `第 ${v}s` },
+    { title: "请求数", dataIndex: "requests", key: "requests" },
+    { title: "成功", dataIndex: "success", key: "success" },
+    { title: "失败", dataIndex: "failed", key: "failed" },
+    { title: "异常", dataIndex: "error", key: "error" },
+    { title: "RPS", dataIndex: "rps", key: "rps", render: (v: number) => v.toFixed(1) },
+    { title: "平均耗时", dataIndex: "avg_ms", key: "avg_ms", render: (v: number) => ms(v) },
+  ];
+  return (
+    <Table<PerfReportSampleLog> rowKey={(r) => String(r.second)} size="small"
+      pagination={false} dataSource={rows} columns={cols} data-testid="perf-tab-logdetails" />
+  );
+}
+
+/** ④ 配置：本次执行生成时刻的配置快照（并发/时长/线程组…）。存量 run NULL → 空 dict。 */
+function ConfigTab({ snapshot }: { snapshot: Record<string, unknown> }) {
+  if (!Object.keys(snapshot).length) {
+    return (
+      <Typography.Text type="secondary" data-testid="perf-tab-config-empty">
+        本次执行没有配置快照（存量报告）
+      </Typography.Text>
+    );
+  }
+  // 快照是「执行那一刻怎么配的」的副本：标量逐行画，thread_groups/pools 这类数组折叠成
+  // 一段可读文本（JSON.stringify 兜底，不为每种形态各写一个渲染器）。
+  const scalarKeys = Object.keys(snapshot).filter(
+    (k) => typeof snapshot[k] !== "object" || snapshot[k] === null);
+  return (
+    <div data-testid="perf-tab-config">
+      {scalarKeys.map((k) => (
+        <div key={k} data-testid="perf-config-row" style={{ marginBottom: 4 }}>
+          <Typography.Text type="secondary">{k}：</Typography.Text>
+          <Typography.Text>{String(snapshot[k] ?? "")}</Typography.Text>
+        </div>
+      ))}
+      {Object.keys(snapshot).filter((k) => !scalarKeys.includes(k)).map((k) => (
+        <div key={k} data-testid="perf-config-row" style={{ marginBottom: 4 }}>
+          <Typography.Text type="secondary">{k}：</Typography.Text>
+          <Typography.Text>{JSON.stringify(snapshot[k])}</Typography.Text>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Detail() {
   const { runId } = useParams();
   const nav = useNavigate();
@@ -157,21 +298,63 @@ function Detail() {
   const [notFound, setNotFound] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  // 页签态（W1 四页签）：概览在前，四个新维度依次排；不持久化（切页签是浏览动作，不是状态）。
+  const [activeTab, setActiveTab] = useState("overview");
+  // 轮询定时器句柄：异步化后 queued/running 期间反复拉 detail，必须能在收口/卸载时清干净，
+  // 否则一个已终态的页还在后台空转（也挡住 vitest 退出）。
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // 停表：清掉还没落地的轮询定时器（收口/卸载/报错都走这里，杜绝后台空转）。
+  const clearPoll = useCallback((): void => {
+    if (pollTimer.current !== null) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+  }, []);
+
+  // 手动「刷新」= 立刻重拉一次并接上轮询判断（load 自己会在非终态时续排下一拍）。
   const load = useCallback(async (): Promise<void> => {
     if (!runId) return;
+    clearPoll();
     setLoading(true);
     try {
       const r = await perfReportApi.detail(runId, pid);
       setReport(r); setDenied(null); setNotFound(null); setLoadError(null);
+      // 异步化（W1）：queued/running 是「还在跑」，排下一拍轮询到终态为止；三终态收口。
+      // 用 setTimeout 链而非 setInterval：上一拍没回来不会叠两拍并发请求。
+      if (!TERMINAL_STATUSES.has(r.status)) {
+        pollTimer.current = setTimeout(() => { void load(); }, POLL_INTERVAL_MS);
+      }
     } catch (e: unknown) {
       setReport(null);
       if (e instanceof ApiErr && e.status === 403) setDenied(e);
       else if (e instanceof ApiErr && e.status === 404) setNotFound(e.message);
       else setLoadError(e instanceof ApiErr ? e.message : "报告加载失败");
     } finally { setLoading(false); }
-  }, [runId, pid]);
-  useEffect(() => { if (canRead) void load(); }, [canRead, load]);
+  }, [runId, pid, clearPoll]);
+  useEffect(() => { if (canRead) void load(); return clearPoll; }, [canRead, load, clearPoll]);
+
+  // 停止（W1）：只在 queued/running 给入口；mode 走优雅停（在途请求计入报表，与 MS 缺省一致）。
+  // 受理回执 ok 只表示「旗标已写」，最终状态仍以轮询回来的 run 详情为准——这里不预支结论。
+  const canStop = can(perms, "performance:case:run");
+  const isRunning = report !== null && !TERMINAL_STATUSES.has(report.status);
+  async function stopRun(mode: PerfStopMode): Promise<void> {
+    if (!runId || stopping) return;
+    setStopping(true);
+    try {
+      await perfApi.stop(runId, { project_id: pid, run_id: runId, mode });
+      message.success(mode === "stoptestnow" ? "已请求立即停止" : "已请求停止，等待收口…");
+      void load();
+    } catch { /* client 已 toast */ } finally { setStopping(false); }
+  }
+  function confirmStop(): void {
+    Modal.confirm({
+      title: "停止正在执行的压测？",
+      content: "停止后不再发新请求，已在途的请求会跑完并计入本次报告。",
+      okText: "停止",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: () => void stopRun("stoptest"),
+    });
+  }
 
   if (!canRead || denied) {
     const err = denied ?? new ApiErr("insufficient_permission", "缺少权限：performance:report:read", 403,
@@ -215,8 +398,23 @@ function Detail() {
               title={(report.case_name ?? "压测报告") + " · 执行报告"} />
           )}
         </Space>
-        <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
+        <Space>
+          {/* 停止（W1 异步化）：只在 queued/running 且有权（performance:case:run）时给入口——
+              无权限的按钮不渲染、不是置灰（口径纪律）。终态后这一格自然消失。 */}
+          {canStop && isRunning && (
+            <Button danger data-testid="perf-report-stop" loading={stopping}
+              onClick={confirmStop}>停止</Button>
+          )}
+          <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
+        </Space>
       </div>
+      {/* 运行中提示：queued/running 时本页在轮询，这条让「它在动」可见（不是死页面）。 */}
+      {isRunning && (
+        <Alert type="info" showIcon data-testid="perf-report-running"
+          message={report?.status === "queued"
+            ? "压测已入队，正在等待执行；本页会自动刷新到出结果。"
+            : "压测执行中，本页会自动刷新；可随时停止。"} />
+      )}
       {/* L-4 第二条腿的后半句：「该报告不在报告中心」。计划点名要写这句，是因为
           从性能用例的「最近结果」徽标进来的人，下一站自然会去「全部报告」找它 ——
           那里永远找不到（报告中心读执行记录表，压测结果落在性能自己的结果表里，
@@ -239,7 +437,12 @@ function Detail() {
       </div>
       {loadError && <Alert type="error" showIcon message={loadError} />}
       {loading && !report ? <Spin data-testid="perf-report-loading" /> : report ? (
-        <>
+        // W1 四页签：概览（原有六卡，testid/口径句一字未动）+ 请求统计 / 错误日志 / 日志详情 / 配置。
+        // 监控详情是 P1 二期，不做。页签内容全部来自同一次 detail 出参，不另发请求。
+        <Tabs activeKey={activeTab} onChange={setActiveTab} data-testid="perf-report-tabs"
+          items={[
+            { key: "overview", label: "概览", children: (
+              <>
           <Card size="small" title="汇总指标" data-testid="perf-report-summary">
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
               <Statistic title="总请求" value={report.total_requests} data-testid="perf-stat-total" />
@@ -294,7 +497,17 @@ function Detail() {
             <Table<PerfReportPoint> rowKey={(r) => String(r.second)} size="small"
               pagination={false} dataSource={report.time_series} columns={cols} />
           </Card>
-        </>
+              </>
+            ) },
+            { key: "reqstats", label: "请求统计",
+              children: <RequestStatsTab rows={report.request_stats ?? []} /> },
+            { key: "errlog", label: "错误日志",
+              children: <ErrorLogTab log={report.error_log ?? {}} /> },
+            { key: "logdetails", label: "日志详情",
+              children: <LogDetailsTab rows={report.sample_logs ?? []} /> },
+            { key: "config", label: "配置",
+              children: <ConfigTab snapshot={report.config_snapshot ?? {}} /> },
+          ]} />
       ) : (
         <Alert type="info" showIcon message="没有可展示的报告数据" />
       )}

@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
-import { BugOutlined, CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
+import { BugOutlined, CloseOutlined, DownloadOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { modeBadge } from "../adb/AdbDebugPanel";
@@ -33,6 +33,8 @@ import DebugPanel from "../api/DebugPanel";
 import { fmtTime } from "../shared/timefmt";
 import { STEP_STATUSES, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
+import { downloadBlob } from "../api/ImportWizard";
+import { renderReportHtml, reportExportFilename } from "./reportExportHtml";
 import { pctAttr, ratePct } from "../shared/passRate";
 import { assertionRows, cmdLabel, cmdRows, cmdTableFor, orderKeysByHints, shotsByCommand, stepTreeHints, stepTreeLabel, DEBUG_ROW,
   type StepTreeHint, type UiArtifactRef } from "../ui/debugRows";
@@ -353,6 +355,8 @@ function Detail() {
   const canRerun = can(perms, "scenario:run");
   // 分享是写副作用（创建链接），缺位不渲染（同 canRerun 口径）。
   const canShare = can(perms, "share:link:create");
+  // P1⑧ 导出报告是纯前端工具（渲染已有报告数据），门票 = 报告读位 api:run:read（与页面同票）。
+  const canRead = can(perms, "api:run:read");
   const [report, setReport] = useState<ReportDetailData | null>(null);
   const [failed, setFailed] = useState(false);
   const [active, setActive] = useState<string | null>(null);
@@ -811,6 +815,12 @@ function Detail() {
                 </Button>
               </Tooltip>
             )}
+            {report && canRead && (
+              <Button icon={<DownloadOutlined />} data-testid="report-export-html"
+                onClick={() => { downloadBlob(new Blob([renderReportHtml(report)], { type: "text/html;charset=utf-8" }), reportExportFilename(report)); message.success("报告已导出为 HTML 文件"); }}>
+                导出报告
+              </Button>
+            )}
             {canShare && <ShareButton projectId={pid} targetType="report" targetId={id!}
               title={report.subject_name} />}
             <Button onClick={() => nav("/reports")}>返回列表</Button>
@@ -833,6 +843,11 @@ function Detail() {
             // 状态徽标自动一致——上一版「环 100% + 徽标断言失败」的并列说明作废。
             { key: "el", label: "耗时", children: report.elapsed_ms == null ? "—" : report.elapsed_ms + " ms" },
             { key: "who", label: "执行人", children: report.created_by_name ?? "—" },
+            // P1⑨：本次运行用的资源池（③ 落 request_snapshot，report_services 从快照读）。
+            // 没选池 / 后端没发 → 画「—」，不编（诚实口径：缺字段不画数字不画名字）。
+            // id 不显给用户（显名即可）；testid 钉在名字上，契约门可锚。
+            { key: "pool", label: "资源池", children: (
+              <span data-testid="report-detail-pool">{report.resource_pool_name ?? "—"}</span>) },
             { key: "st", label: "开始", children: fmtTime(report.started_at) ?? "—" },
             { key: "fi", label: "结束", children: fmtTime(report.finished_at) ?? "—" },
             { key: "su", label: "步骤", children: (
