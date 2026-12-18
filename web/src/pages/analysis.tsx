@@ -11,7 +11,7 @@
 // 通过率 null（无有效分母）画「—」不画 0%（「没数据」≠「全挂」）。
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import PermEmpty from "../components/PermEmpty";
 import EmptyState from "../ui/EmptyState";
@@ -33,6 +33,8 @@ import { fmtTime } from "../shared/timefmt";
 import { channelTypeLabel } from "../shared/reportEmailVocab";
 import ReactMarkdown from "react-markdown";
 import HistoryTab from "./analysis/HistoryTab";
+// D610 打印件渲染：纯函数模块，无 React/无查询依赖，版式纪律在模块头注释里。
+import { renderReportPrintHtml, reportPrintFilename } from "./reportPrintHtml";
 
 // ECharts 走 lazy（同 workbenchTrend 的理由）：静态引着 echarts 会让每个页面首屏
 // main chunk 背着它；按需注册（Line+Bar）真正省的是「进了分析页才付的那份」。
@@ -195,6 +197,31 @@ function AnalysisWorkbench() {
       message.success("已导出 " + out.exported + " 行（未超上限则全量，见文件内 notes 段）");
       if (out.notes.length > 0) message.warning(out.notes.join("；"));
     } catch { /* client.ts 已 toast（缺内容位 403 也走这条路），这里不假装导出成功 */ }
+  }
+
+  // D610「导出 PDF / 图片」：取数 → 渲染自包含 HTML → downloadBlob 落地。不谎称 PDF：
+  // 平台不内置 PDF 生成，落地文件是 .html，用户用浏览器打印（Ctrl+P）另存为 PDF。
+  // 复用「查看数据」已打开的 dataView；没打开就实时查一次（打印件必须带当次取数结果）。
+  async function printDef(d: ReportDefinitionItem) {
+    if (dataLoadingId != null) return;
+    // 点击那一刻就取 generatedAt（业主裁定）：不是取数回来后——那会把网络耗时算进"生成于"。
+    const generatedAt = new Date().toISOString();
+    setDataLoadingId(d.id);
+    try {
+      const view = dataView?.def.id === d.id ? dataView : null;
+      const data = view ? view.data : await analysisApi.reportData(pid, d.id);
+      const html = renderReportPrintHtml({
+        def: d, data,
+        generatedAt,
+        // 出件人取登录账号名；没取到就传 undefined（版式画「—」），不拿空串冒充。
+        operator: user?.account,
+      });
+      downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }),
+        reportPrintFilename(d.name, generatedAt));
+      message.info("已生成 HTML，用浏览器打印（Ctrl+P）另存为 PDF；要图片请截屏");
+      if (data.note) message.warning(data.note); // 缺内容位等降级说明如实转达，不吞。
+    } catch { /* client.ts 已 toast；这里不假装导出成功 */ }
+    finally { setDataLoadingId(null); }
   }
 
   async function snapshotDef(d: ReportDefinitionItem) {
@@ -430,6 +457,14 @@ function AnalysisWorkbench() {
                           onClick: () => void snapshotDef(r) }] : []),
                         { key: "exp", label: "导出 CSV", testId: "an-defs-exp-" + r.id,
                           onClick: () => void exportDef(r) },
+                        // D610：打印件入口。文案不谎称 PDF——落地是 .html，浏览器打印另存；
+                        // Tooltip 把这句话再钉一遍（菜单项文字空间小，说不全）。
+                        { key: "print", label: (
+                          <Tooltip title="生成自包含 HTML 打印件，用浏览器打印（Ctrl+P）另存为 PDF；要图片请截屏">
+                            <span>导出 PDF / 图片</span>
+                          </Tooltip>
+                        ), testId: "an-defs-print-" + r.id,
+                          disabled: dataLoadingId != null, onClick: () => void printDef(r) },
                         // G30 企业邮件报告：预览（只读）+ 测试发送（写）。定时发送不在行操作里——
                         // 它挂到 schedules.tsx 的 report_email 主体到点派发，行内再摆一枚是第二扇门。
                         ...(canRead ? [{ key: "email-preview", label: "邮件预览", testId: "report-email-preview-" + r.id,
@@ -511,7 +546,18 @@ function AnalysisWorkbench() {
         title={dataView ? "报表数据 · " + dataView.def.name : ""}
         desc="实时查询结果；要留底请在行操作里存为快照。"
         onCancel={() => setDataView(null)}
-        footer={<Button onClick={() => setDataView(null)}>关闭</Button>}>
+        footer={(
+          <Space>
+            {/* D610：弹窗里就地出打印件——数据已在这份 state 里，printDef 复用不重查。 */}
+            {dataView ? (
+              <Tooltip title="生成自包含 HTML 打印件，用浏览器打印（Ctrl+P）另存为 PDF；要图片请截屏">
+                <Button data-testid="an-defs-print-modal" disabled={dataLoadingId != null}
+                  onClick={() => void printDef(dataView.def)}>导出 PDF / 图片</Button>
+              </Tooltip>
+            ) : null}
+            <Button onClick={() => setDataView(null)}>关闭</Button>
+          </Space>
+        )}>
         {dataView ? (
           <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
             <ReportChartTable data={dataView.data} chartType={dataView.def.chart_type}
