@@ -139,3 +139,42 @@ class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     variables: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # 所属套件（ui_suite.id）。可空：套件是可选的分组，裸用例继续存在。
     suite_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+
+
+class UiScenario(ProjectScopedMixin, TimestampMixin, Base):
+    """UI 场景实体（0110，设计文档 §4.7）：多步骤组合 + 环境 + 变量，一次执行一份报告。
+
+    与 ui_case（扁平命令列表）、ui_suite（纯分组）并列的第三个 UI 一等对象。区别在执行语义：
+    ui_case 是「一条命令列表跑一遍」，ui_scenario 是「把多条步骤组合起来、带自己的环境与变量、
+    跑一次出一份报告」（对齐 MeterSphere 同名实体）。
+
+    steps 与 ui_case.steps 同款扁平命令列表（§7.2 协议），**不是**画布 DAG——UI 场景的步骤仍是
+    顺序命令，组合体现在「一个场景多步、可引用环境/变量」，不引入 scenario 的 node/edge 图。
+    version 是**场景内容版本号**（每次保存 +1），不是乐观锁令牌——R104「ui_case 无 version」
+    的决定钉在 test_ui_models.py，与本表无关。
+    """
+
+    __tablename__ = "ui_scenario"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_ui_scenario_project_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    module_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # §7.2 命令数组（扁平，无树），与 ui_case.steps 同款。
+    steps: Mapped[list] = mapped_column(JSON, nullable=False)
+    # 场景级变量（名字→值），执行时喂给步骤的参数插值。NULL = 从未配过，与 {}（配过且清空）有别。
+    variables: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 场景级环境映射（MS 同名 environment_json）。一期只落列不消费：执行核今天读 run 级 env_id，
+    # 环境映射的执行语义留给后续批次。
+    environment_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    env_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    priority: Mapped[str] = mapped_column(String(4), nullable=False, default="P2")
+    enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL)
+    step_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 冗余计数，列表不 N+1
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 内容版本号，保存 +1（非乐观锁）
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_run_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

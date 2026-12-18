@@ -66,12 +66,15 @@ from app.modules.execution.artifacts import save_artifact
 from app.modules.execution.models import RunEvent, RunRecord
 from app.modules.execution.services import new_run
 from app.modules.ui_test.case_services import _case, _element_ids
-from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
+from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement, UiScenario
 from app.shared.env_domains import default_domain
 from app.shared.failure_kind import classify_failure
 from app.shared.visibility import assert_row_visible
 
 UI_RUN_TASK_NAME = "ui_case.run"
+# MeterSphere 复刻 W1：ui_scenario 的 worker 任务名（与 ui_case.run 同款纪律：web 侧
+# 按名字投递 R42，worker 侧才 import 执行体）。键名住这里、worker.py 逐字相等。
+UI_SCENARIO_RUN_TASK_NAME = "ui_scenario.run"
 # 与 scenario/engine/events.py 逐字相等的跨模块键（docstring 有账）
 _CANCEL_KEY = "cancel."
 _LEASE_KEY = "run.lease."
@@ -780,5 +783,283 @@ async def amain_ui_run(run_id: str, *, actor: Mapping | None = None) -> None:
         await eng.dispose()
 
 
-__all__ = ["UI_RUN_TASK_NAME", "amain_ui_run", "ui_case_debug", "ui_case_resolve",
+
+
+# ══════════════════════════ ui_scenario（多步骤合一执行一份报告） ══════════════════════════
+#
+# MeterSphere 复刻 W1：ui_scenario 是「把多条步骤组合起来、带自己的环境与变量、跑一次出
+# 一份报告」的第三个 UI 一等对象（与 ui_case 单命令、ui_suite 纯分组并列）。它与 ui_case
+# 共用整条执行链（resolve → run_ui → 落库三件套），差别只有两处，所以这里**复用**而不是
+# 复制 _execute_ui_run：
+#
+# ① 入列口径（_enqueue_scenario_run）：单实体没有「名单」，四条判定（可见性 / 回收站 /
+#    D308 停用 / broker 探针）与 R42「投不出去删行 503、绝不留 queued 孤儿」照搬 ui_case，
+#    只是 subject_type 换成 ui_scenario、判定对象换成 UiScenario。
+# ② 执行入参（_resolve_scenario_parts）：UiScenario 没有 browser / performance_mode 两列
+#    （场景级浏览器选择不是 W1 的范围），所以执行 profile 走全局兜底（与 _exec_profile 的
+#    browser=None 分支逐字同解），性能模式恒 False（auto_capture 恒 True）。其余解析（环境、
+#    变量三层、元素、base_url）与 ui_case 逐字同源——直接复用 _resolve_parts 的骨架。
+#
+# 为什么不复用 _execute_ui_run 本体：它从 rec.subject_id 读 UiCase 并按 UiCase 的列解析
+# （case.steps / case.variables / case.browser / case.performance_mode / case.name）。这些
+# 列在 UiScenario 上不存在（steps/variables/name 有，browser/performance_mode 没有），硬塞
+# 会让「场景用哪条用例的浏览器」变成一句谎。两份执行体共享同一批小件（_resolve_parts 的
+# 解析骨架、_write_step、_publish、_run_status、ui_run_gate、租约），漂移面只剩「读哪些列」
+# 这一处——而那处正是两个实体的真实差异，不是可以合并的重复。
+
+
+async def _resolve_scenario_parts(db, ctx, s: UiScenario) -> tuple[dict[str, dict], dict[str, str],
+                                                       list[dict], str | None, str | None,
+                                                       list[str]]:
+    """ui_scenario 的执行解析：与 _resolve_parts 同形同口径，差别只在变量层读场景的
+    variables、命令读场景的 steps。返回 (elements, variables, commands, base_url, env_name,
+    problems)——problems 非空 = 不可执行（点名到元素），绝不抛。"""
+    commands = [step for step in (s.steps or []) if isinstance(step, dict)]
+    env = await _env_via_registry(ctx, s.project_id, s.env_id)
+    # 变量三层与 ui_case 逐字同源（_resolve_parts:219-232）：域名默认值 < 环境 vars <
+    # 场景 variables。None（从未配）与 {}（配过清空）在这一层同义——都不贡献键。
+    scen_vars = {str(k): str(v) for k, v in (s.variables or {}).items()}
+    variables = {**env["vars"], **scen_vars}
+    if "base_url" not in variables:
+        d = default_domain(env.get("domains"))
+        if d:
+            variables = {**variables, "base_url": d}
+    ids = _element_ids(s.steps)
+    elements: dict[str, dict] = {}
+    problems: list[str] = []
+    if ids:
+        rows = (await db.execute(select(UiElement).where(
+            UiElement.project_id == s.project_id, UiElement.id.in_(ids)))).scalars().all()
+        found = {e.id: e for e in rows}
+        for i in ids:
+            e = found.get(i)
+            if e is None:
+                problems.append("element_id " + i + " 在本项目里不存在（可能已被彻底删除）："
+                                "引用它的命令没有定位目标")
+            elif e.status == STATUS_RECYCLED:
+                problems.append("元素「" + e.name + "」在回收站里（" + e.id + "）："
+                                "先恢复它，或在这一步改用别的元素")
+            else:
+                elements[e.id] = {"name": e.name, "locator_type": e.locator_type,
+                                  "locator": e.locator}
+    base_url = variables.get("base_url")
+    return elements, variables, commands, base_url, env["env_name"], problems
+
+
+async def _execute_scenario_run(db: Any, rec: RunRecord, *, actor: Mapping | None,
+                                bus: Any) -> dict:
+    """领取 queued 的 ui_scenario run 并跑完。与 _execute_ui_run 同一条链（resolve →
+    run_ui → R102 落库 → run_end → 终态回写），差别只在读 UiScenario 的列（无 browser /
+    performance_mode）。docstring 的「为什么不复用本体」见上方块注释。"""
+    from app.modules.execution.ui_core import run_ui
+
+    run_id = rec.id
+    owner = _owner()
+    settings = get_settings()
+    if not await _renew_lease(bus, run_id, owner):
+        return {"status": rec.status, "skipped": "lease_held"}
+    actor_ctx = ctx_from_actor(actor, db)
+    try:
+        scen = await db.get(UiScenario, rec.subject_id)
+        if scen is None or scen.status == STATUS_RECYCLED:
+            rec.status = "error"
+            rec.error = "UI 场景不存在或已被回收，无法执行"
+            rec.failure_kind = classify_failure(status="error", message=rec.error)
+            rec.finished_at = _now()
+            await db.commit()
+            await _publish(db, bus, run_id, "run_end", {"status": "error",
+                                                        "message": rec.error})
+            return {"status": "error"}
+        elements, variables, commands, base_url, env_name, problems = await _resolve_scenario_parts(
+            db, actor_ctx, scen)
+        rec.env_name = env_name or rec.env_name
+        if problems:
+            # 跑不了 = error（数据事实进 run 记录，不是 422）；命令一行都不跑，但按 R102
+            # 逐行留 skip 痕迹——与 _execute_ui_run 的 problems 分支同形。
+            rec.status = "running"
+            rec.started_at = _now()
+            rec.lease_owner = owner
+            await db.commit()
+            reason = "；".join(problems)
+            for st in (scen.steps or []):
+                if isinstance(st, dict):
+                    await _write_step(db, run_id, str(st.get("id") or "?"), status="skip",
+                                      kind=str(st.get("type") or "?"), parent_step_key="scenario",
+                                      subject_name=scen.name,
+                                      detail={"message": "场景不可执行，未执行"})
+            await _write_step(db, run_id, "scenario", status="error", kind="ui_scenario",
+                              subject_name=scen.name, elapsed_ms=0,
+                              detail={"commands": [], "vars": {}, "error": reason,
+                                      "artifacts": []})
+            stats = {"total": len(scen.steps or []), "pass": 0, "fail": 0,
+                     "skip": len(scen.steps or []), "error": 0, "cancelled": 0,
+                     "elapsed_ms": 0, "rows_total": 0}
+            rec.status = "error"
+            rec.error = ("场景不可执行：" + reason)[:300]
+            rec.failure_kind = classify_failure(status="error", message=rec.error)
+            rec.elapsed_ms = 0
+            rec.finished_at = _now()
+            rec.stats = stats
+            rec.summary_graph = {"version": 1, "edges": [], "nodes": [{
+                "key": "scenario", "kind": "ui_scenario", "name": scen.name, "config": {},
+                "result": {"status": "error", "message": reason[:300]}}]}
+            await db.commit()
+            await _publish(db, bus, run_id, "run_end",
+                           {"status": "error", "stats": stats, "message": reason[:300]})
+            if rec.trigger != "debug":
+                s2 = await db.get(UiScenario, rec.subject_id)
+                if s2 is not None:
+                    s2.last_run_at = _now()
+                    s2.last_run_status = "error"
+                    await db.commit()
+                await sync_automation_case_status(db, run=rec, status="error", actor=actor)
+            return {"status": "error", "run_id": run_id, "result": None,
+                    "artifacts": [], "elapsed_ms": 0, "env_name": env_name,
+                    "message": reason[:300]}
+        rec.status = "running"
+        rec.started_at = _now()
+        rec.lease_owner = owner
+        await db.commit()
+        max_runtime = int(rec.max_runtime_ms or settings.ui_default_max_runtime_ms)
+
+        async def should_cancel() -> bool:
+            await _renew_lease(bus, run_id, owner)
+            return await bus.exists_key(_CANCEL_KEY + run_id)
+
+        t0 = time.perf_counter()
+        # 场景没有 browser / performance_mode 两列：浏览器跟随全局 settings.ui_browser_channel
+        # （与 _exec_profile 的 browser=None 分支逐字同解），性能模式恒 False → auto_capture
+        # 恒 True。这是两个实体的真实差异，不是可合并的重复（见块注释）。
+        browser_channel = settings.ui_browser_channel
+        performance_mode = False
+        async with ui_run_gate():
+            result = await run_ui(
+                commands, elements=elements, variables=variables, base_url=base_url,
+                headless=settings.ui_headless, browser_channel=browser_channel,
+                auto_capture=not performance_mode,
+                timeout_ms=settings.ui_command_timeout_ms, max_runtime_ms=max_runtime,
+                should_cancel=should_cancel)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        status, message = _run_status(result)
+
+        counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0, "cancelled": 0}
+        for r in result.commands or []:
+            st = str(r.get("status") or "error")
+            if st in counts:
+                counts[st] += 1
+            await _write_step(
+                db, run_id, str(r.get("id") or "?"), status=st, kind=str(r.get("type") or "?"),
+                parent_step_key="scenario", subject_name=scen.name,
+                elapsed_ms=int(r.get("elapsed_ms") or 0),
+                detail={"message": r.get("message"), "assertions": r.get("assertions") or []})
+        art_refs = []
+        for a in result.artifacts or []:
+            ref = await save_artifact(db, project_id=rec.project_id, run_id=run_id,
+                                      kind=str(a.get("kind") or "SCREENSHOT"),
+                                      blob=a.get("blob") or b"", step_key=str(a.get("step_id")))
+            art_refs.append({"kind": str(a.get("kind")), "step_key": str(a.get("step_id")),
+                             "ref": ref, "bytes": len(a.get("blob") or b""),
+                             "reason": a.get("reason")})
+        scen_status = _CASE_STATUS[status]
+        await _write_step(
+            db, run_id, "scenario", status=scen_status, kind="ui_scenario", subject_name=scen.name,
+            elapsed_ms=elapsed_ms, vars_snapshot=dict(result.vars or {}),
+            detail={"commands": result.commands or [], "vars": dict(result.vars or {}),
+                    "error": result.error, "artifacts": art_refs})
+        stats = {"total": len(result.commands or []), **counts, "elapsed_ms": elapsed_ms,
+                 "rows_total": 0}
+        rec.status = status
+        rec.elapsed_ms = elapsed_ms
+        rec.finished_at = _now()
+        rec.stats = stats
+        rec.summary_graph = {"version": 1, "edges": [], "nodes": [{
+            "key": "scenario", "kind": "ui_scenario", "name": scen.name, "config": {},
+            "result": {"status": scen_status, "message": message}}]}
+        if message and status != "passed":
+            rec.error = message
+        if status in ("failed", "error", "cancelled"):
+            rec.failure_kind = classify_failure(status=status, message=message)
+        await db.commit()
+        await _publish(db, bus, run_id, "run_end",
+                       {"status": status, "stats": stats, "message": message})
+        if rec.trigger != "debug" and status in TERMINAL:
+            s2 = await db.get(UiScenario, rec.subject_id)
+            if s2 is not None:
+                s2.last_run_at = _now()
+                s2.last_run_status = status
+                await db.commit()
+            await sync_automation_case_status(db, run=rec, status=status, actor=actor)
+        return {"status": status, "run_id": run_id, "result": result,
+                "artifacts": art_refs, "elapsed_ms": elapsed_ms, "env_name": env_name,
+                "message": message}
+    finally:
+        await _release_lease(bus, run_id, owner)
+
+
+async def _enqueue_scenario_run(db, ctx, scen: UiScenario, env_id_override: str | None = None) -> str:
+    """一条 UI 场景的完整入列，返回 run_id。与 _enqueue_case_run 同款四条判定与 R42 纪律，
+    只是判定对象是 UiScenario、subject_type 是 ui_scenario。抛出的 ApiError 原样冒泡。"""
+    assert_row_visible(scen, ctx, what="UI 场景不存在")
+    if scen.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在（在回收站）", 404, {"scenario_id": scen.id})
+    if not scen.enabled:
+        raise ApiError("subject_disabled", "UI 场景已停用，不能执行（先启用再跑）", 409,
+                       {"scenario_id": scen.id, "name": scen.name})
+    mode = get_settings().exec_mode
+    if mode == "celery" and not await _broker_alive():
+        raise ApiError("executor_unavailable",
+                       "执行器不可用：worker 未启动或 broker 不可达。启动命令："
+                       "celery -A app.worker:celery_app worker --pool=solo（R42：不静默降级）",
+                       503)
+    env_id = env_id_override or scen.env_id
+    env = await _env_via_registry(ctx, scen.project_id, env_id)
+    rec = await new_run(db, project_id=scen.project_id, subject_type="ui_scenario",
+                        subject_id=scen.id, subject_name=scen.name, env_id=env_id,
+                        env_name=env["env_name"],
+                        trigger=trigger_from_entry(ctx.entry),
+                        created_by=ctx.user_id,
+                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
+                        plan_id=ctx.plan_id, report_id=ctx.report_id)
+    rid = rec.id
+    await db.commit()
+    actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
+             "is_system_admin": bool(ctx.is_system_admin), "perms": set(ctx.perms or set()),
+             "entry": ctx.entry}
+    if mode == "celery":
+        try:
+            _celery_client().send_task(UI_SCENARIO_RUN_TASK_NAME, args=[rid, _clean_actor(actor)],
+                                       queue=get_settings().task_queue)
+        except Exception as e:
+            row = await db.get(RunRecord, rid)
+            if row is not None:
+                await db.delete(row)
+            await db.commit()
+            raise ApiError("executor_unavailable",
+                           "任务投递失败（broker 不可达）：worker 未启动？" + str(e)[:120],
+                           503) from e
+    else:
+        task = asyncio.create_task(amain_scenario_run(rid, actor=actor))
+        _PENDING.add(task)
+        task.add_done_callback(_PENDING.discard)
+    return rid
+
+
+async def amain_scenario_run(run_id: str, *, actor: Mapping | None = None) -> None:
+    """worker / inline 的执行入口：领取 queued → _execute_scenario_run。幂等（非 queued
+    或 subject_type 不对则退出）。与 amain_ui_run 同形，只是认 ui_scenario。"""
+    from app.core.eventbus import get_bus
+
+    eng, maker = _task_session()
+    try:
+        async with maker() as db:
+            rec = await db.get(RunRecord, run_id)
+            if rec is None or rec.status != "queued" or rec.subject_type != "ui_scenario":
+                return
+            await _execute_scenario_run(db, rec, actor=actor, bus=get_bus())
+    finally:
+        await eng.dispose()
+
+
+__all__ = ["UI_RUN_TASK_NAME", "UI_SCENARIO_RUN_TASK_NAME", "amain_ui_run",
+           "amain_scenario_run", "ui_case_debug", "ui_case_resolve",
            "ui_case_run", "ui_run_gate"]

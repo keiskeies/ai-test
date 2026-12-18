@@ -31,7 +31,7 @@ from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
 from app.modules.ui_test import schemas
 from app.modules.ui_test.element_services import _user_names
-from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiSuite
+from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiScenario, UiSuite
 from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.visibility import visible_clause
 
@@ -378,3 +378,39 @@ async def ui_suite_run(payload: schemas.UiSuiteRunIn, ctx) -> schemas.UiSuiteRun
     return schemas.UiSuiteRunOut(ok=True, enqueued=len(run_ids), run_ids=run_ids,
                                  failed=failed, suite_id=suite_id, suite_name=suite_name,
                                  enqueued_from=await _batch_watermark(ctx.db, run_ids))
+
+
+@service(
+    perm="ui:scenario:run", effect="write", name="ui_scenario_run",
+    description="执行 UI 场景：投 worker（trigger=manual，R42 按名字投递 ui_scenario.run）；"
+                "单实体没有名单——场景在/能跑就投一条 run，broker 不可达 503 且不留 queued 孤儿；"
+                "env_id 只做统一覆盖，缺省用场景自己保存的环境；返回 queued 的 run_id"
+                "（执行链复用 ui_case 的 resolve→run_ui→落库，见 debug_services._enqueue_scenario_run）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/run", "tags": ["ui"]},
+)
+async def ui_scenario_run(payload: schemas.UiScenarioRunIn, ctx) -> schemas.UiScenarioRunOut:
+    """MeterSphere 复刻 W1：UI 场景执行。一个场景一条 run，没有 case_ids 这类名单字段——
+    收 id 清单等于让调用方替服务器记名单（ui_suite_run 的同一条理由，这里更彻底：连「组内
+    现查」都没有，点的是哪一个场景就跑哪一个）。
+
+    **门位 ui:scenario:run 是取消钥匙的镜像**（scenario/services._RUN_CANCEL_PERM 的 ui_scenario
+    腿，test_d164 逐字钉）：跑用这把钥匙，取消 run 也用这把钥匙，两把不许漂。
+
+    **判定与入列全部复用 debug_services._enqueue_scenario_run**：可见性 / 回收站 / D308 停用 /
+    broker 探针 / R42「投不出去删行 503」四条与 ui_case_run 同源一份，这里不重写——复制粘贴
+    必然漂移。本函数只做三件本域的事：查场景（404）、过门（require）、把 ApiError 原样冒泡。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:run")
+    assert ctx.db is not None
+    # 惰性 import：模块顶层会成环——suite_services ← case_services（_ui_suite 在此）
+    # ← debug_services（_case 在那边），与 ui_suite_run 对 _enqueue_case_run 的同款先例。
+    from app.modules.ui_test.debug_services import _enqueue_scenario_run
+
+    s = (await ctx.db.execute(select(UiScenario).where(
+        UiScenario.id == payload.scenario_id,
+        UiScenario.project_id == payload.project_id))).scalar_one_or_none()
+    if s is None:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_id": payload.scenario_id})
+    rid = await _enqueue_scenario_run(ctx.db, ctx, s, env_id_override=payload.env_id)
+    return schemas.UiScenarioRunOut(run_id=rid, status="queued")

@@ -116,7 +116,10 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
         .outerjoin(APP_USER, RunRecord.created_by == cast(APP_USER.c.id, String(36)))
         .where(RunRecord.project_id == payload.project_id,
                # 本页只看 UI：报告中心（/reports）混排所有对象类型，这一页是 ui_case 切片
-               RunRecord.subject_type == "ui_case")
+               RunRecord.subject_type == "ui_case",
+               # P1-5 裁定 A：删除=隐藏投影（run_record 永不物理删）。报告列表只读 visible，
+               # hidden=1 的行不进列表（详情页也不该再reachable——见 ui_report_get 同判据）。
+               RunRecord.hidden == 0)
     )
     if not payload.include_debug:
         stmt = stmt.where(RunRecord.trigger != "debug")
@@ -155,6 +158,7 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
         )
     items = [schemas.UiReportItemOut(
         id=r.id, subject_id=r.subject_id, subject_name=r.subject_name,
+        title=r.title,
         trigger=r.trigger, env_name=r.env_name, created_by_name=n, status=r.status,
         stats=r.stats, pass_rate=_pass_rate(r.stats),
         elapsed_ms=r.elapsed_ms, started_at=iso_dt(r.started_at),
@@ -179,9 +183,12 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
         # 跨项目 run_id 与不存在同 404（与报告中心同尺：不泄露存在性）；
         # 非 ui_case 的 run 在这一页同样 404——「这个 id 不是 UI 报告」与「不存在」
         # 对 UI 报告页的读者是同一句话。
+        # P1-5 裁定 A：hidden=1（已「删除」）的行与不存在同 404——删除是隐藏投影，
+        # 详情页不该再 reachable（与列表 hidden=0 同判据，不泄露被隐藏报告的存在性）。
         .where(RunRecord.id == payload.run_id,
                RunRecord.project_id == payload.project_id,
-               RunRecord.subject_type == "ui_case")
+               RunRecord.subject_type == "ui_case",
+               RunRecord.hidden == 0)
     )).first()
     if row is None:
         raise ApiError("not_found", "UI 报告不存在", 404, {"run_id": payload.run_id})
@@ -210,6 +217,7 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
     )).scalars().all()
     return schemas.UiReportGetOut(
         id=r.id, subject_id=r.subject_id, subject_name=r.subject_name,
+        title=r.title,
         trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
         status=r.status, error=r.error, failure_kind=r.failure_kind,
         started_at=iso_dt(r.started_at), finished_at=iso_dt(r.finished_at),

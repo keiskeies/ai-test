@@ -1212,8 +1212,8 @@ async def ui_case_run_summary_batch(
 
 @service(
     perm="ui:case:read", effect="read", name="ui_case_schedule_batch",
-    description="UI 用例列表「定时」批量投影（schedule_task 计数；today 白名单不含 ui_case，"
-                "恒 0 是诚实测量值，等 C2 加白名单后零改动开始出数）",
+    description="UI 用例列表「定时」批量投影（schedule_task 计数；subject_type 白名单已含 "
+                "ui_case，按表名反射直读 schedule_task，有定时即出数、无则 0）",
     http={"method": "POST", "path": "/ui-cases/schedule-batch", "tags": ["ui"], "status": 200},
 )
 async def ui_case_schedule_batch(
@@ -1221,10 +1221,10 @@ async def ui_case_schedule_batch(
 ) -> schemas.UiCaseScheduleOut:
     """跨域只读投影走表名反射（_SCHEDULE_TASK，api_test._RUN_RECORD 同款纪律）。
 
-    今天 schedule_task 的 subject_type 白名单（C2 域）不含 ui_case，所以这个口对任何
-    用例都回 0——这是**诚实测量值**，不是没接好：把它做成批量投影而不是冗余列，就是为了
-    让白名单放开的那天零改动开始出数（冗余列则要补回写触发器 + 回填）。
-    前端今天把这列渲染成「—」并说明原因，不放假数。
+    schedule_task 的 subject_type 白名单（schedule/service.py 的 SUBJECT_TYPES）已含 ui_case，
+    所以这个口按 subject_type=="ui_case" 直读 schedule_task 计数：有定时任务即出数、没有则 0。
+    做成批量投影而不是冗余列，正是为了白名单放开那天零改动开始出数（冗余列则要补回写触发器
+    + 回填）——那一天已经到了，这里只是把过期的「恒 0」说明改成如实口径。
     """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("ui:case:read")

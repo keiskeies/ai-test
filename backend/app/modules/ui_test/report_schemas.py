@@ -45,6 +45,9 @@ class UiReportItemOut(BaseModel):
     id: str
     subject_id: str
     subject_name: str
+    # P1-5 裁定 A：重命名后的报告名（run_record.title）。null = 从未重命名，前端回落
+    # subject_name 快照（§14 自包含）。hidden 不进列表出参——列表已过滤 hidden=0。
+    title: str | None = None
     trigger: str
     env_name: str | None = None
     created_by_name: str | None = None
@@ -93,6 +96,8 @@ class UiReportGetOut(BaseModel):
     id: str
     subject_id: str
     subject_name: str
+    # P1-5 裁定 A：重命名后的报告名（run_record.title）。null = 从未重命名，回落 subject_name。
+    title: str | None = None
     trigger: str
     env_id: str | None = None
     env_name: str | None = None

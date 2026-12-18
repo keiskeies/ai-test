@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel
 from sqlalchemy import column, select, table
 
@@ -24,7 +26,7 @@ from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.permissions import match_perm
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.ui_test import schemas
-from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
+from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement, UiModule
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
@@ -534,3 +536,206 @@ async def ui_element_refs(payload: schemas.UiElementRefsIn, ctx) -> schemas.UiEl
               for eid, items in sorted(found.items()) if items]
     return schemas.UiElementRefsOut(groups=groups,
                                     details_hidden=bool(not may_see and any(g.count for g in groups)))
+
+
+# ═══════════════════════════ P0-1：元素库导入导出（D677 同款，镜像 D679）═══════════════════════════
+# 设计判断整体照 case_services 的 ui_case_export / _import_plan / import_preview / import_commit：
+# 同一套围栏（project + visible + 非回收）、同一套两段式（预览只读摊开 → 提交才落库）、
+# 同一套撞名自动加后缀。差异只在元素没有派生值（steps/validation/element_ids），
+# 所以预览项没有 invalid/issues 那对键——元素文件不存在「不合法」的逐条判定。
+
+# 与 D679 共用的后缀词族。不在这里 import case_services（域内正向 import 虽合法，但让
+# 元素导入依赖用例模块没有必要的耦合）；两处各自声明同一字面量，由测试钉住同值。
+_ELEMENT_IMPORT_SUFFIX = " (导入)"
+_ELEMENT_IMPORT_SUFFIX_LABEL = _ELEMENT_IMPORT_SUFFIX.strip()
+
+
+def _suffixed_element(base: str, suffix: str) -> str:
+    """撞名让位：截到长度上限再拼后缀。与 case_services._suffixed 同一条裁量（200 上限）。"""
+    if len(base) + len(suffix) <= 200:
+        return base + suffix
+    return base[: 200 - len(suffix)].rstrip() + suffix
+
+
+def _ui_element_entry(e: UiElement) -> dict[str, Any]:
+    """一条元素 → 只读快照。字段全是 ui_element 上真实存在的列（名与 UiElementCreateIn 对齐）；
+    多出的 `element_id` 是溯源，不是第二套配置。
+    """
+    return {
+        "element_id": e.id,
+        "name": e.name,
+        "locator_type": e.locator_type,
+        "locator": e.locator,
+        "comment": e.comment,
+        "module_id": e.module_id,
+        "project_public": e.project_public,
+    }
+
+
+@service(
+    perm="ui:element:read", effect="read", name="ui_element_export",
+    description="P0-1：导出 UI 元素（勾选/全量 → 快照 JSON；围栏 = 项目 + 可见 + 非回收；"
+                "读类动作，函数体零写库零外呼；可用 /ui-element-import-preview → "
+                "/ui-element-import-commit 回灌成新元素）",
+    http={"method": "POST", "path": "/ui-element-export", "tags": ["ui"], "status": 200},
+    tool=False,
+)
+async def ui_element_export(payload: schemas.UiElementExportIn, ctx) -> schemas.UiElementExportOut:
+    """围栏三件套逐字照 `ui_case_export`（它自己照 `scenario_export`）。
+
+    围栏 = project_id + visible_clause + 非回收：别人私有的元素在这一步就被 SQL 挡掉，
+    泄不进 rows，也就泄不进一份被带出平台的文件。
+    为什么 perm 以 `:read` 结尾却走 POST：GET 把 list 字段投影成 query 参数会永远 422
+    （case_services.ui_case_references 记着这条实测坑），而导出要能装下一批勾选 id。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:read")
+    assert ctx.db is not None
+    stmt = select(UiElement).where(UiElement.project_id == payload.project_id,
+                                visible_clause(UiElement, ctx),
+                                UiElement.status != "recycled")
+    if payload.element_ids is not None:
+        if len(set(payload.element_ids)) != len(payload.element_ids):
+            raise ApiError("validation_failed", "element_ids 含重复 id", 422)
+        stmt = stmt.where(UiElement.id.in_(payload.element_ids))
+    rows = (await ctx.db.execute(stmt.order_by(UiElement.id))).scalars().all()
+    if payload.element_ids is not None:
+        # 整批 404 fail-fast，不是「跳过 + 报告」：勾了 3 条只回来 2 条还回 200，
+        # 会把半份备份当成全份带走（ui_case_export / api_export 的同一裁定）。
+        missing = sorted(set(payload.element_ids) - {r.id for r in rows})
+        if missing:
+            raise ApiError("not_found", "元素不存在、已回收或不可见：" + ", ".join(missing), 404,
+                           {"element_ids": missing})
+    entries = [_ui_element_entry(r) for r in rows]
+    notes: list[str] = []
+    if entries:
+        notes.append("本导出是元素快照：可在元素库列表用「导入」回灌成本项目的新元素"
+                     "（id 会重新生成；module 在目标项目不存在时清空；跨项目导入时用例里的"
+                     " element_id 指向的是源项目元素，到别的项目天然对不到，需重新指认）")
+    return schemas.UiElementExportOut(elements=entries, exported=len(entries), notes=notes)
+
+
+async def _element_import_plan(ctx, payload: schemas.UiElementImportIn) -> dict[str, Any]:
+    """预览与提交**共用**的判定段：纯读，零 add/flush/commit。
+
+    判定只有两类（与 ui_case 的 `_import_plan` 相比少了「文件自身不合法」那一类——
+    元素没有命令序列可校验，定位器词表在入口 _LOCATOR_PATTERN 就挡了）：
+    ① 撞名 → 提交时自动加「 (导入)」后缀改名（不覆盖、不合并，逐条点名）；
+    ② 归属指针（模块）在本项目不存在 → `module_cleared`，提交时清空并点名。
+    """
+    assert ctx.db is not None
+    module_ids = set((await ctx.db.execute(select(UiModule.id).where(
+        UiModule.project_id == payload.project_id,
+        UiModule.status == "normal"))).scalars().all())
+    # 整批落点（可选）：换了落点**再**进存在性判定。三态与 ui_case_import 逐字同一条。
+    mod_override = payload.module_set or payload.module_id is not None
+    rows_in = list(payload.elements)
+    if mod_override:
+        rows_in = [e.model_copy(update={"module_id": payload.module_id}) for e in rows_in]
+    # 撞名集合含回收站墓碑：uq_ui_element_project_name 不含 status，墓碑照样占位。
+    existing = (await ctx.db.execute(select(UiElement.name, UiElement.status).where(
+        UiElement.project_id == payload.project_id))).all()
+    existing_status = dict(existing)
+    taken = set(existing_status)
+    items: list[schemas.UiElementImportPreviewItem] = []
+    batch_names: set[str] = set()
+    for i, e in enumerate(rows_in):
+        # 撞名 → 最终名。**自动改名而不是整批失败**（与 ui_case_import 同路）：导入文件的
+        # 常见来源就是「把同一份文件再灌一次」，重名是这条路的常态。
+        final = e.name
+        if final in taken or final in batch_names:
+            n = 1
+            while final in taken or final in batch_names:
+                final = _suffixed_element(e.name, _ELEMENT_IMPORT_SUFFIX
+                                  if n == 1 else _ELEMENT_IMPORT_SUFFIX + " " + str(n))
+                n += 1
+        batch_names.add(final)
+        items.append(schemas.UiElementImportPreviewItem(
+            index=i, name=e.name, target_name=final,
+            exists=e.name in existing_status,
+            exists_recycled=existing_status.get(e.name) == STATUS_RECYCLED,
+            module_cleared=e.module_id is not None and e.module_id not in module_ids,
+        ))
+    return {"items": items, "rows_in": rows_in,
+            "new_count": sum(1 for it in items if not it.exists),
+            "conflict_count": sum(1 for it in items if it.exists)}
+
+
+@service(
+    perm="ui:element:create", effect="read", name="ui_element_import_preview",
+    description="P0-1：元素导入向导第一步（只读）——把本平台导出的 JSON 摊开逐条判定："
+                "会不会改名、模块会不会被清空；函数体零写库（POST 只承载文件），故 effect=read",
+    http={"method": "POST", "path": "/ui-element-import-preview", "tags": ["ui"], "status": 200},
+    tool=False, resident=False,
+)
+async def ui_element_import_preview(payload: schemas.UiElementImportIn,
+                                 ctx) -> schemas.UiElementImportPreviewOut:
+    """预览不抛 422：**不合法也是要在点「导入」之前读到的事实**（与 ui_case 同口径）。
+    权限走 `ui:element:create` 而不是 `:read`（G01 口径，与 ui_case_import_preview 同）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    plan = await _element_import_plan(ctx, payload)
+    items = plan["items"]
+    notes: list[str] = []
+    if plan["conflict_count"]:
+        notes.append(str(plan["conflict_count"]) + " 条与项目内现有元素同名（回收站里的同名行"
+                     "同样占位），提交时自动加「" + _ELEMENT_IMPORT_SUFFIX_LABEL + "」后缀改名，"
+                     "不覆盖、不合并（明细见 items[].target_name）")
+    cleared = [it for it in items if it.module_cleared]
+    if cleared:
+        notes.append(str(len(cleared)) + " 条引用的模块在本项目不存在，提交时会被清空"
+                     "（落到未分类；明细见 items[].module_cleared）")
+    notes.append("导入总会生成新的元素 id：这是新增资产，不是恢复旧 id 的备份")
+    return schemas.UiElementImportPreviewOut(new_count=plan["new_count"],
+                                           conflict_count=plan["conflict_count"],
+                                           items=items, notes=notes)
+
+
+@service(
+    perm="ui:element:create", effect="write", name="ui_element_import_commit",
+    description="P0-1：元素导入向导第二步——整批一事务落库；撞名自动加后缀、模块不在本项目"
+                "则清空，回包逐项点名",
+    http={"method": "POST", "path": "/ui-element-import-commit", "tags": ["ui"], "status": 201},
+    tool=False, resident=False,
+)
+async def ui_element_import_commit(payload: schemas.UiElementImportIn,
+                                 ctx) -> schemas.UiElementImportCommitOut:
+    """写点只有这一个，且只有一次 commit（与 ui_case_import_commit 同构）。
+
+    元素导入没有「文件自身不合法」的整批拒绝分支：定位器词表在入口 _LOCATOR_PATTERN
+    就挡了（那是 422 不是逐条判定），所以这里不需要 _import_reject 那一步。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    assert ctx.db is not None
+    plan = await _element_import_plan(ctx, payload)
+    # 归档门 + 配额门（G10 / G25）。位置在落新行之前，照 ui_case_import_commit。
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui", adding=len(plan["rows_in"]))
+    created: list[UiElement] = []
+    renamed: list[dict[str, str]] = []
+    cleared_modules: list[str] = []
+    for it, e in zip(plan["items"], plan["rows_in"], strict=True):
+        if it.module_cleared:
+            cleared_modules.append(it.target_name)
+        if it.target_name != e.name:
+            renamed.append({"from": e.name, "to": it.target_name})
+        el = UiElement(project_id=payload.project_id,
+                   module_id=None if it.module_cleared else e.module_id,
+                   name=it.target_name, locator_type=e.locator_type, locator=e.locator,
+                   comment=e.comment, owner_id=ctx.user_id,
+                   project_public=e.project_public, updated_by=ctx.user_id, sort=0)
+        ctx.db.add(el)
+        created.append(el)
+    await ctx.db.commit()  # 唯一的 commit 点
+    notes: list[str] = []
+    if renamed:
+        notes.append(str(len(renamed)) + " 条与现有元素重名，已自动改名（明细见 renamed）")
+    if cleared_modules:
+        notes.append(str(len(cleared_modules)) + " 条引用的模块在本项目不存在，已落到未分类"
+                     "（明细见 cleared_modules）")
+    return schemas.UiElementImportCommitOut(
+        imported=len(created), element_ids=[el.id for el in created],
+        names=[it.target_name for it in plan["items"]],
+        renamed=renamed, cleared_modules=cleared_modules, notes=notes)

@@ -228,6 +228,29 @@ class UiSuiteRunOut(BaseModel):
     enqueued_from: str | None = None
 
 
+# ────────────────────────────── UI 场景执行 ──────────────────────────────
+# MeterSphere 复刻 W1：ui_scenario 是「多步骤合一执行一份报告」的第三个 UI 一等对象
+# （与 ui_case 单命令、ui_suite 纯分组并列）。执行入参/回执与 ui_suite_run 同款形状：
+# 单实体执行没有「名单」，所以没有 failed[]；env_id 仍是「统一覆盖」语义（缺省用场景
+# 自己保存的 env_id）。词表/口径与 debug_services.UiCaseRunIn 逐字同形，不另造一套。
+class UiScenarioRunIn(BaseModel):
+    """UI 场景执行入参。一个场景一条 run，没有 case_ids 这类名单字段。"""
+
+    project_id: str
+    scenario_id: str
+    # 环境只做统一覆盖；缺省时用场景自己保存的 env_id（措辞与 UiSuiteRunIn.env_id 同句）。
+    env_id: str | None = None
+
+
+class UiScenarioRunOut(BaseModel):
+    """UI 场景执行回执。投出去的 run_id 与库里 queued 行一一对应（R42：投不出去删行
+    并抛 503，绝不留 queued 孤儿），所以这里没有 failed[]——单实体没有「逐条回报」的
+    批次半径，投不出去就是整个请求 503，不是一行 failed。"""
+
+    run_id: str
+    status: str = "queued"
+
+
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════
 class UiElementCreateIn(BaseModel):
     project_id: str
@@ -881,4 +904,101 @@ class UiCaseImportCommitOut(BaseModel):
     cleared_modules: list[str] = Field(default_factory=list)
     cleared_suites: list[str] = Field(default_factory=list)
     cleared_envs: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+# ════════════════════════════════ P0-1：元素库导入导出（D677 同款）════════════════════════════
+# 形状整体镜像 D679 的 ui_case_export / ui_case_import_*（本文件里紧邻的那组）：
+# 同样的两段式（预览只读摊开 → 提交才落库）、同样的「同一份入参发两次」防分叉、
+# 同样的撞名自动加后缀。差异只有一处：元素没有 steps/validation/element_ids 这些派生值，
+# 所以预览项没有 invalid/issues 那对键（文件自身不存在「不合法」的元素——定位器词表
+# 由 _LOCATOR_PATTERN 在入口挡住，那是 422 不是逐条判定）。
+class UiElementExportIn(BaseModel):
+    """勾选（element_ids）或全量（缺省 = 项目内全部非回收**且对调用者可见**的元素）。
+
+    围栏与 ui_case_export 逐字同一条：project_id + visible_clause + 非回收。
+    max_length=500 与批量口同尺（D396）。
+    """
+
+    project_id: str
+    element_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class UiElementExportOut(BaseModel):
+    """elements = 每条一份只读快照；notes = 未覆盖/限制的人话如实报。
+
+    可回灌（/ui-element-import-preview → /ui-element-import-commit）：导入生成新 id、
+    模块在目标项目不存在则清空——是「复制成新资产」，不是恢复旧 id。
+    """
+
+    elements: list[dict[str, Any]] = Field(default_factory=list)
+    exported: int = 0
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiElementImportEntry(BaseModel):
+    """一条待导入元素。字段与 `UiElementExportOut.elements` 里**可写的子集**逐字对齐。
+
+    导出文件里的 `element_id` 本模型不声明（pydantic 默认忽略未知键，所以旧文件照样能吃）：
+    id 一律重新生成（跨项目/重复导入沿用旧 id 会撞主键）。
+    """
+
+    name: str = Field(min_length=1, max_length=200)
+    locator_type: str = Field(pattern=_LOCATOR_PATTERN)
+    locator: str = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+    comment: str | None = Field(default=None, max_length=500)
+    project_public: bool = True
+
+
+class UiElementImportIn(BaseModel):
+    """预览与提交共用同一份入参形状——**同一个请求发两次**（先 /preview 再 commit），
+    这样预览里读到的清单与提交真正落库的内容不可能分叉（两套入参模型迟早漂移）。
+
+    上限 200 与 ui_case_import 同尺：一次导入的规模上限由「预览清单在界面上还读得动」
+    定，不是随手取整。
+    """
+
+    project_id: str
+    elements: list[UiElementImportEntry] = Field(min_length=1, max_length=200)
+    # 整批落点（可选）：`module_set=True` 才把每条的 module_id 换成它（不存在则清空并点名）。
+    # 三态与 UiCaseImportIn 逐字同一条（声明位 + 真 id / 声明位 + null / 不发），见那里的注释。
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiElementImportPreviewItem(BaseModel):
+    """一条待导入元素的**逐条判定**（全在提交之前读得到，这是两段式存在的全部理由）。
+    """
+
+    index: int
+    name: str
+    # 撞名将自动改名时给最终名；不撞名 = 与 name 相同
+    target_name: str
+    exists: bool = False  # True = 与项目内现有元素（含回收站占位）同名，提交时会自动改名
+    # exists 的那一条是在回收站里占位还是在正常列表里。两个都占位（唯一约束不认 status），
+    # 但用户该知道是哪一种：撞墓碑意味着「那条只是被回收了」，处理动作完全不同。
+    exists_recycled: bool = False
+    # 归属指针会不会被清空（模块是项目私有 id，换项目后指向不存在）
+    module_cleared: bool = False
+
+
+class UiElementImportPreviewOut(BaseModel):
+    new_count: int = 0
+    conflict_count: int = 0
+    items: list[UiElementImportPreviewItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiElementImportCommitOut(BaseModel):
+    """提交回执逐项如实报：renamed / cleared_* 都是**被改写的输入**，不是错误。
+
+    没有 `ok` 这个键：元素导入不存在「文件自身不合法」的整批拒绝分支（唯一入口是
+    定位器词表，那是 422 不是逐条判定），所以这里也不会有 422 分支。
+    """
+
+    imported: int = 0
+    element_ids: list[str] = Field(default_factory=list)
+    names: list[str] = Field(default_factory=list)
+    renamed: list[dict[str, str]] = Field(default_factory=list)
+    cleared_modules: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
