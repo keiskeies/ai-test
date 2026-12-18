@@ -132,3 +132,53 @@ async def scenario_export(payload: schemas.ScenarioExportIn, ctx) -> schemas.Sce
                      "（id 会重新生成，旧报告/计划关联不会指到新行；module_id/env_id 在目标"
                      "项目不存在时清空；跨域引用保留 id 指针）")
     return schemas.ScenarioExportOut(scenarios=entries, exported=len(entries), notes=notes)
+
+
+
+@service(
+    perm="scenario:read", effect="read", name="scenario_jmx_export",
+    description="场景 JMX 导出（P1⑥）：勾选/全量场景 → JMeter JMX 文本（只导 HTTP 主干："
+                "http_direct→HTTPSampler、容器/控制流→控制器、sleep→定时器、assert→断言；"
+                "其余 kind JMX 无对应元件，逐条点名降级）；读类动作故 perm 以 :read 结尾",
+    http={"method": "POST", "path": "/scenario-jmx-export", "tags": ["scenario"], "status": 200},
+    tool=False,
+)
+async def scenario_jmx_export(payload: schemas.ScenarioJmxExportIn, ctx) -> schemas.ScenarioJmxExportOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:read")
+    assert ctx.db is not None
+    # 围栏三件套逐字照抄 scenario_export（export_services.py:102）：项目归属 + 可见性 + 非回收。
+    stmt = select(Scenario).where(
+        Scenario.project_id == payload.project_id,
+        visible_clause(Scenario, ctx),
+        Scenario.status != "recycled",
+    )
+    if payload.scenario_ids is not None:
+        if len(set(payload.scenario_ids)) != len(payload.scenario_ids):
+            raise ApiError("validation_failed", "scenario_ids 含重复 id", 422)
+        stmt = stmt.where(Scenario.id.in_(payload.scenario_ids))
+    rows = (await ctx.db.execute(stmt.order_by(Scenario.id))).scalars().all()
+    if payload.scenario_ids is not None:
+        missing = sorted(set(payload.scenario_ids) - {r.id for r in rows})
+        if missing:
+            raise ApiError("not_found", "场景不存在、已回收或不可见：" + ", ".join(missing), 404,
+                           {"scenario_ids": missing})
+
+    # 多场景合并进**一份** JMX：一个 TestPlan 下多个 ThreadGroup（每场景一个线程组）。
+    # JMeter 的 jmeterTestPlan 只有一个根；场景间是并列线程组语义（各自独立跑）。
+    from app.modules.scenario.jmx_export import build_scenario_threadgroup
+    from app.shared import jmx as _jmx
+
+    notes: list[str] = []
+    root, _top_ht, tg_scope = _jmx.jmx_root("TestPilot 场景 JMX 导出")
+    for r in rows:
+        tg, tg_child, _stats = build_scenario_threadgroup(
+            r.name, r.step_graph, dict(r.variables or {}), notes)
+        tg_scope.append(tg)
+        tg_scope.append(tg_child)
+    jmx_text = _jmx.serialize(root)
+
+    notes.append("本导出只含 HTTP 主干步骤；非 HTTP/资产引用/子场景/脚本等 kind 已逐条点名降级"
+                 "（见上方 notes），JMX 无法表达它们")
+    return schemas.ScenarioJmxExportOut(jmx=jmx_text, exported=len(rows), notes=notes)
+

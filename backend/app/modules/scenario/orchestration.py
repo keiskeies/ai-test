@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import column, select, table
 
 from app.core.automation_sync import sync_automation_case_status
 from app.core.config import get_settings
@@ -52,6 +52,13 @@ _PENDING: set[asyncio.Task] = set()
 # D325：fake_error 也是终态（已执行、已知问题、这次不追究），必须参与场景「最近结果」
 # 回写与功能用例状态回填——漏了它，一次误报执行会在列表里留着上一次的结论。
 TERMINAL = ("passed", "failed", "error", "cancelled", "fake_error")
+
+# P1⑨：执行时资源池复校验用（镜像 scenario/services.py 的 RESOURCE_POOL，表名反射而非
+# import platform_ops——领域模块零横向 import 是 import-linter 契约 1 的红线）。投递时
+# _pool_ref 已校验过一次，但「投递 → 执行」之间池可能被删/停用：执行前再核一次，
+# 不假跑（裁定⑨=B：本平台单机跑，池是逻辑归属标记，复校验语义 = 存在 + 属本项目 + 启用）。
+RESOURCE_POOL = table("resource_pool", column("id"), column("project_id"),
+                      column("name"), column("enabled"))
 
 
 def _now() -> datetime:
@@ -136,7 +143,10 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                   bus: Any = None, request_snapshot: dict | None = None,
                   request_snapshot_grade: str | None = None,
                   plan_id: str | None = None,
-                  report_id: str | None = None) -> Any:
+                  report_id: str | None = None,
+                  fail_fast: bool | None = None,
+                  resource_pool_id: str | None = None,
+                  resource_pool_name: str | None = None) -> Any:
     """建 queued run 行并投递。返回 RunRecord（status=queued：投递不等于执行完成）。
 
     顺序刻意是「先探 broker → 再落行 → 再 send」：投不出去就不该留下永远 queued 的孤儿
@@ -153,10 +163,22 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                        "执行器不可用：worker 未启动或 broker 不可达。启动命令："
                        "celery -A app.worker:celery_app worker --pool=solo（R42：不静默降级）",
                        503)
+    # P1③：manual 跑的「失败停止覆写 + 资源池」也走既有 request_snapshot 通道（不加列）。
+    # 只有真给了值才落键（缺键 = 没覆写，_run_claimed 回落保存行，旧快照零变化）；
+    # debug 已有自己的快照，这里只在没快照时补 manual 的运行配置（fail_fast/resource_pool）。
+    snap = dict(request_snapshot) if isinstance(request_snapshot, dict) else None
+    if snap is None and (fail_fast is not None or resource_pool_id is not None):
+        snap = {}
+    if snap is not None:
+        if fail_fast is not None:
+            snap["fail_fast"] = bool(fail_fast)
+        if resource_pool_id is not None:
+            snap["resource_pool_id"] = resource_pool_id
+            snap["resource_pool_name"] = resource_pool_name
     rec = await new_run(db, project_id=project_id, subject_type="scenario",
                         subject_id=subject_id, subject_name=subject_name, env_id=env_id,
                         env_name=env_name, trigger=trigger, created_by=created_by,
-                        max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot,
+                        max_runtime_ms=max_runtime_ms, request_snapshot=snap,
                         request_snapshot_grade=request_snapshot_grade,
                         plan_id=plan_id, report_id=report_id)
     await db.commit()
@@ -299,10 +321,44 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
                 await db.commit()  # 放锁；下一并发认领者读到已推进指针 ⇒ 无双用
             # D392：CSV 数据集（一行＝一趟）读保存行；NULL＝无数据集＝既有单趟行为。
             tree_dataset = scen.tree_dataset
-            fail_fast = bool(scen.fail_fast)
+            # P1③：失败停止覆写（运行模式弹窗）——入队快照带了 fail_fast 就按它跑，
+            # 否则回落场景保存行（旧快照零变化）。与 debug 分支同一句「快照优先、缺键回落」。
+            if snap is not None and snap.get("fail_fast") is not None:
+                fail_fast = bool(snap["fail_fast"])
+            else:
+                fail_fast = bool(scen.fail_fast)
             common_assertions = list(scen.common_assertions or [])
             sc_env_id = scen.env_id
             max_runtime = int(scen.max_runtime_ms or get_settings().max_runtime_default_ms)
+            # P1⑨：执行时资源池复校验（裁定⑨=B）。投递时 _pool_ref 核过一次，但「投递 →
+            # 执行」之间池可能被删/停用：这里再核一次，无效就如实判 error，绝不假跑。
+            # 与上面「场景缺失 → error」同一句诚实口径；缺键 = 没选池（③ 同口径，不编）。
+            _pool_id = snap.get("resource_pool_id") if snap is not None else None
+            if _pool_id is not None:
+                _pool_hit = (await db.execute(
+                    select(RESOURCE_POOL.c.id, RESOURCE_POOL.c.name, RESOURCE_POOL.c.enabled)
+                    .where(RESOURCE_POOL.c.id == _pool_id,
+                           RESOURCE_POOL.c.project_id == rec.project_id)
+                )).first()
+                if _pool_hit is None:
+                    rec.status = "error"
+                    rec.error = "资源池不可用（可能已被删除），本次运行未执行"
+                    rec.failure_kind = classify_failure(status="error", message=rec.error)
+                    rec.finished_at = _now()
+                    await db.commit()
+                    await publish(db, run_id, "run_end", {"status": "error",
+                                                          "message": rec.error}, bus=bus)
+                    return
+                _pool_name, _pool_enabled = _pool_hit[1], _pool_hit[2]
+                if not _pool_enabled:
+                    rec.status = "error"
+                    rec.error = "资源池「" + str(_pool_name) + "」已被停用，本次运行未执行"
+                    rec.failure_kind = classify_failure(status="error", message=rec.error)
+                    rec.finished_at = _now()
+                    await db.commit()
+                    await publish(db, run_id, "run_end", {"status": "error",
+                                                          "message": rec.error}, bus=bus)
+                    return
         if not await renew_lease(bus, run_id, owner):
             return  # 已有他人持有：不双跑
         stats: dict[str, Any]

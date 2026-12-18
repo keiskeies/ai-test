@@ -1538,6 +1538,208 @@ async def h_group(node: Mapping, ctx: ExecutionContext, *, run_children,
                        control=sub.control if sub.stopped else None)
 
 
+async def h_transaction(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """transaction（事务控制器，MeterSphere TransactionController 对齐）：串行容器 + 报告聚合。
+
+    与 group 同款串行执行子步骤，区别在报告语义：事务要聚合「这一段整体耗时」与
+    「子步骤成功率」——报告页一眼看出「下单这一段共花了多久、有几步没通过」。
+    时长只算真实执行的部分（time.monotonic 包住 run_children）；成功率用子步骤里
+    「非未通过」（pass/skip/fake_error 计入分母）÷ 全部子步骤。**不编造**：没有子步骤
+    时分母为 0，成功率写 None（报告页画「—」而不是「0%」），耗时照实算（≈0）。
+    """
+    key = _key_of(node)
+    kids = _child_nodes(node)
+    started = time.monotonic()
+    sub = await run_children(kids, key, in_loop=in_loop)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    status = _worst(sub.outcomes)
+    bad = _named_failure(sub.outcomes)
+    # 成功率：分母 = 全部子步骤；分子 = 其中「未失败」的（pass/skip/fake_error）。
+    # 分母 0（没有子步骤）→ success_rate = None，让报告页画「—」，绝不写 0%。
+    total = len(sub.outcomes)
+    ok = sum(1 for o in sub.outcomes if o.status in STEP_NOT_FAILING)
+    success_rate: float | None = (ok / total) if total else None
+    msg = "事务内 " + str(len(kids)) + " 步串行执行"
+    if bad and status != "pass":
+        msg += "；" + bad
+    extra = {"aggregate": {"total": total, "passed": ok, "elapsed_ms": elapsed_ms,
+                          "success_rate": success_rate}}
+    return StepOutcome(status, msg,
+                       _detail(ctx, key=key, extra=extra), children=sub.outcomes,
+                       elapsed_ms=elapsed_ms, control=sub.control if sub.stopped else None)
+
+
+async def h_customize(node: Mapping, ctx: ExecutionContext, *, run_children,
+                       in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """customize（自定义请求，MeterSphere ApiCustomize 对齐）：一段「请求装配」容器。
+
+    MS 的自定义请求 = 在场景里就地拼一个不落资产的一次性请求（HTTP/SQL/TCP/DUBBO）。
+    本仓一期落成：config.request 是一段与 http_direct 同形的请求描述，走同一份
+    `_build_request` → `_send` 出口；同时它还是容器——config.request 之后可以串子步骤
+    （children），子步骤用真 runner 递归，与 group 同口径聚合。缺 request.url 就报缺
+    （不静默发空请求）；子步骤的失败经 _worst 归并进本步状态，不吞。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    req_cfg = cfg.get("request")
+    req_cfg = req_cfg if isinstance(req_cfg, Mapping) else {}
+    if not req_cfg.get("url"):
+        msg = "自定义请求缺少 config.request.url：请在步骤配置里填写完整地址"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    req = _apply_headers(_build_request(req_cfg, ctx), ctx)
+    bad = _apply_domain(req, ctx)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, request=req, error=bad))
+    sent = await _send(ctx, key, req)
+    # 容器语义：请求发完还要跑 children（若有）；子步骤结论用真 runner 递归。
+    kids = _child_nodes(node)
+    if not kids:
+        return sent
+    sub = await run_children(kids, key, in_loop=in_loop)
+    status = _worst([sent, *sub.outcomes])
+    cbad = _named_failure(sub.outcomes)
+    msg = str(sent.message or "") + "；自定义请求后续 " + str(len(kids)) + " 步子步骤执行"
+    if cbad and status != "pass":
+        msg += "；" + cbad
+    return StepOutcome(status, msg,
+                       _detail(ctx, key=key, request=req, extra={"children_summary": len(kids)}),
+                       children=[sent, *sub.outcomes],
+                       control=sub.control if sub.stopped else None)
+
+
+async def _h_jdbc(node: Mapping, ctx: ExecutionContext, *, kind: str, run_children,
+                  in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """jdbc_pre / jdbc_post（MeterSphere JDBCProcessor 对齐）：环境数据源上跑一条 SQL，
+    把结果列回写进场景变量（result_variable / variable_names）。
+
+    与 sql_request 共用「取环境数据源 → execute_sql → 判定」这套执行核；差别只在语义：
+    JDBC 处理器是「前置/后置」定位——跑完把指定列塞进变量给后续步骤用。失败一律判
+    error（配置坏 / SQL 坏 / 连不上），不吞成 pass；成功把 result_variable（单值，取首行
+    首列）或 variable_names（逗号分隔的列名，逐列取首行）写进 ctx.vars。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    label = "前置" if kind == "jdbc_pre" else "后置"
+    data_source = cfg.get("data_source")
+    if not isinstance(data_source, str) or not data_source.strip():
+        msg = "JDBC " + label + "步骤缺少数据源：请在步骤配置里选择环境中的数据库"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    sql_raw = cfg.get("sql")
+    if not isinstance(sql_raw, str) or not sql_raw.strip():
+        msg = "JDBC " + label + "步骤缺少 SQL 语句"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    db = next((d for d in ctx.databases if str(d.get("id")) == data_source), None)
+    if db is None:
+        msg = ("环境未配置数据源「" + data_source + "」：请先在环境面板「数据库配置」中添加")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    max_rows, bad = _int_cfg(cfg, "max_rows", 1000, maximum=100000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    timeout_ms, bad = _int_cfg(cfg, "timeout_ms", 10000, maximum=600000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    params_raw = cfg.get("params")
+    if params_raw is None:
+        params_raw = {}
+    if not isinstance(params_raw, Mapping):
+        msg = "config.params 必须是对象（命名参数 :name），收到 " + type(params_raw).__name__
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        sql = ctx.render(sql_raw)
+        params = ctx.render(dict(params_raw))
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    assert max_rows is not None and timeout_ms is not None
+    ct = db.get("connect_timeout_ms")
+    connect_timeout_ms = ct if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0 else timeout_ms
+    try:
+        outcome = await execute_sql(db, sql, params, max_rows=max_rows, timeout_ms=timeout_ms,
+                                    connect_timeout_ms=connect_timeout_ms, commit=True)
+    except SqlExecError as e:
+        msg = "JDBC " + label + "执行失败：" + str(e)
+        return StepOutcome("error", msg, _detail(ctx, key=key,
+                            request={"data_source": data_source, "sql": sql}, error=msg))
+    # 回写变量：result_variable（单值 = 首行首列）或 variable_names（逗号分隔列名）。
+    new_vars: dict[str, str] = {}
+    rows = outcome.rows
+    first = rows[0] if rows else {}
+    rv = cfg.get("result_variable")
+    if isinstance(rv, str) and rv.strip() and outcome.columns:
+        col = outcome.columns[0]
+        new_vars[rv.strip()] = _stringify(first.get(col))
+    vn = cfg.get("variable_names")
+    if isinstance(vn, str) and vn.strip():
+        for name in (s.strip() for s in vn.split(",")):
+            if name and name in first:
+                new_vars[name] = _stringify(first.get(name))
+    msg = "JDBC " + label + " 执行成功（" + str(outcome.rowcount) + " 行）"
+    return StepOutcome("pass", msg,
+                       _detail(ctx, key=key,
+                               request={"data_source": data_source, "sql": sql, "params": params},
+                               extra={"rowcount": outcome.rowcount, "columns": outcome.columns}),
+                       vars=new_vars)
+
+
+async def h_jdbc_pre(node: Mapping, ctx: ExecutionContext, *, run_children,
+                     in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    return await _h_jdbc(node, ctx, kind="jdbc_pre", run_children=run_children,
+                         in_loop=in_loop, run_lists=run_lists)
+
+
+async def h_jdbc_post(node: Mapping, ctx: ExecutionContext, *, run_children,
+                      in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    return await _h_jdbc(node, ctx, kind="jdbc_post", run_children=run_children,
+                         in_loop=in_loop, run_lists=run_lists)
+
+
+async def _h_jsr223(node: Mapping, ctx: ExecutionContext, *, kind: str, run_children,
+                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """jsr223_pre / jsr223_post（MeterSphere Jsr223ProcessorContent 对齐）：脚本处理器。
+
+    MS 的 JSR223 处理器 = 在场景某处挂一段脚本（Groovy/JS…）做前/后置加工。本仓一期
+    复用既有 `run_script` 沙箱（与 script 步骤同一实现）：跑完把 vars 增量回写，日志进
+    detail.logs。缺正文报 error（不静默跑空）；脚本失败按 h_script 同口径折成 fail/error。
+    与 script 步骤的唯一差别是语义定位（前/后置处理器）与 detail 里的 phase 标。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    label = "前置" if kind == "jsr223_pre" else "后置"
+    code, ref_err = await _script_code(ctx, cfg)
+    if ref_err is not None:
+        return StepOutcome("error", ref_err,
+                           _detail(ctx, key=key, error=ref_err, script=cfg.get("code")))
+    if not (isinstance(code, str) and code.strip()):
+        msg = "JSR223 " + label + "处理器缺少正文：填 config.script_id 或 config.code"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    res = run_script(code, ctx_vars=ctx.vars, last_response=ctx.last_response)
+    for line in res.logs:
+        ctx.log(key, line)
+    if not res.ok:
+        err = str(res.error)
+        if err.startswith(_ASSERT_PREFIX):
+            return StepOutcome("fail", "断言不成立：" + err[len(_ASSERT_PREFIX):],
+                               _detail(ctx, key=key, error=err, script=code))
+        return StepOutcome("error", "JSR223 " + label + "脚本执行失败：" + err,
+                           _detail(ctx, key=key, error=err, script=code))
+    new = {str(k): _stringify(v) for k, v in (res.vars or {}).items()}
+    msg = "JSR223 " + label + "脚本执行通过"
+    return StepOutcome("pass", msg, _detail(ctx, key=key, script=code), vars=new)
+
+
+async def h_jsr223_pre(node: Mapping, ctx: ExecutionContext, *, run_children,
+                       in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    return await _h_jsr223(node, ctx, kind="jsr223_pre", run_children=run_children,
+                           in_loop=in_loop, run_lists=run_lists)
+
+
+async def h_jsr223_post(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    return await _h_jsr223(node, ctx, kind="jsr223_post", run_children=run_children,
+                          in_loop=in_loop, run_lists=run_lists)
+
+
 async def h_loop(node: Mapping, ctx: ExecutionContext, *, run_children,
                  in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
     """loop：count 跑满 max_iter；while **先判条件再跑**，max_iter 是死循环硬上限。
@@ -1856,10 +2058,17 @@ HANDLERS: dict = {
     "mqtt_request": h_mqtt_request,
     "amqp_request": h_amqp_request,
     "dubbo_request": h_dubbo_request,
+    # W1（MeterSphere 全功能复刻）：事务 / 自定义请求 / JDBC 前后置 / JSR223 前后置。
+    "transaction": h_transaction,
+    "customize": h_customize,
+    "jdbc_pre": h_jdbc_pre,
+    "jdbc_post": h_jdbc_post,
+    "jsr223_pre": h_jsr223_pre,
+    "jsr223_post": h_jsr223_post,
 }
 # 23/23 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
 # scenario + D397 的 sql/tcp + D400 的 ws + D402 的 ssh + D404/D405 的 mqtt/amqp
-# + D406 的 dubbo）。
+# + D406 的 dubbo）；W1 再加 6 个（transaction/customize/jdbc_pre/jdbc_post/jsr223_pre/jsr223_post）。
 # PENDING_KINDS 清空但 dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 
@@ -1950,6 +2159,3 @@ def make_runner(ctx: ExecutionContext, *, fail_fast: bool = True):
 
 __all__ = ["BranchResult", "HANDLERS", "PENDING_KINDS",
            "SLEEP_SLICE_MS", "STATUS", "StepOutcome", "dispatch", "make_runner"]
-
-
-

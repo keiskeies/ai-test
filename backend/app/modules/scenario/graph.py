@@ -27,6 +27,9 @@ KINDS = frozenset({
     "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
     "sql_request", "tcp_request", "ws_request", "ssh_request",
     "mqtt_request", "amqp_request", "dubbo_request",
+    # W1（MeterSphere 全功能复刻）：事务控制器 / 自定义请求 / JDBC 前后置 / JSR223 前后置。
+    "transaction", "customize",
+    "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post",
 })
 # D338：scenario 是「叶子形状的容器」——它不占 CONTAINER_KINDS（children 照样非法，
 # 子步骤在子场景自己的图里），但它的执行深度、步骤键、展开量都要跨图才算得清，
@@ -42,7 +45,9 @@ MAX_KEY_SEGMENTS = 10
 MAX_KEY_SEGMENT_LENGTH = 40
 MAX_EXPANSION = 500  # §8.6 数据集行数 × 外层循环次数
 
-CONTAINER_KINDS = frozenset({"loop", "foreach", "if", "group"})
+# W1：transaction（事务）与 customize（自定义请求）都是子步骤走 children 的容器，
+# 与 group 同款串行执行；区别在语义与报告聚合（transaction 聚合时长/成功率）。
+CONTAINER_KINDS = frozenset({"loop", "foreach", "if", "group", "transaction", "customize"})
 # api/ui/adb 三类资产引用。刻意**不含** scenario：这条轴的含义是「资产 → 谁引用了它」
 # 的反查（export/import 的 _REF_KINDS、scenario_references 都按它分桶），子场景的反查
 # 走 check_scenario_refs 与 D338 ③ 的场景级反查，不混进资产轴。
@@ -457,6 +462,21 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
             miss.append("config.interface（Java 接口全名，如 com.example.DemoService）")
         if not _text(cfg.get("method")):
             miss.append("config.method")
+    elif kind in ("jdbc_pre", "jdbc_post"):
+        # JDBC 处理器：数据源 + SQL 必填（与 sql_request 同尺）；回写变量可选。
+        if not _text(cfg.get("data_source")):
+            miss.append("config.data_source（环境「数据库配置」里的数据源 id）")
+        if not _text(cfg.get("sql")):
+            miss.append("config.sql")
+    elif kind in ("jsr223_pre", "jsr223_post"):
+        # JSR223 处理器：正文二选一（与 script 同尺）——内联 code 或公共脚本引用。
+        if not (_text(cfg.get("code")) or _text(cfg.get("script_id"))):
+            miss.append("config.code 或 config.script_id（二选一：内联脚本 / 公共脚本引用）")
+    elif kind == "customize":
+        # 自定义请求：config.request.url 必填（容器语义由 CONTAINER_KINDS 管，这里只管请求体）。
+        req = cfg.get("request")
+        if not (isinstance(req, dict) and _text(req.get("url"))):
+            miss.append("config.request.url（自定义请求的完整地址）")
     return miss
 
 

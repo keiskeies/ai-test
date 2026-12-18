@@ -433,9 +433,15 @@ class ScenarioBatchCopyOut(BaseModel):
 
 
 class ScenarioBatchRunIn(ScenarioBatchIn):
-    """D258：批量执行。`env_id` 只做统一覆盖；缺省时每个场景各用自己保存的环境。"""
+    """D258：批量执行。`env_id` 只做统一覆盖；缺省时每个场景各用自己保存的环境。
+
+    P1③：批量也带 fail_fast / resource_pool_id 覆写，语义与 ScenarioRunIn 同款
+    （None=继承各场景保存的；给了就整批统一覆写）。
+    """
 
     env_id: str | None = None
+    fail_fast: bool | None = None
+    resource_pool_id: str | None = None
 
 
 class ScenarioBatchRunFailed(BaseModel):
@@ -455,6 +461,39 @@ class ScenarioBatchRunOut(BaseModel):
     ok: bool = True
     run_ids: list[str] = Field(default_factory=list)
     failed: list[ScenarioBatchRunFailed] = Field(default_factory=list)
+
+
+class ScenarioBatchUpdateIn(ScenarioBatchIn):
+    """W2：场景批量编辑（P1①，MS ApiScenarioBatchRequest.batchEditTags 的等价面）。
+
+    字段集镜像 api_definition_batch_update（D332，api_test/schemas.py:845）——本仓批量编辑的
+    既有口径：只收「批量改才有意义、且不碰内容」的列。刻意排除的：
+
+    - `name`：批量改名没有语义（N 个场景同名撞 uq_scenario_project_name，逐条改名才合理）；
+    - `step_graph` / `variables` / `common_assertions`：内容字段，批量覆盖是「覆盖」不是
+      「编辑」（同 functional_case_batch_update 拒绝批量覆盖内容的口径，functional/services.py:1080）；
+    - `module_id`：移模块走 scenario_batch_move（全有或全无），批量编辑不许另开路；
+    - `owner_id`：本仓任何单条写入口都写不了（同 ApiDefBatchUpdateIn 的理由）。
+
+    标签只做增删不做覆盖：tags=[「回归」] 的覆盖语义会静默清掉 N 行各自的标签（同 D332）。
+    空列表按「没给」处理，不足以单独通过 empty_update 判据。
+    """
+
+    # 可见性：None = 不动（bool 没有「空值」可当哨兵，故用 None 本身，同 D332）
+    project_public: bool | None = None
+
+    # 版本三态：与 ScenarioUpdateIn 同形（不带 = 不改、带 null = 解绑、带值 = 改）
+    version_id: str | None = None
+    version_set: bool = False
+
+    # 标签增删（shared/tags 口径：去空白、去重保序、空 = None）
+    tags_add: list[str] | None = None
+    tags_remove: list[str] | None = None
+
+
+class ScenarioBatchUpdateOut(BaseModel):
+    ok: bool = True
+    affected: int
 
 
 ScenarioMoveTarget = Literal["duplicate", "batch_move"]
@@ -481,6 +520,71 @@ class ScenarioExportOut(BaseModel):
     notes: list[str] = []
 
 
+# —— P1④ 变量导入导出（场景级，JSON；对齐 MS ScenarioVariable 的最小实现）——
+# 本仓变量是 variables(name→value) + var_types(name→类型串) 两列 dict，类型特有配置
+# （COUNTER/RANDOM 的 start:end:increment:format / min:max:format）打包进 value 串，
+# 不是 MS 那种独立字段。所以导出每项 = {type,name,value,description}：type 取 var_types
+# 映射大写 MS 词（缺省 CONSTANT）、value 原样（打包串不拆）、description 本仓无存储位
+# 如实空串。CSV 变量的值在 tree_dataset（数据集不是变量），④ 不导。
+class ScenarioVariableExportIn(BaseModel):
+    """导出单场景的变量层（场景级覆写的最小实现）。"""
+
+    project_id: str
+    scenario_id: str
+
+
+class ScenarioVariableExportOut(BaseModel):
+    """variables = 变量数组（每项 {type,name,value,description}）；notes 人话如实报
+    （敏感值已降级、CSV 未导等）。敏感键的 value 导成 "***" 占位（不导真值）。"""
+
+    variables: list[dict[str, Any]] = []
+    exported: int = 0
+    notes: list[str] = []
+
+
+class ScenarioJmxExportIn(BaseModel):
+    """P1⑥ 场景 JMX 导出：勾选（scenario_ids）或全量（缺省 = 项目内全部非回收可见场景）。
+
+    与 ScenarioExportIn 同口径（勾选/全量、重复 id 422、缺失 404 fail-fast）。
+    """
+
+    project_id: str
+    scenario_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class ScenarioJmxExportOut(BaseModel):
+    """jmx = JMeter .jmx 文本（XML 字符串）；exported = 导出场景数；notes = 降级/未导如实报。
+
+    只导 HTTP 主干（http_direct → HTTPSampler；容器/控制流 → JMeter 控制器；sleep → 定时器；
+    assert → 断言）。其余 kind（sql/tcp/ws/mqtt/amqp/dubbo/ssh/ui/adb/资产引用/子场景/script/
+    extract/set_var/break/continue/jdbc/jsr223）JMX 无对应元件，逐条点名降级（notes），
+    不笼统报「部分降级」。往返自证：喂 importer_jmeter.parse 零 errors + http_direct 无损。
+    """
+
+    jmx: str
+    exported: int = 0
+    notes: list[str] = []
+
+
+class ScenarioVariableImportIn(BaseModel):
+    """导入 = 把变量数组合并进当前场景（同 name 覆写、新 name 追加）。
+    敏感键若已存在保留旧值（不把导出的 *** 或旧密文导进去）；新敏感键追加时 value 原样。"""
+
+    project_id: str
+    scenario_id: str
+    version: int = Field(ge=1)  # 乐观锁：与 scenario_update 同款
+    variables: list[dict[str, Any]] = Field(min_length=1, max_length=500)
+
+
+class ScenarioVariableImportOut(BaseModel):
+    """updated = 合并后场景（含新 variables/var_types）；notes 如实报（覆写了几个、
+    保留了几个敏感键、忽略了几个非法项）。"""
+
+    updated: dict[str, Any]
+    merged: int = 0
+    notes: list[str] = []
+
+
 # —— T11：执行 / 调试 / 取消 / 单步重跑 ——
 
 
@@ -488,6 +592,12 @@ class ScenarioRunIn(BaseModel):
     project_id: str
     scenario_id: str
     env_id: str | None = None  # None = 用场景配置的环境；给了就覆写（「选环境跑」）
+    # P1③ 运行模式弹窗的诚实切片（R-6 裁定：串行是事实，不给并行假单选钮）：
+    # fail_fast 覆写**本次**失败即停（None=用场景保存的，与 ScenarioDebugIn 同语义）；
+    # resource_pool_id 是本次运行想用的资源池（校验在 scenario_run、快照进 request_snapshot）。
+    # 两者都走既有 request_snapshot 通道，**不加列、不加迁移**。
+    fail_fast: bool | None = None
+    resource_pool_id: str | None = None
 
 
 class RunEnqueueOut(BaseModel):

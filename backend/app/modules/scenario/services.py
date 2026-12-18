@@ -58,6 +58,12 @@ API_CASE = table("api_case", column("id"), column("project_id"),
 # 零横向 import 是 import-linter 契约 1 的红线，与上面 APP_USER/API_CASE 同理由。
 ENVIRONMENT = table("environment", column("id"), column("project_id"), column("name"))
 
+# P1③：场景运行选资源池时的归属校验用（R-6 已把池定在计划级，这里把「本次运行想用的池」
+# 校验进 run 快照）。表名反射而非 import platform_ops.models——领域模块之间零横向 import
+# 是 import-linter 契约 1 的红线，与上面 ENVIRONMENT/API_CASE 同理由。
+RESOURCE_POOL = table("resource_pool", column("id"), column("project_id"),
+                      column("name"), column("enabled"))
+
 # D292：场景列表的「运行环境 / 通过率」补列。通过率只取终态（passed/failed/error），
 # queued/running/cancelled 不是结论，不进分母；与报告中心同一口径。
 RUN_RECORD = table("run_record", column("project_id"), column("subject_type"),
@@ -177,6 +183,29 @@ async def _env(db, project_id: str, env_id: str) -> None:
         ENVIRONMENT.c.id == env_id, ENVIRONMENT.c.project_id == project_id))).first()
     if hit is None:
         raise ApiError("not_found", "环境不存在", 404, {"env_id": env_id})
+
+
+# P1③：场景运行选资源池的归属校验（镜像 testplan/services.py 的 _pool_ref，表名反射
+# 而非 import platform_ops——契约 1 零横向 import）。三种不合法分开说人话：不存在/跨项目
+# 与已停用是两句不同的话，状态码刻意用 400 不用 404（testplan 的家规：「你提交的配置值
+# 是坏的」，不是「你要操作的对象丢了」）。返回 (id, name) 给 run 快照记「跑在哪个池」。
+_POOL_MISSING = "选择的资源池不存在，请重新选择"
+_POOL_DISABLED = "资源池「{name}」已被停用，请改用别的池或先到资源池页启用"
+
+
+async def _pool_ref(db, project_id: str, pool_id: str) -> tuple[str, str]:
+    """按 (id, project_id, enabled) 校验资源池，返回 (id, name)。查不到/跨项目 → 400；已停用 → 400。"""
+    hit = (await db.execute(
+        select(RESOURCE_POOL.c.id, RESOURCE_POOL.c.name, RESOURCE_POOL.c.enabled)
+        .where(RESOURCE_POOL.c.id == pool_id, RESOURCE_POOL.c.project_id == project_id)
+    )).first()
+    if hit is None:
+        raise ApiError("invalid", _POOL_MISSING, 400, {"resource_pool_id": pool_id})
+    pool_id_, name, enabled = hit
+    if not enabled:
+        raise ApiError("invalid", _POOL_DISABLED.format(name=name), 400,
+                       {"resource_pool_id": pool_id_})
+    return pool_id_, name
 
 
 async def _user_names(db, user_ids: set[str]) -> dict[str, str]:
@@ -885,6 +914,11 @@ async def scenario_batch_run(payload: schemas.ScenarioBatchRunIn, ctx) -> BaseMo
     assert ctx.db is not None
     if payload.env_id:
         await _env_name_for(ctx, payload.project_id, payload.env_id)  # 环境不可用当场 404
+    # P1③：批量也带资源池覆写。预检全有或全无（与 env 同款放在投递之前）：坏池 400 抛穿
+    # 整个函数，一个 run 都不建——不许「投了一半才发现池是坏的」。
+    batch_pool: tuple[str, str] | None = None
+    if payload.resource_pool_id is not None:
+        batch_pool = await _pool_ref(ctx.db, payload.project_id, payload.resource_pool_id)
     rows = await _batch_rows(ctx, payload.project_id, payload.scenario_ids,
                              "normal", "不存在（在回收站中的不可执行）")
     from app.modules.scenario.orchestration import enqueue
@@ -906,7 +940,10 @@ async def scenario_batch_run(payload: schemas.ScenarioBatchRunIn, ctx) -> BaseMo
                                 transport=transport,
                                 # R-1 T2：批量执行的 ctx 就是那个 HTTP ctx（plan_execute 只逐条
                                 # 投单跑口，不投批量口），所以今天恒 None；与单跑口透传同一个值。
-                                report_id=ctx.report_id)
+                                report_id=ctx.report_id,
+                                fail_fast=payload.fail_fast,
+                                resource_pool_id=batch_pool[0] if batch_pool else None,
+                                resource_pool_name=batch_pool[1] if batch_pool else None)
             run_ids.append(rec.id)
         except ApiError as e:
             failed.append(schemas.ScenarioBatchRunFailed(
@@ -936,6 +973,83 @@ async def scenario_batch_move(payload: schemas.ScenarioBatchMoveIn, ctx) -> Base
         s.module_id = payload.module_id
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="scenario:update", effect="write", name="scenario_batch_update",
+    description="批量编辑场景（可见性 / 版本 / 标签增删；只影响本项目正常且可见的场景，"
+                "移模块走 scenario_batch_move，改内容不算批量编辑）",
+    http={"method": "POST", "path": "/scenario-batch-update", "tags": ["scenario"]},
+    tool=False,
+)
+async def scenario_batch_update(payload: schemas.ScenarioBatchUpdateIn,
+                                ctx) -> schemas.ScenarioBatchUpdateOut:
+    """W2（P1①）：一条循环覆盖选中的正常场景（MS ApiScenarioBatchRequest 批量编辑的等价面）。
+
+    口径逐条镜像 api_definition_batch_update（D332，api_test/services.py:1307）：
+    - **至少给一个字段**：project_public / version_set / tags_add / tags_remove 全缺 → 422。
+      空列表按「没给」算——只给 tags_add=[] 什么都改不了，回 affected=N 是说假话。
+    - **重复 id → 422 整批不动**（同 D251/D332：同一场景改两次没有第二种语义）。
+    - **缺行/已回收 → 404 且列出缺的 ids**：分母用「用户勾的那批」，不许悄悄缩成「能改的
+      那几条」。可见性逐行走 assert_row_visible——批量口不是私有条目的后门。
+    - **version 逐行 +1**：批量不改就等于让「刚被批量改过」在别人的编辑请求里看不出来。
+    - **标签是增删不是覆盖**：覆盖写法会静默清掉 N 行各自的标签（同 D332）。
+    - **每行落一条 ScenarioRevision**：与单条 scenario_update 的历史口径一致（D262），
+      批量不许成为「改了却查不到谁改的」的黑洞。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:update")
+    assert ctx.db is not None
+    tags_add = [t for t in (payload.tags_add or []) if (t or "").strip()]
+    tags_remove = [t for t in (payload.tags_remove or []) if (t or "").strip()]
+    if (payload.project_public is None and not payload.version_set
+            and not tags_add and not tags_remove):
+        raise ApiError("empty_update", "至少指定公开性、所属版本或标签增删", 422, {})
+    uniq = list(dict.fromkeys(payload.scenario_ids))
+    if len(uniq) != len(payload.scenario_ids):
+        raise ApiError("validation_failed", "scenario_ids 不能重复", 422,
+                       {"scenario_ids": payload.scenario_ids})
+    # 版本只验「给的那个」：null 是解绑，不需要一个存在的版本（同单条 D296 那句）
+    if payload.version_set and payload.version_id:
+        await assert_version(ctx.db, payload.project_id, payload.version_id)
+    rows = (await ctx.db.execute(select(Scenario).where(
+        Scenario.project_id == payload.project_id,
+        Scenario.id.in_(uniq),
+    ).order_by(Scenario.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "场景不存在（在回收站中的不可编辑）", 404,
+                       {"scenario_ids": missing})
+    # 前像在任何赋值之前取（s 是 ORM 行，改字段就是改它）——同单条 update 的 D262 坑。
+    befores = {r.id: _revision_digest(r) for r in rows}
+    for r in rows:
+        # 可见性在写入之前逐行走：批量口不是私有条目的后门
+        assert_row_visible(r, ctx, what="场景不存在")
+        if payload.project_public is not None:
+            r.project_public = payload.project_public
+        if payload.version_set:
+            r.version_id = payload.version_id
+        if tags_add or tags_remove:
+            cur = split_tags(r.tags)
+            drop = {(t or "").strip() for t in tags_remove}
+            merged = [t for t in cur if t not in drop]
+            for t in tags_add:
+                v = t.strip()
+                if v not in merged:
+                    merged.append(v)
+            r.tags = join_tags(merged)
+        r.version += 1
+        r.updated_by = ctx.user_id
+        ctx.db.add(ScenarioRevision(
+            project_id=payload.project_id, scenario_id=r.id, version=r.version,
+            actor_id=ctx.user_id,
+            changed=[{"field": k, "before": befores[r.id][k], "after": v}
+                     for k, v in _revision_digest(r).items()
+                     if befores[r.id][k] != v],
+        ))
+    await ctx.db.commit()
+    return schemas.ScenarioBatchUpdateOut(ok=True, affected=len(rows))
 
 
 async def _batch_rows(ctx, project_id: str, ids: list[str], want_status: str,
@@ -1385,6 +1499,11 @@ async def scenario_run(payload: schemas.ScenarioRunIn, ctx) -> schemas.RunEnqueu
         raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
     env_id = payload.env_id or s.env_id
     env_name = await _env_name_for(ctx, payload.project_id, env_id)
+    # P1③：本次运行选资源池 → 真校验（不存在/跨项目/已停用 400）+ 快照记 id+名。
+    # 没给池就什么都不做（与 R-6「有池才校验」同口径），fail_fast 覆写同理只在真给了时落。
+    pool_ref: tuple[str, str] | None = None
+    if payload.resource_pool_id is not None:
+        pool_ref = await _pool_ref(ctx.db, payload.project_id, payload.resource_pool_id)
     # trigger 是事实记录（裁定⑥）：入口是什么就写什么；schedule 是第三种真实入口
     # （计划定时执行经本服务建子 run，entry="schedule" → trigger="schedule"）。
     trigger = trigger_from_entry(ctx.entry)
@@ -1393,7 +1512,10 @@ async def scenario_run(payload: schemas.ScenarioRunIn, ctx) -> schemas.RunEnqueu
                         env_id=env_id, env_name=env_name,
                         max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
                         transport=_transport_factory() if _transport_factory else None,
-                        plan_id=ctx.plan_id, report_id=ctx.report_id)
+                        plan_id=ctx.plan_id, report_id=ctx.report_id,
+                        fail_fast=payload.fail_fast,
+                        resource_pool_id=pool_ref[0] if pool_ref else None,
+                        resource_pool_name=pool_ref[1] if pool_ref else None)
     rid = rec.id  # 先取标量（commit 过期实例的坑，同 T9）
     return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
 
@@ -1457,7 +1579,7 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
 
 # D164 裁定①：取消钥匙按 run 的域解析 = 三个执行门位的逐字镜像（scenario_run / ui_case_run /
 # adb_case_run 的 perm，逐字相等由 test_d164 对 REGISTRY 实钉）；未知域 fail closed（宁抛不装绿）。
-_RUN_CANCEL_PERM = {"scenario": "scenario:run", "ui_case": "ui:case:run", "adb_case": "adb:case:run"}
+_RUN_CANCEL_PERM = {"scenario": "scenario:run", "ui_case": "ui:case:run", "ui_scenario": "ui:scenario:run", "adb_case": "adb:case:run"}
 
 
 @service(
