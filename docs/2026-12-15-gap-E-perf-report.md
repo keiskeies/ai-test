@@ -144,7 +144,7 @@
 | 同上 | 页签 `日志详情`（按资源下拉 + 下载日志文件） | 无 | 缺 | 不收（JMeter 执行机日志） | — | 不判 | 裁定 3：无 JMeter 执行机；TP 侧执行日志属「运行记录 `/runs`」域 |
 | 同上 | 页签 `监控详情`（监控序列 + 统计表） | 无 | 缺 | 不收 | — | 不判 | Prometheus 属外部数据源（裁定 1）；见 D599 说明 |
 | 同上 | 页签 `测试配置`（本次执行的压测配置快照） | 详情无「本次跑用的是哪一版脚本」 | 缺 | 报告内「本次执行配置」快照 | D605 | P2 | 后果：改过用例再回看旧报告，对不上当时并发/时长；`PerfRun` 未存脚本快照，需加一列 |
-| **E. 报告对比** `#/performance/report/compare/:reportId` | 独立路由，三张卡 = 概览对比 / **负载曲线叠加** / **响应时间曲线叠加**，各卡 `initTable()` + `initCard()` | 列表页弹窗（11 个数字并排） | 只有数字 | 对比补曲线叠加（并发 + 响应时间两条时间轴） | D603 | P1 | 数据现成（`perf_run_sample` 逐秒），纯前端；弹窗装不下曲线 → 同一批里把它升成独立路由 `/performance-reports/compare`（注意 `navRoute.contract` 只管菜单叶子，非菜单路由不绊门，但要进 `deepLink` 来源名单，见 `performanceReport.tsx:34`） |
+| **E. 报告对比** `#/performance/report/compare/:reportId` | 独立路由，三张卡 = 概览对比 / **负载曲线叠加** / **响应时间曲线叠加**，各卡 `initTable()` + `initCard()` | 列表页弹窗（11 个数字并排 + **两条叠加曲线**） | 曲线已补 | 对比补曲线叠加（负载 RPS + 响应耗时两条时间轴） | D603 | P1 | **已有（commit 17b1bbf）**：`performance/CompareCharts.tsx` 在对比弹窗指标表下 lazy+Suspense 接两条叠加折线（负载 req/s + 响应耗时 avg_ms），两份报告叠同一根 second 轴，色板走 `tokensFor(mode).chart`，空采样诚实空态；数据读 `perfApi.report` 现成 `samples`，零后端改动。独立路由 `/performance-reports/compare` 未做（弹窗已装下曲线），暂不升 |
 | 同上 | 对比入口限定「同一测试的 Completed 报告」 | 任意勾选两条 | 更宽但更易错 | 无 | — | — | TP 允许跨用例对比是自有增强，不判缺口；只需把「跨用例对比」显式标出来（`CompareModal` 现在列头显示用例名，够） |
 | **F. 实时监控**（MS 走 `initReportSocket` websocket 刷新 + 运行态徽标） | 运行中报告页自动刷新 | 无 | 缺 | 运行期可见性（与 D590 同一条） | D590 | P1 | TP 的实时通道已经建好且**不是** websocket：执行进度走 Redis pub/sub + SSE（`app/core/eventbus.py`，seq 真相在库），照这条接即可 |
 
@@ -577,7 +577,7 @@ D592 / D599 / D601 / D603 / D609 / D612（各 2 行）。
 | **D593** | 报告改名（独立 `name` 字段） | `PerfRun` 无自有 name 列 ⇒ 同一用例两次跑在列表里同名，改名与对比都无处安放。**已有（commit 6bfe3d2）**：迁移 0120 + `perf_report_rename` + 列表内联改名 |
 | **D594** | 报告详情「再次执行」 | 后端现成（复用 `perf_case_run` `services.py:899`），纯把手。**已有（commit ec3ee11）**：`performanceReport.tsx` 终态报告一键重跑同一用例（进行中禁用防连点） |
 | **D598** | 压测用例行内定时任务入口 | **已有**（commit 741690a）：后端 `subject_type=perf_case` 已支持，**零后端改动**；与台账 C 的 D563 同形状，共用 ui/ScheduleTaskDrawer.tsx 抽屉 |
-| **D603** | 对比候选挑选（同用例历史 Completed）+ 对比曲线叠加 | 对比是压测的高频动作，现在只有 11 个数字并排；曲线数据现成（`perf_run_sample`） |
+| **D603** | 对比候选挑选（同用例历史 Completed）+ 对比曲线叠加 | 对比是压测的高频动作，现在只有 11 个数字并排；曲线数据现成（`perf_run_sample`）。**曲线叠加已有（commit 17b1bbf）**：`CompareCharts.tsx` 两条叠加折线进对比弹窗；候选挑选（同用例历史 Completed 自动列）未做 |
 | **D604** | 报告列表补开始/结束时刻 + 列排序 | 没有 `start_time`/`end_time` ⇒ 跨天跑与定时跑的**时序无法核对** |
 | **D608** | 报表时间窗补「固定起止日期」与月/年粒度 | **§1.C 前人所发，号不动**：出「某一个月」的报表只能拿「近 30 天」凑 = 报表数字不可解释（这条同时是 §4 K3 的口径问题） |
 | **D613** | 工作台「我关注的」补 4 桶 + 行内取消关注 | **纯浪费回收的极值**：4 个域的关注表 + `*_follow`/`*_unfollow` 服务 + 列表页星子 + `followed_by_me` 轴**全都已存在** ⇒ **零迁移、零新端点**。做的时候**禁 `BulkBar`**（`product.contract`），取消关注走行内 ⋮ |
