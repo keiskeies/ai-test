@@ -841,3 +841,72 @@ describe("performanceCases P0-3 总数与页码", () => {
     expect(screen.queryByText(/性能用例列表没取到/)).toBeNull();
   });
 });
+
+// D598：压测用例行内「定时任务」入口——与定时任务管理页共用 ui/ScheduleTaskDrawer.tsx
+// （lockedSubject 形态：主体类型 perf_case 与对象定死，候选由抽屉自拉单份）。
+describe("performanceCases 行内定时任务入口（D598）", () => {
+  function mockWithSchedule() {
+    const base = global.fetch;
+    const prev = calls;
+    mockBackend();
+    // 覆盖 fetch：在兜底前插 /envs、/notify-channels、POST /schedule-tasks 三条。
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ url, method, body });
+      const resp = (json: unknown, status = 200) =>
+        ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+      if (url.includes("/envs?") && method === "GET") {
+        return resp({ items: [{ id: "env-1", name: "本地", project_id: "p1" }], next_cursor: null, total: 1 });
+      }
+      if (url.includes("/notify-channels?") && method === "GET") {
+        return resp({ items: [{ id: "ch1", name: "邮件组" }], next_cursor: null, total: 1 });
+      }
+      if (url.endsWith("/schedule-tasks") && method === "POST") {
+        return resp({ ...body, id: "st1" });
+      }
+      return (base as unknown as ReturnType<typeof vi.fn>)(input, init);
+    }) as unknown as typeof fetch;
+    void prev;
+  }
+
+  it("行菜单出现「定时任务」项，点开是 lockedSubject 抽屉（类型/对象只读定死）", async () => {
+    mockWithSchedule();
+    renderPage();
+    await screen.findByText("压测首页");
+    fireEvent.click(screen.getAllByTestId("perf-row-actions-more")[0]);
+    await waitFor(() => expect(screen.getByTestId("perf-schedule-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-schedule-c1"));
+    // 抽屉开：类型锁定为「性能」、对象锁定为 c1 的名字（候选自拉 /performance-cases?）。
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_type-locked")).not.toBeNull());
+    expect(screen.getByTestId("schedule-field-subject_type-locked").textContent).toContain("性能");
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_id-locked").textContent).toContain("压测首页"));
+    // 锁定形态下主体类型/对象都不是可改的 Select（没有 schedule-field-subject_type / _subject_id）。
+    expect(screen.queryByTestId("schedule-field-subject_type")).toBeNull();
+    expect(screen.queryByTestId("schedule-field-subject_id")).toBeNull();
+    // 候选自拉：lockedSubject 形态抽屉自己打 /performance-cases?（页体供候选的六份名单本页没有）。
+    await waitFor(() => expect(calls.some((c) => c.method === "GET" && c.url.includes("/performance-cases?"))).toBe(true));
+  });
+
+  it("保存发 POST /schedule-tasks：subject_type=perf_case、subject_id=c1、cron 是默认 02:00", async () => {
+    mockWithSchedule();
+    renderPage();
+    await screen.findByText("压测首页");
+    fireEvent.click(screen.getAllByTestId("perf-row-actions-more")[0]);
+    await waitFor(() => expect(screen.getByTestId("perf-schedule-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-schedule-c1"));
+    await waitFor(() => expect(screen.getByTestId("schedule-save")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("schedule-field-name"), { target: { value: "每日压测" } });
+    fireEvent.click(screen.getByTestId("schedule-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/schedule-tasks"))).toBe(true));
+    const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/schedule-tasks"))!;
+    expect(post.body).toMatchObject({
+      project_id: "p1",
+      name: "每日压测",
+      subject_type: "perf_case",
+      subject_id: "c1",
+      cron: "0 2 * * *",
+    });
+  });
+});

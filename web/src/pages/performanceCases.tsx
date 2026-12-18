@@ -19,6 +19,9 @@ import RowActions from "../ui/RowActions";
 // （POST /plan-case-refs）——场景轴的反查表 SCENARIO_AXIS_ENDPOINT 里没有 perf_case
 // （web/src/api/references.ts:190-195：压测用例物理上没法被场景步骤引用），不画恒空页签。
 import ReferencesDrawer from "../ui/ReferencesDrawer";
+// D598：行内「定时任务」入口——与定时任务管理页共用 ui/ScheduleTaskDrawer.tsx（lockedSubject
+// 形态：主体类型 perf_case 与对象定死，抽屉自拉候选名单）。
+import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
@@ -219,6 +222,8 @@ function Workbench() {
   // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
   // 要显示看的是谁，拿 id 回列表里查名字是第二次真相（翻过页后就查不到了）。
   const [refsRow, setRefsRow] = useState<PerfCase | null>(null);
+  // D598：行内定时任务抽屉的目标行（null = 关）。open 只认它是否为空，不另设布尔。
+  const [scheduleRow, setScheduleRow] = useState<PerfCase | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -604,6 +609,12 @@ function Workbench() {
                 // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
                 // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
                 { key: "refs", label: "查看引用", testId: "perf-row-refs-" + r.id, onClick: () => setRefsRow(r) },
+                // D598：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
+                // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
+                ...(can(perms, "schedule:task:create") ? [{
+                  key: "schedule", label: "定时任务", testId: "perf-schedule-" + r.id,
+                  onClick: () => setScheduleRow(r),
+                }] : []),
                 ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "perf-edit-" + r.id, onClick: () => open(r) }] : []),
                 ...(canCreate ? [{
                   key: "copy", label: "复制", testId: "perf-copy-" + r.id,
@@ -913,6 +924,13 @@ function Workbench() {
       <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
         objectType="perf_case" objectId={refsRow?.id ?? ""} projectId={pid}
         objectName={refsRow?.name} />
+
+      {/* D598：行内定时任务——lockedSubject 形态：主体类型 perf_case 与对象定死，
+          候选名单由抽屉自拉单份（页体供候选的六份名单本页没有也不该有）。 */}
+      <ScheduleTaskDrawer open={scheduleRow !== null} editing={null} projectId={pid}
+        lockedSubject={{ type: "perf_case", subjectId: scheduleRow?.id ?? null }}
+        onClose={() => setScheduleRow(null)}
+        onSaved={() => setScheduleRow(null)} />
     </div>
   );
 }
