@@ -61,6 +61,9 @@ import ResourcePoolsPage from "./pages/resourcePools";
 import PluginsPage from "./pages/plugins";
 import PlatformUsersPage from "./pages/platformUsers";
 import AuditLogsPage from "./pages/auditLogs";
+// G24（W2 dev-auth）：认证源配置页（LDAP/CAS/OIDC/OAuth2 登录源 + 登录入口开关）。
+// 平台级系统管理员页，挂 /system/ 前缀与 system/users、system/audit-logs 同段（读门 system:auth:read）。
+import AuthSourcesPage from "./pages/authSources";
 import PerformanceReportsPage from "./pages/performanceReports";
 // G12（4.5）：性能首页（测试概览/报告概览/运行中任务/测试日历四段一条 GET 回齐）。
 // 静态挂载：零图表库（日历是纯 CSS 网格），与 api-home 同口径。
@@ -107,6 +110,9 @@ const PlanDetailPage = lazy(() => import("./pages/planDetail"));
 // D183 步 6c：计划报告详情（/plan-reports/:id）懒载，形状逐字对齐上方 plans/:id 的 Suspense+Spin。
 // 路由落地同批把 planDetail.tsx 报告名列翻成真链接（catch-all 那把锁随路由消失——6a ⑬/6b ⑨ 同款纪律）。
 const PlanReportDetailPage = lazy(() => import("./pages/planReportDetail"));
+// W1 缺口③：跨计划报告中心（/plan-reports）懒载——计划跑出的报告聚合成一张可筛列表，
+// 与详情路由 plan-reports/:id 同族但无参段。MS 跟踪主线「计划→报告」的聚合读面。
+const PlanReportsPage = lazy(() => import("./pages/planReports"));
 // 候选只读预览同族（1F T4）：静态引着 Canvas（@xyflow），必须懒载，别进主 chunk。
 const ScenePreviewPage = lazy(() => import("./pages/scenePreview"));
 const UiCaseDetailPage = lazy(() => import("./pages/uiCaseDetail"));
@@ -199,6 +205,12 @@ export const shellRoutes: RouteObject[] = [
           <PlanDetailPage />
         </Suspense>
       ) },
+      // W1 缺口③：跨计划报告中心（无参段，React Router 精确段优先于 plan-reports/:id）。
+      { path: "plan-reports", element: (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
+          <PlanReportsPage />
+        </Suspense>
+      ) },
       // D183 步 6c：计划报告详情。懒载 + Suspense/Spin 逐字对齐 plans/:id。
       { path: "plan-reports/:id", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
@@ -286,6 +298,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "plugins", element: <PluginsPage /> },
       { path: "system/users", element: <PlatformUsersPage /> },
       { path: "system/audit-logs", element: <AuditLogsPage /> },
+      // G24（W2 dev-auth）：认证源配置（平台级，仅系统管理员，读门 system:auth:read）。
+      { path: "system/auth-sources", element: <AuthSourcesPage /> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
       { path: "system/dashboard", element: <SystemDashboardPage /> },
       // 2026-12-10：平台治理是**页内 tab**（切 tab 不动路由），所以这里只有一条路由；

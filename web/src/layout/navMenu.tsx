@@ -102,6 +102,9 @@ export const MENU: Group[] = [
       // 正是它的流程位（评审完的用例进计划，计划跑出的问题进缺陷）。
       // 路由 /plans 不动、testid 不动：换的是分组，不是页面（MENU 是唯一真相，面包屑自动跟随）。
       { key: "plans", label: "测试计划", testid: "nav-plans", to: "/plans", icon: <TableOutlined /> },
+      // W1 缺口③：跨计划报告中心。MS 跟踪主线「计划→报告」的聚合读面，放在测试计划之后、
+      // 缺陷之前——计划跑出的报告聚合成一张可筛列表，正是跟踪主线流程位。
+      { key: "plan-reports", label: "计划报告", testid: "nav-plan-reports", to: "/plan-reports", icon: <FileTextOutlined /> },
       { key: "defects", label: "缺陷管理", testid: "nav-defects", to: "/defects", icon: <BugOutlined /> },
       // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice，MS TrackController 投影面）。
       { key: "track", label: "测试管理首页", testid: "nav-track", to: "/track", icon: <DashboardOutlined /> },
@@ -196,6 +199,9 @@ export const MENU: Group[] = [
       // 系统参数（平台级基础配置）：与通知渠道同口径，非系统管理员不留恒 403 的入口。
       { key: "sysparams", label: "系统参数", testid: "nav-sysparams", to: "/settings/system-parameters", icon: <ToolOutlined />, hidden: true },
       { key: "audit-logs", label: "审计日志", testid: "nav-audit-logs", to: "/system/audit-logs", icon: <FileTextOutlined />, hidden: true },
+      // G24（W2 dev-auth）：认证源（LDAP/CAS/OIDC/OAuth2 登录源配置）。平台级系统管理员页，
+      // 与 system/users、system/audit-logs 同口径收进平台治理二级导航（不进侧栏一级）。
+      { key: "auth-sources", label: "认证源", testid: "nav-auth-sources", to: "/system/auth-sources", icon: <SafetyOutlined />, hidden: true },
       // G3：系统仪表盘（读位 system:info:read，仅系统管理员）——与审计日志同类，收进索引页。
       { key: "system-dashboard", label: "系统仪表盘", testid: "nav-system-dashboard", to: "/system/dashboard", icon: <DashboardOutlined />, hidden: true },
     ],
