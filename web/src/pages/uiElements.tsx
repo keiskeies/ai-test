@@ -1,4 +1,4 @@
-﻿// 元素库页（T14，§11.4.11 / §11.5.4）：左 ui_module 树 + 右列表 + 新建弹窗 + 回收站三件套。
+// 元素库页（T14，§11.4.11 / §11.5.4）：左 ui_module 树 + 右列表 + 新建弹窗 + 回收站三件套。
 // 契约（nav.spec.mjs 钉死）：根节点 data-testid="page-ui-elements" + PageHead 标题「元素库」
 // 标题只登记给顶栏面包屑，正文里不再画标题块。
 // D47-b 步5d（照场景页 25862f3 / 用例页 992c3a5 同法，后端半边 = 222f843）：页码分页、
@@ -18,16 +18,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Tooltip,
+  Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
   Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { PlusOutlined, ReloadOutlined, UndoOutlined, MoreOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { useRowSelect } from "../ui/useRowSelect";
-import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+import { announceBatch, runEach } from "../shared/batchRun";
+// P0-1 导入导出：落盘与选文件复用 api/ImportWizard 的两件**通用**手法（不复制第二份，
+// 与 uiCases.tsx 同一来源；那组件的 step 0 六协议源在 UI 域没有对应物，不复用整只向导）。
+import { downloadBlob, FileTextPicker } from "../api/ImportWizard";
 
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -44,6 +47,10 @@ import type { ModNode } from "../api/ModuleTree";
 import { toModNode as toMod } from "../shared/moduleTree";
 import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
+import type {
+  UiElementImportBody, UiElementImportEntry, UiElementImportPreviewItem,
+  UiElementImportPreviewOut,
+} from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useServerList } from "../shared/useServerList";
@@ -63,6 +70,12 @@ const LOCATOR_COLOR: Record<string, string> = {
   id: "green", css: "blue", xpath: "purple", text: "cyan", name: "orange",
 };
 const LOCATOR_OPTIONS = Object.keys(LOCATOR_COLOR).map((t) => ({ value: t, label: t }));
+
+// P0-1 导入向导的两个保留字与上限（与 uiCases.tsx 的 IMPORT_KEEP / UI_CASE_IMPORT_MAX 同款）：
+// IMPORT_KEEP = 「按文件里写的落」（整键不发）；上限 200 = 后端 UiElementImportIn.elements 的
+// max_length，本地先拦是省一趟必然 422 的往返，不是拿它当校验器。
+const IMPORT_KEEP = "__keep__";
+const UI_ELEMENT_IMPORT_MAX = 200;
 
 // D220：列设置面板（正常视图五列）。回收站专属的「删除人/删除时间」不进面板——它们只在
 // 回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
@@ -90,6 +103,9 @@ function ElementsWorkbench() {
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "ui:element:create");
+  // P0-1 导出走 ui:element:read（后端 ui_element_export 的 ctx.require）：只读成员只看得见
+  // 「全量导出」这一枚——这正是他唯一做得动的事（与 uiCases.tsx 的 canRead 同一条分权）。
+  const canRead = can(perms, "ui:element:read");
   const canUpdate = can(perms, "ui:element:update");
   const canDelete = can(perms, "ui:element:delete");
   const canModCreate = can(perms, "ui:module:create");
@@ -356,6 +372,115 @@ function ElementsWorkbench() {
       await reload();
     } catch { /* 红字已由 client 弹（重名 409 / 目标模块 404 原话）；弹窗留在原地改名重试 */ }
     finally { setCopying(false); }
+  }
+
+  // —— P0-1 导出（镜像 uiCases.tsx 的 exportCasesByIds）：ids 传了 → 只导这几条（批量菜单
+  // 「导出所选 JSON」）；不传 → 后端全量口径（顶栏「全量导出」）。两个入口各自如实命名，
+  // 绝不让「勾了 3 条点导出」悄悄变全量。条数只认回执 out.exported（服务端数出来的），
+  // 不许拿 pickedRows.length 冒充结论——可见性围栏在后端，勾了 10 条而其中 2 条对调用者
+  // 不可见时，真话是 8。
+  const [exporting, setExporting] = useState(false);
+  async function exportElementsByIds(ids: string[] | null): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await uiApi.exportElements(pid, ids ?? undefined);
+      downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }),
+        "testpilot-ui-element-export.json");
+      if (out.notes.length > 0) {
+        message.warning("导出 " + out.exported + " 条，另有 " + out.notes.length + " 条说明：\n"
+          + out.notes.join("\n"));
+      } else {
+        message.success("已导出 " + out.exported + " 条（可在本页「导入」回灌成新元素）");
+      }
+    } catch { /* 红字已由 client 弹（勾到回收/不可见整批 404 原话） */ } finally { setExporting(false); }
+  }
+
+  // —— P0-1 导入（两段式：预览只读摊开 → 提交才落库）——
+  // 为什么自己搭这一小段而不复用 api/ImportWizard.tsx：那组件的 step 0 是「六个协议源
+  // 单选 + URL 后端代拉 + 导入到版本」，三件事在 UI 域后端都没有对应物，而它的预览/提交
+  // 两步焊死在 /api-import-preview 上。这里只做「选文件 → 预览表 → 提交」这条最短真路。
+  const [importOpen, setImportOpen] = useState(false);
+  const [importEls, setImportEls] = useState<UiElementImportEntry[] | null>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importPreview, setImportPreview] = useState<UiElementImportPreviewOut | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  // 整批落点（后端 UiElementImportIn.module_id 可选覆盖）：默认「按文件里写的落」，两键都不发。
+  // 三态与复制落点同一套：IMPORT_KEEP=不发；「未分类」=声明位+null；指定模块=两者都发真值。
+  const [importModule, setImportModule] = useState<string>(IMPORT_KEEP);
+  const importModuleOptions = [
+    { value: IMPORT_KEEP, label: "按文件里写的落" },
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+  // 关掉向导必须把结论一起丢掉：留着上一份文件的名字清单再开一次，下一次「导入」落的
+  // 就是上一份的案子（弹窗留着旧结论是这类界面最贵的错）。
+  function closeImport(): void {
+    setImportOpen(false); setImportEls(null); setImportFileName(""); setImportPreview(null);
+    setImportModule(IMPORT_KEEP);
+  }
+  /** 向导第 1 步：读文件 + 本地形状判定 + 打预览。元素导入没有「文件自身不合法」的逐条
+   *  判定（定位器词表在入口就挡了），所以本地只拦「根本不是这个平台的文件」与超量两种。 */
+  async function onImportFile(text: string, filename: string): Promise<void> {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch {
+      message.error("文件不是合法 JSON");
+      return;
+    }
+    const list = (parsed as { elements?: unknown }).elements;
+    if (!Array.isArray(list) || list.length === 0) {
+      message.error("这不是本平台导出的 UI 元素文件：缺少非空 elements 数组");
+      return;
+    }
+    // 上限 200 = 后端 UiElementImportIn.elements 的 max_length。先本地拦是省一趟必然 422
+    // 的往返，不是拿它当校验器。
+    if (list.length > UI_ELEMENT_IMPORT_MAX) {
+      message.error("一次最多导入 " + UI_ELEMENT_IMPORT_MAX + " 条（后端上限），当前文件有 "
+        + list.length + " 条，请先用导出时的勾选缩小范围");
+      return;
+    }
+    setImportFileName(filename);
+    setImportPreview(null);
+    setImportEls(list as UiElementImportEntry[]);
+    await runPreview(list as UiElementImportEntry[], importModule);
+  }
+  /** 打一次预览。落点是**入参**而不是读活 state：换落点后要用「刚选的那个值」重算，
+   *  而 setState 是异步的，读活 state 会拿旧值再算一遍（预览说的就不是将要落的那个落点了）。 */
+  async function runPreview(list: UiElementImportEntry[], mod: string): Promise<void> {
+    setImportBusy(true);
+    try {
+      setImportPreview(await uiApi.importElementsPreview(buildImportBody(list, mod)));
+    } catch { /* 红字已由 client 弹；留在原地换文件或改落点重试 */ }
+    finally { setImportBusy(false); }
+  }
+  /** 预览与提交**共用同一份入参**（后端 UiElementImportIn 的裁定：同一个请求发两次，
+   *  这样预览读到的清单与提交真正落库的内容不可能分叉）。 */
+  function buildImportBody(list: UiElementImportEntry[], mod: string): UiElementImportBody {
+    const body: UiElementImportBody = { project_id: pid, elements: list };
+    if (mod !== IMPORT_KEEP) {
+      body.module_set = true;
+      body.module_id = mod === "__unfiled__" ? null : mod;
+    }
+    return body;
+  }
+  /** 向导第 2 步：唯一写点。改名 / 清空归属是**被改写的输入**，不是错误，但用户必须知道
+   *  自己导入的东西变了样子（判据取回执的结构化字段，不拿 notes.length 当信号）。 */
+  async function submitImport(): Promise<void> {
+    if (!importEls || importEls.length === 0) return;
+    setImportBusy(true);
+    try {
+      const out = await uiApi.importElementsCommit(buildImportBody(importEls, importModule));
+      const rewrote = out.renamed.length + out.cleared_modules.length;
+      closeImport();
+      if (rewrote > 0) {
+        message.warning("已导入 " + out.imported + " 条，其中 " + rewrote
+          + " 条被改写（重名改名 " + out.renamed.length + " · 清模块 "
+          + out.cleared_modules.length + "）");
+      } else {
+        message.success("已导入 " + out.imported + " 条 UI 元素");
+      }
+      await reload();
+    } catch { /* 红字已由 client 弹（配额/归档 403 原话）；向导留着改文件重试 */ }
+    finally { setImportBusy(false); }
   }
 
   // —— 编辑（D120）：改名/定位器/备注/可见性；PATCH 语义 None=不改，body 只装改动项 ——
@@ -714,6 +839,33 @@ function ElementsWorkbench() {
           <>
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-element-reload"
               aria-label="刷新" onClick={() => void reload()} /></Tooltip>
+            {/* P0-1 导入 / 全量导出（手法照 uiCases.tsx 的同一枚 Dropdown）：两个都是「不在
+                某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占一枚顶栏
+                按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。权限分开门：导入是写（后端
+                预览/提交两位都是 ui:element:create），导出是读（ui:element:read）——只读成员
+                只看得见「全量导出」。回收站视图整组不渲染：导出口只认非回收行（UiElementExportIn
+                的围栏），导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
+            {(canCreate || canRead) && !inRecycled && (
+              <Dropdown trigger={["click"]} menu={{
+                items: [
+                  ...(canCreate
+                    ? [{ key: "import", label: <span data-testid="ui-element-import">导入</span> }] : []),
+                  ...(canRead
+                    ? [{ key: "export",
+                        label: <span data-testid="ui-element-export">全量导出（不受筛选影响）</span> }] : []),
+                ],
+                onClick: ({ key }) => {
+                  if (key === "import") setImportOpen(true);
+                  // 后端 UiElementExportIn 只认 project_id + element_ids，**不读**本页的模块/
+                  // 关键词/高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
+                  // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
+                  if (key === "export") void exportElementsByIds(null);
+                },
+              }}>
+                <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                  data-testid="ui-element-more" loading={exporting} /></Tooltip>
+              </Dropdown>
+            )}
             {canCreate && !inRecycled && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
                 onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
@@ -767,22 +919,27 @@ function ElementsWorkbench() {
             onClose={() => setHitId(null)} />
         )}
         </>)}>
-        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量放入回收站]，
-            回收站 [批量彻底删除]；两种都把没有删除位的人退化为「导出所选」——勾选列照常出现，
-            不摆点了就 403 的假钮。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
+        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量放入回收站 + 导出所选 JSON]，
+            回收站 [批量彻底删除 + 导出所选 JSON]。删除/彻底删除只摆给有删除位的人（没位就
+            不摆点了就 403 的假钮）；「导出所选」走 P0-1 的 JSON 快照（可回灌成新元素），与顶栏
+            「全量导出」同一条后端腿，只是带上勾选的 id——条数只认回执 exported，不拿
+            pickedRows.length 冒充。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
             逐条把元素名交给同一个 purge 接口（后端仍按 confirm_name 硬校验），不静默硬删。 */}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           dragSort={canUpdate && !shownRecycled && rows.length > 1
             ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
-          batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, shownRecycled
-            ? (canDelete
+          batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, [
+            ...(canDelete ? (shownRecycled
               ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "ui-element-batch-purge", onClick: batchPurge }]
-              : [{ key: "export", label: "导出所选", testId: "ui-element-batch-export",
-                onClick: () => exportRowsCsv(pickedRows, cols, "元素") }])
-            : (canDelete
-              ? [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }]
-              : [{ key: "export", label: "导出所选", testId: "ui-element-batch-export",
-                onClick: () => exportRowsCsv(pickedRows, cols, "元素") }]), "ui-element-batch-bar", batchBusy)}
+              : [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }])
+              : []),
+            // 导出所选：读位（ui:element:read）就摆 JSON 快照这一条——它是可回灌的正式格式。
+            // 读位都没有的人（只读都算不得）不摆导出，勾选列照常出现但菜单里只剩删除/取消。
+            ...(canRead
+              ? [{ key: "export-json", label: "导出所选（JSON）", testId: "ui-element-batch-export-json",
+                  onClick: () => void exportElementsByIds(pickedRows.map((r) => r.id)) }]
+              : []),
+          ], "ui-element-batch-bar", batchBusy)}
           rowSelection={sel.rowSelection}
           rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
           locale={{ emptyText: loadError ? (
@@ -991,6 +1148,99 @@ function ElementsWorkbench() {
         </Typography.Paragraph>
         <Input data-testid="ui-element-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
+      </ModalShell>
+
+      {/* P0-1 导入向导（两段式：预览只读摊开 → 提交才落库）。元素没有「文件自身不合法」的
+          逐条判定（定位器词表在入口就挡了，那是 422 不是逐条），所以这里没有 invalid 分支、
+          ok 也不会因为非法而禁用——唯一会禁用 ok 的是「还没预览出清单」。 */}
+      <ModalShell centered open={importOpen} size="lg"
+        title="导入 UI 元素"
+        desc="只吃本页「导出」产出的 JSON；导入生成新元素（新 id），不改现有元素，撞名自动加后缀。"
+        cancelText="关闭"
+        onCancel={closeImport}
+        footer={importPreview === null ? (
+          <Button data-testid="ui-element-import-close" onClick={closeImport}>关闭</Button>
+        ) : (
+          <>
+            {/* 上一步只清预览、不清已读入的清单：回到选文件这一步是为了换一份文件或改落点，
+                把清单也清了等于让人重新选一次文件。 */}
+            <Button data-testid="ui-element-import-back"
+              onClick={() => setImportPreview(null)}>上一步</Button>
+            <Button type="primary" data-testid="ui-element-import-ok" loading={importBusy}
+              onClick={() => void submitImport()}>
+              导入 {importPreview.new_count + importPreview.conflict_count} 条
+            </Button>
+          </>
+        )}>
+        {!importPreview ? (
+          <Space direction="vertical" style={{ width: "100%" }} size={12}>
+            <FileTextPicker testId="ui-element-import-file" accept=".json"
+              onText={(t, n) => void onImportFile(t, n)} />
+            {importFileName && (
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="ui-element-import-file-name">
+                已读入「{importFileName}」{importBusy ? "，正在摊开预览…" : ""}
+              </Typography.Text>
+            )}
+            <Typography.Text type="secondary" className="tp-text-sm">
+              一次最多 {UI_ELEMENT_IMPORT_MAX} 条（与后端一致）。导出的文件里若带着别的项目的
+              模块，那些归属在导入时会被清空并逐条点名 —— 元素本身照样进来。
+            </Typography.Text>
+          </Space>
+        ) : (
+          <>
+            <Typography.Text data-testid="ui-element-import-counts" className="tp-text-sm">
+              共 {importPreview.items.length} 条：新增 {importPreview.new_count} ·
+              同名将自动改名 {importPreview.conflict_count}
+            </Typography.Text>
+            {/* 整批落点只在预览这一步还改得动（提交与预览共用同一份入参，见 buildImportBody），
+                所以它必须画在第二步而不是第一步。换落点要**重打一次预览**：目标模块改了，
+                「会不会被清空」的判定跟着变，留着旧预览就是拿旧结论给人看。 */}
+            <Space size={12} wrap style={{ display: "flex", margin: "12px 0" }}>
+              <EditorField label="整批落到模块">
+                <Select data-testid="ui-element-import-module" style={{ width: 220 }}
+                  showSearch optionFilterProp="label"
+                  value={importModule} options={importModuleOptions}
+                  onChange={(v: string) => {
+                    setImportModule(v);
+                    if (importEls && importPreview) void runPreview(importEls, v);
+                  }} />
+              </EditorField>
+            </Space>
+            {importPreview.notes.length > 0 && (
+              <Alert type="warning" showIcon style={{ marginBottom: 8 }}
+                data-testid="ui-element-import-notes"
+                message={importPreview.notes.length + " 条说明"}
+                description={<ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {importPreview.notes.map((n, i) => <li key={i}>{n}</li>)}
+                </ul>} />
+            )}
+            <Table size="small" rowKey={(r) => String(r.index)}
+              dataSource={importPreview.items} pagination={false} scroll={{ y: 280 }}
+              columns={[
+                { title: "文件里的名字", dataIndex: "name", ellipsis: true },
+                // 最终名单独一列：自动改名是**结果**，混在第一列里人读不出「进去之后叫什么」
+                { title: "导入后叫什么", dataIndex: "target_name", ellipsis: true, width: 200,
+                  render: (v: string, r: UiElementImportPreviewItem) => (v === r.name
+                    ? <Typography.Text type="secondary">同名不变</Typography.Text>
+                    : <Typography.Text data-testid={"ui-element-import-renamed-" + r.index}>{v}</Typography.Text>) },
+                { title: "判定", key: "verdict", width: 210, render: (_v: unknown, r: UiElementImportPreviewItem) => (
+                  <span data-testid={"ui-element-import-verdict-" + r.index}>
+                    {r.exists
+                      ? <Typography.Text type="warning">
+                        {r.exists_recycled ? "与回收站里的同名 → 自动改名" : "与现有元素同名 → 自动改名"}
+                      </Typography.Text>
+                      : <Typography.Text type="secondary">新增</Typography.Text>}
+                    {r.module_cleared && (
+                      <Typography.Text type="warning" className="tp-text-sm">
+                        {"　归属会被清空（模块）"}
+                      </Typography.Text>
+                    )}
+                  </span>
+                ) },
+              ]} />
+          </>
+        )}
       </ModalShell>
     </>
   );

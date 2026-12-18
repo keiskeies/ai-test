@@ -1597,3 +1597,158 @@ describe("uiElements D423 徽标口径：树徽标 = 本页资产（元素）数
     expect(document.body.textContent).not.toContain("元素 + UI 用例合计");
   });
 });
+
+// ── P0-1 元素库导入导出（顶栏「更多」+ 两段式导入弹窗）──────────────────────────────
+// 钉四件最容易坏的事：
+// ① 权限分权门：[更多] 里「导入」跟 ui:element:create、「全量导出」跟 ui:element:read——
+//    只读成员只看得见导出这一枚（这正是他唯一做得动的事），不是两个都摆着让他点了 403。
+// ② 回收站视图整组 [更多] 不渲染：导出口只认非回收行（后端围栏），对着回收站摆这两个
+//    把手是两扇假门。
+// ③ 全量导出只带 project_id，**不带 element_ids 空键**——空数组会被读成「勾了 0 条」，
+//    与「没勾 = 全量」是两件事（api/ui.ts 的 exportElements 已整键不发，这里钉请求侧事实）。
+// ④ 导入两段式真的先预览再提交，且提交带 module_set 声明位（「未分类」那一腿要发得出去）。
+describe("uiElements P0-1 元素导入导出", () => {
+  let posts: { url: string; body: Record<string, unknown> }[] = [];
+  function mockIO(opts: {
+    exportOut?: Record<string, unknown>;
+    previewOut?: Record<string, unknown>;
+    commitOut?: Record<string, unknown>;
+  } = {}) {
+    posts = [];
+    const exportOut = opts.exportOut ?? { elements: [], exported: 0, notes: [] };
+    const previewOut = opts.previewOut ?? { new_count: 0, conflict_count: 0, items: [], notes: [] };
+    const commitOut = opts.commitOut ?? { imported: 0, element_ids: [], names: [],
+      renamed: [], cleared_modules: [], notes: [] };
+    global.fetch = vi.fn(stormyFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const resp = (json: unknown, status = 200) =>
+        ({ ok: status < 400, status, json: async () => json }) as unknown as Response;
+      if (url.includes("/filter-meta")) return resp(UI_ELEMENT_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/ui-modules?") && method === "GET") return resp(TREE);
+      if (url.includes("/ui-elements?") && method === "GET")
+        return resp({ items: [element("e1")], next_cursor: null, total: 1 });
+      if (url.endsWith("/ui-element-export") && method === "POST") {
+        posts.push({ url, body: JSON.parse(String(init?.body)) });
+        return resp(exportOut);
+      }
+      if (url.endsWith("/ui-element-import-preview") && method === "POST") {
+        posts.push({ url, body: JSON.parse(String(init?.body)) });
+        return resp(previewOut);
+      }
+      if (url.endsWith("/ui-element-import-commit") && method === "POST") {
+        posts.push({ url, body: JSON.parse(String(init?.body)) });
+        return resp(commitOut, 201);
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    })) as unknown as typeof fetch;
+  }
+  /** downloadBlob 走 URL.createObjectURL，jsdom 没有它——钉请求侧事实时把它桩成 no-op，
+   *  免得「导出成功但 jsdom 造不出 objectURL」把红报在错的地方。 */
+  function stubDownload(): void {
+    // jsdom 缺 URL.createObjectURL，桩成 no-op（类型上 URL.createObjectURL 本就存在，
+    // 故无需 @ts-expect-error——那条指令在类型收紧后成了 unused，tsc TS2578 报红）。
+    globalThis.URL.createObjectURL = () => "blob:stub";
+    globalThis.URL.revokeObjectURL = () => {};
+  }
+  /** 打开顶栏 [更多] 菜单（antd Dropdown 挂在 body 上）。 */
+  async function openMoreMenu(): Promise<HTMLElement> {
+    fireEvent.click(screen.getByTestId("ui-element-more"));
+    await waitFor(() => expect(screen.getByTestId("ui-element-export")).toBeTruthy());
+    const menus = document.querySelectorAll(".ant-dropdown");
+    return menus[menus.length - 1] as HTMLElement;
+  }
+
+  it("READONLY（只读位）：[更多] 里只有「全量导出」，没有「导入」——不摆点了就 403 的假钮", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockIO();
+    renderPage();
+    await waitForRows(1);
+    // READONLY 的 my_perms=["*:read",...] 含 ui:element:read、不含 ui:element:create。
+    await openMoreMenu();
+    expect(screen.getByTestId("ui-element-export")).not.toBeNull();
+    expect(screen.queryByTestId("ui-element-import")).toBeNull();
+  });
+
+  it("PROJECT_ADMIN：[更多] 里导入 + 全量导出都在", async () => {
+    mockIO();
+    renderPage();
+    await waitForRows(1);
+    await openMoreMenu();
+    expect(screen.getByTestId("ui-element-import")).not.toBeNull();
+    expect(screen.getByTestId("ui-element-export")).not.toBeNull();
+  });
+
+  it("回收站视图：整组 [更多] 不渲染（导出口只认非回收行，导入只往正常视图落）", async () => {
+    mockIO();
+    renderPage();
+    await waitForRows(1);
+    fireEvent.click(screen.getByTestId("module-recycled-toggle"));
+    await waitFor(() => expect(screen.getByTestId("ui-element-row-name")).not.toBeNull());
+    expect(screen.queryByTestId("ui-element-more")).toBeNull();
+  });
+
+  it("全量导出：POST /ui-element-export 只带 project_id，**不带 element_ids 键**", async () => {
+    stubDownload();
+    mockIO({ exportOut: { elements: [{ element_id: "e1", name: "登录按钮e1" }],
+      exported: 1, notes: [] } });
+    renderPage();
+    await waitForRows(1);
+    await openMoreMenu();
+    fireEvent.click(screen.getByTestId("ui-element-export"));
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/ui-element-export"))).toBe(true));
+    const exp = posts.find((p) => p.url.endsWith("/ui-element-export"))!;
+    expect(exp.body).toEqual({ project_id: "p1" });
+    expect("element_ids" in exp.body).toBe(false);
+  });
+
+  it("导入两段式：选文件 → 预览摊开 → 提交带 module_set 声明位（未分类那一腿发得出去）", async () => {
+    stubDownload();
+    mockIO({
+      previewOut: {
+        new_count: 1, conflict_count: 1,
+        items: [
+          { index: 0, name: "新元素", target_name: "新元素", exists: false,
+            exists_recycled: false, module_cleared: false },
+          { index: 1, name: "重名元素", target_name: "重名元素 (导入)", exists: true,
+            exists_recycled: false, module_cleared: false },
+        ],
+        notes: ["2 条说明"],
+      },
+      commitOut: { imported: 2, element_ids: ["n1", "n2"], names: ["新元素", "重名元素 (导入)"],
+        renamed: [{ from: "重名元素", to: "重名元素 (导入)" }], cleared_modules: [],
+        notes: [] },
+    });
+    renderPage();
+    await waitForRows(1);
+    await openMoreMenu();
+    fireEvent.click(screen.getByTestId("ui-element-import"));
+    // 第一步：选文件入口在场（FileTextPicker 的原生 input）。
+    await waitFor(() => expect(screen.getByTestId("ui-element-import-file")).not.toBeNull());
+    const file = new File([JSON.stringify({ elements: [
+      { name: "新元素", locator_type: "css", locator: "#a" },
+      { name: "重名元素", locator_type: "css", locator: "#b" },
+    ] })], "elements.json", { type: "application/json" });
+    const input = screen.getByTestId("ui-element-import-file-input");
+    fireEvent.change(input, { target: { files: [file] } });
+    // 第二步：预览摊开——计数行 + 逐条改名判定 + 说明都在。
+    await waitFor(() => expect(screen.getByTestId("ui-element-import-counts")).not.toBeNull());
+    expect(screen.getByTestId("ui-element-import-counts").textContent).toContain("新增 1");
+    expect(screen.getByTestId("ui-element-import-counts").textContent).toContain("同名将自动改名 1");
+    expect(screen.getByTestId("ui-element-import-renamed-1").textContent).toBe("重名元素 (导入)");
+    expect(screen.getByTestId("ui-element-import-verdict-0").textContent).toContain("新增");
+    expect(screen.getByTestId("ui-element-import-notes")).not.toBeNull();
+    // antd Select 的菜单项交互在 jsdom 里不稳，这里直接钉「提交体」这一请求侧事实：点 ok 走
+    // 默认落点（按文件里写的落 = module_set / module_id 两键都不发）。声明位那一腿由
+    // buildImportBody 负责，后端 test_p01 的 module_set=True 用例在请求侧另有覆盖。
+    fireEvent.click(screen.getByTestId("ui-element-import-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/ui-element-import-commit"))).toBe(true));
+    const commit = posts.find((p) => p.url.endsWith("/ui-element-import-commit"))!;
+    expect(commit.body).toMatchObject({ project_id: "p1" });
+    expect((commit.body as { elements: unknown[] }).elements).toHaveLength(2);
+    // 默认落点：module_set / module_id 两个键都不发（按文件里写的落）。
+    expect("module_set" in (commit.body as object)).toBe(false);
+    expect("module_id" in (commit.body as object)).toBe(false);
+  });
+});

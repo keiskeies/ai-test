@@ -11,7 +11,7 @@
 // 【时间轴不钉死数值】带水位线时 since 由后端算（客户端只回显），「近 7 天」那档才由
 // daysAgoIso 现算。断言只看「有没有把水位线原样发出去 / 有没有把档位换算出去」，
 // 不拿 new Date() 造期望值 —— 把时钟写进测试，一跨秒就红。
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App as AntApp } from "antd";
@@ -43,6 +43,9 @@ if (!(globalThis as { ResizeObserver?: unknown }).ResizeObserver) {
 
 type Call = { url: string; q: URLSearchParams };
 let calls: Call[] = [];
+/** P1-5 写面记账：PATCH /reports/<id> 的 url 与解析后的 body（断言恰好哪几个键）。 */
+type PatchCall = { url: string; body: Record<string, unknown> };
+let patchCalls: PatchCall[] = [];
 
 /**
  * 假后端：记录每次 GET /ui-reports 的查询串；带 since 就当「只看这批」返回另一行，
@@ -57,9 +60,15 @@ const deepResp = (json: unknown, status = 200) =>
 
 function mockBackend(opts: { detailSubjectId?: string | null } = {}) {
   calls = [];
+  patchCalls = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init; // 读面全是 GET，不带请求体；留形参只为签名对齐 fetch
     const u = new URL(String(input), "http://test");
+    // P1-5 写面：报告中心的重命名/移除走跨域端点 PATCH /reports/<id>（execution 域）。
+    // 这一页只借它，不自己开端点——所以桩在这里认，别的路径仍照旧 throw。
+    if (init?.method === "PATCH") {
+      patchCalls.push({ url: u.pathname, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
+      return deepResp({ id: u.pathname.split("/").pop(), title: null, hidden: 0 });
+    }
     if (u.pathname === "/api/v1/ui-reports") {
       calls.push({ url: u.pathname + u.search, q: new URLSearchParams(u.search) });
       // 行内容不按 since 分叉：这一层能钉的事实是「水位线有没有原样上线」，
@@ -283,3 +292,87 @@ describe("详情抽屉：失败类型话术与用例链接", () => {
 // （src/shared/useServerList.ts 文件头），所以把 daysAgoIso() 算进 render 的改法表现为
 // 「请求数无限涨」。本文件每条用例取数后只断言一次 calls，无限重取会把它自己拖到
 // testTimeout（20s）而红 —— 判定在那一层的自带钉里，这里补一条只会重复，故写明不补。
+
+// ── P1-5 裁定 D：重命名 / 移除（隐藏投影）写面 ─────────────────────────────────
+// 与报告中心（reports.test.tsx 的 P1-5 套件）同一份语义、同一个端点，但这一页钉的是
+// **它自己的锚点与借道**：
+//  · 动作住在行内 ⋯（规范 §3：每行最多两个点击目标，危险项置底加分隔线）；
+//  · 写面借 reportApi.update 走跨域端点 PATCH /reports/<id>（execution 域），不是本页
+//    自开端点——所以桩在 /api/v1/reports/<id> 上认 PATCH，而不是 /api/v1/ui-reports；
+//  · 「移除」是 hidden=1 的隐藏投影，**没有 DELETE**（run_record 永不物理删，§14 审计）。
+describe("P1-5 UI 报告重命名 / 移除（写面）", () => {
+  /** 开某一行的 ⋯ 并点中目标项（RowActions 的菜单按需挂载，不开弹层就找不到）。 */
+  async function openRowAction(itemTestId: string): Promise<void> {
+    await waitFor(() => expect(screen.getByTestId("ui-reports-row-actions-more")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("ui-reports-row-actions-more"));
+    await waitFor(() => expect(screen.getByTestId(itemTestId)).toBeTruthy());
+  }
+
+  function confirmModal(keyword: string): HTMLElement {
+    const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
+      .find((el) => el.textContent?.includes(keyword));
+    if (!m) throw new Error("没找到确认框：" + keyword);
+    return m as HTMLElement;
+  }
+
+  it("重命名：确认后 PATCH /reports/r-1 恰好 {project_id, title}（trim 后）", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
+    await openRowAction("ui-report-rename-r-1");
+    fireEvent.click(screen.getByTestId("ui-report-rename-r-1"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("重命名报告");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    // 首尾空白不是名字的一部分：后端 title.strip() or None 同尺，前端先 trim 一道。
+    fireEvent.change(within(modal).getByTestId("ui-report-rename-input"), {
+      target: { value: "  新标题  " },
+    });
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = patchCalls.find((p) => p.url.includes("/reports/r-1"));
+      expect(c).toBeTruthy();
+      // 恰好这两键：不带 hidden（没给就不改），也不带 run_id（它住在路径上）。
+      expect(c!.body).toEqual({ project_id: "p1", title: "新标题" });
+    });
+  });
+
+  it("移除：确认后 PATCH /reports/r-1 带 {project_id, hidden:1}，且全程没有 DELETE", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
+    await openRowAction("ui-report-hide-r-1");
+    fireEvent.click(screen.getByTestId("ui-report-hide-r-1"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("从报告列表移除");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    // 确认框的话必须是「移除 + 记录仍保留」，不是「彻底删除」——裁定 D 的诚实口径。
+    expect(modal.textContent).toContain("执行记录本身仍保留");
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = patchCalls.find((p) => p.url.includes("/reports/r-1"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", hidden: 1 });
+    });
+    // 本页读面走 /ui-reports，写面走跨域 /reports/<id>：借道是刻意的（动作是全体 run
+    // 记录的统一动作，不是 UI 专属），所以这里钉「写没写到那个跨域地址上」。
+    expect(patchCalls.some((p) => p.url.startsWith("/api/v1/reports/"))).toBe(true);
+    expect(calls.some((c) => c.url.startsWith("/api/v1/reports/"))).toBe(false);
+  });
+
+  it("没有 api:run:update：行内 ⋯ 的重命名/移除整块不渲染（无权限不摆禁用按钮）", async () => {
+    mockBackend();
+    // 只给读位：can(perms,"api:run:update") 为假。
+    renderPage({ perms: ["ui:report:read", "ui:case:read"] });
+    await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
+    // 主操作（详情）照旧在——读得到的行仍开得了抽屉；但 ⋯ 整块不渲染。
+    expect(screen.getAllByTestId("ui-report-open")).toHaveLength(1);
+    expect(screen.queryByTestId("ui-reports-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId(/^ui-report-rename-/)).toBeNull();
+    expect(screen.queryByTestId(/^ui-report-hide-/)).toBeNull();
+  });
+});

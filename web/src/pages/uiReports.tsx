@@ -1,11 +1,14 @@
-﻿// UI 测试报告列表/详情（G06 / 计划 §6.3）：ui_case 执行结果的读面。
+// UI 测试报告列表/详情（G06 / 计划 §6.3）：ui_case 执行结果的读面。
 // 骨架对齐 reports.tsx（报告中心）：页码分页（D47-b）、默认不含调试运行（Review Focus 11）、
 // 空态三归因（§6.5）、单主操作行钮（§3.1）。与报告中心的分工：那一页混排所有对象类型，
 // 这一页只讲 UI——详情不住独立路由（UI 报告没有独立的编辑上下文），行点开 Drawer。
-// 诚实条款：没有删除——后端没有 UI 报告删除端点（执行记录是审计事实，§14），
-// 不做假按钮；勾选列照常存在，批量动作只有「导出所选」（2026-12-11 全站列表统一勾选）。
+// 诚实条款（P1-5 裁定 D）：「移除」= 从报告列表隐藏的投影（run_record 置 hidden，执行记录
+// 本体永不物理删，§14 审计事实）；「重命名」= 只加 title 列（run 记录不可变，快照名仍在）。
+// 存储位 run_record.title/hidden（迁移 0113）+ 写面 PATCH /reports/{run_id}（execution 域
+// report_update，perm=api:run:update）。无 api:run:update 时行内 ⋯ 的两项整块不渲染。
+// 勾选列照常存在，批量动作只有「导出所选」（2026-12-11 全站列表统一勾选）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Descriptions, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Descriptions, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -24,6 +27,9 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { uiReportApi, type UiReportDetail, type UiReportItem } from "../api/uiReport";
+// P1-5 写面走报告中心的跨域端点（PATCH /reports/{run_id}，execution 域）：重命名/移除是
+// **所有** run_record 的统一动作，不是 UI 专属，所以这一页借 reportApi.update 而不是另开一条。
+import { reportApi } from "../api/report";
 import { fmtTime, parseUtc } from "../shared/timefmt";
 import { fmtDuration } from "../shared/numfmt";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
@@ -72,12 +78,14 @@ const COL_KEYS = COL_CHOICES.map((c) => c.key);
 /** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
  *  时间格喂 started_at —— 这一站和报告中心一样，列表响应里没有 created_at
  *  （`ui_test/report_schemas.py:55`），所以模板列头是「开始时间」。
- *  `name` 取 subject_name：它是**执行时快照**（§14）——用例删了这个名字照样读得出，
- *  所以既不标「已删除」也不留空（模板那格直接画 row.name，没有兜底分支，正合这个事实）。 */
+ *  `name` 取 title ?? subject_name（P1-5 裁定 A）：重命名过的报告读 title，从未重命名的
+ *  回落 subject_name——它是**执行时快照**（§14），用例删了这个名字照样读得出，所以既不标
+ *  「已删除」也不留空。title 缺省（存储位 0113 未落/该行未改名）时 === null，?? 自然回落，
+ *  不编造；模板那格直接画 row.name，没有兜底分支，正合这个事实。 */
 function reportSlot(r: UiReportItem): ReportColumnRow {
   return {
     id: r.id,
-    name: r.subject_name,
+    name: r.title ?? r.subject_name,
     status: r.status,
     trigger: r.trigger,
     elapsedMs: r.elapsed_ms,
@@ -391,13 +399,63 @@ function UiReportsWorkbench() {
     errorText: "UI 报告加载失败",
   });
   const failed = error !== null;
-  // 勾选列全站统一（ui/useRowSelect.tsx）：报告没有删除端点，批量动作只有导出所选。
+  // 勾选列全站统一（ui/useRowSelect.tsx）：报告「删除」是隐藏投影（裁定 A，记录永不删），
+  // 批量动作只有导出所选。
   // 指纹要带上水位线：它换了就是换了一批行，留着勾选等于「导出所选」导出屏幕上
   // 根本没有的行（days 那把尺走 f，所以它已经在指纹里）。
   const sel = useRowSelect<UiReportItem>({
     rows, total, getId: (r) => r.id, testIdPrefix: "ui-report",
     resetKey: JSON.stringify([f, batchSince]),
   });
+
+  // P1-5 裁定 D 两个动作，与报告中心（reports.tsx）同一份语义与同一个端点：重命名只加 title
+  // （run_record 本体不可变），移除 = hidden=1 的隐藏投影（执行记录永不物理删，§14 审计事实）。
+  // 两处都 await reload() 再关弹窗，避免「弹窗关了数据没来」。
+  function renameReport(row: UiReportItem): void {
+    let next = row.title ?? row.subject_name;
+    Modal.confirm({
+      centered: true,
+      title: `重命名报告「${row.title ?? row.subject_name}」`,
+      // maxLength=200 与后端 ReportUpdateIn.title 的 max_length 同尺，本地先拦一道。
+      content: (
+        <Input defaultValue={row.title ?? row.subject_name} maxLength={200}
+          data-testid="ui-report-rename-input"
+          onChange={(ev) => { next = ev.target.value; }} />
+      ),
+      okText: "保存", cancelText: "取消",
+      okButtonProps: { "data-testid": "ui-report-rename-ok" } as never,
+      onOk: async () => {
+        try {
+          await reportApi.update({ project_id: pid, run_id: row.id, title: next.trim() });
+          message.success("报告已重命名");
+          await reload();
+        } catch {
+          return Promise.reject(new Error("rename failed"));
+        }
+      },
+    });
+  }
+
+  function hideReport(row: UiReportItem): void {
+    const shown = row.title ?? row.subject_name;
+    Modal.confirm({
+      centered: true,
+      title: `从报告列表移除「${shown}」？`,
+      // 裁定 D 的诚实口径：隐藏是投影，不是删除——说「彻底删除」就是对使用者撒谎。
+      content: "报告将从列表移除，执行记录本身仍保留（审计事实，不物理删除）。",
+      okText: "移除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "ui-report-hide-ok" } as never,
+      onOk: async () => {
+        try {
+          await reportApi.update({ project_id: pid, run_id: row.id, hidden: 1 });
+          message.success("报告已从列表移除");
+          await reload();
+        } catch {
+          return Promise.reject(new Error("hide failed"));
+        }
+      },
+    });
+  }
 
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
     // F-7：模板出六列（名称 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），本页留环境 + 执行人。
@@ -412,9 +470,20 @@ function UiReportsWorkbench() {
       onNameClick: (r) => setDetailId(r.id),
       // 名称锚点保旧名 ui-report-row-link（本页与 e2e 的既有定位）；其余列落 ui-report-col-*。
       rowTestId: (key) => (key === "name" ? "ui-report-row-link" : "ui-report-col-" + key),
+      // P1-5：重命名/移除收进行内 ⋯（规范 §3：每行最多两个点击目标，危险项置底加分隔线）。
+      // 权限位是 api:run:update（与报告中心同一档，不是 ui:report:* 私有位）；缺位时整块 ⋯
+      // 不渲染——无权限的按钮不渲染，不是置灰。
       renderActions: (r) => (
         <RowActions testId="ui-reports-row-actions"
-          primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }} />
+          primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }}
+          {...(can(perms, "api:run:update") ? {
+            items: [
+              { key: "rename", label: "重命名", testId: "ui-report-rename-" + r.id,
+                onClick: () => renameReport(r) },
+              { key: "hide", label: "移除", danger: true, separatorBefore: true,
+                testId: "ui-report-hide-" + r.id, onClick: () => hideReport(r) },
+            ],
+          } : {})} />
       ),
     }, reportSlot).map((c) => ({
       ...c,

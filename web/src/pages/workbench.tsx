@@ -59,7 +59,7 @@ export interface WorkbenchStats {
   window: { days: number; since: string; until: string };
   // adb_case 是 1D T8 加的第 5 类资产（services.py AssetCounts）——总数与明细都必须吃进它，
   // 否则统计卡「资产数」系统性少报（1E T6 核对出的真 bug：后端发了、前端漏了）。
-  assets: { api_definition: number; api_case: number; scenario: number; ui_case: number; adb_case: number };
+  assets: { api_definition: number; api_case: number; scenario: number; ui_case: number; ui_scenario: number; adb_case: number };
   runs_7d: number;
   pass_rate: number | null;
   // subject_type 目前是**可选**的：后端 TopFailScenario 只发 id/name/fail_count
@@ -116,9 +116,11 @@ export function fmtRate(rate: number | null | undefined): string {
 
 // 「我最近编辑」注记与条目标签共用这一份人话名，别处不再各抄一份（漂移是实测出来的）。
 const ASSET_TYPE_NAMES: Record<string, string> = {
-  api_definition: "接口", api_case: "用例", scenario: "场景", ui_case: "UI 用例", adb_case: "ADB",
+  api_definition: "接口", api_case: "用例", scenario: "场景", ui_case: "UI 用例",
+  // MeterSphere 复刻 W1：UI 场景实体（第 6 类可运行资产，与 execution SUBJECT_TYPE_PATTERN 同尺）。
+  ui_scenario: "UI 场景", adb_case: "ADB",
 };
-const ASSET_TYPE_ORDER = ["api_definition", "api_case", "scenario", "ui_case", "adb_case"];
+const ASSET_TYPE_ORDER = ["api_definition", "api_case", "scenario", "ui_case", "ui_scenario", "adb_case"];
 
 /**
  * 「覆盖」后半句：只点名**没进本榜**的类别，且完全由后端下发的 my_recent_edits_types 推。
@@ -226,7 +228,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
   const density = trendDensity(validRateDays);
   const totalAssets = st
     ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0) + (st.assets.scenario ?? 0)
-      + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
+      + (st.assets.ui_case ?? 0) + (st.assets.ui_scenario ?? 0) + (st.assets.adb_case ?? 0)
     : 0;
   // 请求失败（silent 之下 api() 不弹 toast）必须自己显形：否则 st=null && !loading 会
   // 让四张卡把「没取到」画成 0/0/-/「无」——四个数冒充实测结果。
@@ -334,11 +336,12 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
           <StatBlock label="资产数" size="md"
             value={st
               ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0)
-                + (st.assets.scenario ?? 0) + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
+                + (st.assets.scenario ?? 0) + (st.assets.ui_case ?? 0)
+                + (st.assets.ui_scenario ?? 0) + (st.assets.adb_case ?? 0)
               : NO_DATA}
             hint={st
-              ? <>接口 {st.assets.api_definition ?? 0} · 用例 {st.assets.api_case ?? 0} · 场景 {st.assets.scenario ?? 0} · UI {st.assets.ui_case ?? 0} · ADB {st.assets.adb_case ?? 0}</>
-              : <>接口 {NO_DATA} · 用例 {NO_DATA} · 场景 {NO_DATA} · UI {NO_DATA} · ADB {NO_DATA}</>} />
+              ? <>接口 {st.assets.api_definition ?? 0} · 用例 {st.assets.api_case ?? 0} · 场景 {st.assets.scenario ?? 0} · UI {st.assets.ui_case ?? 0} · UI场景 {st.assets.ui_scenario ?? 0} · ADB {st.assets.adb_case ?? 0}</>
+              : <>接口 {NO_DATA} · 用例 {NO_DATA} · 场景 {NO_DATA} · UI {NO_DATA} · UI场景 {NO_DATA} · ADB {NO_DATA}</>} />
         </Card>
         <Card size="small" data-testid="wb-card-runs">
           <StatBlock label="近 7 天执行" size="md" value={st ? st.runs_7d : NO_DATA}

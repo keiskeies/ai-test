@@ -40,7 +40,7 @@ const PROJECT = { id: "p1", name: "履约回归", description: null, status: "no
 
 const EMPTY_STATS: WorkbenchStats = {
   window: { days: 7, since: "2026-11-09T16:00:00", until: "2026-11-16T02:00:00" },
-  assets: { api_definition: 0, api_case: 0, scenario: 0, ui_case: 0, adb_case: 0 },
+  assets: { api_definition: 0, api_case: 0, scenario: 0, ui_case: 0, ui_scenario: 0, adb_case: 0 },
   runs_7d: 0, pass_rate: null, top_fail: null,
   daily: ["11-10", "11-11", "11-12", "11-13", "11-14", "11-15", "11-16"].map((d) => ({
     date: "2026-" + d, runs: 0, pass_rate: null,
@@ -50,7 +50,7 @@ const EMPTY_STATS: WorkbenchStats = {
 
 const FULL_STATS: WorkbenchStats = {
   ...EMPTY_STATS,
-  assets: { api_definition: 12, api_case: 30, scenario: 5, ui_case: 3, adb_case: 4 },
+  assets: { api_definition: 12, api_case: 30, scenario: 5, ui_case: 3, ui_scenario: 5, adb_case: 4 },
   runs_7d: 7, pass_rate: 6 / 7,
   top_fail: { subject_id: "s2", subject_name: "支付场景", fail_count: 3 },
   // 5 天有有效分母（2026-12-03 口径：≥5 才画坐标系；2–4 走稀疏态）。
@@ -187,15 +187,16 @@ describe("工作台统计区", () => {
     expect(screen.getByTestId("wb-my-edits").textContent).toContain("场景");
   });
 
-  it("资产总数吃进 adb_case（1E T6 核对：1D T8 第 5 类资产，总数与明细都不许漏）", async () => {
+  it("资产总数吃进 adb_case + ui_scenario（1E T6 核对：第 5/6 类资产，总数与明细都不许漏）", async () => {
     mockFetch(FULL_STATS);
     renderPage();
-    // 卡本体常驻（请求在飞时读数是「-」），壳在场 ≠ 数据到货：等「54」真画出来再读。
-    await waitFor(() => expect(screen.getByTestId("wb-card-assets").textContent).toContain("54"));
+    // 卡本体常驻（请求在飞时读数是「-」），壳在场 ≠ 数据到货：等「59」真画出来再读。
+    await waitFor(() => expect(screen.getByTestId("wb-card-assets").textContent).toContain("59"));
     const card = screen.getByTestId("wb-card-assets").textContent ?? "";
-    // 12+30+5+3+4 = 54：漏加 adb_case 的实现会画 50（这条就是钉它的和式）
-    expect(card).toContain("54");
+    // 12+30+5+3+5+4 = 59：漏加 ui_scenario 的实现会画 54、漏加 adb_case 会画 50（这条钉和式）
+    expect(card).toContain("59");
     expect(card).toContain("ADB 4");
+    expect(card).toContain("UI场景 5");
   });
 
   it("最近执行行带耗时（§11.4.1「场景·结果点·耗时·触发」）", async () => {
@@ -312,7 +313,8 @@ describe("工作台统计区", () => {
     await waitFor(() => expect(screen.getByTestId("wb-my-edits").textContent).toContain("覆盖：场景 / UI 用例"));
     const note = screen.getByTestId("wb-my-edits").textContent ?? "";
     expect(note).toContain("覆盖：场景 / UI 用例");
-    expect(note).toContain("接口 / 用例 / ADB 未进本榜");
+    // W1：ASSET_TYPE_ORDER 加了 ui_scenario（第 6 类资产），缺席名单随之含「UI 场景」。
+    expect(note).toContain("接口 / 用例 / UI 场景 / ADB 未进本榜");
     // adb_case 表上有 updated_by（services.py:19-22），「暂无编辑者记录」是假话
     expect(note).not.toContain("暂无编辑者记录");
 
@@ -426,7 +428,7 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     const cards = Array.from(row.querySelectorAll('[data-testid^="wb-card-"]'))
       .map((n) => n.getAttribute("data-testid"));
     expect(cards).toEqual(["wb-card-assets", "wb-card-runs", "wb-card-rate", "wb-card-topfail"]);
-    expect(statValue("wb-card-assets")).toBe("54"); // 12+30+5+3+4
+    expect(statValue("wb-card-assets")).toBe("59"); // 12+30+5+3+5+4（W1 加 ui_scenario=5）
     expect(statValue("wb-card-runs")).toBe("7");
     expect(statValue("wb-card-rate")).toBe("85.7%");
     expect(statValue("wb-card-topfail")).toBe("支付场景");
