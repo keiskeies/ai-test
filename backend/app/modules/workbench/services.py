@@ -45,10 +45,13 @@ from app.modules.ui_test.models import UiCase, UiScenario
 from app.modules.workbench.follow_queries import (
     created_case_src,
     created_defect_src,
+    created_perf_case_src,
+    created_scenario_src,
     followed_api_case_src,
     followed_api_definition_src,
     followed_case_src,
     followed_defect_src,
+    followed_perf_case_src,
     followed_plan_src,
     followed_review_src,
     followed_scenario_src,
@@ -207,11 +210,21 @@ class WorkbenchTodos(BaseModel):
 
 
 class WorkbenchContribution(BaseModel):
-    """工作台「我的关注与创建」（D238）。
+    """工作台「我的关注与创建」（D238 语义，覆盖面按 D612 从 2 类补到 4 类）。
 
-    只收**有真列**的两种「我创建的」：功能用例（`functional_case.created_by`）与缺陷
-    （`defect.created_by`）。接口/场景/UI/ADB 资产表没有创建者列（只有部分表有
-    `updated_by`），MS 的「我创建的用例 ×4 类」在本仓算不出来——不拿资产总数冒充。
+    收**有真列且建时真写值**的四类「我创建的」：功能用例（`functional_case.created_by`，
+    normal）、缺陷（`defect.created_by`，非回收）、场景（`scenario.created_by`，非回收）、
+    性能用例（`perf_case.created_by`，非回收）。后两桶是 D612 补的——两段判据各住在
+    follow_queries.created_scenario_src / created_perf_case_src，那里逐列点名了模型行号与
+    写入点，本类只收数不重述判据。
+
+    **另四类（接口定义 / 接口用例 / UI 用例 / ADB 用例）不在这里，且这不是「还没做」**：
+    那四张表没有 `created_by` 列（逐域 grep 过，证据抄在 follow_queries 模块注里）。要补
+    得走「加列 + 迁移 + 回填历史行」，本刀不做。所以这里**不给它们字段**——给一个恒 0 的
+    字段等于把「算不出来」谎报成「一个都没建」，而前端画出来的会是一句假话。
+
+    `defect_created_7d` 是四桶里唯一带窗口的（近 7 天，卡专用第二把尺，见 follow_queries
+    模块注）；另三桶与 `workbench_created` 的对应 total 都是全量同一条谓词。
 
     关注三桶是 D191/D231/D234 三张关注表在本项目内的行数；`followed_total` 是三者之和，
     与分桶同一条 where（project + user），不另算一份。
@@ -219,6 +232,10 @@ class WorkbenchContribution(BaseModel):
 
     functional_case_created: int = 0
     defect_created_7d: int = 0
+    # D612：补两桶。命名沿用既有两桶的「<域>_created」形状（缺陷那个带 _7d 后缀，因为它
+    # 真的换了尺；这两桶与功能用例同尺 = 全量，所以不带窗口后缀）。
+    scenario_created: int = 0
+    perf_case_created: int = 0
     followed_plan: int = 0
     followed_functional_case: int = 0
     followed_defect: int = 0
@@ -337,8 +354,16 @@ class FocusApiCaseItem(BaseModel):
     followed_at: str | None = None
 
 
+class FocusPerfCaseItem(BaseModel):
+    # D601：压测用例桶（台账 gap-E :76）。形状与 FocusApiCaseItem 同构。
+    case_id: str
+    case_name: str
+    case_status: str | None = None  # normal / recycled / None
+    followed_at: str | None = None
+
+
 class WorkbenchFocusOut(BaseModel):
-    """我的关注列表页：七桶各带 total + 当页 items（D613 补四桶）。
+    """我的关注列表页：八桶各带 total + 当页 items（D613 补四桶、D601 补压测用例桶）。
 
     各桶 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）。
     计数吃关注表行数、列表对回收态对象**不过滤**（status 如实带出）——回收站里的
@@ -358,6 +383,9 @@ class WorkbenchFocusOut(BaseModel):
     api_defs: list[FocusApiDefItem] = Field(default_factory=list)
     api_case_total: int = 0
     api_cases: list[FocusApiCaseItem] = Field(default_factory=list)
+    # D601：压测用例桶（perf_case_follower 表，follow_queries.followed_perf_case_src）。
+    perf_case_total: int = 0
+    perf_cases: list[FocusPerfCaseItem] = Field(default_factory=list)
     followed_total: int = 0
     page: int = 1
     size: int = 20
@@ -385,18 +413,43 @@ class CreatedDefectItem(BaseModel):
     created_at: str | None = None
 
 
-class WorkbenchCreatedOut(BaseModel):
-    """我创建的列表页：功能用例 / 缺陷两桶（只有这两张表有 created_by，D238 口径）。
+class CreatedScenarioItem(BaseModel):
+    scenario_id: str
+    scenario_name: str
+    scenario_status: str | None = None
+    created_at: str | None = None
 
-    case_total 与 stats 的 contribution.functional_case_created 同源；
-    defect_total 是**全部**非回收缺陷，defect_total_7d 才是贡献卡那个近 7 天数——
-    两数同源于 created_defect_src（7 天版只是多叠一个 since），页面必须把两把尺说明白。
+
+class CreatedPerfCaseItem(BaseModel):
+    case_id: str
+    case_name: str
+    case_status: str | None = None
+    created_at: str | None = None
+
+
+class WorkbenchCreatedOut(BaseModel):
+    """我创建的列表页：四桶（D238 两桶 + D612 补场景/性能用例）。
+
+    四桶的 total 与 stats 的 contribution 逐桶同源（同一对谓词，不叠 since）：
+      case_total          ↔ contribution.functional_case_created
+      defect_total        ↔ 全部非回收缺陷（defect_total_7d 才是贡献卡那个近 7 天数）
+      scenario_total      ↔ contribution.scenario_created
+      perf_case_total     ↔ contribution.perf_case_created
+
+    defect_total 与 defect_total_7d 同源于 created_defect_src（7 天版只多叠一个 since），
+    页面必须把两把尺说明白——**卡上那个是 7 天，本页这个列表是全部**。
     """
     case_total: int = 0
     cases: list[CreatedCaseItem] = Field(default_factory=list)
     defect_total: int = 0
     defect_total_7d: int = 0
     defects: list[CreatedDefectItem] = Field(default_factory=list)
+    # D612：补两桶（total + 当页 items）。分页与另两桶共用同一个 offset/limit：
+    # 这一页是「按桶翻页」，不是「四桶各翻一遍」，所以 page/size 是全桶共用的同一对。
+    scenario_total: int = 0
+    scenarios: list[CreatedScenarioItem] = Field(default_factory=list)
+    perf_case_total: int = 0
+    perf_cases: list[CreatedPerfCaseItem] = Field(default_factory=list)
     page: int = 1
     size: int = 20
 
@@ -563,7 +616,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
         todo_scenario_src(pid, ctx.user_id),
         lambda r: TodoScenarioItem(scenario_id=r[0], scenario_name=r[1], status=r[2]))
 
-    # D238：我创建（功能用例 / 近 7 天缺陷）+ 我关注（计划/功能用例/缺陷三张表）。
+    # D238 + D612：我创建（四桶）+ 我关注（计划/功能用例/缺陷三张表）。
     # 谓词住在 follow_queries（7.1 收口）：/workbench-focus 与 /workbench-created
     # 从这里拿同一份源，计数与列表页逐桶对得上。
     async def _src_count(src) -> int:
@@ -572,6 +625,10 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
 
     fc_created = await _src_count(created_case_src(pid, ctx.user_id))
     defect_created = await _src_count(created_defect_src(pid, ctx.user_id, since=since))
+    # D612 两桶与列表端点 workbench_created 吃**同一对谓词**（不叠 since）：卡上这两个数
+    # 与创建页那两桶的 total 必须逐桶相等，否则就是两把尺。
+    scenario_created = await _src_count(created_scenario_src(pid, ctx.user_id))
+    perf_case_created = await _src_count(created_perf_case_src(pid, ctx.user_id))
     followed_plan = await _src_count(followed_plan_src(pid, ctx.user_id))
     followed_case = await _src_count(followed_case_src(pid, ctx.user_id))
     followed_defect = await _src_count(followed_defect_src(pid, ctx.user_id))
@@ -592,6 +649,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
             todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios),
         contribution=WorkbenchContribution(
             functional_case_created=fc_created, defect_created_7d=defect_created,
+            scenario_created=scenario_created, perf_case_created=perf_case_created,
             followed_plan=followed_plan, followed_functional_case=followed_case,
             followed_defect=followed_defect,
             followed_total=followed_plan + followed_case + followed_defect),
@@ -668,8 +726,9 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
 
 @service(
     perm="workbench:read", effect="read", name="workbench_focus",
-    description="我的关注列表页（7.1/G18）：计划/功能用例/缺陷三桶，各带 total 与当页 items；"
-                "三个 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）",
+    description="我的关注列表页（7.1/G18）：计划/功能用例/缺陷/场景/评审/接口定义/接口用例/"
+                '压测用例八桶，各带 total 与当页 items；total 与 /workbench-stats 的 '
+                'contribution.followed_* 同源（follow_queries）',
     http={"method": "GET", "path": "/workbench-focus", "tags": ["workbench"]},
     resident=False,
 )
@@ -697,6 +756,9 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
         followed_api_definition_src(payload.project_id, ctx.user_id))
     api_case_total, api_case_rows = await _page(
         followed_api_case_src(payload.project_id, ctx.user_id))
+    # D601：压测用例桶与 stats 的 contribution 同源谓词（follow_queries 同一条 Select）。
+    perf_case_total, perf_case_rows = await _page(
+        followed_perf_case_src(payload.project_id, ctx.user_id))
 
     return WorkbenchFocusOut(
         plan_total=plan_total,
@@ -723,16 +785,23 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
         api_cases=[FocusApiCaseItem(case_id=r[0], case_name=r[1] or "",
                                     case_status=r[2], followed_at=iso_dt(r[3]))
                    for r in api_case_rows],
+        perf_case_total=perf_case_total,
+        perf_cases=[FocusPerfCaseItem(case_id=r[0], case_name=r[1] or "",
+                                      case_status=r[2], followed_at=iso_dt(r[3]))
+                    for r in perf_case_rows],
         followed_total=(plan_total + case_total + defect_total + scenario_total
-                        + review_total + api_def_total + api_case_total),
+                        + review_total + api_def_total + api_case_total
+                        + perf_case_total),
         page=payload.page, size=payload.size,
     )
 
 
 @service(
     perm="workbench:read", effect="read", name="workbench_created",
-    description="我创建的列表页（7.1/G18）：功能用例 / 缺陷两桶（仅这两张表有 created_by）；"
+    description="我创建的列表页（7.1/G18）：功能用例 / 缺陷 / 场景 / 性能用例四桶"
+                "（D612；只有这四张表有 created_by 且建时写值，接口/UI/ADB 三类缺列不给数）；"
                 "case_total 与 /workbench-stats 的 functional_case_created 同源，"
+                "scenario_total / perf_case_total 与 contribution 同名两桶同源，"
                 "defect_total_7d 与 contribution.defect_created_7d 同源（follow_queries）",
     http={"method": "GET", "path": "/workbench-created", "tags": ["workbench"]},
     resident=False,
@@ -756,6 +825,12 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
     defect_total, defect_rows = await _page(created_defect_src(payload.project_id, ctx.user_id))
     defect_total_7d = int((await db.execute(select(func.count()).select_from(
         created_defect_src(payload.project_id, ctx.user_id, since=since).subquery()))).scalar_one())
+    # D612 两桶：谓词与 stats 的 contribution.scenario_created / perf_case_created 逐字同一
+    # 调用（都不叠 since），所以「卡上 N」与「点进来看见 N 条」结构上必然相等。
+    scenario_total, scenario_rows = await _page(
+        created_scenario_src(payload.project_id, ctx.user_id))
+    perf_case_total, perf_case_rows = await _page(
+        created_perf_case_src(payload.project_id, ctx.user_id))
 
     return WorkbenchCreatedOut(
         case_total=case_total,
@@ -765,5 +840,15 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
         defect_total_7d=defect_total_7d,
         defects=[CreatedDefectItem(defect_id=r[0], title=r[1], num=r[2], status=r[3],
                                    created_at=iso_dt(r[4])) for r in defect_rows],
+        # 两桶的列序各由自己的 Select 定（场景/性能用例没有 num/priority 列），
+        # 这里按列序取值，不按名字取——列序变了这行会 KeyError，是**想要的响亮失败**。
+        scenario_total=scenario_total,
+        scenarios=[CreatedScenarioItem(scenario_id=r[0], scenario_name=r[1],
+                                       scenario_status=r[2], created_at=iso_dt(r[3]))
+                   for r in scenario_rows],
+        perf_case_total=perf_case_total,
+        perf_cases=[CreatedPerfCaseItem(case_id=r[0], case_name=r[1],
+                                        case_status=r[2], created_at=iso_dt(r[3]))
+                    for r in perf_case_rows],
         page=payload.page, size=payload.size,
     )

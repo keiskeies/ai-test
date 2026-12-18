@@ -56,6 +56,20 @@ _SCENARIO = sa_table("scenario", sa_column("id"), sa_column("project_id"),
                      sa_column("status"), sa_column("project_public"), sa_column("owner_id"))
 
 
+# D616：定时任务段同样走表名反射（schedule 与 api_test 同在 import-linter 的 independence
+# 清单里，import schedule.models 会把契约 1 跑红）。只借四列。
+_SCHEDULE_TASK = sa_table("schedule_task", sa_column("id"), sa_column("project_id"),
+                          sa_column("subject_type"), sa_column("name"),
+                          sa_column("cron"), sa_column("enabled"), sa_column("last_run"))
+
+# 「本项目算不算接口侧的定时任务」的判据 = subject_type 白名单。**不写死字符串**：
+# schedule 侧的白名单与展示名是 service.SUBJECT_TYPES / SUBJECT_LABELS 的既有真源
+# （那里还有一条 assert 钉住两者同步）。首页要数「场景 + 计划 + 计划报告 + 压测用例」
+# 四类，这四类是产品口径而不是技术巧合：它们的主体都在接口/测试域内，首页才有的可谈。
+# plan_report 也算，因为它是计划的一条产出而不是独立实体。
+_SCENARIO_SUBJECTS = ("scenario", "plan", "plan_report", "perf_case")
+
+
 def _scn_vis(ctx):
     """可见性谓词仍然吃 shared/visibility.visible_clause 同一个函数（同源红线的一部分：
     谓词是别人的，不许手抄一份同名表达式）。visible_clause 只摸 model.project_public /
@@ -83,6 +97,13 @@ _COUNT_NOTES = {
              "project + status==normal + 可见性；刻意严于 api_def_case_summary_batch 的 !=recycled",
     "scenarios": "与 GET /scenarios（scenario_list）默认视图同源："
                  "project + status==normal + 可见性",
+    # D616：定时任务段的同源登记。注意它**不过滤可见性**——定时任务是项目级配置资产
+    # （谁建的都要看得见才会去关它），与内容行不同尺；这条刻意的差异必须写出来，
+    # 否则下一个人会「顺手补齐」成一个说不清的数。
+    # 谓词与 performance/home_services.py 的定时段同族（那边是 perf_case 单类，
+    # 这边四类）：project_id + subject_type IN (...)，与定时列表按主体筛选一致。
+    "schedules": "与 GET /schedule-tasks 默认视图同源：project + subject_type 四类；"
+                 "刻意不带可见性（项目级配置，不是内容行）",
 }
 
 
@@ -116,6 +137,29 @@ class HomeRecentBlock(BaseModel):
     days: int = 0
 
 
+class HomeScheduleItem(BaseModel):
+    """首页「定时任务」段的一行。"""
+
+    id: str
+    name: str
+    subject_type: str
+    cron: str
+    enabled: bool
+    # 最近一次触发回执原样递出（last_run 是 JSON，键由 schedule 侧写）；没有就是 null，
+    # **不编「从未执行」**——null 与「跑了但没记回执」在库里是同一件事。
+    last_run: dict | None = None
+
+
+class HomeScheduleBlock(BaseModel):
+    """D616：本项目接口侧的定时任务（计数 + 已启用清单）。"""
+
+    state: HomeSectionState = HomeSectionState()
+    total: int = 0          # 四类 subject_type 的全部（含停用）
+    enabled: int = 0        # 其中的 enabled=1
+    items: list[HomeScheduleItem] = []   # 只列 enabled=1（首页要的是「正在跑的那些」）
+    note: str = _COUNT_NOTES["schedules"]
+
+
 class HomeFailRateBlock(BaseModel):
     state: HomeSectionState = HomeSectionState()
     window_days: int = 0
@@ -135,6 +179,10 @@ class ApiHomeOut(BaseModel):
     definitions_note: str = _COUNT_NOTES["definitions"]
     scenarios_note: str = _COUNT_NOTES["scenarios"]
     recent: HomeRecentBlock = HomeRecentBlock()
+    # D616：定时任务段（MS「接口首页」第④⑥块）。放在 fail_rate 之前——因为 fail_rate
+    # 那段缺 api:run:read 时会提前 return，排它后面就是「缺执行位时连定时任务也看不见」，
+    # 两件事没有权限关系。
+    schedules: HomeScheduleBlock = HomeScheduleBlock()
     fail_rate: HomeFailRateBlock = HomeFailRateBlock()
 
 
@@ -214,6 +262,41 @@ async def api_home_summary(payload: HomeIn, ctx) -> ApiHomeOut:
                 ApiDefinition.updated_at >= since)
         )).scalar_one())
         out.recent.days = payload.days
+
+    # ── D616 schedules：本项目接口侧定时任务（四类 subject_type）──
+    # 权限位用 schedule:task:read，**不是** scenario:read：定时段的读位是「定时任务」
+    # 自己的位（performance/home_services.py:8,126 同族口径，那边缺位是「空 + 点名」）。
+    # 第一版我写成了 scenario:read，理由是「看不见场景的人不该看见场景在定时跑」——
+    # 那个理由听着对，但它会让同一个人在接口首页与性能首页对「定时任务」这一格看到
+    # 不同的权限反应。跨页一致优先于单页的自洽。
+    if match_perm(ctx.perms, "schedule:task:read"):
+        base = (_SCHEDULE_TASK.c.project_id == pid,
+                _SCHEDULE_TASK.c.subject_type.in_(_SCENARIO_SUBJECTS))
+        out.schedules.total = int((await db.execute(
+            select(func.count()).select_from(_SCHEDULE_TASK).where(*base)
+        )).scalar_one())
+        out.schedules.enabled = int((await db.execute(
+            select(func.count()).select_from(_SCHEDULE_TASK).where(*base,
+                _SCHEDULE_TASK.c.enabled == 1)
+        )).scalar_one())
+        # 「运行中」在本仓的语义 = enabled=1。**没有 running 态**：Beat Scheduler 每轮
+        # 读 enabled 行现算 crontab，行本身不处于「执行中」状态。所以这一段不叫「正在运行」
+        # 而叫「已启用」，页面文案照此写——把配置态说成运行态是撒谎。
+        rows = (await db.execute(
+            select(_SCHEDULE_TASK.c.id, _SCHEDULE_TASK.c.name,
+                   _SCHEDULE_TASK.c.subject_type, _SCHEDULE_TASK.c.cron,
+                   _SCHEDULE_TASK.c.enabled, _SCHEDULE_TASK.c.last_run)
+            .where(*base, _SCHEDULE_TASK.c.enabled == 1)
+            # 名称升序：UUID 无时间序，而「已启用的定时任务」一屏能看完（不会很多），
+            # 按名称排比按创建时间排更容易找到要找的那条。
+            .order_by(_SCHEDULE_TASK.c.name.asc())
+            .limit(_RECENT_LIMIT)
+        )).all()
+        out.schedules.items = [HomeScheduleItem(
+            id=r[0], name=r[1], subject_type=r[2], cron=r[3],
+            enabled=bool(r[4]), last_run=r[5]) for r in rows]
+    else:
+        out.schedules.state = _no_perm("schedule:task:read")
 
     # ── fail rate：时间窗内 api_case 非 debug 运行（口径见文件头，页面文案必须带分母）──
     out.fail_rate.window_days = payload.days

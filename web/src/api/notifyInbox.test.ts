@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deepLinkFor,
+  deepLinkMissReason,
   inboxEventLabel,
   INBOX_POLL_MS,
   messageText,
@@ -131,6 +132,17 @@ describe("deepLinkFor", () => {
       .toBe("/plans/p9");
   });
 
+  // ———— D615：台账 §K 点名的三类「路由都已存在、纯粹映射表没写全」 ————
+  it("SCENARIO / API_REPORT / PERF_RUN 各落各的详情页（D615 补的三跳）", () => {
+    // 路由真源 app.tsx:222 / :235 / :290；PERF_RUN 的参数名是 runId 不是 id（压测报告吃执行 id）。
+    expect(deepLinkFor(msg({ object_type: "SCENARIO" as InboxMessage["object_type"],
+      objects: [{ id: "s1", name: "S" }] }))).toBe("/scene/s1");
+    expect(deepLinkFor(msg({ object_type: "API_REPORT" as InboxMessage["object_type"],
+      objects: [{ id: "r1", name: "R" }] }))).toBe("/reports/r1");
+    expect(deepLinkFor(msg({ object_type: "PERF_RUN" as InboxMessage["object_type"],
+      objects: [{ id: "run1", name: "Run" }] }))).toBe("/performance-reports/run1");
+  });
+
   it("没有对象就没有链接（不拼出 /defects/undefined）", () => {
     expect(deepLinkFor(msg({ objects: [] }))).toBeNull();
     expect(deepLinkFor(msg({ objects: [{ id: "", name: "x" }] }))).toBeNull();
@@ -138,6 +150,43 @@ describe("deepLinkFor", () => {
 
   it("对象被删也照样给链接：后端不级联清行，点进去由详情页说「不存在」", () => {
     expect(deepLinkFor(msg({ event: "DELETED" }))).toBe("/defects/d1");
+  });
+
+  // ———— D615：前向兼容 + 诚实出口 ————
+  it("词表外的对象类型落 null，不崩也不编链接（后端 object_type 是自由 String(24) 列）", () => {
+    // 后端将来开新类（或库里冒出脏值）而前端词表还没跟上时，deepLinkFor 必须诚实返回 null，
+    // 让页面走「这条消息没有可跳转的对象」，而不是拼一个点了白点的跳转或抛错。
+    const future = msg({ object_type: "SOME_FUTURE_TYPE" as InboxMessage["object_type"],
+      objects: [{ id: "x1", name: "X" }] });
+    expect(deepLinkFor(future)).toBeNull();
+  });
+
+});
+
+// ———— D615（lead 裁定 2）：deepLinkFor 回 null 时，调用方要能说清「取到但没有」还是「取不到」。
+// 这个纯函数是那句话的唯一真相源，所以三种 null 各钉一条，外加「有链接」时回 null。
+describe("deepLinkMissReason", () => {
+  it("有深链时没有落空原因（回 null）", () => {
+    expect(deepLinkMissReason(msg())).toBeNull();
+  });
+
+  it("消息没带对象快照 / id 为空 → no_object（这条消息本身没挂对象）", () => {
+    expect(deepLinkMissReason(msg({ objects: [] }))).toBe("no_object");
+    expect(deepLinkMissReason(msg({ objects: [{ id: "", name: "x" }] }))).toBe("no_object");
+  });
+
+  it("词表外的对象类型 → unknown_type（后端开了新类而前端词表没跟上）", () => {
+    expect(deepLinkMissReason(msg({ object_type: "SOME_FUTURE_TYPE" as InboxMessage["object_type"],
+      objects: [{ id: "x1", name: "X" }] }))).toBe("unknown_type");
+  });
+
+  it("API_CASE → no_route（取到对象、但接口用例页还没建 ?case= 深链）", () => {
+    // 这是 no_route 档今天唯一的真实触发者（表里 API_CASE: null）。页面据此说「这类消息还没有
+    // 对应的详情页面」，而不是 unknown_type 的「暂不支持跳转」——两者都是 null，话必须不同。
+    expect(deepLinkFor(msg({ object_type: "API_CASE" as InboxMessage["object_type"],
+      objects: [{ id: "ac1", name: "AC" }] }))).toBeNull();
+    expect(deepLinkMissReason(msg({ object_type: "API_CASE" as InboxMessage["object_type"],
+      objects: [{ id: "ac1", name: "AC" }] }))).toBe("no_route");
   });
 });
 

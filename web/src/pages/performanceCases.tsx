@@ -7,12 +7,16 @@
 // 留两条路径，用户无法判断哪条是正门，两个表单也会各自漂移。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+// D600：创建人筛选要画人名，而列表行只带 created_by（用户 id）——成员表是名字的来源。
+// 三态（加载中/拉挂/就绪）用 shared/ownerName 的 MemberLookup，别在本页另写一份。
+import type { MemberLookup } from "../shared/ownerName";
+import { MEMBERS_FAILED, MEMBERS_LOADING, membersReady } from "../shared/ownerName";
 // D296：版本筛选（版本视图页跳进来的入口与手工切换同一个控件）
 import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { ChartOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { ChartOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 perf_case ⇒ 只有计划轴一发
@@ -34,6 +38,7 @@ import { fmtCount } from "../shared/numfmt";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
+import { tpv } from "../theme";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
@@ -57,9 +62,14 @@ import { useNarrowColumns } from "../shared/useNarrowColumns";
 // F-14：「更新时间」列（D8）与操作列三个数（D9）收进 ui/assetColumns 一份。
 import { ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH, assetUpdatedColumn } from "../ui/assetColumns";
 import EnvSelect from "../api/EnvPanel";
+// D600：环境筛选要画环境下拉；环境行类型与报告页同源（api.ts 的 EnvRow）。
+import type { EnvRow, Page } from "../api/api";
+import { get } from "../api/client";
 import ModalShell from "../ui/ModalShell";
 // G07：新建的四来源页签（手动/转换/场景/JMX）。组件自带取数与权限判定，本页只管开关与刷新。
 import PerfCreateTabs from "./performance/PerfCreateTabs";
+// D599：压测预估图（并发-时间曲线 + 总请求量预估）。meanAvgMs 也从这里拿（纯函数）。
+import PressurePreview, { meanAvgMs } from "./performance/PressurePreview";
 // G08：失败样本策略词表（唯一前端标签源，parity 门对后端 jmx_schemas.ON_SAMPLE_ERRORS）。
 import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint, onSampleErrorLabel } from "./performance/onSampleError";
 
@@ -109,6 +119,31 @@ const PERF_COL_CHOICES: ColumnChoice[] = [
 // 180px 可读，而本站那一档实测被压到 **36px**（名称与状态两列都没写 width，摊薄后同宽）。
 // 180 与本页改前 w1280 的实测 145 同一量级，只增不减。
 const PERF_NAME_FLOOR = 180;
+
+// ── D600：筛选用的小工具与类型（都从报告页 performanceReports.tsx 抄来，保持两页口径一致）──
+// 为什么抄而不是抽公共模块：本页与报告页的筛选是两套独立的状态机，抽出去要动两个文件的
+// 公共依赖，超出本次写范围；口径一致靠注释钉住，别靠共享文件。
+
+/** 报告页同款成员行（performanceReports.tsx:79）：成员表返回 user_id/account/name 三列。 */
+type MemberRow = { user_id: string; account: string | null; name: string | null };
+
+/**
+ * 把日历格里的「某日」换算成 [since, until) 半开区间的 ISO 串（报告页 windowUtc 同款，
+ * performanceReports.tsx:87-92）。
+ *
+ * - kind="since"：当天 00:00:00（本地时区）的 ISO 串——「从这天起」。
+ * - kind="until"：**次日** 00:00:00 的 ISO 串——「到这日之前」（含当天全天）。
+ *   上界用次日零点而不是当天 23:59:59，是为了与后端 [since, until) 的半开语义对齐：
+ *   until 当天 00:00:00 整点那条不会被圈进来（services.py 的 < 谓词）。
+ *
+ * ⚠️ 用本地时区构造再 toISOString：日历格是用户本地的「某天」，不是 UTC 的某天。
+ */
+function windowUtc(day: string, kind: "since" | "until"): string {
+  const base = new Date(day + "T00:00:00");
+  if (kind === "until") base.setDate(base.getDate() + 1);
+  return base.toISOString();
+}
+
 /** 取数失败的整页口径（P0-3 起由 useServerList 的 errorText 完全接管，见 Workbench 内注释）。
  *  两个消费点共用这一句：卡头 Alert 与空态的 error 变体 —— 同一件事在一张卡里说两遍时，
  *  措辞必须一字不差，否则用户会以为是两个不同的故障。 */
@@ -227,6 +262,8 @@ function Workbench() {
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
+  // D601：关注/取关的忙位（同 plans.tsx busyId 口径：一颗星一次在途，防连点打两次后端）。
+  const [busyId, setBusyId] = useState<string | null>(null);
   // 「改了筛选轴必回第 1 页」钉在写入口（adbCases.patchFilters 同款）：停在第 3 页换轴，
   // 落的是新条件下无关的切片、甚至越过末页的空页（listPagination.tsx 注释③ 的 hazard）。
   const [recycled, setRecycledRaw] = useState(false);
@@ -240,6 +277,53 @@ function Workbench() {
   // 提交搜索同样回第 1 页：在第 3 页搜一个只命中 2 条的词，页码留着就是一张空表配
   // 「共 2 条」，而那句「当前筛选下没有性能用例」会是假话（筛选明明有命中）。
   const setKw = (v: string): void => { setKwRaw(v); setCurrent(1); };
+  // ── D600：创建人 / 更新时间区间 / 环境三个新筛选轴（台账 gap-E :71「用例列表筛选项补全」）──
+  // 三个轴都下推 SQL（services.py 的 perf_case_list），空串归一成 undefined 再进 query
+  // （qs 会跳过 undefined，但 created_by="" 会被后端当成「筛 created_by 为空串」）。
+  // 每个 setter 都包 setCurrent(1)：换轴必回第 1 页（口径同 setKw / setRecycled）。
+  const [creator, setCreatorRaw] = useState<string | undefined>(undefined);
+  const setCreator = (v: string | undefined): void => { setCreatorRaw(v); setCurrent(1); };
+  const [since, setSinceRaw] = useState("");
+  const setSince = (v: string): void => { setSinceRaw(v); setCurrent(1); };
+  const [until, setUntilRaw] = useState("");
+  const setUntil = (v: string): void => { setUntilRaw(v); setCurrent(1); };
+  const [envFilter, setEnvFilterRaw] = useState<string | undefined>(undefined);
+  const setEnvFilter = (v: string | undefined): void => { setEnvFilterRaw(v); setCurrent(1); };
+  // 创建人候选：成员表 user_id → 人名（报告页 performanceReports.tsx:357-368 同款）。
+  // 三态不混：加载中 / 拉挂 / 就绪（shared/ownerName 的 MemberLookup）。拉挂时下拉不渲染
+  // 候选但控件还在（allowClear 可清），不假称「这个人不存在」。
+  const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const m = await get<Page<MemberRow>>("/projects/" + encodeURIComponent(pid) + "/members",
+          { silent: true });
+        const names: Record<string, string> = {};
+        for (const row of m.items) names[row.user_id] = row.name ?? row.account ?? row.user_id;
+        if (alive) setMembers(membersReady(names));
+      } catch {
+        if (alive) setMembers(MEMBERS_FAILED);
+      }
+    })();
+    return () => { alive = false; };
+  }, [pid]);
+  // 环境候选：/envs 的项目环境表（EnvSelect 同源，但筛选下拉不要它那个「自动选第一个 +
+  // 管理钮」的形状——那是编辑表单的口径，筛选只要一个 allowClear 的普通 Select）。
+  const [envOpts, setEnvOpts] = useState<EnvRow[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await get<Page<EnvRow>>("/envs?project_id=" + encodeURIComponent(pid) + "&size=200",
+          { silent: true });
+        if (alive) setEnvOpts(r.items);
+      } catch {
+        if (alive) setEnvOpts([]);
+      }
+    })();
+    return () => { alive = false; };
+  }, [pid]);
   // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
   const [sp] = useSearchParams();
   const gvVersion = useCurrentVersion(pid);
@@ -257,6 +341,31 @@ function Workbench() {
   const [form] = Form.useForm<Draft>();
   // 失败样本策略的副标题要随选择变（getFieldValue 不触发重渲染，useWatch 才会）。
   const oseValue = Form.useWatch("on_sample_error", form);
+  // D599：压测预估图要随负载参数变。三个字段都用 useWatch（同 oseValue 的理由：
+  // getFieldValues 不触发重渲染）。并发/时长/爬坡任一改动 ⇒ 曲线与预估跟着重算。
+  const previewConcurrency = Form.useWatch("concurrency", form);
+  const previewDuration = Form.useWatch("duration_seconds", form);
+  const previewRamp = Form.useWatch("ramp_up_seconds", form);
+  // D599：预估总请求量要历史平均响应耗时（avg_ms 均值）。编辑弹窗打开时拉一次该用例的
+  // 历史运行（perfApi.runs），取均值；没有历史运行 ⇒ avgMs=null ⇒ 图说「无法预估」。
+  // 只在 editing 非空时拉（新建走 PerfCreateTabs，不在本弹窗里）。
+  const [previewAvgMs, setPreviewAvgMs] = useState<number | null>(null);
+  useEffect(() => {
+    if (!editing) { setPreviewAvgMs(null); return; }
+    let alive = true;
+    void (async () => {
+      try {
+        // perfApi.runs 的第 3 参是 cursor、第 4 参是 sort，opts 在第 5 参——这里不要
+        // 游标/排序，size 由 runs 内部定死 200（见 api/performance.ts:427），取首页即可。
+        const page = await perfApi.runs(pid, editing.id);
+        if (!alive) return;
+        setPreviewAvgMs(meanAvgMs(page.items.map((r) => r.avg_ms)));
+      } catch {
+        if (alive) setPreviewAvgMs(null);
+      }
+    })();
+    return () => { alive = false; };
+  }, [editing, pid]);
 
   // 取数交 shared/useServerList（P0-3）。为什么不是继续自己写 load()：分页一旦存在，
   // 「连点第 2 页、第 3 页」就是可达路径，而旧 load() 谁先回来谁上屏 ——
@@ -264,8 +373,15 @@ function Workbench() {
   // 「失败清行清 total」（③）正是为这两件事写的（shared/useServerList.ts 文件头）。
   const query = useMemo(() => ({
     pid, recycled, kw: kw.trim(), versionFilter, current, pageSize,
-  }), [pid, recycled, kw, versionFilter, current, pageSize]);
-  const { rows: items, total, loading, error, reload } = useServerList<PerfCase, typeof query>({
+    // D600：三个新轴。空串归一成 undefined（qs 跳过 undefined；created_by="" 会变成
+    // 「筛 created_by 为空串」——那是假条件）。since/until 经 windowUtc 换算成
+    // [since, until) 半开区间的 ISO 串（报告页同款，见文件上方 windowUtc 注释）。
+    creator: creator || undefined,
+    since: since ? windowUtc(since, "since") : undefined,
+    until: until ? windowUtc(until, "until") : undefined,
+    envFilter: envFilter || undefined,
+  }), [pid, recycled, kw, versionFilter, current, pageSize, creator, since, until, envFilter]);
+  const { rows: items, total, loading, error, reload, setRows } = useServerList<PerfCase, typeof query>({
     query,
     enabled: canRead,
     load: async (q) => {
@@ -274,6 +390,8 @@ function Workbench() {
         // 只带 current、**永不带 cursor**：两者同时到场后端 400
         // （performance/services.py:543-547，「我在哪」的两套真相一起到场）。
         current: q.current, size: q.pageSize,
+        // D600：三个新轴下推（后端 PerfCaseListIn 同名字段，services.py 的谓词见 :916-931）。
+        created_by: q.creator, since: q.since, until: q.until, env_id: q.envFilter,
       });
       // total 只从响应来，永不由 rows.length 现攒（adbCases.tsx:189 同口径）；
       // 缺键 → null → ListPager 整块不渲染（假「共 0 条」禁令，listPagination.tsx:43）。
@@ -308,6 +426,17 @@ function Workbench() {
    *  变体取 `filtered` 是三者里唯一不说谎的：它说的是「这套条件下没拿到行」，
    *  既不承诺"库是空的"，也不承诺"取数坏了"。 */
   const beyondEnd = !failed && total !== null && total > 0 && items.length === 0;
+  // D600：「有没有任何筛选条件」——关键词 / 回收站 / 创建人 / 时间区间 / 环境 / 版本。
+  // 空态的 filtered 变体与「清除筛选」按钮都看它（口径同报告页 hasFilter :379）。
+  // 版本轴（versionFilter）也算：它是顶栏/本页共用的筛选轴，筛空了同样该给「清除筛选」。
+  const hasFilter = Boolean(kw.trim() || creator || since || until || envFilter || versionFilter);
+  // D600：清除全部筛选条件（关键词 + 三个新轴）。版本轴不在这里清：它的真相在全局
+  // store（顶栏同一枚控件），清了顶栏会跟着变——那是顶栏的事，本页不替它做主。
+  const clearFilters = (): void => {
+    setKwDraft(""); setKwRaw(""); setCreatorRaw(undefined);
+    setSinceRaw(""); setUntilRaw(""); setEnvFilterRaw(undefined);
+    setCurrent(1);
+  };
   // D296：URL 只做进场口径（版本视图页跳过来时写进全局一次）
   useEffect(() => {
     const v = sp.get("version_id");
@@ -327,8 +456,12 @@ function Workbench() {
   const narrowCols = useNarrowColumns();
   const sel = useRowSelect<PerfCase>({
     rows: items, getId: (r) => r.id, testIdPrefix: "perf-case",
+    // D600：三个新筛选轴也进 resetKey——勾选是「看到什么」的函数，换了轴不清勾选，
+    // 第 2 页留下的勾选翻到新轴的第 1 页再按批量，操作的是新轴下根本不可见的行
+    // （口径同 adbCases.tsx:118 把 current/pageSize 纳入 resetKey）。
     resetKey: (versionFilter ?? "") + "|" + String(recycled) + "|" + kw + "|"
-      + String(current) + "|" + String(pageSize),
+      + String(current) + "|" + String(pageSize) + "|" + (creator ?? "") + "|"
+      + since + "|" + until + "|" + (envFilter ?? ""),
   });
   const [batchBusy, setBatchBusy] = useState(false);
 
@@ -493,6 +626,20 @@ function Workbench() {
     } finally { setBatchBusy(false); }
   }
 
+  // D601：关注/取关（后端 perf_case_follow / perf_case_unfollow，幂等）。回执带操作后的
+  // 真实状态，本页只把行上的 followed 改成后端答的那一位（不本地 +1/-1 冒充计数——
+  // follower_count 列表行本来就不带，总数只在详情回答）。同 plans.tsx toggleFollow 口径。
+  async function toggleFollow(row: PerfCase): Promise<void> {
+    setBusyId(row.id);
+    try {
+      const out = row.followed
+        ? await perfApi.unfollow(row.id, { project_id: pid, case_id: row.id })
+        : await perfApi.follow(row.id, { project_id: pid, case_id: row.id });
+      setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, followed: out.following } : r)));
+      message.success(out.following ? "已关注" : "已取消关注");
+    } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
+  }
+
   // F-14：列数组按**可见列**现算（同 api.tsx / uiCases.tsx 的做法）：先套窄屏收列、
   // 再套用户偏好，最后按可见列算列宽保底。列对象的 title/dataIndex 一字未改
   // （⇒ 表头文案与 CSV 表头逐字不变，那是冻结口径）。
@@ -501,6 +648,18 @@ function Workbench() {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, r: PerfCase) => (
         <Space size={4} wrap>
+          {/* D601：关注星（同 plans.tsx:767-777 口径）。关注是写副作用
+              （performance:case:update），缺位不渲染——无权限的按钮不渲染，不是置灰。
+              followed 来自列表行的现查结果（perf_case_list 批量 IN 查询），不在前端存第二份。 */}
+          {canUpdate && (
+            <Button type="text" size="small" disabled={busyId === r.id}
+              data-testid={"perf-follow-" + r.id} data-followed={String(!!r.followed)}
+              aria-label={r.followed ? "取消关注" : "关注"} title={r.followed ? "取消关注" : "关注"}
+              onClick={(e) => { e.stopPropagation(); void toggleFollow(r); }}
+              icon={<StarOutlined
+                fill={r.followed ? "currentColor" : "none"}
+                style={{ color: r.followed ? tpv.func.warning : tpv.text[3] }} />} />
+          )}
           <Typography.Text strong>{v}</Typography.Text>
           <Typography.Text type="secondary" className="tp-text-sm">{r.method} {r.url}</Typography.Text>
           {/* 环境必须在这里可见：行内「运行」用的就是这条用例自己保存的 env_id，
@@ -704,6 +863,31 @@ function Workbench() {
             }))}
             onChange={(v) => setGvVersion(v ?? null)} />
         )}
+        {/* ── D600：创建人 / 更新时间区间 / 环境三个新筛选轴（台账 gap-E :71）。
+            形状照报告页 performanceReports.tsx 的对应控件（creator Select :579-584、
+            日期 Input :592-598），保持两页口径一致。allowClear：清掉即撤条件。
+            创建人候选来自成员表（三态见 members state）；拉挂时候选为空但控件还在，
+            不假称「这个人不存在」。环境候选来自 /envs（envOpts）。 */}
+        <Select allowClear showSearch optionFilterProp="label" data-testid="perf-creator-filter"
+          style={{ width: 150 }} placeholder="创建人" value={creator}
+          listHeight={256}
+          options={members.state === "ready"
+            ? Object.entries(members.names).map(([id, name]) => ({ value: id, label: name }))
+            : []}
+          onChange={(v) => setCreator(v ?? undefined)} />
+        <Space size={4}>
+          <Input type="date" aria-label="开始日期" data-testid="perf-since-filter"
+            style={{ width: 140 }} value={since} onChange={(e) => setSince(e.target.value)} />
+          <Typography.Text>至</Typography.Text>
+          <Input type="date" aria-label="结束日期" data-testid="perf-until-filter"
+            style={{ width: 140 }} value={until} onChange={(e) => setUntil(e.target.value)} />
+        </Space>
+        {envOpts.length > 0 && (
+          <Select allowClear data-testid="perf-env-filter" style={{ width: 140 }}
+            placeholder="环境" value={envFilter}
+            options={envOpts.map((e) => ({ value: e.id, label: e.name }))}
+            onChange={(v) => setEnvFilter(v ?? undefined)} />
+        )}
         <Space size={6}>
           <Switch data-testid="perf-recycled-switch" checked={recycled} onChange={setRecycled} />
           <Typography.Text>回收站</Typography.Text>
@@ -743,11 +927,11 @@ function Workbench() {
                 「清除筛选」不看新建权限：把自己筛空的人未必有建权，摘条件是读动作。 */}
             <EmptyState compact
               variant={failed ? "error" : beyondEnd ? "filtered"
-                : recycled || kw.trim() ? "filtered" : "first"}
+                : recycled || hasFilter ? "filtered" : "first"}
               title={failed ? "列表没取到"
                 : beyondEnd ? `共 ${total} 条，但这一页没有取回任何一行`
                 : recycled ? "回收站是空的"
-                : kw.trim() ? "当前筛选下没有性能用例"
+                : hasFilter ? "当前筛选下没有性能用例"
                 : canCreate ? "还没有性能用例"
                 : "还没有性能用例"}
               desc={failed ? "以上方的失败提示为准。" : undefined}
@@ -755,9 +939,9 @@ function Workbench() {
                 : beyondEnd ? <Button size="small" data-testid="perf-empty-reload"
                     onClick={() => void reload()}>刷新</Button>
                   : recycled ? undefined
-                  : kw.trim() ? (
+                  : hasFilter ? (
                     <Button size="small" data-testid="perf-empty-clear"
-                      onClick={() => { setKwDraft(""); setKw(""); }}>清除筛选</Button>
+                      onClick={() => { setKwDraft(""); setKw(""); clearFilters(); }}>清除筛选</Button>
                   ) : canCreate ? (
                     <Button size="small" type="primary" icon={<PlusOutlined />}
                       data-testid="perf-new-empty" onClick={() => setCreateOpen(true)}>新建用例</Button>
@@ -852,6 +1036,20 @@ function Workbench() {
               <InputNumber data-testid="perf-form-timeout" min={1} max={120000} />
             </Form.Item>
           </Space>
+          {/* D599：压测预估图。挂在负载参数（并发/时长/爬坡）正下方——用户刚改完这几个数，
+              曲线与预估就在他眼前变，这是「先看一下压力曲线长什么样」的位置（台账 :81）。
+              三态不混：参数不完整 ⇒ 一句说明；无历史运行 ⇒ 曲线照画、预估说「无法预估」。
+              ⚠️ 只服务 request 形态：jmx/scenario 的负载形状在快照里，本弹窗改不了这几个数，
+              画一张「改了也不生效」的预估图比不画更糟（同下面 G08 的口径）。 */}
+          {(editing === null || (editing.source || "request") === "request") && (
+            <Form.Item label="压测预估">
+              <PressurePreview
+                concurrency={previewConcurrency ?? 0}
+                duration={previewDuration ?? 0}
+                rampUp={previewRamp ?? 0}
+                avgMs={previewAvgMs} />
+            </Form.Item>
+          )}
           {/* G08 失败样本策略：**只在 request 形态出现**（同 save() 里的 editablePolicy）。
               jmx/scenario 的组级策略在 thread_groups 快照里，改这一列执行侧不读；给一个
               改了不生效的下拉，比不给这一栏更糟。 */}

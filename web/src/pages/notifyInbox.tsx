@@ -1,4 +1,4 @@
-﻿// 消息中心（D329，审计 A1）：我的站内信。顶栏铃铛点进来就是这里。
+// 消息中心（D329，审计 A1）：我的站内信。顶栏铃铛点进来就是这里。
 //
 // 与 notifyChannels（渠道管理）/ notifySubscriptions（消息设置）的分工：那两页配「怎么出门」，
 // 本页是「落到我这里的」。三页共用同一份事件词表（api/notifySubscription.ts），不各自手抄。
@@ -27,7 +27,7 @@ import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, runEach } from "../shared/batchRun";
 import { fmtTime } from "../shared/timefmt";
 import { ApiErr, get } from "../api/client";
-import { deepLinkFor, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
+import { deepLinkFor, deepLinkMissReason, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
 import { useInbox } from "../shared/inboxStore";
 
 type Row = InboxMessage;
@@ -139,7 +139,13 @@ export default function NotifyInboxPage() {
       } catch { /* 打不开深链之外的事不该拦住跳转：未读顶多多留一次 */ }
     }
     const to = deepLinkFor(row);
-    if (to) nav(to);
+    if (to) { nav(to); return; }
+    // 落空分两种说（D615，lead 裁定 2）：「取到对象但还没有页面」与「压根取不到对象」是
+    // 两句实话，不许都甩一句「点不动」让用户猜。reason 由 deepLinkMissReason 给（纯函数，
+    // 在 api 层有测试钉着），这里只负责把它翻成用户话。
+    const miss = deepLinkMissReason(row);
+    if (miss === "no_route") message.info("这类消息还没有对应的详情页面");
+    else if (miss === "unknown_type") message.info("这类消息暂不支持跳转");
     else message.info("这条消息没有可跳转的对象");
   }, [nav, setUnread]);
 

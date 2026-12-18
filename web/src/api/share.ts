@@ -15,6 +15,8 @@ export type ShareLink = {
   view_count: number;
   last_viewed_at: string | null;
   created_at: string | null;
+  // D620：创建人（用户 id），可空——历史行可能没有。分享管理页「我发出的」视角靠它过滤。
+  created_by?: string | null;
 };
 
 export type SharePayload = {

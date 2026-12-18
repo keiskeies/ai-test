@@ -37,6 +37,10 @@ const graph = read(BACKEND_GRAPH, "后端 scenario/graph.py");
 const execSvc = read(BACKEND_EXEC_SVC, "后端 execution/services.py");
 const planPage = read(PAGE_PLAN, "前端 pages/planDetail/cells.tsx");
 const workbenchPage = read(PAGE_WORKBENCH, "前端 pages/workbench.tsx");
+// D616：定时任务展示名词表 + 接口首页的四类子集（两处后端真源）。
+const BACKEND_SCHED_SVC = join(HERE, "../../../backend/app/modules/schedule/service.py");
+const BACKEND_API_HOME = join(HERE, "../../../backend/app/modules/api_test/home_services.py");
+const FRONT_SCHED_SUBJECT = join(HERE, "scheduleSubject.ts");
 
 /** 后端 `NAME = ("a", "b")` / `NAME = frozenset({"a", "b"})` / `NAME: Final = {...}` 都收。
  *  只认「一处顶层定义」的**第一个**括号内容：词表形状若被重写成推导式，这里拿不到字面量
@@ -68,6 +72,41 @@ function frontendList(src: string, name: string, where: string): string[] {
 const A_PLAN = backendSet(planSch, "PLAN_LINK_SUBJECT_TYPES");
 const R_REF = backendSet(graph, "REF_KINDS");
 const E_PATTERN = backendPattern(execSvc, "SUBJECT_TYPE_PATTERN");
+
+// ── D616 定时任务展示名：键集与接口首页子集 ────────────────────────────────
+// 这两条守的是「新增一类定时任务而页面忘了显示它」与「首页四类与后端谓词漂移」。
+// 从后端源码抠、不抄期望值——理由同本文件表头。
+describe("D616 定时任务展示名与接口首页子集", () => {
+  const schedSvc = read(BACKEND_SCHED_SVC, "后端 schedule/service.py");
+  const apiHome = read(BACKEND_API_HOME, "后端 api_test/home_services.py");
+  const schedFront = read(FRONT_SCHED_SUBJECT, "前端 shared/scheduleSubject.ts");
+  const AUTHORITATIVE = backendSet(schedSvc, "SUBJECT_TYPES");
+
+  it("展示名键集 = 后端 SUBJECT_TYPES 全集（多一个=显示后端没有的东西）", () => {
+    // 抠 SCHEDULE_SUBJECT_LABEL 的键：形如 `  scenario: "场景",`。
+    const blk = schedFront.match(/SCHEDULE_SUBJECT_LABEL[^=]*=\s*\{([\s\S]*?)\n\};/);
+    if (!blk) throw new Error("scheduleSubject.ts 里抠不到 SCHEDULE_SUBJECT_LABEL（形状变了，门要人工重写）");
+    // 键值对一行可以写多个（`scenario: "场景", plan: "测试计划",`），所以不能锚行首。
+    // 第一版用 /^\s+([a-z_]+):/gm 只抠到每行第一个 ⇒ 8 个键抠出 3 个，门照样红但红得
+    // 看不出是尺子坏了。改成不锚行首、扫全块。
+    const keys = [...blk[1].matchAll(/([a-z_]+)\s*:\s*"[^"]*"/g)].map((x) => x[1]);
+    if (keys.length < 2) throw new Error("只抠出 " + keys.length + " 个键 ⇒ 尺子失效");
+    expect([...keys].sort()).toEqual([...AUTHORITATIVE].sort());
+    // 值不许为空串：空串会在页面上渲染成「空白的一行」，比原码更难报 bug。
+    const vals = [...blk[1].matchAll(/[a-z_]+\s*:\s*"([^"]*)"/g)].map((x) => x[1]);
+    expect(vals.length, "键数与值数不等 ⇒ 抠取形状不对").toBe(keys.length);
+    expect(vals.every((v) => v.length > 0), "展示名有空串").toBe(true);
+  });
+
+  it("接口首页四类 = 后端 _SCENARIO_SUBJECTS（谓词漂移会让首页数字与列表对不上）", () => {
+    const front = frontendList(schedFront, "API_HOME_SUBJECTS", "shared/scheduleSubject.ts");
+    const back = backendSet(apiHome, "_SCENARIO_SUBJECTS");
+    // 顺序不钉：首页只做 in_ 判定与计数，不排序，顺序不同不影响任何数字。
+    expect([...front].sort()).toEqual([...back].sort());
+    // 四类都必须真是合法主体类型——否则首页在数一个后端永远不会写的值，恒为 0 还看着像对的。
+    for (const s of front) expect(AUTHORITATIVE, "首页子集里的 " + s + " 不是合法主体类型").toContain(s);
+  });
+});
 
 describe("subject_type 三簇：前端抄本与后端权威集合相等（D364）", () => {
   it("A 簇｜计划详情的类型页签 = PLAN_LINK_SUBJECT_TYPES 全集（少一个=那类用例在页面上选不到）", () => {

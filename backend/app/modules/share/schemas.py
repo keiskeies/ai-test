@@ -52,6 +52,10 @@ class ShareOut(BaseModel):
     view_count: int = 0
     last_viewed_at: str | None = None
     created_at: str | None = None
+    # D620：分享管理页「我发出的」视角要按创建人过滤，得把 created_by 下发给前端。
+    # 建链时一直有写（services.py share_link_create 的 created_by=ctx.user_id），只是
+    # 此前没进 ShareOut。可空：历史/兜底行可能没有创建人。
+    created_by: str | None = None
 
 
 class ShareListOut(BaseModel):

@@ -265,3 +265,77 @@ async def test_perf_schedule_fire_lasts_receipt(client, session, make_user,
     body = (await client.get(_BASE + "/performance-home",
                              params={"project_id": pid}, headers=h)).json()
     assert body["schedules"]["total"] == 1 and body["schedules"]["enabled"] == 1, body
+
+
+async def test_home_recent_cases_and_reports_are_newest_first(client, session, make_user) -> None:
+    """D618 段⑤⑥：首页两块「最近」列表 —— 取最新的 5 条、倒序、两块各自截断。
+
+    钉三件容易悄悄退化的事：
+    ① **条数上限 5**：首页答「刚才动过什么」，不是「全部」（列表页才答全部）。
+    ② **倒序**：最近 = 最新在前。造 7 条只为看第 6、7 条被截掉——条数对了但顺序错了也是坏的。
+    ③ **截掉的必须是最旧的**，不是随机的五条（写个 limit 5 不写 order_by 也能过①）。
+
+    时间全部手动排：id 是随机 uuid，靠默认顺序测不出「谁在前」。
+    """
+    _, h = await make_user("e2hrec", admin=True)
+    pid = await _proj(client, h, "E2 首页最近")
+    now = datetime.now(UTC)
+    # 7 条用例：造 7 条才测得出截断（造 5 条以内时截断与「没截断」不可区分）。
+    cids: list[str] = []
+    for i in range(7):
+        cid = await _case(session, pid, name=f"用例{i}")
+        c = await session.get(PerfCase, cid)
+        assert c is not None
+        c.updated_at = now - timedelta(minutes=i)  # 越靠后造得越旧
+        cids.append(cid)
+    rids: list[str] = []
+    for i in range(6):
+        rids.append(await _run(session, pid, created_at=now - timedelta(minutes=i)))
+    await session.commit()
+
+    body = (await client.get(_BASE + "/performance-home",
+                              params={"project_id": pid}, headers=h)).json()
+    rc, rr = body["recent_cases"], body["recent_runs"]
+    assert rc["state"]["ok"] is True, rc
+    assert rr["state"]["ok"] is True, rr
+    # ① 各截到 5 条
+    assert len(rc["items"]) == 5, rc
+    assert len(rr["items"]) == 5, rr
+    # ② 倒序：第一条是刚动过的那条
+    assert rc["items"][0]["id"] == cids[0], rc["items"][0]
+    assert rr["items"][0]["id"] == rids[0], rr["items"][0]
+    # ③ 被截掉的是最旧那两条，不是别的五条
+    shown = {x["id"] for x in rc["items"]}
+    assert shown == set(cids[:5]), (shown, cids)
+
+
+async def test_home_recent_sections_degrade_independently(client, session, make_user) -> None:
+    """D618 权限腿：缺 performance:case:read ⇒ 最近用例点名降级，**最近报告照给**。
+
+    与既有的 ④/⑤（定时段降级）同款：进门位缺了才整页 403，内容位缺了只降级那一段。
+    本条真正要钉的是「两块各看各的内容位」——一块缺位不许拖垮另一块：首页的价值就在
+    「一眼看到刚才动过什么」，用例那块黑掉时报告那块还得能看。
+    """
+    boss, hb = await make_user("e2hrecperm", admin=True)
+    pid = await _proj(client, hb, "E2 首页最近权限")
+    await _case(session, pid)
+    await _run(session, pid)
+    await session.commit()
+    # 只给进门位（= 报告位），刻意不给用例位
+    rr = await client.post(_BASE + "/custom-roles", headers=hb, json={
+        "project_id": pid, "name": "E2只读报告位", "template_code": "READONLY",
+        "perms": ["performance:report:read"]})
+    assert rr.status_code in (200, 201), rr.text
+    u, hu = await make_user("e2hreccmem")
+    pr = await client.put(_BASE + f"/projects/{pid}/members/{u.id}",
+                          json={"role_code": rr.json()["code"]}, headers=hb)
+    assert pr.status_code == 200, pr.text
+
+    d = await client.get(_BASE + "/performance-home", params={"project_id": pid}, headers=hu)
+    assert d.status_code == 200, d.text  # 段内降级不是整页 403
+    b = d.json()
+    assert b["recent_cases"]["state"] == {"ok": False, "reason": "no_perm",
+                                          "detail": "缺 performance:case:read"}, b["recent_cases"]
+    assert b["recent_runs"]["state"]["ok"] is True, b["recent_runs"]
+    assert len(b["recent_runs"]["items"]) == 1, b["recent_runs"]
+

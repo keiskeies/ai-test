@@ -1,8 +1,8 @@
 // 性能首页（4.5）消费链 DOM 腿：钉「后端分段被前端派发 + 三种『没取到』都画说明不画 0」。
 // 形状照 track.test.tsx（fetch 桩 + useAuth.setState + testid 断言），不钉 antd 像素。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -46,6 +46,15 @@ function okHome(): PerfHome {
       note: "无运行中数据源：perf_run 落库即终态，这里不画 0（0 也是编的）" },
     schedules: { state: okState, total: 3, enabled: 2,
       note: "表名 SQL 读 schedule_task（契约 1）" },
+    // D618 两段：夹具给「有数据」的形状，让新腿默认走正常分支；空/降级由用例各自覆盖。
+    recent_cases: { state: okState,
+      items: [{ id: "c-1", name: "登录接口压测", updated_at: "2026-12-18T10:00:00+00:00" },
+              { id: "c-2", name: "下单链路", updated_at: null }],
+      note: "按更新时间倒序取最近 5 条" },
+    recent_runs: { state: okState,
+      items: [{ id: "r-1", case_name: "登录接口压测", status: "passed",
+                created_at: "2026-12-18T09:30:00+00:00" }],
+      note: "按生成时刻倒序取最近 5 条" },
   };
 }
 
@@ -71,6 +80,29 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function renderPage(): void {
   render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+}
+
+/**
+ * 带路由落点的渲染（adbCaseDetail.test.tsx:136-145 同款）：MemoryRouter 不写
+ * window.location，所以「点了真能到 X」这类断言必须有一个落点组件把 useLocation()
+ * 回显到 testid 上。第一版我断言 window.location.pathname —— 它恒为 '/'，那条
+ * 断言是**恒假**的（差点被我当成「跳转坏了」去改实现）。
+ */
+function renderWithRoutes(initial = "/") {
+  render(
+    <MemoryRouter initialEntries={[initial]}>
+      <Routes>
+        <Route path="/performance-cases" element={<Landed testId="landed-cases" />} />
+        <Route path="/performance-reports/:runId" element={<Landed testId="landed-run" />} />
+        <Route path="*" element={<PerformanceHomePage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function Landed({ testId }: { testId: string }): React.ReactElement {
+  const loc = useLocation();
+  return <div data-testid={testId} data-loc={loc.pathname + loc.search} />;
 }
 
 describe("性能首页消费链", () => {
@@ -173,4 +205,49 @@ describe("性能首页消费链", () => {
     expect(screen.getByTestId("perf-home-reports-total").textContent).toContain("0");
     expect(screen.queryByTestId("perf-home-status-passed")).toBeNull();
   });
+
+  // ── D618：最近用例 / 最近报告两条直达 ────────────────────────────────
+  it("最近报告：点了真能到详情页（/performance-reports/:runId，不是跳列表）", async () => {
+    stubFetch();
+    renderWithRoutes();
+    await waitFor(() => expect(screen.getByTestId("perf-home-rr-link-r-1")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-rr-link-r-1").textContent).toContain("登录接口压测");
+    expect(screen.getByTestId("perf-home-rr-status-r-1").textContent).toContain("passed");
+    fireEvent.click(screen.getByTestId("perf-home-rr-link-r-1"));
+    // 这条断言钉的是「点了真能到详情」，不是「有个 Link」——后者恒绿。
+    // 落点组件把实际 pathname 回显在 data-loc 上（见 renderWithRoutes 注释）。
+    await waitFor(() => expect(screen.getByTestId("landed-run").getAttribute("data-loc"))
+      .toBe("/performance-reports/r-1?from=performance-home"));
+  });
+
+  it("最近用例：updated_at 为 null 画『—』，不画『未知』也不崩", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-home-rc-c-2")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-rc-c-2").textContent).toContain("下单链路");
+    expect(screen.getByTestId("perf-home-rc-c-2").textContent).toContain("—");
+    expect(screen.getByTestId("perf-home-rc-c-2").textContent).not.toContain("未知");
+  });
+
+  it("最近报告为空：画一句『还没有压测报告』，不画空列表", async () => {
+    const home = okHome();
+    home.recent_runs.items = [];
+    stubFetch({ home });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-home-recent-runs-empty")).toBeTruthy());
+    expect(screen.queryByTestId("perf-home-recent-runs-list")).toBeNull();
+  });
+
+  it("最近用例缺权限位：段内点名，最近报告照常（两段权限位不同）", async () => {
+    const home = okHome();
+    home.recent_cases.state = { ok: false, reason: "no_perm", detail: "缺 performance:case:read" };
+    stubFetch({ home });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-home-recent-cases-degrade")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-recent-cases-degrade").textContent)
+      .toContain("performance:case:read");
+    // 别段照常：报告那段吃的是进门位，不该被用例段的缺位拖累。
+    expect(screen.getByTestId("perf-home-rr-link-r-1")).toBeTruthy();
+  });
 });
+

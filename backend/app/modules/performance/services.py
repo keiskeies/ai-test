@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from pydantic import ValidationError
 from sqlalchemy import and_, column, func, or_, select, table
+from sqlalchemy import delete as sa_delete
 
 from app.core.db import new_id
 from app.core.errors import (
@@ -57,9 +58,10 @@ from app.modules.performance.executor_map import build_run_plan as _build_run_pl
 from app.modules.performance.executor_map import execute_plan as _execute_plan
 from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
-from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
+from app.modules.performance.models import PerfCase, PerfCaseFollower, PerfRun, PerfRunSample
 from app.shared.env_domains import DomainMissing, apply_domain, default_domain
 from app.shared.filters import _like
+from app.shared.object_change import ObjectChange, record_change
 from app.shared.pairs import pair_enabled, pair_kv, pair_rows
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
@@ -394,6 +396,41 @@ async def _last_run(db, case_id: str) -> PerfRun | None:
 
 
 _ENVIRONMENT = table("environment", column("id"), column("name"))
+
+# D601：变更流水的对象类型词（object_change 是 append-only 共享表，本域只认这一个词）。
+# 同 functional CHANGE_OBJECT_TYPE="functional_case" / api_test "api_definition" 的形状。
+CHANGE_OBJECT_TYPE = "perf_case"
+
+# 跨域零横向 import：变更历史的 actor 名按表名反射（同 functional services.py:55 的纪律）。
+APP_USER = table("app_user", column("id"), column("name"))
+
+
+async def _user_names(db, ids: set[str | None]) -> dict[str, str]:
+    """变更历史的 actor 名现查（流水表只存 actor_id，名字不是不可变事实）。"""
+    real = {i for i in ids if i}
+    if not real:
+        return {}
+    rows = (await db.execute(select(APP_USER.c.id, APP_USER.c.name).where(APP_USER.c.id.in_(real)))).all()
+    return {r.id: r.name for r in rows}
+
+
+async def _followed_ids(db, case_ids: set[str], user_id: str) -> set[str]:
+    """D601：一页一条 IN 查完「我关注了哪几条」，不逐行问（同 D234 功能用例口径）。
+
+    空集短路：列表空页 / 无用户身份时不发 SQL（_run_counts 的 F-16 教训：空集合发 IN ()
+    在部分方言上是语法错，且白问一次数据库）。
+    """
+    if not case_ids or not user_id:
+        return set()
+    rows = (await db.execute(select(PerfCaseFollower.case_id).where(
+        PerfCaseFollower.case_id.in_(case_ids),
+        PerfCaseFollower.user_id == user_id))).scalars().all()
+    return set(rows)
+
+
+async def _follower_count(db, case_id: str) -> int:
+    return int((await db.execute(select(func.count()).select_from(PerfCaseFollower).where(
+        PerfCaseFollower.case_id == case_id))).scalar_one())
 
 
 async def _env_names(db, env_ids: set[str]) -> dict[str, str]:
@@ -913,6 +950,22 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
             PerfCase.url.like(f"%{_like(kw)}%", escape="\\"),
             PerfCase.tags.like(f"%{_like(kw)}%", escape="\\"),
         ).self_group())
+    # D600：三个新筛选轴下推（台账 :71）。口径照抄 perf_run_list（同文件 :1487-1492）——
+    # created_by 精确匹配；since/until 是 [since, until) 半开区间，上界用 < 而不是 <=，
+    # 「到某日为止」指那日之前，含上界会把当天 00:00:00 整点那条也圈进来。naive 输入按 UTC
+    # 补齐（列是 UtcDateTime，存的是 aware）。⚠️ 这里用 updated_at 而非 created_at：台账原文
+    # 是「更新时间区间」，报告页那三枚筛的是 created_at（创建轴），两者是不同的轴——别照抄成
+    # created_at 把「更新时间」筛成「创建时间」。
+    if payload.created_by:
+        stmt = stmt.where(PerfCase.created_by == payload.created_by)
+    if payload.since is not None:
+        stmt = stmt.where(PerfCase.updated_at >= payload.since.replace(tzinfo=UTC))
+    if payload.until is not None:
+        stmt = stmt.where(PerfCase.updated_at < payload.until.replace(tzinfo=UTC))
+    # 环境精确匹配（PerfCase.env_id 有索引，models.py:46）。env_id 是 NULL 的用例不匹配任何
+    # 具体环境值（SQL 的 = 对 NULL 恒假），这与「不做未配环境档」的口径一致。
+    if payload.env_id:
+        stmt = stmt.where(PerfCase.env_id == payload.env_id)
     # D47-b 步 5a 口径（逐字对齐 adb_test/case_services.py:157-168 的先例）：
     # cursor 与 current 二选一。「我在哪」的两套真相一起到场是调用方的 bug，
     # 静默择一会把错位藏进翻页里，所以大声 400。
@@ -937,9 +990,13 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
     may_read_runs = match_perm(ctx.perms, "performance:report:read")
     run_counts = (await _run_counts(ctx.db, {c.id for c in page.items})
                   if may_read_runs else None)
-    return Page(items=[await _case_out(ctx.db, c, vnames, env_names, run_counts)
-                       for c in page.items],
-                next_cursor=page.next_cursor, total=page.total)
+    # D601：关注星是**现查**的（真相在 perf_case_follower，无冗余列），一页一条 IN 问完。
+    # 列表行只带 followed 不带总数（plans.tsx:212 同款取舍）；总数只有详情画。
+    followed = await _followed_ids(ctx.db, {c.id for c in page.items}, ctx.user_id)
+    items = [await _case_out(ctx.db, c, vnames, env_names, run_counts) for c in page.items]
+    for out in items:
+        out.followed = out.id in followed
+    return Page(items=items, next_cursor=page.next_cursor, total=page.total)
 
 
 @service(
@@ -951,7 +1008,12 @@ async def perf_case_get(payload: schemas.PerfCaseGetIn, ctx) -> schemas.PerfCase
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:read")
     assert ctx.db is not None
-    return await _case_out(ctx.db, await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id))
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    out = await _case_out(ctx.db, c)
+    # D601：详情现查关注（换人看翻 followed、count 是全局数不按人变——同 D231/D234 口径）。
+    out.followed = c.id in await _followed_ids(ctx.db, {c.id}, ctx.user_id)
+    out.follower_count = await _follower_count(ctx.db, c.id)
+    return out
 
 
 @service(
@@ -964,29 +1026,61 @@ async def perf_case_update(payload: schemas.PerfCaseUpdateIn, ctx) -> schemas.Pe
     ctx.require("performance:case:update")
     assert ctx.db is not None
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    # D601 变更流水（写法照 functional_case_update 的 D344 口径）：旧值必须在动手**之前**取，
+    # 下面逐字段比对、只收「真变了」的进 changes（每条 append 都写在该字段赋值之前）；
+    # 没改任何东西的保存不往时间线塞空流水（record_change 对空 changes 返回 0、不落行）。
+    changes: list[dict] = []
     simple = ("name", "method", "url", "concurrency", "duration_seconds", "ramp_up_seconds",
               "think_time_seconds", "timeout_ms", "on_sample_error", "project_public")
     for field in simple:
         v = getattr(payload, field)
         if v is not None:
+            if v != getattr(c, field):
+                changes.append({"field": field, "from": getattr(c, field), "to": v})
             setattr(c, field, v)
     if payload.headers is not None:
-        c.headers = [list(h) for h in payload.headers]
+        new_headers = [list(h) for h in payload.headers]
+        if new_headers != (c.headers or []):
+            changes.append({"field": "headers", "from": c.headers, "to": new_headers})
+        c.headers = new_headers
     if payload.body is not None:
-        c.body = _body_dump(payload.body)
+        new_body = _body_dump(payload.body)
+        if new_body != (c.body or {"type": "none", "content": None}):
+            changes.append({"field": "body", "from": c.body, "to": new_body})
+        c.body = new_body
     if payload.assertions is not None:
-        c.assertions = [a.model_dump(exclude_none=False) for a in payload.assertions]
+        new_assertions = [a.model_dump(exclude_none=False) for a in payload.assertions]
+        if new_assertions != (c.assertions or []):
+            changes.append({"field": "assertions", "from": c.assertions, "to": new_assertions})
+        c.assertions = new_assertions
     if payload.env_id_set:
+        if payload.env_id != c.env_id:
+            changes.append({"field": "env_id", "from": c.env_id, "to": payload.env_id})
         c.env_id = payload.env_id
     if payload.tags is not None:
-        c.tags = _tags_dump(payload.tags)
+        new_tags = _tags_dump(payload.tags)
+        if new_tags != c.tags:
+            changes.append({"field": "tags", "from": c.tags, "to": new_tags})
+        c.tags = new_tags
     if payload.description_set:
+        if payload.description != c.description:
+            changes.append({"field": "description", "from": c.description,
+                            "to": payload.description})
         c.description = payload.description
     # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
     if payload.version_set:
         if payload.version_id:
             await assert_version(ctx.db, c.project_id, payload.version_id)
+        if payload.version_id != c.version_id:
+            changes.append({"field": "version_id", "from": c.version_id,
+                            "to": payload.version_id})
         c.version_id = payload.version_id
+    # D601：变更流水与用例本体同事务落库（下面 commit 一并提交）；actor 记当前操作人。
+    # 空 changes 不落行（record_change 的既有语义），与功能用例同一条纪律。
+    await record_change(
+        ctx.db, project_id=c.project_id, object_type=CHANGE_OBJECT_TYPE, object_id=c.id,
+        action="perf_case_update", changes=changes or None, actor_id=ctx.user_id,
+    )
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
 
@@ -1029,6 +1123,97 @@ async def perf_case_restore(payload: schemas.PerfCaseDeleteIn, ctx) -> schemas.P
     c.status = "normal"
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
+
+
+@service(
+    perm="performance:case:update", effect="write", name="perf_case_follow",
+    description="关注性能用例（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/performance-cases/{case_id}/follow", "tags": ["performance"]},
+    tool=False,
+)
+async def perf_case_follow(payload: schemas.PerfCaseFollowIn, ctx) -> schemas.PerfCaseFollowOut:
+    """D601：关注是个人行为，但写副作用一律走写位（`performance:case:update`），
+    不借 read——只读角色不该改动关注行（同 D234 功能用例的裁定）。
+    回收站里的用例仍可关注（用户可能先关注等恢复；`_case` 不过滤 status）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:update")
+    assert ctx.db is not None
+    c = await _case(ctx.db, payload.project_id, payload.case_id)
+    existing = (await ctx.db.execute(select(PerfCaseFollower).where(
+        PerfCaseFollower.case_id == c.id,
+        PerfCaseFollower.user_id == ctx.user_id))).scalar_one_or_none()
+    if existing is None:
+        ctx.db.add(PerfCaseFollower(case_id=c.id, user_id=ctx.user_id,
+                                     project_id=c.project_id,
+                                     created_at=datetime.now(UTC)))
+        await ctx.db.commit()
+    return schemas.PerfCaseFollowOut(following=True,
+                                     follower_count=await _follower_count(ctx.db, c.id))
+
+
+@service(
+    perm="performance:case:update", effect="write", name="perf_case_unfollow",
+    description="取消关注性能用例（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/performance-cases/{case_id}/unfollow", "tags": ["performance"]},
+    tool=False,
+)
+async def perf_case_unfollow(payload: schemas.PerfCaseFollowIn, ctx) -> schemas.PerfCaseFollowOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:update")
+    assert ctx.db is not None
+    c = await _case(ctx.db, payload.project_id, payload.case_id)
+    await ctx.db.execute(sa_delete(PerfCaseFollower).where(
+        PerfCaseFollower.case_id == c.id,
+        PerfCaseFollower.user_id == ctx.user_id))
+    await ctx.db.commit()
+    return schemas.PerfCaseFollowOut(following=False,
+                                     follower_count=await _follower_count(ctx.db, c.id))
+
+
+@service(
+    perm="performance:case:read", effect="read", name="perf_case_change_list",
+    description="性能用例变更历史（object_change 流水，seq 最新在前）",
+    http={"method": "GET", "path": "/performance-cases/{case_id}/changes",
+          "tags": ["performance"]},
+)
+async def perf_case_change_list(payload: schemas.PerfCaseChangeListIn,
+                                 ctx) -> schemas.PerfCaseChangeListOut:
+    """性能用例的变更时间线读面（D601，台账 gap-E :76「变更历史可复用 objectchange」）。
+
+    为什么不复用 `object_change_list`（POST /object-changes）：那张读面的
+    `_TYPE_READ_PERM` 只认 defect / env，未知类型 400（D344 第一刀口径），而
+    objectchange 模块在只读名单里不许动。查询形状逐字同源：同一张
+    `app.shared.object_change`、同样按 (object_type, object_id) 过滤 + seq 降序 +
+    paginate_page 翻页——读的是同一份事实，只是权限位换成性能域的读位。
+
+    诚实边界：流水自 perf_case_update 接入 record_change 那天起才有；此前改过
+    多少轮，没有可考的记录，空列表就渲染空态，不编历史。
+
+    回收站里的用例仍可看历史（`_case` 不过滤 status）：历史是既成事实，回收不抹去它。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id)
+    stmt = (
+        select(ObjectChange)
+        .where(
+            ObjectChange.project_id == payload.project_id,
+            ObjectChange.object_type == CHANGE_OBJECT_TYPE,
+            ObjectChange.object_id == payload.case_id,
+        )
+        .order_by(ObjectChange.seq.desc())
+    )
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    names = await _user_names(ctx.db, {r.actor_id for r in page.items})
+    return schemas.PerfCaseChangeListOut(
+        items=[schemas.PerfCaseChangeOut(
+            id=r.id, seq=r.seq, action=r.action, entry=r.entry,
+            actor_id=r.actor_id, actor_name=names.get(r.actor_id or ""),
+            ts=schemas.iso(r.ts), changes=r.changes,
+        ) for r in page.items],
+        total=page.total,
+    )
 
 
 @service(

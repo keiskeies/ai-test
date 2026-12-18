@@ -78,6 +78,13 @@ function mockBackend() {
       // W1 异步化：run 只受理——回 {run_id, status:"queued"}（受理态），最终指标走报告页轮询。
       return resp({ run_id: "r1", status: "queued" });
     }
+    // D601：关注/取关（幂等；回执带操作后真实状态）。
+    if (url.endsWith("/performance-cases/c1/follow") && method === "POST") {
+      return resp({ following: true, follower_count: 1 });
+    }
+    if (url.endsWith("/performance-cases/c1/unfollow") && method === "POST") {
+      return resp({ following: false, follower_count: 0 });
+    }
     // G07 挂载腿要的两条候选/转换端点：默认兜底是空 items，不写死就永远"列表为空"，
     // 转换页签那条测试会假绿（它要点到 perf-apicase-pick-0）。
     if (url.includes("/api-case-view") && method === "GET") {
@@ -923,5 +930,64 @@ describe("performanceCases 行内定时任务入口（D598）", () => {
       subject_id: "c1",
       cron: "0 2 * * *",
     });
+  });
+});
+
+// ── D601：名称列关注星 ────────────────────────────────────────────────────────
+// 三件事：①有 update 位才渲染星（无权限不渲染，不是置灰）；②点它真发
+// POST /follow / /unfollow，body 是 {project_id, case_id}；③data-followed 跟的是
+// 回执里后端答的那一位，不是本地取反（幂等语义下「未关注也回 false」不报错）。
+// 有次数上限的轮询，不用 waitFor 重试有副作用的点击（vitest 坑，CLAUDE.md）。
+describe("performanceCases D601 关注星", () => {
+  const followCalls = (): Call[] =>
+    calls.filter((c) => c.method === "POST" && /\/performance-cases\/c1\/(follow|unfollow)$/.test(c.url));
+
+  it("有 update 位：行首有星，点一下发 follow，data-followed 翻真；再点发 unfollow 翻回", async () => {
+    renderPage();
+    await screen.findByText("压测首页");
+    const star = screen.getByTestId("perf-follow-c1");
+    expect(star.getAttribute("data-followed")).toBe("false");
+    fireEvent.click(star);
+    await waitFor(() => expect(followCalls().length).toBe(1));
+    expect(followCalls()[0].url).toContain("/performance-cases/c1/follow");
+    expect(followCalls()[0].body).toEqual({ project_id: "p1", case_id: "c1" });
+    await waitFor(() => expect(screen.getByTestId("perf-follow-c1").getAttribute("data-followed")).toBe("true"));
+    fireEvent.click(screen.getByTestId("perf-follow-c1"));
+    await waitFor(() => expect(followCalls().length).toBe(2));
+    expect(followCalls()[1].url).toContain("/performance-cases/c1/unfollow");
+    await waitFor(() => expect(screen.getByTestId("perf-follow-c1").getAttribute("data-followed")).toBe("false"));
+  });
+
+  it("缺 performance:case:update：整枚星不渲染（不是灰钮）", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["performance:case:read", "performance:case:create",
+        "performance:case:run", "env:config:*", "version:read"] },
+    });
+    renderPage();
+    await screen.findByText("压测首页");
+    expect(screen.queryByTestId("perf-follow-c1"),
+      "无 update 位要整项不渲染，不是画一枚按不动的灰钮").toBeNull();
+  });
+
+  it("取关失败（网络层拒绝）：不本地取反，data-followed 保持原值", async () => {
+    renderPage();
+    await screen.findByText("压测首页");
+    // 先关注成功（真关注），再让 unfollow 翻脸：失败后星必须还是「已关注」。
+    fireEvent.click(screen.getByTestId("perf-follow-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-follow-c1").getAttribute("data-followed")).toBe("true"));
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/performance-cases/c1/unfollow")) {
+        calls.push({ url, method: "POST" });
+        return { ok: false, status: 500,
+          json: async () => ({ code: "internal", message: "挂了" }) } as unknown as Response;
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    fireEvent.click(screen.getByTestId("perf-follow-c1"));
+    await waitFor(() => expect(followCalls().some((c) => c.url.includes("/unfollow"))).toBe(true));
+    // 失败后状态不变：后端没答「取关成功」，前端不许自己改旗标（两方向都不撒谎）。
+    expect(screen.getByTestId("perf-follow-c1").getAttribute("data-followed")).toBe("true");
   });
 });

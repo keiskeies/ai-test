@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, Boolean, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -89,6 +89,24 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     # 回填 "request" 的理由，不是编造默认值）。二期接 remote_node/k8s 分发时不改存量行形状。
     executor_kind: Mapped[str] = mapped_column(String(16), nullable=False,
                                                default="local", server_default="local")
+
+
+class PerfCaseFollower(Base):
+    """性能用例关注人（D601，台账 gap-E :76）：与 `scenario_follower`（0075）逐字同构。
+
+    真相是「这一行在不在」，不建 followed 冗余列；`project_id` 冗余带索引供
+    「只看我关注的」按项目过滤。**无外键**（全仓纪律）；软删（回收站）**不清**关注行
+    ——与功能用例/场景同款：回收再恢复，关注还在。perf_case 无 purge（无硬删出口），
+    取关（perf_case_unfollow）是唯一删除路径。
+    """
+
+    __tablename__ = "perf_case_follower"
+
+    case_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
 
 class PerfRun(ProjectScopedMixin, TimestampMixin, Base):

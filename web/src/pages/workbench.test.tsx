@@ -4,7 +4,7 @@
 // 两条最要紧的诚实断言：通过率 null 画「-」不画 0%；未开放批次的快捷入口是 disabled。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useSearchParams } from "react-router-dom";
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
 Object.defineProperty(window, "matchMedia", {
@@ -104,6 +104,12 @@ function renderPage() {
 }
 
 // 「→ 打开」要验真落地：内存路由挂 /scene/:id 探针（adbCaseDetail.test.tsx 同款套路）
+// 落地探针：把 search 一起显形。data-testid 固定，另加一个 data-search 属性。
+function LandedSearch({ testId }: { testId: string }) {
+  const [sp] = useSearchParams();
+  return <div data-testid={testId} data-search={sp.toString()} />;
+}
+
 function renderPageWithLanding() {
   return render(
     <MemoryRouter>
@@ -114,6 +120,9 @@ function renderPageWithLanding() {
         <Route path="/plans/:id" element={<div data-testid="landed-plan" />} />
         <Route path="/reviews/:id" element={<div data-testid="landed-review" />} />
         <Route path="/workbench/todo" element={<div data-testid="landed-todo" />} />
+        {/* D612：创建四桶的落点要验「查询串真的带上了桶名」，所以探针把 location.search
+            一起写进 DOM（只验落地到的路由验不出 ?tab= 丢没丢）。 */}
+        <Route path="/workbench/creation" element={<LandedSearch testId="landed-creation" />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -665,14 +674,41 @@ describe("我的待办（D227：待我执行 / 待我评审，total 与列表分
     fireEvent.click(link);
     expect(await screen.findByTestId("landed-todo")).not.toBeNull();
   });
+
+  // D612：四格逐个点，落点必须**带上桶名**。只验「落到 /workbench/creation」验不出
+  // ?tab= 丢没丢——而丢了这个参数，创建页就只会显示默认桶，用户看到的是另一个数。
+  // 四桶读数故意互不相同（11/22/33/44），这样「拼错桶名」在页面上就会显示别人的数。
+  it.each([
+    ["case", 11],
+    ["defect", 22],
+    ["scenario", 33],
+    ["perf_case", 44],
+  ])("D612 点「我创建」第 %s 格：落到 /workbench/creation?tab=%s", async (bucket, _n) => {
+    mockFetch(STATS_FOR_DRILL);
+    renderPageWithLanding();
+    fireEvent.click(await screen.findByTestId("wb-contrib-created-" + bucket));
+    const landed = await screen.findByTestId("landed-creation");
+    expect(landed.getAttribute("data-search")).toBe("tab=" + bucket);
+  });
 });
 
-// D238：我的关注与创建（只含真有创建者列的两种）
+// 落点测试专用 fixture：四桶读数互不相同（11/22/33/44），拼错桶名会显示别人的数。
+const STATS_FOR_DRILL: WorkbenchStats = {
+  ...EMPTY_STATS,
+  contribution: {
+    functional_case_created: 11, defect_created_7d: 22,
+    scenario_created: 33, perf_case_created: 44,
+    followed_plan: 0, followed_functional_case: 0, followed_defect: 0, followed_total: 0,
+  },
+};
+
+// D238 我的关注与创建；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 压测用例）。
 describe("D238 我的关注与创建", () => {
   const STATS: WorkbenchStats = {
     ...EMPTY_STATS,
     contribution: {
       functional_case_created: 4, defect_created_7d: 2,
+      scenario_created: 7, perf_case_created: 1,
       followed_plan: 3, followed_functional_case: 5, followed_defect: 1, followed_total: 9,
     },
   };
@@ -683,15 +719,34 @@ describe("D238 我的关注与创建", () => {
     const created = await screen.findByTestId("wb-contrib-created");
     expect(created.textContent).toContain("功能用例 4");
     expect(created.textContent).toContain("近 7 天缺陷 2");
-    // 资产总数 12/30/5/3/4 不许出现在「我创建」里（只有两列有 created_by）
+    // D612 新两桶：场景与压测用例逐条列出，各自点名自己的读数
+    expect(created.textContent).toContain("场景 7");
+    expect(created.textContent).toContain("压测用例 1");
+    // 资产总数 12/30/5/3/4 不许出现在「我创建」里（只有那四张表有 created_by）
     expect(created.textContent).not.toContain("12");
     const followed = screen.getByTestId("wb-contrib-followed");
     expect(followed.textContent).toContain("计划 3");
     expect(followed.textContent).toContain("功能用例 5");
     expect(followed.textContent).toContain("缺陷 1");
     expect(followed.textContent).toContain("共 9");
+    // 合计 = 四桶之和 4+2+7+1 = 14；D612 之前是 6，这个数变了就是四桶都进了合计
     expect(screen.getByTestId("wb-contribution-counts").textContent)
-      .toBe("我关注 9 · 我创建 6");
+      .toBe("我关注 9 · 我创建 14");
+  });
+
+  it("D612 缺列的四类画「不可用」说明，不画 0", async () => {
+    mockFetch(STATS);
+    renderPage();
+    // 接口定义 / 接口用例 / UI 用例 / ADB 用例没有 created_by 列 ⇒ 后端不给键 ⇒
+    // 界面只能说「算不出来」，画 0 会把「没人记得是谁建的」谎报成「一个都没建」。
+    const un = await screen.findByTestId("wb-contrib-created-unavailable");
+    expect(un.textContent).toContain("接口定义");
+    expect(un.textContent).toContain("ADB 用例");
+    expect(un.textContent).toContain("不记创建人");
+    // 这四类**不出现**在四桶的格子里（既没有标签也没有数字位）
+    const created = screen.getByTestId("wb-contrib-created");
+    expect(created.textContent).not.toContain("接口用例 0");
+    expect(created.textContent).not.toContain("UI 用例 0");
   });
 
   it("老后端没有 contribution 时按全零渲染，不 undefined", async () => {
@@ -699,6 +754,8 @@ describe("D238 我的关注与创建", () => {
     renderPage();
     const created = await screen.findByTestId("wb-contrib-created");
     expect(created.textContent).toContain("功能用例 0");
+    expect(created.textContent).toContain("场景 0");
+    expect(created.textContent).toContain("压测用例 0");
     expect(screen.getByTestId("wb-contrib-followed").textContent).toContain("共 0");
   });
 });

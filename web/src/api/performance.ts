@@ -67,7 +67,34 @@ export type PerfCase = {
   run_count?: number | null;
   version_id?: string | null;
   version_name?: string | null;
+  /** D601：关注态。**现查** perf_case_follower 的结果，不存前端第二份真相。
+   *  列表行只带 followed（不带总数：列表不做每页 GROUP BY，总数只在详情回答）；
+   *  详情两问都有（follower_count 不存冗余列）。 */
+  followed?: boolean;
+  follower_count?: number | null;
 };
+
+// ── D601：压测用例关注 + 变更历史 ─────────────────────────────────────────
+// gen:api 禁跑，生成物里还没有这三个模型；手写交集与后端 schemas.PerfCaseFollowOut /
+// PerfCaseChangeOut / PerfCaseChangeListOut 逐字段一致（同 plan.ts D231 的做法）。
+
+/** 关注/取关的回执（幂等：重复关注 following 仍 true；未关注也回 false 不报错）。 */
+export type PerfCaseFollowOut = { following: boolean; follower_count: number };
+
+/** 一行变更流水（object_change 表 append-only 的镜像；D344 时间线同款字段级前后值）。 */
+export type PerfCaseChange = {
+  id: string;
+  seq: number;
+  action: string;
+  entry: string;
+  actor_id?: string | null;
+  /** 现查（流水表只存 actor_id，名字不是不可变事实）。 */
+  actor_name?: string | null;
+  ts?: string | null;
+  changes?: { field: string; from?: unknown; to?: unknown }[] | null;
+};
+
+export type PerfCaseChangeListOut = { items: PerfCaseChange[]; total: number };
 
 export type PerfSample = {
   id: string;
@@ -365,7 +392,12 @@ export const perfApi = {
   // 不带 current 时后端走游标老路径、`next_cursor` 有意义；带 current 时读 `total`（页脚「共 N 条」）。
   list: (projectId: string,
          opts: { recycled?: boolean; cursor?: string; current?: number; size?: number;
-                 version_id?: string; keyword?: string } = {}) =>
+                 version_id?: string; keyword?: string;
+                 // D600：创建人 / 更新时间区间 / 环境三个新筛选轴（后端 PerfCaseListIn 同名字段）。
+                 // qs 会跳过 undefined/null/""，所以不传的轴不会变成空串查询条件
+                 // （created_by="" 会被后端当成「筛 created_by 为空串」而不是「不筛」——
+                 //  空串归一成 undefined 由调用方负责，与报告页 hasFilter 的口径一致）。
+                 created_by?: string; since?: string; until?: string; env_id?: string } = {}) =>
     get<Page<PerfCase>>("/performance-cases?" + qs({ project_id: projectId, ...opts }), { silent: true }),
 
   get: (caseId: string, projectId: string) =>
@@ -459,4 +491,19 @@ export const perfApi = {
 
   fromScenario: (body: PerfFromScenarioIn) =>
     post<PerfCaseConvertOut>("/performance-cases/from-scenario", body),
+
+  // D601：关注/取关（后端 perf_case_follow / perf_case_unfollow，perm performance:case:update）。
+  // 幂等：重复关注仍一行；未关注取关不报错，follower_count 是操作后现查的行数。
+  follow: (caseId: string, body: { project_id: string; case_id: string }) =>
+    post<PerfCaseFollowOut>("/performance-cases/" + enc(caseId) + "/follow", body),
+
+  unfollow: (caseId: string, body: { project_id: string; case_id: string }) =>
+    post<PerfCaseFollowOut>("/performance-cases/" + enc(caseId) + "/unfollow", body),
+
+  // D601：变更历史（后端 perf_case_change_list，perm performance:case:read）。
+  // seq 最新在前；total 吃同一份条件；诚实边界：流水自 record_change 接入那天起才有。
+  changeList: (caseId: string, projectId: string,
+               opts: { current?: number; size?: number } = {}) =>
+    get<PerfCaseChangeListOut>("/performance-cases/" + enc(caseId) + "/changes?" +
+      qs({ project_id: projectId, ...opts })),
 };

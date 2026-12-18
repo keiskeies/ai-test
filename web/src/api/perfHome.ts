@@ -41,11 +41,42 @@ export type PerfHomeSchedules = {
   note: string;
 };
 
+/** D618：最近一条压测用例。 */
+export type PerfHomeRecentCase = {
+  id: string;
+  name: string;
+  updated_at: string | null;
+};
+
+/** D618：最近一条压测报告。case_name 是生成时的快照名，改名后不回溯（与报告列表同尺）。 */
+export type PerfHomeRecentRun = {
+  id: string;
+  case_name: string;
+  status: string;
+  created_at: string | null;
+};
+
+export type PerfHomeRecentCasesBlock = {
+  state: PerfHomeSectionState;
+  items: PerfHomeRecentCase[];
+  note: string;
+};
+
+export type PerfHomeRecentRunsBlock = {
+  state: PerfHomeSectionState;
+  items: PerfHomeRecentRun[];
+  note: string;
+};
+
 export type PerfHome = {
   cases: PerfHomeCases;
   reports: PerfHomeReports;
   running: PerfHomeRunning;
   schedules: PerfHomeSchedules;
+  /** D618：最近用例（与用例段同权限位）。 */
+  recent_cases: PerfHomeRecentCasesBlock;
+  /** D618：最近报告（进门位已保证 report:read）。 */
+  recent_runs: PerfHomeRecentRunsBlock;
 };
 
 const enc = encodeURIComponent;

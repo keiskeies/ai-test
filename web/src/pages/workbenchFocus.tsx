@@ -14,7 +14,7 @@
 // 有的 unfollow 端点（POST /<域>/{id}/unfollow，幂等），权限位按各域 update 位判——
 // 缺位不渲染按钮（无权限的按钮不渲染，不是置灰）。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
@@ -25,7 +25,18 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, post } from "../api/client";
 import { workbenchListApi, type WorkbenchFocusPage } from "../api/workbench";
 
-type Tab = "plan" | "case" | "defect" | "scenario" | "review" | "api_def" | "api_case";
+type Tab = "plan" | "case" | "defect" | "scenario" | "review" | "api_def" | "api_case" | "perf_case";
+
+// D611/D613：八桶的下钻落点 /workbench/focus?bucket=<桶>。枚举与下面 Tab 联合、
+// 后端 follow_queries 的八条 Select 同源——改一处要改三处（与 workbenchTodo 的
+// BUCKETS 同一条纪律：那份注释已把「三处同源」写死，这里是第三处）。
+// 写端 helper 住 shared/homeDrilldown（台账 §2.2.2：禁止各页手拼 '?bucket='），
+// 与待办 8 桶的 todoDrillHref 同形。
+const BUCKETS: Tab[] = ["plan", "case", "defect", "scenario", "review", "api_def", "api_case", "perf_case"];
+
+function isBucket(s: string | null): s is Tab {
+  return s !== null && (BUCKETS as string[]).includes(s);
+}
 
 const NO_DATA = "-";
 
@@ -33,7 +44,18 @@ export default function WorkbenchFocusPage() {
   const { project, user } = useAuth();
   const nav = useNavigate();
   const perms = useMemo(() => patternsForProject(project, user?.is_system_admin), [project, user]);
-  const [tab, setTab] = useState<Tab>("plan");
+  // D611：/workbench/focus?bucket=<桶> 的读端。**两件事都要做，缺一件都是坏的**：
+  //   (1) 首帧就读 URL——只在 useEffect 里同步会让首帧闪一下默认桶再跳，
+  //       而「点工作台某格进来看到的就是那一桶」正是这个落点存在的唯一理由。
+  //   (2) useEffect 跟随 URL 变化——页签在同一 pane 内（TabPanes 按 pathname 认页，
+  //       查询串变了不换 pane），所以从工作台再次点同一页的别的格会改 URL 而不重挂载。
+  // 非法桶回落 plan（本页默认桶）：URL 是用户能手改的输入，不能因为一个拼错的桶就白屏。
+  const [sp, setSp] = useSearchParams();
+  const urlBucket = sp.get("bucket");
+  const [tab, setTab] = useState<Tab>(isBucket(urlBucket) ? urlBucket : "plan");
+  useEffect(() => {
+    if (isBucket(urlBucket) && urlBucket !== tab) setTab(urlBucket);
+  }, [urlBucket, tab]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [data, setData] = useState<WorkbenchFocusPage | null>(null);
@@ -60,6 +82,17 @@ export default function WorkbenchFocusPage() {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [tab]);
 
+  // 手点页签也把选择回写 URL（replace: true 不塞历史记录：页签来回点不是「导航」，
+  // 返回键该回到进本页之前，而不是在七个桶之间倒退）。与 workbenchTodo 的 pickTab 同形。
+  const pickTab = (t: Tab): void => {
+    setTab(t);
+    setSp((prev) => {
+      const n = new URLSearchParams(prev);
+      n.set("bucket", t);
+      return n;
+    }, { replace: true });
+  };
+
   const bucketTotal = (t: Tab): number | null => {
     if (!data) return null;
     if (t === "plan") return data.plan_total;
@@ -68,7 +101,10 @@ export default function WorkbenchFocusPage() {
     if (t === "scenario") return data.scenario_total;
     if (t === "review") return data.review_total;
     if (t === "api_def") return data.api_def_total;
-    return data.api_case_total;
+    if (t === "api_case") return data.api_case_total;
+    // D601：压测桶是**可选**字段（见 api/workbench.ts 注释），缺省按 0 画——
+    // 桶不存在与桶为空是两回事，但这里没有第三种真相可说，0 是如实的缺省。
+    return data.perf_case_total ?? 0;
   };
   const total = bucketTotal(tab);
 
@@ -84,7 +120,9 @@ export default function WorkbenchFocusPage() {
       else if (t === "scenario") await post("/scenarios/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, scenario_id: id });
       else if (t === "review") await post("/case-reviews/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, review_id: id });
       else if (t === "api_def") await post("/api-definitions/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, definition_id: id });
-      else await post("/api-cases/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, case_id: id });
+      else if (t === "api_case") await post("/api-cases/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, case_id: id });
+      // D601：压测用例取关（后端 perf_case_unfollow，POST /performance-cases/{id}/unfollow）。
+      else await post("/performance-cases/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, case_id: id });
       message.success("已取消关注");
       await load();
     } catch { /* client 已 toast */ }
@@ -99,6 +137,7 @@ export default function WorkbenchFocusPage() {
     review: "review:review:update",
     api_def: "api:def:update",
     api_case: "api:case:update",
+    perf_case: "performance:case:update",
   };
   const canUnfollow = (t: Tab): boolean => can(perms, unfollowPerm[t]);
 
@@ -118,10 +157,11 @@ export default function WorkbenchFocusPage() {
     review: { to: "/reviews", label: "去看用例评审" },
     api_def: { to: "/api", label: "去看接口定义" },
     api_case: { to: "/api-cases", label: "去看接口用例" },
+    perf_case: { to: "/performance-cases", label: "去看性能用例" },
   };
   const bucketName: Record<Tab, string> = {
     plan: "计划", case: "功能用例", defect: "缺陷", scenario: "场景",
-    review: "用例评审", api_def: "接口定义", api_case: "接口用例",
+    review: "用例评审", api_def: "接口定义", api_case: "接口用例", perf_case: "压测用例",
   };
 
   const emptyFor = (what: Tab) => (
@@ -141,7 +181,7 @@ export default function WorkbenchFocusPage() {
   return (
     <div className="tp-fill-stack" data-testid="page-wb-focus">
       <PageHead title="我的关注"
-        desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义与接口用例。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
+        desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义、接口用例与压测用例。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="focus-error"
@@ -158,11 +198,13 @@ export default function WorkbenchFocusPage() {
               <StatBlock {...statProps("review", "关注评审", "focus-total-review")} />
               <StatBlock {...statProps("api_def", "关注接口定义", "focus-total-api-def")} />
               <StatBlock {...statProps("api_case", "关注接口用例", "focus-total-api-case")} />
+              {/* D601：第八桶（压测用例）。与后端 WorkbenchFocusOut 的 perf_case_total 同源。 */}
+              <StatBlock {...statProps("perf_case", "关注压测用例", "focus-total-perf-case")} />
               <StatBlock label="共关注" size="md" testId="focus-total-all"
                 value={data ? data.followed_total : NO_DATA}
-                hint="七桶之和，与分桶同一条查询" />
+                hint="八桶之和，与分桶同一条查询" />
             </div>
-            <Tabs data-testid="focus-tabs" activeKey={tab} onChange={(k) => setTab(k as Tab)}
+            <Tabs data-testid="focus-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
               style={{ padding: "0 16px" }}
               items={[
                 { key: "plan", label: `计划${data ? " " + data.plan_total : ""}` },
@@ -172,6 +214,7 @@ export default function WorkbenchFocusPage() {
                 { key: "review", label: `评审${data ? " " + data.review_total : ""}` },
                 { key: "api_def", label: `接口定义${data ? " " + data.api_def_total : ""}` },
                 { key: "api_case", label: `接口用例${data ? " " + data.api_case_total : ""}` },
+                { key: "perf_case", label: `压测用例${data ? " " + (data.perf_case_total ?? 0) : ""}` },
               ]} />
             {tab === "plan" && (
               <Table data-testid="focus-table" rowKey="plan_id" loading={loading}
@@ -307,6 +350,28 @@ export default function WorkbenchFocusPage() {
                         : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
                   { title: "操作", key: "ops", width: 100,
                     render: (_, r) => unfollowBtn("api_case", r.case_id) },
+                ]} />
+            )}
+            {/* D601：压测用例桶。行形状与接口用例桶同构（case_id/case_name/case_status）。
+                perf_cases 是可选字段：缺省 [] 时表格走空态（emptyFor("perf_case")），
+                不拿 undefined 当 dataSource 喂 antd。 */}
+            {tab === "perf_case" && (
+              <Table data-testid="focus-table" rowKey="case_id" loading={loading}
+                dataSource={data?.perf_cases ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("perf_case") }}
+                columns={[
+                  { title: "压测用例", dataIndex: "case_name",
+                    render: (v: string, r) => (
+                      <Typography.Link data-testid={"focus-open-perf-case-" + r.case_id}
+                        onClick={() => nav("/performance-cases")} strong>{v}</Typography.Link>
+                    ) },
+                  { title: "状态", dataIndex: "case_status", width: 110,
+                    render: (v: string | null) => (v == null
+                      ? <Tag>已不存在</Tag>
+                      : v === "recycled" ? <Tag color="orange">回收站</Tag>
+                        : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("perf_case", r.case_id) },
                 ]} />
             )}
             <div className="tp-cardfoot">

@@ -96,7 +96,8 @@ def _out(link: ShareLink) -> schemas.ShareOut:
         has_password=bool(link.password_hash), expires_at=schemas.iso(link.expires_at),
         revoked_at=schemas.iso(link.revoked_at), view_count=link.view_count,
         last_viewed_at=schemas.iso(link.last_viewed_at),
-        created_at=schemas.iso(link.created_at))
+        created_at=schemas.iso(link.created_at),
+        created_by=link.created_by)
 
 
 @service(

@@ -23,8 +23,9 @@ import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { apiHomeApi, type ApiHomeOut, type HomeSectionState } from "../api/apiHome";
+import { apiHomeApi, type ApiHomeOut, type HomeScheduleItem, type HomeSectionState } from "../api/apiHome";
 import { homeDrillHref } from "../shared/homeDrilldown";
+import { scheduleSubjectLabel } from "../shared/scheduleSubject";
 import { fmtTime } from "../shared/timefmt";
 
 /** 一段的「没取到」文案（track.tsx degradeText 同形）：请求失败优先，其次后端点名，都没有则 null。 */
@@ -229,8 +230,64 @@ function ApiHomeBody() {
               );
             })()}
           </Card>
+
+          {/* ── D616 定时任务：计数 + 已启用清单。放在失败率之前：它是「资产在不在跑」,
+              比「跑得准不准」先该被看到。 ── */}
+          <Card size="small" title="定时任务" data-testid="apihome-schedules"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">
+              {/* 「已启用」不是「运行中」：Beat 每轮读 enabled 行现算 crontab，
+                  行本身没有 running 态。把配置态说成运行态是撒谎。 */}
+              已启用 {data.schedules.enabled} / 共 {data.schedules.total}
+            </Typography.Text>}>
+            {(() => {
+              const d = degradeText(false, data.schedules.state);
+              if (d) {
+                return (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-schedules-degrade">
+                    {d}
+                  </Typography.Text>
+                );
+              }
+              const s = data.schedules;
+              if (s.total === 0) {
+                // 取到但为空：说怎么创建，不画一张空表（空表 + 表头 = 让人以为有数据没加载出来）。
+                return (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-schedules-empty">
+                    本项目还没有接口侧的定时任务（场景 / 计划 / 计划报告 / 压测用例四类）。
+                  </Typography.Text>
+                );
+              }
+              return (
+                <>
+                  <Table<HomeScheduleItem>
+                    size="small" rowKey="id" pagination={false}
+                    columns={[
+                      { title: "名称", dataIndex: "name", key: "n" },
+                      // 主体类型走词表，不在页面里另写一份中文（shared/subjectVocab）。
+                      { title: "主体", dataIndex: "subject_type", key: "t",
+                        render: (v: string) => scheduleSubjectLabel(v) },
+                      { title: "执行计划", dataIndex: "cron", key: "c",
+                        render: (v: string) => <code>{v}</code> },
+                    ]}
+                    dataSource={s.items}
+                  />
+                  {/* 口径原文照上屏；停用数只在 >0 时说一句，避免 0 个停用也要念一遍。 */}
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-schedules-note">
+                    {s.note}
+                  </Typography.Text>
+                  {s.total - s.enabled > 0 && (
+                    <Typography.Text type="secondary" className="tp-text-sm"
+                      data-testid="apihome-schedules-disabled" style={{ display: "block" }}>
+                      另有 {s.total - s.enabled} 个已停用，未列入上表。
+                    </Typography.Text>
+                  )}
+                </>
+              );
+            })()}
+          </Card>
         </>
       )}
+
 
       {!data && !failed && !loading && (
         <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-idle">

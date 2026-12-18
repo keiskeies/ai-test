@@ -2,8 +2,11 @@
 
 契约（对应 workbench/services.py `WorkbenchContribution` 的 docstring）：
 
-1. **我创建的**只算有创建者列的两种：功能用例（normal，不含回收站）与近 7 天缺陷
-   （`created_at >= 窗口起点`，不含回收站）。接口/场景/UI/ADB 没有创建者列，不硬算。
+1. **我创建的**只算有创建者列的：功能用例（normal，不含回收站）、近 7 天缺陷
+   （`created_at >= 窗口起点`，不含回收站），以及 D612 补的场景与性能用例（各不含回收）。
+   **接口定义/接口用例/UI 用例/ADB 用例仍不硬算**——那四张表没有创建者列（D612 逐域
+   查过模型，逐列证据抄在 follow_queries 模块注），算不出来就不给键、不给 0。
+   本文件只钉前两桶与关注三桶的既有语义；四桶的完整判据在 test_d612_workbench_contribution.py。
 2. **我关注的**三桶来自三张关注表，按 (project_id, user_id) 现查；`followed_total`
    等于三桶之和，不是另一次查询。
 3. **跨项目隔离**：别项目的用例/缺陷/关注行不串入。
@@ -91,9 +94,14 @@ async def test_my_created_and_followed(client, session, make_user) -> None:
     await session.commit()
 
     mine = await _stats(client, hb, pid)
+    # D612 起 contribution 多两桶（scenario_created / perf_case_created）。本用例没造场景与
+    # 压测用例的行，所以两桶是 0——这里**照实写 0**，与 test_d612 的「缺列域不给键」不是一回事：
+    # 那四类是「算不出来」（响应里没有键），这两桶是「算得出来且真的一个都没有」。
     assert mine == {
         "functional_case_created": 2,
         "defect_created_7d": 1,
+        "scenario_created": 0,
+        "perf_case_created": 0,
         "followed_plan": 2,
         "followed_functional_case": 1,
         "followed_defect": 1,

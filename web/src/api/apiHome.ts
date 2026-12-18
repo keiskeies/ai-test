@@ -40,6 +40,27 @@ export interface HomeFailRateBlock {
   note: string;
 }
 
+export interface HomeScheduleItem {
+  id: string;
+  name: string;
+  subject_type: string;
+  cron: string;
+  enabled: boolean;
+  /** 最近一次触发回执；null = 库里就没记（与「跑了但没回执」在库里是同一件事，不编文案）。 */
+  last_run: Record<string, unknown> | null;
+}
+
+export interface HomeScheduleBlock {
+  state: HomeSectionState;
+  /** 四类主体全部（含停用）。 */
+  total: number;
+  /** 其中 enabled=1 —— 首页这一段要的「已启用」，不叫「运行中」：Beat 每轮现算
+   *  crontab，行本身没有 running 态。 */
+  enabled: number;
+  items: HomeScheduleItem[];
+  note: string;
+}
+
 export interface ApiHomeOut {
   state: HomeSectionState;      // counts 段（缺 api:case:read 时点名）
   definitions: number;
@@ -50,6 +71,8 @@ export interface ApiHomeOut {
   definitions_note: string;
   scenarios_note: string;
   recent: HomeRecentBlock;
+  /** D616：定时任务段。 */
+  schedules: HomeScheduleBlock;
   fail_rate: HomeFailRateBlock;
 }
 

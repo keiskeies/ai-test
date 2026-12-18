@@ -17,6 +17,9 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { perfHomeApi, type PerfHome, type PerfHomeSectionState } from "../api/perfHome";
+// D618：最近列表要显示时刻。用 shared/timefmt 的 fmtTime（它带仓内统一的展示时区口径），
+// 不在页面里 toLocaleString——那样同一份数据在不同浏览器会显示成不同时刻。
+import { fmtTime } from "../shared/timefmt";
 
 /** 一段 slice 的「没取到」文案（track.tsx 同式）：请求失败优先，其次后端点名，都没有则 null。 */
 function degradeText(failed: boolean, state: PerfHomeSectionState | undefined): string | null {
@@ -180,6 +183,122 @@ function HomeBody() {
           </>
         )}
       </Card>
+
+      {/* ── D618：MS 性能首页的两条「最近 N 条」直达（本仓原先只有计数）。 ──
+          跳转口径（自行裁定，理由写在紧邻注释）：
+          · 最近报告 → **直达详情页** /performance-reports/:id，这条是真定位；
+          · 最近用例 → 跳用例列表页 /performance-cases。用例列表页没有「按 id 打开」的路由
+            （app.tsx 只有 performance-cases 与 performance-reports/:runId 两条），且它的
+            搜索词是纯本地 state、不读 URL —— 所以带 ?kw= 过去会**静默失效**（用户看到
+            一个没筛的列表，以为筛了）。宁可只跳列表页并在行内写清是哪条，也不发一个会骗人
+            的参数。等列表页接了 URL 搜索词，这里加参数即可。 ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 16 }}>
+        <Card size="small" title="最近用例" data-testid="perf-home-recent-cases">
+          {(() => {
+            const d = degradeText(failed, data?.recent_cases.state);
+            if (d) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-cases-degrade">{d}</Typography.Text>
+              );
+            }
+            if (!data) return null;
+            const items = data.recent_cases.items;
+            if (items.length === 0) {
+              // 取到但为空：说怎么创建，不画一张空列表（空列表 + 表头会让人以为没加载完）。
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-cases-empty">
+                  还没有压测用例。
+                </Typography.Text>
+              );
+            }
+            return (
+              <>
+                <div data-testid="perf-home-recent-cases-list">
+                  {items.map((it) => (
+                    <div key={it.id} data-testid={"perf-home-rc-" + it.id}
+                      style={{ display: "flex", gap: 8, alignItems: "baseline",
+                        padding: "3px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                      <Typography.Link onClick={() => nav("/performance-cases")}
+                        data-testid={"perf-home-rc-link-" + it.id}>
+                        {it.name || "（未命名）"}
+                      </Typography.Link>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
+                        {it.updated_at ? fmtTime(it.updated_at) : "—"}
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </div>
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-cases-note" style={{ display: "block", marginTop: 8 }}>
+                  {data.recent_cases.note}
+                </Typography.Text>
+                <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
+                  data-testid="perf-home-recent-cases-open" onClick={() => nav("/performance-cases")}>
+                  打开用例列表
+                </Button>
+              </>
+            );
+          })()}
+        </Card>
+
+        <Card size="small" title="最近报告" data-testid="perf-home-recent-runs">
+          {(() => {
+            const d = degradeText(failed, data?.recent_runs.state);
+            if (d) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-runs-degrade">{d}</Typography.Text>
+              );
+            }
+            if (!data) return null;
+            const items = data.recent_runs.items;
+            if (items.length === 0) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-runs-empty">
+                  还没有压测报告。
+                </Typography.Text>
+              );
+            }
+            return (
+              <>
+                <div data-testid="perf-home-recent-runs-list">
+                  {items.map((it) => (
+                    <div key={it.id} data-testid={"perf-home-rr-" + it.id}
+                      style={{ display: "flex", gap: 8, alignItems: "baseline",
+                        padding: "3px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                      {/* 报告有详情路由，这里就是真直达（与上面用例那格不同）。 */}
+                      <Typography.Link
+                        // ?from=performance-home：详情页的「返回」要能退回首页。名单在
+                        // performanceReport.tsx 的 PERF_REPORT_ORIGINS，那里有一条扫源码的门
+                        // 对账两侧（漏登记红的是门，不是用户点错地方）。
+                        onClick={() => nav("/performance-reports/" + it.id + "?from=performance-home")}
+                        data-testid={"perf-home-rr-link-" + it.id}>
+                        {it.case_name || "（用例已删除）"}
+                      </Typography.Link>
+                      <Tag data-testid={"perf-home-rr-status-" + it.id}>{it.status}</Tag>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {it.created_at ? fmtTime(it.created_at) : "—"}
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </div>
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-runs-note" style={{ display: "block", marginTop: 8 }}>
+                  {data.recent_runs.note}
+                </Typography.Text>
+                <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
+                  data-testid="perf-home-recent-runs-open" onClick={() => nav("/performance-reports")}>
+                  打开报告列表
+                </Button>
+              </>
+            );
+          })()}
+        </Card>
+      </div>
     </div>
   );
 }

@@ -1,7 +1,13 @@
-// 我创建的整页（7.1 / G18 工作台四页之一）：/workbench-created 的列表视图。
+﻿// 我创建的整页（7.1 / G18 工作台四页之一）：/workbench/creation 的列表视图
+// （app.tsx:159。别和后端端点名 /workbench-created 混 —— 见 homeDrilldown.ts 注释）。
 //
-// 两桶只有功能用例与缺陷——接口/场景/UI/ADB 资产表没有 created_by 列（D238 口径，
-// 后端 follow_queries 同注释），不拿资产总数冒充「我创建的」。
+// D612 起四桶：功能用例 / 缺陷 / 场景 / 压测用例。原来只有前两桶（D238 口径：接口/场景/
+// UI/ADB 资产表没有 created_by 列，不拿资产总数冒充）——D612 之后场景与压测用例真的
+// 记了创建人（scenario.created_by / perf_case.created_by），所以进得来。**仍然不在**这四桶
+// 里的是接口定义/接口用例/UI 用例/ADB 用例：那四张表至今没有创建人列，加进来就是编。
+//
+// ?tab=<桶> 是 D611 的下钻落点（读端写法 B：URL 为唯一真相）。串由
+// shared/homeDrilldown.ts 的 createdDrillHref 拼，本页只读不拼。
 //
 // 两把尺必须说白（任务卡 7.1 的诚实点）：贡献卡上的近 7 天缺陷数来自
 // created_defect_src(since=…)（窗口起点与 /workbench-stats 同一算法），本页同时给出
@@ -9,7 +15,7 @@
 // Select，7 天版只是多叠一个 created_at >= since。页面把它们并排写清楚，
 // 用户拿贡献卡的 3 对这里的 47 不会对不上。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
@@ -20,15 +26,48 @@ import { ApiErr } from "../api/client";
 import { statusMeta } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
 import { workbenchListApi, type WorkbenchCreatedPage } from "../api/workbench";
+import type { CreatedBucket } from "../shared/homeDrilldown";
 
-type Tab = "case" | "defect";
+// Tab 联合 = shared/homeDrilldown.ts 的 CreatedBucket。两处必须一致（改一处改两处），
+// 一致性由 subjectVocab.contract.test.ts 一类的源码对账门钉 —— 不靠人记。
+type Tab = CreatedBucket;
 
 const NO_DATA = "-";
+
+/**
+ * 四桶的展示序与总数取值。**顺序是有意的**：功能用例与缺陷在前（D238 起就在这一页），
+ * 场景与压测用例在后（D612 新进来的）。不把新桶插到前面——老用户的位置感会被打乱，
+ * 而这两组在「谁真的记创建人」上并不同源，前后排本身就是一句说明。
+ */
+const CREATED_TABS: readonly Tab[] = ["case", "defect", "scenario", "perf_case"] as const;
+
+/** 桶 → 页签文案。词表而非三元链：四桶再加第五个时，漏一个键 tsc 会红而不是悄悄显示 undefined。 */
+const CREATED_TAB_LABEL: Record<Tab, string> = {
+  case: "功能用例", defect: "缺陷", scenario: "场景", perf_case: "压测用例",
+};
+
+/** 桶 → 该桶总数。四桶字段名各不同，集中一处免得页面里四处三元。 */
+const BUCKET_TOTAL: Record<Tab, (d: WorkbenchCreatedPage) => number> = {
+  case: (d) => d.case_total,
+  defect: (d) => d.defect_total,
+  scenario: (d) => d.scenario_total,
+  perf_case: (d) => d.perf_case_total,
+};
+
 
 export default function WorkbenchCreationPage() {
   const { project } = useAuth();
   const nav = useNavigate();
-  const [tab, setTab] = useState<Tab>("case");
+  // ?tab=<桶> 读端（D611/D612，写法 B：URL 为唯一真相）。三个口径必须同时成立：
+  //   ① 认 URL 里的那一个（否则 from=workbench 的下钻点了白点）；
+  //   ② 值不在四桶里 → 回落第一桶，**不报错也不留空页**（别人给的链接可能过时）；
+  //   ③ 用户自己点页签时回写 URL，这样刷新与分享都还在同一桶。
+  const [sp, setSp] = useSearchParams();
+  const rawTab = sp.get("tab");
+  const tab: Tab = rawTab && CREATED_TABS.includes(rawTab as Tab) ? (rawTab as Tab) : "case";
+  const setTab = useCallback((next: Tab): void => {
+    setSp(next === "case" ? {} : { tab: next }, { replace: true });
+  }, [setSp]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [data, setData] = useState<WorkbenchCreatedPage | null>(null);
@@ -55,7 +94,7 @@ export default function WorkbenchCreationPage() {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [tab]);
 
-  const total = data ? (tab === "case" ? data.case_total : data.defect_total) : null;
+  const total = data ? BUCKET_TOTAL[tab](data) : null;
 
   // D417 A′：空态不写「去 X 页新建一条」这种指路话——读完还得自己找那扇门。
   // 本页不能凭空造一个「新建」钮（创建表单在那两张表里，不是这里），能给的真把手是
@@ -64,6 +103,10 @@ export default function WorkbenchCreationPage() {
   const createTarget: Record<Tab, { to: string; label: string }> = {
     case: { to: "/functional/cases", label: "去功能用例页" },
     defect: { to: "/defects", label: "去缺陷页" },
+    // D612 两桶的「去建一条」目标：场景在场景页，压测用例在性能用例页。两处都是
+    // 已注册路由（app.tsx:268/273 同族），不是编出来的。
+    scenario: { to: "/scene", label: "去场景页" },
+    perf_case: { to: "/performance-cases", label: "去压测用例页" },
   };
   const emptyFor = (what: Tab, title: string, tip: string) => (
     <EmptyState testId="creation-empty" variant={err ? "error" : "first"}
@@ -78,7 +121,7 @@ export default function WorkbenchCreationPage() {
   return (
     <div className="tp-fill-stack" data-testid="page-wb-creation">
       <PageHead title="我创建的"
-        desc="当前项目里我创建的功能用例与缺陷（只有这两类真的记创建人：其余对象那列要么没建、要么建了没人写值，算不出来就不拿资产总数冒充）。数字与工作台「我的关注与创建」卡同源。" />
+        desc="当前项目里我创建的功能用例、缺陷、场景与压测用例（这四类真的记创建人：接口定义、接口用例、UI 用例与 ADB 用例那几张表至今没有创建人列，算不出来就不拿资产总数冒充）。数字与工作台「我的关注与创建」卡同源。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="creation-error"
@@ -100,10 +143,7 @@ export default function WorkbenchCreationPage() {
             </div>
             <Tabs data-testid="creation-tabs" activeKey={tab} onChange={(k) => setTab(k as Tab)}
               style={{ padding: "0 16px" }}
-              items={[
-                { key: "case", label: `功能用例${data ? " " + data.case_total : ""}` },
-                { key: "defect", label: `缺陷${data ? " " + data.defect_total : ""}` },
-              ]} />
+              items={CREATED_TABS.map((k) => ({ key: k, label: CREATED_TAB_LABEL[k] }))} />
             {tab === "case" && (
               <Table data-testid="creation-table" rowKey="case_id" loading={loading}
                 dataSource={data?.cases ?? []} pagination={false}
@@ -145,6 +185,56 @@ export default function WorkbenchCreationPage() {
                   // 用例行理论缺失时出现，如实画「—」。
                   { title: "状态", dataIndex: "status", width: 110,
                     render: (v: string | null) => (v == null ? "—" : <Tag color={statusMeta(v).color}>{statusMeta(v).label}</Tag>) },
+                  { title: "创建时间", dataIndex: "created_at", width: 170,
+                    render: (v: string | null) => (
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {fmtTime(v, { seconds: false }) ?? "—"}
+                      </Typography.Text>
+                    ) },
+                ]} />
+            )}
+            {/* D612 两桶。列比前两桶少（没有编号、没有优先级）——场景与压测用例那张表
+                就没有这两列，照实画而不是编一个。场景状态画的是**行存活态**
+                （normal/recycled，后端 services.py:332 那句注释）而不是运行态：
+                列表只取 normal，所以 recycled 出现即意味着这行在两次查询之间被回收了，
+                如实标出来比悄悄隐藏好。 */}
+            {tab === "scenario" && (
+              <Table data-testid="creation-table" rowKey="scenario_id" loading={loading}
+                dataSource={data?.scenarios ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("scenario", "还没有你创建的场景",
+                  "场景在场景页建；建完回到这里就能看到。") }}
+                columns={[
+                  { title: "场景", dataIndex: "scenario_name",
+                    render: (v: string, r: { scenario_id: string; scenario_status: string | null }) => (
+                      <Space size={8} wrap>
+                        <Typography.Link data-testid={"creation-open-scenario-" + r.scenario_id}
+                          onClick={() => nav("/scene/" + r.scenario_id)} strong>{v}</Typography.Link>
+                        {r.scenario_status === "recycled" && <Tag color="default">已回收</Tag>}
+                      </Space>
+                    ) },
+                  { title: "创建时间", dataIndex: "created_at", width: 170,
+                    render: (v: string | null) => (
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {fmtTime(v, { seconds: false }) ?? "—"}
+                      </Typography.Text>
+                    ) },
+                ]} />
+            )}
+            {tab === "perf_case" && (
+              <Table data-testid="creation-table" rowKey="case_id" loading={loading}
+                dataSource={data?.perf_cases ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("perf_case", "还没有你创建的压测用例",
+                  "压测用例在性能用例页建；建完回到这里就能看到。") }}
+                columns={[
+                  { title: "压测用例", dataIndex: "case_name",
+                    render: (v: string, r: { case_id: string }) => (
+                      // 压测用例**没有**按 id 打开的详情路由（app.tsx 只注册了
+                      // performance-cases 列表页），所以这里不给链接——给了就是点了白点。
+                      // 与 D618 首页「最近用例」同一裁定，两处不各说一套。
+                      <Typography.Text strong data-testid={"creation-perf-case-" + r.case_id}>
+                        {v}
+                      </Typography.Text>
+                    ) },
                   { title: "创建时间", dataIndex: "created_at", width: 170,
                     render: (v: string | null) => (
                       <Typography.Text type="secondary" className="tp-text-sm">

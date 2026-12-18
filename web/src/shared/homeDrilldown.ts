@@ -11,6 +11,10 @@
 // 写法 B），不在本表——那份枚举住 workbenchTodo.tsx 的 Tab 联合，两处的键集合必须
 // 一致，改一处要改两处。
 //
+// 【D611/D612 追加】「我创建的」四桶同理不住本表：枚举住 workbenchCreation.tsx 的
+// Tab 联合，本文件只出拼串 helper（createdDrillHref），这样「拼串只有一份」这条
+// 纪律不被破坏，而枚举仍跟着它的页面走。
+//
 // 【不做的】MS 的「按协议拆覆盖率」8 条链接：TP 报告面没有协议维度的覆盖率数据，
 // 且台账 B 已把协议维度占为 D511（P2）——此处不重复计号、不提前做（台账 §2.2.5）。
 
@@ -60,4 +64,32 @@ export type TodoBucket =
 /** 写端 helper：待办桶 → /workbench/todo?bucket=…。与 homeDrillHref 同形，统一出口。 */
 export function todoDrillHref(bucket: TodoBucket): string {
   return "/workbench/todo?bucket=" + bucket;
+}
+
+/**
+ * 「我创建的」四桶（D611/D612）：/workbench/creation?tab=<桶>。
+ *
+ * 枚举与 workbenchCreation.tsx 的 Tab 联合同源——**两处的键集合必须一致**，改一处
+ * 要改两处。与上面 TodoBucket 同理（那份 8 桶住 workbenchTodo.tsx），所以这条也**不住
+ * 本表**：本表只登记「首页计数格」那三格，工作台的两组桶都在各自页面里定义联合、
+ * 由这里的 helper 统一拼串（台账 §2.2.2 的统一出口要求的是「拼串只有一份」，
+ * 不是「枚举只有一份」——枚举跟着它的页面走，helper 跟着枚举走）。
+ *
+ * 四桶的口径不齐是**已知事实**而不是缺陷：功能用例/缺陷真的记创建人，场景/压测用例
+ * 是从各自表的 created_by 现取。所以页头 desc 必须说清这一点（那句话住
+ * workbenchCreation.tsx 的 PageHead，不在本文件）。
+ */
+export type CreatedBucket = "case" | "defect" | "scenario" | "perf_case";
+
+/**
+ * 写端 helper：创建桶 → /workbench/creation?tab=…。与 todoDrillHref 同形。
+ *
+ * 【别写成 /workbench-created】那个串是**后端 HTTP 端点名**
+ * （api/workbench.ts:135 打的就是它），前端在册路由是 app.tsx:159 的
+ * `workbench/creation`。两者只差一个连字符，但写错的后果是四格全落到 catch-all
+ * 被弹回首页 —— 正是台账 §2.2.2 点名的「点了白点」。2026-12-18 我第一版就写错了，
+ * 被 batch-d 的落点测试抓到。
+ */
+export function createdDrillHref(bucket: CreatedBucket): string {
+  return "/workbench/creation?tab=" + bucket;
 }

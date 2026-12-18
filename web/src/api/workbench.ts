@@ -74,6 +74,14 @@ export type FocusApiCaseItem = {
   case_status: string | null; followed_at: string | null;
 };
 
+// D601：压测用例桶。**可选**（? 与 []）：后端 WorkbenchFocusOut 已带 perf_case_total/perf_cases，
+// 但本页既有组件测试的 mock 夹具还是七桶形状——字段做成可选，夹具不补也不炸 tsc。
+// 页面侧渲染前用 ?? 0 / ?? [] 兜底（见 workbenchFocus.tsx 的 bucketTotal 与表格 dataSource）。
+export type FocusPerfCaseItem = {
+  case_id: string; case_name: string;
+  case_status: string | null; followed_at: string | null;
+};
+
 export type WorkbenchFocusPage = {
   plan_total: number; plans: FocusPlanItem[];
   case_total: number; cases: FocusCaseItem[];
@@ -82,6 +90,7 @@ export type WorkbenchFocusPage = {
   review_total: number; reviews: FocusReviewItem[];
   api_def_total: number; api_defs: FocusApiDefItem[];
   api_case_total: number; api_cases: FocusApiCaseItem[];
+  perf_case_total?: number; perf_cases?: FocusPerfCaseItem[];
   followed_total: number; page: number; size: number;
 };
 
@@ -94,9 +103,24 @@ export type CreatedDefectItem = {
   status: string | null; created_at: string | null;
 };
 
+// D612 新增两桶（后端 services.py:404-415 的 CreatedScenarioItem / CreatedPerfCaseItem）。
+// 两桶**只有名字与时刻**，没有 num/priority：场景与压测用例那张表没有「用例编号」与
+// 「优先级」列，编一个字段出来就是撒谎。列少是事实，照实画。
+export type CreatedScenarioItem = {
+  scenario_id: string; scenario_name: string;
+  scenario_status: string | null; created_at: string | null;
+};
+export type CreatedPerfCaseItem = {
+  case_id: string; case_name: string;
+  case_status: string | null; created_at: string | null;
+};
+
 export type WorkbenchCreatedPage = {
   case_total: number; cases: CreatedCaseItem[];
   defect_total: number; defect_total_7d: number; defects: CreatedDefectItem[];
+  // D612：四桶共用同一对 page/size（这一页是「按桶翻页」，不是「四桶各翻一遍」）。
+  scenario_total: number; scenarios: CreatedScenarioItem[];
+  perf_case_total: number; perf_cases: CreatedPerfCaseItem[];
   page: number; size: number;
 };
 

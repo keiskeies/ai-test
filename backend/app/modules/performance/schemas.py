@@ -194,6 +194,53 @@ class PerfCaseOut(BaseModel):
     thread_groups: list[dict[str, Any]] = []
     csv_files: list[dict[str, Any]] = []
     source_scenario_id: str | None = None
+    # D601（台账 gap-E :76）：关注两枚。followed 是**现查**的（真相在 perf_case_follower
+    # 表里这一行在不在，无冗余列），所以它是按读端 user_id 算的——同一行换人看翻 False。
+    # 默认 False：create/update/copy/convert/restore 这些复用 _case_out 的写侧读面不查关注
+    # （它们不是「这一页要不要画星」的场景），保持缺省不编造。follower_count 只有详情
+    # （perf_case_get）填：列表行只带 followed 不带总数（plans.tsx:212 同款取舍），
+    # 详情的关注回执要可验证，故与 PlanDetailOut.follower_count 同形。
+    followed: bool = False
+    follower_count: int | None = None
+
+
+class PerfCaseFollowIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class PerfCaseFollowOut(BaseModel):
+    following: bool
+    follower_count: int = 0
+
+
+class PerfCaseChangeListIn(BaseModel):
+    project_id: str
+    case_id: str
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class PerfCaseChangeOut(BaseModel):
+    """一行变更流水（`object_change` 表，append-only；D601 复用，台账 :76）。
+
+    `changes` 是 [{field, from, to}] 字段级前后值，口径与功能用例/缺陷时间线（D344）
+    逐字同源；`actor_name` 现查（流水表只存 actor_id，名字不是不可变事实）。
+    """
+
+    id: str
+    seq: int
+    action: str
+    entry: str
+    actor_id: str | None = None
+    actor_name: str | None = None
+    ts: str | None = None
+    changes: list[dict[str, Any]] | None = None
+
+
+class PerfCaseChangeListOut(BaseModel):
+    items: list[PerfCaseChangeOut] = Field(default_factory=list)
+    total: int = 0
 
 
 class PerfCaseListIn(BaseModel):
@@ -211,6 +258,19 @@ class PerfCaseListIn(BaseModel):
     # 快捷搜索：名称 / 请求地址 / 标签三列 OR 包含（与接口页同一口径：人找用例时敲的是
     # 名字或 url 片段，没人按并发数或超时去搜）。全空白 = 不过滤。
     keyword: str | None = Field(default=None, max_length=200)
+    # D600：用例列表筛选下推（台账 2026-12-15-gap-E-perf-report.md:71「用例列表筛选项补全」）。
+    # 三个新轴（创建人 / 更新时间区间 / 环境）全部下推 SQL，与 keyword/version 同一张 SELECT——
+    # 筛选与分页落在一处，页脚 total 就是「当前筛选条件下的真数」（core/errors.py:222 页码模式
+    # 必数）。口径照抄 PerfRunListIn（同文件 :372）：created_by 是用户 id（不是用户名，列表行
+    # 本来就带 created_by）；since/until 是 [since, until) 半开区间，用 ISO 串传，解析失败由
+    # pydantic 挡成 422，不在服务层再写一份日期解析。
+    created_by: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+    # 环境筛选：env_id 精确匹配（PerfCase.env_id 有索引，models.py:46）。None = 不筛。
+    # 不做「未配环境」这一档：NULL 是「没填环境」不是可选筛选值，塞进任何一档都是编造
+    # （同 PerfRunListIn.trigger_source 对 NULL 的口径）。
+    env_id: str | None = None
 
 
 class PerfCaseGetIn(BaseModel):

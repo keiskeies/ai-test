@@ -31,7 +31,7 @@ import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import type { ProjectOut } from "../auth/store";
 import { fmtTime } from "../shared/timefmt";
-import { todoDrillHref } from "../shared/homeDrilldown";
+import { createdDrillHref, todoDrillHref } from "../shared/homeDrilldown";
 import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall";
 import { trendDensity, trendSparseNote, TREND_CALIBER_TIP } from "./workbenchTrendRules";
 import { tpv } from "../theme";
@@ -85,11 +85,18 @@ export interface WorkbenchStats {
     my_review_total: number;
     my_reviews: Array<{ review_id: string; review_name: string; num: number }>;
   };
-  // D238 我的关注与创建：只含本仓有创建者列的两种（功能用例 / 缺陷）——接口/场景/UI/ADB
-  // 资产表没有 created_by，不拿资产总数冒充「我创建的」。可选：老后端没有这一段时按全零渲染。
+  // D238 我的关注与创建；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 性能用例）。
+  // 四类的判据是「这张表真有一列 created_by 且建时真写了值」，证据抄在
+  // backend/app/modules/workbench/follow_queries.py 模块注。**接口定义 / 接口用例 /
+  // UI 用例 / ADB 用例四类不在这里，且这不是「还没做」**：那四张表没有 created_by 列，
+  // 后端故意不给键（给一个恒 0 的键等于把「算不出来」谎报成「一个都没建」）。
+  // 所以本页画那四类时只能画「—」+ 说明原因，永不画 0。
+  // 可选：老后端没有这一段时按全零渲染。
   contribution?: {
     functional_case_created: number;
     defect_created_7d: number;
+    scenario_created: number;
+    perf_case_created: number;
     followed_plan: number;
     followed_functional_case: number;
     followed_defect: number;
@@ -97,8 +104,30 @@ export interface WorkbenchStats {
   };
 }
 
+// D612：「我创建」四格的**展示词表**（键 = 落点参数，field = 后端读数键，label = 界面文案）。
+//
+// 为什么键名不直接用后端字段名（functional_case_created）：落点参数是 /workbench-created?tab=
+// 的取值，那份枚举的真相在 workbenchCreation.tsx 的 Tab 联合（"case" | "defect" | …）。用
+// 两套名字就等于承认「这里一套、那里一套」——台账 §2.2 事实一点名的正是这种散枚举。所以
+// key 沿用创建页的桶名，field 才指向后端字段；两者在这一行里对齐，改一处就能看见另一处。
+//
+// label 里缺陷带「近 7 天」：那一格是四桶里唯一换了尺的（卡专用窗口，见后端
+// follow_queries 模块注），标签不写清楚就会被读成「我创建的全部缺陷」。
+const CREATED_BUCKETS: ReadonlyArray<{
+  key: "case" | "defect" | "scenario" | "perf_case";
+  field: "functional_case_created" | "defect_created_7d"
+    | "scenario_created" | "perf_case_created";
+  label: string;
+}> = [
+  { key: "case", field: "functional_case_created", label: "功能用例" },
+  { key: "defect", field: "defect_created_7d", label: "近 7 天缺陷" },
+  { key: "scenario", field: "scenario_created", label: "场景" },
+  { key: "perf_case", field: "perf_case_created", label: "压测用例" },
+];
+
 const EMPTY_CONTRIBUTION: NonNullable<WorkbenchStats["contribution"]> = {
   functional_case_created: 0, defect_created_7d: 0,
+  scenario_created: 0, perf_case_created: 0,
   followed_plan: 0, followed_functional_case: 0, followed_defect: 0, followed_total: 0,
 };
 
@@ -244,6 +273,11 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
     : 0;
   const todos = st?.todos ?? EMPTY_TODOS;
   const contrib = st?.contribution ?? EMPTY_CONTRIBUTION;
+  // D612：「我创建」四桶的合计。**这里相加的是四个真读数**，不是「共 N 条」那种服务端
+  // total——它是四个桶各自 count 的和，所以相加合法；而缺陷那桶是**近 7 天**（卡专用尺），
+  // 与创建页的 defect_total（全部）不同源，故下面那行说明必须写明两数之别，不含糊成「共」。
+  const createdTotal = contrib.functional_case_created + contrib.defect_created_7d
+    + contrib.scenario_created + contrib.perf_case_created;
   const editTypeLabel = ASSET_TYPE_NAMES;
   // 「→ 打开」的目标路由（app.tsx 实有：/scene/:id、/ui/cases/:id）。后端 my_recent_edits
   // 只发这两类（services.py docstring 口径），表外类型前端渲染纯文本——宁缺毋伪。
@@ -662,14 +696,14 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
       </div>
 
       <div style={cardStyle("contribution")}>
-      {/* D238：我的关注与创建。只点名真有创建者列的两种（功能用例 / 缺陷）；
-          接口/场景/UI/ADB 没有 created_by，不能拿资产总数冒充「我创建的」。 */}
+      {/* D238 + D612：我的关注与创建。四桶来自 contribution 的四个 *_created 字段，
+          判据（哪四类有 created_by、哪四类没有且为什么没有）抄在 WorkbenchStats 的
+          contribution 注释与后端 follow_queries 模块注——这里只画数，不重述判据。 */}
       <Card size="small" title="我的关注与创建" style={{ marginTop: 16 }} data-testid="wb-contribution"
         extra={st && (
           <Space size={10}>
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-contribution-counts">
-              我关注 {contrib.followed_total} · 我创建 {contrib.functional_case_created
-                + contrib.defect_created_7d}
+              我关注 {contrib.followed_total} · 我创建 {createdTotal}
             </Typography.Text>
             {/* 7.1（G18）整页入口：关注明细在 /workbench/focus、创建明细在 /workbench/creation，
                 两页的 total 与这里的分桶数在后端同出一份 Select（follow_queries）。 */}
@@ -688,11 +722,28 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
             <Col xs={24} lg={12} data-testid="wb-contrib-created">
               <Typography.Text strong>我创建</Typography.Text>
               <Typography.Text type="secondary" className="tp-text-sm">
-                （只算有创建者列的：功能用例与缺陷）
+                （只算有创建者列的四类；接口定义 / 接口用例 / UI 用例 / ADB 用例没有这一列）
               </Typography.Text>
+              {/* D612：四类逐条列出，不并成一个总数——并起来就看不出「缺陷那格是近 7 天，
+                  另三格是全量」。每格可点进 /workbench-created?tab=<桶>（D611 读端）。
+                  顺序固定：先「建得多的一般在前三」的功能用例，再缺陷，再两类资产。 */}
               <div className="tp-text-sm">
-                功能用例 {contrib.functional_case_created} · 近 7 天缺陷 {contrib.defect_created_7d}
+                {CREATED_BUCKETS.map((b, i) => (
+                  <span key={b.key}>
+                    {i > 0 ? " · " : null}
+                    <Typography.Link data-testid={"wb-contrib-created-" + b.key}
+                      onClick={() => nav(createdDrillHref(b.key))}>{b.label}</Typography.Link>
+                    {" "}{contrib[b.field]}
+                  </span>
+                ))}
               </div>
+              {/* 缺列的四类如实标注不可用：画「—」并说清为什么，不画 0（0 会被读成
+                  「一个都没建」，而那四类的事实是「建过，但没人记得是谁建的」）。 */}
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="wb-contrib-created-unavailable">
+                接口定义 / 接口用例 / UI 用例 / ADB 用例：这些对象不记创建人，算不出「我创建的」，
+                所以不列数字（拿资产总数或负责人冒充都会给出一个假数）。
+              </Typography.Text>
             </Col>
             <Col xs={24} lg={12} data-testid="wb-contrib-followed">
               <Typography.Text strong>我关注</Typography.Text>

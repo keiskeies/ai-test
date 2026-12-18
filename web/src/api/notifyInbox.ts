@@ -70,22 +70,98 @@ export type InboxListQuery = {
   size?: number;
 };
 
-/** 深链：三键都是 Record 而不是 switch/默认值——将来打开第四类对象时 tsc 会拦住这里。
+/** 站内信对象类型 → 详情页路由。**全仓唯一一张**这张表（D615 收口）：deepLinkFor 是它唯一的
+ *  读者，页面/铃铛不再各拼一份跳转。
+ *
+ *  为什么键是 `string` 而不是 `NotifyObjectType`（D615 的核心，别改回去）：后端 `object_type`
+ *  是**自由 String(24) 列**（models.py:127），不是闭枚举——今天只发得出 DEFECT /
+ *  FUNCTIONAL_CASE / TEST_PLAN 三类（object_event/inbox_event 的发射点只有这三处，实测），
+ *  但后端加新类时前端这份镜像未必同步。用闭枚举当键，tsc 会逼着「后端一开新类、前端不改就
+ *  编译失败」，可前端此刻**根本不知道**新类有没有详情页——逼出来的就是一个编造的跳转。用
+ *  string 当键，查不到就落 null（诚实的「无法定位对象」），等真发射方落地、详情页建好，
+ *  再在这里补一行。本表已收台账 §K 点名的 SCENARIO / API_REPORT / PERF_RUN 三类；键留 string
+ *  是为了再往后的新类也有诚实出口，而不是「现在就把词表外的路由编出来」。
+ *
+ *  口径诚实（每条对着 app.tsx 路由表，2026-12-15 对表；navTargets.contract.test.ts 全仓扫
+ *  模板串对账，写猜的路径直接红）：
+ *   · DEFECT → /defects/:id；FUNCTIONAL_CASE → /functional/cases/:id；TEST_PLAN → /plans/:id
+ *     ——三条原有映射**逐字保留、字节不变**（它们有测试钉着，是安全网）。
+ *   · SCENARIO → /scene/:id（app.tsx:222 在册，SceneEditor 读 useParams 的 id）。
+ *   · API_REPORT → /reports/:id（app.tsx:235，reportDetail 读 useParams 的 id）。
+ *   · PERF_RUN → /performance-reports/:runId（app.tsx:290）——**注意参数名是 runId 不是 id**：
+ *     压测报告的详情路由吃的是**执行 id**（performanceReport.tsx:289 读 useParams().runId，
+ *     后端 GET /performance-reports/{run_id} 同口径）。站内信 objects 快照存的对象 id 恰好就是
+ *     run id（压测执行行），所以这里拼的是对的路径；台账 §K 把它写成 /performance-reports/:id
+ *     是参数名笔误，以 app.tsx 真路由为准。
+ *
+ *  【诚实缺口：有类型、但今天没有详情路由 / 没有发射方，刻意不进表】
+ *   · api_case：app.tsx 的 /api-cases 只有列表、无 ?case= 深链（subjectRoute.ts 已记 NEEDS
+ *     SHARED），编一个跳转就是编一个点了白点的链接。
+ *   · perf_case：app.tsx 只有 performance-cases 列表，无 performance-cases/:id 详情路由。
+ *   · review：评审详情刻意不发通知（review/services.py:1601-1604，§125.4 的有意差距），
+ *     没有这类站内信行，也就没有可跳的对象。
+ *  这三类将来若真开了发射方 + 详情页，再在这里各补一行；在那之前它们落 null（诚实出口）。
+ *
+ *  值类型留 `| null` 一档：某类对象「有类型但还没建详情路由」时写 null，而不是被迫编一个
+ *  点了白点的链接。
  *  MS 用 window.open 开新标签（NotificationData.vue:182-207），我们走 SPA 内导航：
  *  多开一个标签会把登录后的壳重复挂载一遍，而站内信的场景是「我就在这个页面里」。 */
-const LINK_BY_OBJECT: Record<NotifyObjectType, (id: string) => string> = {
+const LINK_BY_OBJECT: Record<string, ((id: string) => string) | null> = {
   DEFECT: (id) => `/defects/${id}`,
   FUNCTIONAL_CASE: (id) => `/functional/cases/${id}`,
   TEST_PLAN: (id) => `/plans/${id}`,
+  SCENARIO: (id) => `/scene/${id}`,
+  API_REPORT: (id) => `/reports/${id}`,
+  // 参数名是 runId（见上）：压测报告详情路由吃执行 id。
+  PERF_RUN: (runId) => `/performance-reports/${runId}`,
+  // —— API_CASE 落 null，不是漏写（lead 裁定 2 要的那句「这类消息还没有对应页面」就靠它）：
+  // 接口用例的深链本该是 /api-cases?case=<id>，但目标页**不读 URL**——pages/apiCases.tsx 没有
+  // 任何 searchParams 深链支持（web/src/shared/subjectRoute.ts:38-46 已记 api_case → null 并挂了
+  // NEEDS SHARED，等 apiCases 页补 ?case= 参数）。现在落一行 API_CASE: (id) =>
+  // `/api-cases?case=${id}` 只会拼出一个点了不跳的链接（页不读这个参数）——那是「编一个白点的
+  // 跳转」。落 null 则 deepLinkMissReason 判成 no_route，页面如实说「这类消息还没有对应的详情页
+  // 面」，是「取到对象、还没建页面」而不是「取不到」。等 subjectRoute 落地、apiCases 页真读
+  // ?case= 之后，把这一行改成函数即可，deepLinkFor / deepLinkMissReason 都不用动。
+  // （lead 裁定：占位与这句 null 由 batch-e 留，但 apiCases.tsx / subjectRoute.ts 的改动不归 batch-e。）
+  API_CASE: null,
 };
 
 /** 深链目标；对象被删了也照样给（后端不级联清行，见 inbox_services 口径 ④）——
- *  落地页自己会显示「不存在或无权访问」，那比在铃铛里点不动更诚实，也更少一层状态。 */
+ *  落地页自己会显示「不存在或无权访问」，那比在铃铛里点不动更诚实，也更少一层状态。
+ *
+ *  返回 null 的三种情况，调用方**不许**都甩同一句「点不动」——按 deepLinkMissReason 给的因由
+ *  分三句实话（D615，lead 裁定 2）：
+ *   · 消息没带对象快照或 id 为空 → 「这条消息没有可跳转的对象」（压根取不到对象）；
+ *   · 类型认得出但表里是 null（有类型、还没建详情路由，如今是 API_CASE）→ 「这类消息还没有
+ *     对应的详情页面」（取到对象、没有页面）；
+ *   · 对象类型认不出（后端开了新类而前端词表还没跟上——前向兼容：不崩、不编链接）→
+ *     「这类消息暂不支持跳转」。 */
 export function deepLinkFor(m: InboxMessage): string | null {
-  const build = LINK_BY_OBJECT[m.object_type];
   const first = m.objects[0];
-  if (!build || !first?.id) return null;
-  return build(first.id);
+  if (!first?.id) return null;
+  // m.object_type 类型上是 NotifyObjectType，但后端是自由 String(24) 列，运行时可能冒出来
+  // 词表外的值——LINK_BY_OBJECT 以 string 为键，陌生值查出来是 undefined，落 null 不崩。
+  const build = LINK_BY_OBJECT[m.object_type];
+  return build ? build(first.id) : null;
+}
+
+/** 深链为什么落空——把「取到但没有」与「取不到」分开（D615，lead 裁定 2）。
+ *  deepLinkFor 只回 string|null，回 null 时调用方必须对用户说清是哪一种，不能只甩一句
+ *  「点不动」让用户猜。三种 null 各给一句实话：
+ *   · 消息没带对象快照 / id 为空  → 「no_object」：这条消息本身没挂对象，无从跳转。
+ *   · 对象类型在表里但值为 null   → 「no_route」：这类消息已经有对应对象、但还没建详情页
+ *     （取到对象、没有页面）——这是「取到但没有」，不是「取不到」。
+ *   · 对象类型压根不在表里        → 「unknown_type」：后端开了新类而前端词表还没跟上
+ *     （前向兼容：不崩、不编链接，诚实说认不出）。
+ *  返回的是稳定码而不是中文句子：句子由调用方按自己的语境拼（页面用 message.info，将来铃铛
+ *  悬浮提示可能换说法），码是跨调用方的同一把尺。 */
+export type DeepLinkMissReason = "no_object" | "no_route" | "unknown_type";
+
+export function deepLinkMissReason(m: InboxMessage): DeepLinkMissReason | null {
+  const first = m.objects[0];
+  if (!first?.id) return "no_object";
+  if (!Object.prototype.hasOwnProperty.call(LINK_BY_OBJECT, m.object_type)) return "unknown_type";
+  return LINK_BY_OBJECT[m.object_type] === null ? "no_route" : null;
 }
 
 /** 一行列表文案：「张三 · 状态变化 · 登录接口 500」。

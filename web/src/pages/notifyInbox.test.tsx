@@ -20,6 +20,7 @@ window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import NotifyInboxPage from "./notifyInbox";
 import { useInbox } from "../shared/inboxStore";
+import { message } from "antd";
 
 const MSG = {
   id: "n1", project_id: "p1", object_type: "DEFECT", event: "STATUS_CHANGED",
@@ -30,6 +31,9 @@ const MSG = {
 
 const calls: { url: string; method: string }[] = [];
 let listFails = false;
+// 列表 mock 返回的行：默认一条 DEFECT；个别用例换成 API_CASE 行（今天没有发射方会发它，
+// 但页面必须诚实接住——D615 裁定 2 的「取到但没有页面」那句话就是为这种行准备的）。
+let listItems: unknown[] = [MSG];
 // D-6 三腿之一：403（会话级拒绝）与 500（服务没就绪）各走各的句子，不许互演。
 let listDenied = false;
 
@@ -46,7 +50,11 @@ beforeEach(() => {
   calls.length = 0;
   listFails = false;
   listDenied = false;
+  listItems = [MSG];
   localStorage.clear();
+  // 钉「点消息落空时说了哪句话」要用：antd message 是模块级单例，逐用例清掉 spies 与在途 toast。
+  message.destroy?.();
+  vi.spyOn(message, "info");
   // store 是模块级 zustand 单例：不清就跨用例串味（未读数会带着上一条的数进来）。
   useInbox.setState({ unread: 0 });
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,7 +65,7 @@ beforeEach(() => {
     if (/\/notify-inbox\?/.test(url) && method === "GET") {
       if (listDenied) return resp(403, { code: "forbidden", message: "无权访问" });
       if (listFails) return resp(500, { code: "boom", message: "服务未就绪" });
-      return resp(200, { items: [MSG], total: 1, page: 1, size: 20 });
+      return resp(200, { items: listItems, total: listItems.length, page: 1, size: 20 });
     }
     // count 故意回 1：read-all 是「先更新再重算」，并发到达的新消息会留在未读里。
     // 若实现写死 setUnread(0)（不信后端），下面那条断言就红——这是它存在的全部理由。
@@ -121,6 +129,20 @@ describe("消息中心", () => {
     fireEvent.click(screen.getByTestId("inbox-open-n1"));
     await waitFor(() => expect(screen.getByTestId("route-defect")).toBeTruthy());
     expect(calls.some((c) => c.method === "POST" && /\/notify-inbox\/n1\/read$/.test(c.url))).toBe(true);
+  });
+
+  // ———— D615（lead 裁定 2）：深链落空时，页面必须说清「取到但没有页面」而不是甩一句「点不动」。
+  it("点 API_CASE 消息：落 no_route，页面说「还没有对应的详情页面」而不是「没有可跳转的对象」", async () => {
+    // API_CASE 今天没有发射方（站内信实际不会出现这类行），但页面必须诚实接住：表里 API_CASE:null
+    // ⇒ deepLinkMissReason 判 no_route ⇒ 这句实话。若实现把三种 null 都甩同一句「点不动」，这条红。
+    listItems = [{ ...MSG, id: "n2", object_type: "API_CASE",
+      objects: [{ id: "ac1", name: "接口用例 AC" }] }];
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("inbox-open-n2")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("inbox-open-n2"));
+    await waitFor(() => expect(message.info).toHaveBeenCalledWith("这类消息还没有对应的详情页面"));
+    // 不许同时冒「没有可跳转的对象」（那是 no_object 的话，用在这里就是撒谎）。
+    expect(message.info).not.toHaveBeenCalledWith("这条消息没有可跳转的对象");
   });
 
   it("删除：走 DELETE 同一个 id，不是标已读", async () => {

@@ -39,7 +39,11 @@ const RunCharts = lazy(() => import("./performance/RunCharts"));
  * `/performance-reports/<id>` 的 nav 都必须带一个在本名单里的 `?from=`——
  * 新加入口忘了声明，红的是那条测试，而不是用户点错地方。
  */
-export const PERF_REPORT_ORIGINS = ["/performance-reports", "/performance-cases"] as const;
+// D618 增 "/performance-home"：性能首页的「最近报告」一行直达详情页（那是真定位，
+// 所以必须进来登记，否则本页的「返回」会退回一个用户没来过的地方）。
+// 首页只回显「刚才动过什么」，用户点进报告后按返回应当回到首页而不是用例列表。
+export const PERF_REPORT_ORIGINS =
+  ["/performance-reports", "/performance-cases", "/performance-home"] as const;
 
 // 报告状态五态：异步化后 run 行预建即 queued/running，worker 收口才落终态。 queued/running
 // 期间本页轮询 detail 到终态（见 POLL_INTERVAL_MS / TERMINAL），并给「停止」入口。

@@ -42,6 +42,12 @@ from app.shared.visibility import _is_project_admin
 CALENDAR_DAYS = 28
 # 「近 7 天新建/执行」窗口，与 track/workbench 的 window 语义同宽（自然日 7 天）。
 WEEK_SECONDS = 7 * 24 * 3600
+# D618：「最近 N 条」的 N。取 5 的依据：MS 的两个 recent 端点各取 5
+# （PerformanceTestRecentList.vue:50 / PerformanceReportRecentList.vue:54），
+# 5 条在首页一屏内放得下两列（2×2 版式），再多就要滚动、首页的「一眼看完」就没了。
+# **不是**列表页首屏数（列表页是 20）——首页答「刚才动过什么」，列表页答「全部」，
+# 两者条数本就不同尺，各自在 note 里说明。
+RECENT_LIMIT = 5
 
 
 def _default_state() -> PerfHomeSectionState:
@@ -98,11 +104,57 @@ class PerfHomeSchedulesOut(BaseModel):
     note: str = "表名 SQL 读 schedule_task（契约 1），谓词同定时列表按 perf_case 主体筛选"
 
 
+class PerfHomeRecentCase(BaseModel):
+    """D618：最近更新的压测用例一行。"""
+
+    id: str
+    name: str
+    updated_at: str | None = None
+
+
+class PerfHomeRecentRun(BaseModel):
+    """D618：最近生成的压测报告一行。"""
+
+    id: str
+    case_name: str
+    status: str
+    created_at: str | None = None
+
+
+class PerfHomeRecentCasesOut(BaseModel):
+    """D618：最近用例（与用例段同权限位 performance:case:read）。"""
+
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    items: list[PerfHomeRecentCase] = Field(default_factory=list)
+    note: str = (f"按更新时间倒序取最近 {RECENT_LIMIT} 条（首页看「刚才动过什么」，"
+                 "与用例列表页的 20 条/页不同尺）；不含回收站")
+
+
+class PerfHomeRecentRunsOut(BaseModel):
+    """D618：最近报告（与报告段同权限位 performance:report:read = 进门位）。"""
+
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    items: list[PerfHomeRecentRun] = Field(default_factory=list)
+    note: str = (f"按生成时刻倒序取最近 {RECENT_LIMIT} 条；计数谓词同报告列表页，"
+                 "这里只是同一把尺上的最近一段")
+
+
 class PerfHomeOut(BaseModel):
     cases: PerfHomeCasesOut = PerfHomeCasesOut()
     reports: PerfHomeReportsOut = PerfHomeReportsOut()
     running: PerfHomeRunningOut = PerfHomeRunningOut()
     schedules: PerfHomeSchedulesOut = PerfHomeSchedulesOut()
+    # D618：两条最近列表（MS 有而本仓无的那一件）。
+    recent_cases: PerfHomeRecentCasesOut = PerfHomeRecentCasesOut()
+    recent_runs: PerfHomeRecentRunsOut = PerfHomeRecentRunsOut()
+
+
+def _iso(dt: datetime | None) -> str | None:
+    """UTC 时刻 → ISO 串（api_test/home_services.py 同名函数同法：库内存 naive-UTC，
+    出参补 tzinfo 让前端能按本地时区显示）。"""
+    if dt is None:
+        return None
+    return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
 
 
 def _no_perm(perm: str) -> PerfHomeSectionState:
@@ -188,4 +240,32 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
         if row is not None:
             out.schedules.total = int(row[0])
             out.schedules.enabled = int(row[1])
+
+    # ── D618 段⑤ 最近用例（与段①同权限位，同一把尺上的最近一段）──
+    # 谓词照段①：project + status='normal' + 可见性。只是排序换成 updated_at 倒序、
+    # 裁到 RECENT_LIMIT。**不另起一把尺**——首页两处说同一个数集才对。
+    if match_perm(ctx.perms, "performance:case:read"):
+        cs = (await db.execute(
+            select(PerfCase.id, PerfCase.name, PerfCase.updated_at)
+            .where(PerfCase.project_id == pid, PerfCase.status == "normal",
+                   _case_visible(ctx))
+            # updated_at 倒序 + id 兜底：同秒内 created 的行 updated_at 相同，
+            # 不兜底会让翻页/刷新时同一行反复出现在第 5 位。
+            .order_by(PerfCase.updated_at.desc(), PerfCase.id.desc())
+            .limit(RECENT_LIMIT)
+        )).all()
+        out.recent_cases.items = [PerfHomeRecentCase(
+            id=r[0], name=r[1], updated_at=_iso(r[2])) for r in cs]
+    else:
+        out.recent_cases.state = _no_perm("performance:case:read")
+
+    # ── D618 段⑥ 最近报告（进门位已保证 report:read，无需再判）──
+    rs = (await db.execute(
+        select(PerfRun.id, PerfRun.case_name, PerfRun.status, PerfRun.created_at)
+        .where(PerfRun.project_id == pid)
+        .order_by(PerfRun.created_at.desc(), PerfRun.id.desc())
+        .limit(RECENT_LIMIT)
+    )).all()
+    out.recent_runs.items = [PerfHomeRecentRun(
+        id=r[0], case_name=r[1] or "", status=str(r[2]), created_at=_iso(r[3])) for r in rs]
     return out
