@@ -48,7 +48,7 @@
 | **C. 测试计划** `#/track/plan/all` 列表 | `创建测试计划` | `新建计划` | 已有 | 无 | — | — | |
 | 同上 | 行内 `执行`（列表行直接跑） | 无（`执行计划` 只在详情页） | 缺列表行执行 | 计划列表行内「执行」 | D562 | P2 | 复用 `POST /plans/{id}/execute`（D225），只是把手位置 |
 | 同上 | 行内 `编辑` / `复制` / `删除` / `关注` / `归档` | 全有 | 已有 | 无 | — | — | 归档走 `:manage` 且只对未归档行渲染（终态无反归档） |
-| 同上 | 行内 `定时任务`（cron + 生成器 + 预览 + 开关） | 无（定时挂在「任务中心 / `/schedules`」） | 缺计划就地配定时 | 计划行内定时任务入口 | D563 | P1 | gap-matrix A 记 `PROJECT_TRACK_PLAN SCHEDULE` 缺；后端 `subject_type=plan` 已支持，缺的是把手 |
+| 同上 | 行内 `定时任务`（cron + 生成器 + 预览 + 开关） | 行菜单「定时任务」→ lockedSubject 抽屉（类型/对象只读，自拉候选） | **已有**（commit 949ae89） | 计划行内定时任务入口 | D563 | P1 | gap-matrix A；与 D598 共用 ui/ScheduleTaskDrawer.tsx 抽屉 | 记 `PROJECT_TRACK_PLAN SCHEDULE` 缺；后端 `subject_type=plan` 已支持，缺的是把手 |
 | 同上 | 状态列**单元格即下拉**（Prepare/Underway/Finished/Completed/Archived 五态直改） | 状态由执行结果现算 + 只有「归档」一个写手 | 形状不同 | 无 | — | — | TP 口径「计划状态由执行结果现算」是自觉设计，不判缺口（记 §5 Q4） |
 | 同上 | 批量 `开关定时` / `批量移动` / `批量执行` / `批量删除` | 只有批量删除 | 缺三件批量 | 计划批量开关定时 / 批量移动 / 批量执行 | D564 | P1 | BulkBar 形态不算缺口；缺的是这三项能力本身 |
 | 同上 | 列：`定时任务` `关注人` `功能用例数/接口用例数/场景用例数/UI 场景用例数/性能用例数`（分五类） | 「用例数」一个总数（分类型在 tooltip） | 缺分类型计数列 | 计划列表按用例类型分列计数 | D565 | P2 | 数据来自 D275 批量摘要，前端只做展示 |
@@ -213,7 +213,7 @@ MS 侧计划脑图的**能力面比用例脑图窄得多**，这点必须先说�
 
 **D561 · 用例详情里直接新建缺陷** — MS `CaseIssueRelate.vue` 下拉两项（新建缺陷 / 关联已有缺陷），新建受 `PROJECT_TRACK_ISSUE:READ+CREATE` 门。TP `functionalCaseDetail.tsx:601-603` 的 `DefectLinksCard` 只有「关联已有」。后果：评审/执行发现一个问题要三步（切页 → 建缺陷 → 回来关联）。改 `functionalCaseDetail.tsx` 的 `DefectLinksCard` + 复用 `web/src/pages/defects.tsx` 的建缺陷抽屉（要抽成可复用件）。
 
-**D563 · 计划行内「定时任务」入口** — MS `ScheduleMaintain`（cron + 生成器 + `crontab-result` 预览 + 开关 + 通知页签）。后端已支持 `subject_type=plan` / `plan_report`（`web/src/pages/schedules.tsx:116-117`），**缺的只是计划侧把手**：现在要给计划配定时得先去计划页复制 id、再去任务中心新建。改 `web/src/pages/plans.tsx` 行 ⋮ 加「定时任务」跳/开 `schedules` 抽屉（带 `subject_type=plan&subject_id=` 预填）。gap-matrix A 的 `PROJECT_TRACK_PLAN SCHEDULE` 界面侧由这条闭合。
+**D563 · 计划行内「定时任务」入口** — MS `ScheduleMaintain`（cron + 生成器 + `crontab-result` 预览 + 开关 + 通知页签）。后端已支持 `subject_type=plan` / `plan_report`（`web/src/pages/schedules.tsx:116-117`），**缺的只是计划侧把手**：现在要给计划配定时得先去计划页复制 id、再去任务中心新建。改 `web/src/pages/plans.tsx` 行 ⋮ 加「定时任务」跳/开 `schedules` 抽屉（带 `subject_type=plan&subject_id=` 预填）。gap-matrix A 的 `PROJECT_TRACK_PLAN SCHEDULE` 界面侧由这条闭合。**【已有，commit 949ae89】**：plans.tsx 行菜单加「定时任务」项，开 lockedSubject 抽屉（与 D598 共用 ui/ScheduleTaskDrawer.tsx，主体类型 plan 与对象定死、只读，候选自拉单份）。
 
 **D564 · 计划批量三件（开关定时 / 移动到模块 / 批量执行）** — MS `TestPlanList.vue` `publicButtons` 四项，TP 只有批量删除。改 `web/src/pages/plans.tsx:950` 的批量菜单 + `web/src/api/plan.ts`（批量开关定时要新端点；批量执行复用 `POST /plans/{id}/execute` 的循环或新增批量端点）。
 
