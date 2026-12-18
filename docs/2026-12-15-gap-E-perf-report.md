@@ -850,7 +850,60 @@ PDF 生成，落地文件是 .html」，落地走 `downloadBlob`（`<a download>
 不是导出失败）」、`null → 「—」`、`0 → 「0」`。
 
 **验证数据已全部清理**：定时任务与报表定义都用对应端点删掉，复查 `remain: 0`。
-顺带核到几个端点/入参形状（省得下次再猜）：删除定时任务是
+### S.7 后端全量 pytest 的 1705 条红：定性为**争库**，不是代码债
+
+跑法：`cd backend; .venv/Scripts/python.exe -m pytest -q -p no:randomly`，落盘 `.tmp/full-pytest.txt`。
+结果 **1705 failed / 2930 passed / 12 skipped / 38 errors，耗时 2:11:00**。
+
+#### 定性过程（按 agent-rules：agent 或我自己报「环境阻塞」时，必须自己用私有 schema 复跑定性）
+
+1. **抽异常类型分布**，`^E\s+` 行分组计数：
+   - `1608 × asyncmy.errors.OperationalError: (1054, "Unknown column 'source' in 'field list'")`
+   - `1608 × [SQL: INSERT INTO app_user (... source, ...)]`
+   - `27 × Unknown column 'plan_id' in 'field list'`
+
+   1705 条红里 **1608 条是同一句 1054**，且全部落在 `INSERT INTO app_user` ——
+   这不是「代码写错」的形状。代码错会集中在某几个模块，不会横跨 permission_matrix /
+   test_p1_* / test_ui_case 等**互不相关**的 12+ 个文件，全部撞同一句缺列。
+
+2. **查 `source` 列的出处**：`migrations/versions/0116_auth_provider_and_user_source.py:50`
+   `op.add_column("app_user", sa.Column("source", ...))`。模型侧 `iam/models.py:136` 也确有该列。
+   模型有、迁移有、库说没有 ⇒ **测试库的 schema 落后于 head**，而 conftest 明明跑的是
+   `command.upgrade(cfg, "head")`（`tests/conftest.py:99`）。
+
+3. **决定性复跑（私有 schema）**：
+   - `TP_TEST_SCHEMA=testpilot_pytest_lead2 pytest tests/test_ui_case.py` → **19 passed 全绿**
+     （而全量里这个文件 **19 条全红**）。
+   - `TP_TEST_SCHEMA=testpilot_pytest_lead2 pytest tests/test_permission_matrix.py` →
+     私有库上跑到 **62% 进度零红**（而全量里它 **341 条全红**，是最大的一坨）。
+
+⇒ **判据成立：同一批测试文件，共享库上全红、私有库上全绿 ⇒ 红来自争库，不是代码。**
+
+#### 争库的成因（有代码依据，不是猜）
+
+`tests/conftest.py:35-37` 的库名来自 `TP_TEST_SCHEMA`，默认 `testpilot_pytest`；
+`session` 级 fixture 在会话开始 `DROP DATABASE` + `CREATE`（`:89-93`），结束再 DROP（`:109`）。
+两个 pytest 进程若同时跑，**后起的那个会 DROP 掉前一个正在用的库**，前一个进程手里
+所有 engine 立刻变成「表/列不存在」—— 表现就是满屏 1054。
+
+本轮时间线佐证：全量跑到中途，我在同一个工作区里跑了 `tests/test_workbench_stats.py`
+（当时为了验 `ui_scenario` 那条断言），它自己就撞了 `alembic CommandError` 并 11 errors ——
+**那次是我自己制造了争库**。这条要自己认：不是全量的错，是我在全量在飞的时候插了一次并发跑。
+
+#### 这条结论怎么用（避免下一个人白追 1705 条）
+
+- 全量 pytest **必须独占**：跑之前确认没有第二个 pytest 进程，跑的时候不要并行起单文件。
+- 要单跑某个文件，用 `TP_TEST_SCHEMA=testpilot_pytest_<你的名字>` 开私有库
+  （`tests/analysis/test_d606_created_by.py:17` 的注释本来就写了这个口径）。
+- 「1705 failed」这个数字**不能当代码债读**。真要判断本批有没有引入红，看的是
+  私有 schema 下的复跑结果：`test_ui_case.py` 19/19 绿、`test_permission_matrix.py` 零红。
+
+#### 顺带核到的环境事实
+
+库里当前存在 `testpilot` / `testpilot_e2e` / `testpilot_g2` / `testpilot_pytest_lead`。
+`testpilot_e2e` 停在 **0119**（e2e 的 webServer 每轮会自己 upgrade，所以不影响 e2e）；
+`testpilot_g2` 与 `testpilot_pytest_lead` 是**子 agent 留下的私有库**，不在本项目三库清单里，
+按口径不自行删（删库属破坏性动作），记在这里等业主处置。
 `POST /schedule-tasks/{id}/delete` 带 `{project_id, task_id}`（本仓破坏性动作一律 POST，
 不是 DELETE）；报表定义是 `POST /analysis/report-definitions/{id}/delete`；创建定义时
 `dimensions` 是 `list[dict]`（`[{field: 'module'}]`）**不是**字符串数组，指标字段名是
