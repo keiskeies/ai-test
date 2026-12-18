@@ -14,13 +14,13 @@
 //    ← 钉它的用例：「候选只列有读权限的那几条轴；四条全读不到时连「关联」都不渲染」
 //      （缺位时「UI 用例」不出现在浮层里 = 这条；这一条钉的是**本件**的选项列表，
 //      主卡那颗把手不出现在同一条里）
-// 2. **四类候选各用自己的端点**：后端四条列表端点的权限位互不相同，所以四条腿各查各的位。
-//    ← 钉它的用例：「候选弹窗四条腿各查自己的端点…」—— 四条腿挨个换类型问到，
+// 2. **五类候选各用自己的端点**：后端五条列表端点的权限位互不相同，所以五条腿各查各的位。
+//    ← 钉它的用例：「候选弹窗五条腿各查自己的端点…」—— 五条腿挨个换类型问到，
 //      并断言 `api-case-view` 只被发一次（腿与腿串台也红）。
 // 3. **候选自己分页**，`total` 只报服务端给的数（拿不到就不报），一次只装一页。
 //    ← 钉它的用例：「候选端点不给 total → 不画「共 N 条」也不画「加载更多」」（2026-12-13 补：
 //      此前这条**没人钉**，注释里那句「每条都被钉着」在这一条上是假的）
-// 4. **失败与「没有」是两句话**：四条列表都是 `silent: true`（不发全局 toast），失败之后
+// 4. **失败与「没有」是两句话**：五条列表都是 `silent: true`（不发全局 toast），失败之后
 //    屏上只剩一张空表 —— 那是把挂掉的请求演成「这类资产还没有」。
 //    ← 钉它的用例：「候选取失败 → 弹窗说「没取到——这不代表这类对象不存在」…」（同上补）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,19 +31,24 @@ import { apiCaseViewApi } from "../api/apiCase";
 import { adbCaseApi } from "../api/adbCase";
 import { sceneApi } from "../api/scene";
 import { uiApi } from "../api/ui";
+import { perfApi } from "../api/performance";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
+import { PLAN_SUBJECT_TYPES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { columnsScrollX, emptyFilter } from "../shared/listFilters";
 import EmptyState from "./EmptyState";
 import ModalShell from "./ModalShell";
 import { SELECT_COL_WIDTH, useRowSelect } from "./useRowSelect";
 import { BatchMenuProvider, rowSelBatch } from "./batchMenu";
 
-/** 后端词表：`functional/schemas.py:513-517` 的 `AutomationLinkIn.subject_type`
- *  是 `Field(pattern="^(api_case|scenario|ui_case|adb_case)$")`，词表外 = 422。
- *  顺序 = 界面上的展示序（接口 → UI → ADB → 场景，按「最常用」排），不是词表的字母序。 */
-const SUBJECTS = ["api_case", "ui_case", "adb_case", "scenario"] as const;
+/** 后端词表：`functional/schemas.py` 的 `AutomationLinkIn.subject_type`
+ *  是 `Field(pattern="^(api_case|scenario|ui_case|adb_case|perf_case)$")`，词表外 = 422。
+ *  顺序 = 界面上的展示序（接口 → UI → ADB → 场景 → 性能，按「最常用」排），不是词表的字母序。
+ *  perf_case 是缺口⑤（用例关联性能用例）加的第五类：与后端 AUTOMATION_SUBJECT_TABLES 同名单。
+ *  注意：它的中文名取自 PLAN_SUBJECT_TYPES（runVocab.ts:113-120）而不是 SUBJECT_TYPES——后者
+ *  与执行域 `subject_type` pattern 逐字对表（runVocab.test.ts 从后端源码抠值），压测只写 perf_run、
+ *  从不产 run_record，所以 perf_case 刻意不在那份里；两处各自诚实（同 PLAN_SUBJECT_TYPES 表头口径）。 */
+const SUBJECTS = ["api_case", "ui_case", "adb_case", "scenario", "perf_case"] as const;
 export type AutomationSubjectType = (typeof SUBJECTS)[number];
 export { SUBJECTS };
 /** 每类对象读它自己的列表要的那一枚位（逐条核实自后端 `@service(perm=…)`）：
@@ -55,11 +60,13 @@ export const READ_PERM: Record<AutomationSubjectType, string> = {
   ui_case: "ui:case:read",
   adb_case: "adb:case:read",
   scenario: "scenario:read",
+  // 缺口⑤：性能用例的读位（`performance/services.py:561` 的 `perf_case_list`，perm=performance:case:read）。
+  perf_case: "performance:case:read",
 };
 
-/** 一次拉多少条候选。依据：四条列表端点的 size 上限都是 `le=200`（后端 `CaseListIn` /
- *  `UiCaseListIn` / `AdbCaseListIn` / `ScenarioListIn` 同一个 Field 约束），这里取 200 的四分之一
- *  = 50，够翻几页而单次响应不胖；翻页靠「加载更多」往上追加。 */
+/** 一次拉多少条候选。依据：五条列表端点的 size 上限都是 `le=200`（后端 `CaseListIn` /
+ *  `UiCaseListIn` / `AdbCaseListIn` / `ScenarioListIn` / `PerfCaseListIn` 同一个 Field 约束），
+ *  这里取 200 的四分之一 = 50，够翻几页而单次响应不胖；翻页靠「加载更多」往上追加。 */
 const PICKER_PAGE_SIZE = 50;
 
 /** 取回来的候选（`subject_id` + 名字 + 类型中文名以外的东西这里一律不需要）。 */
@@ -69,9 +76,9 @@ type FetchPage = (projectId: string, keyword: string, current: number) => Promis
   items: Candidate[]; total: number | null;
 }>;
 
-/** 四类候选各走各的端点与各自的搜索口径。**每条腿都写清它为什么长成这样**：
- *  四条列表端点里只有一条自带关键词参数，其余三家的搜索面在高级搜索白名单里，
- *  把「这条端点没这个能力」演成界面上的一个输入框就是假门。 */
+/** 五类候选各走各的端点与各自的搜索口径。**每条腿都写清它为什么长成这样**：
+ *  五条列表端点里 api/scenario/perf 三条自带关键词参数，UI/ADB 两家的搜索面在高级搜索
+ *  白名单里，把「这条端点没这个能力」演成界面上的一个输入框就是假门。 */
 function fetcherFor(t: AutomationSubjectType): FetchPage {
   if (t === "api_case") {
     // 走 `GET /api-case-view`（`api_test/case_view_services.py:87`）而不是 `GET /api-cases`：
@@ -92,6 +99,18 @@ function fetcherFor(t: AutomationSubjectType): FetchPage {
     return async (pid, kw, cur) => {
       const r = await sceneApi.list({
         project_id: pid, keyword: kw || undefined, current: cur, size: PICKER_PAGE_SIZE,
+      });
+      return { items: r.items.map((x) => ({ id: x.id, name: x.name })), total: r.total ?? null };
+    };
+  }
+  if (t === "perf_case") {
+    // 缺口⑤：性能用例列表（`performance/services.py:565` 的 `perf_case_list`）自带 keyword
+    // （`PerfCaseListIn.keyword`，`performance/schemas.py:213`：name/url/tags 三列 OR 包含匹配），
+    // 所以这条腿与 api_case/scenario 一样直接把关键词交给后端，不走 UI/ADB 那种本地 filter。
+    // size 上限同为 le=200（`performance/schemas.py:209`），取 PICKER_PAGE_SIZE 同一档。
+    return async (pid, kw, cur) => {
+      const r = await perfApi.list(pid, {
+        keyword: kw || undefined, current: cur, size: PICKER_PAGE_SIZE,
       });
       return { items: r.items.map((x) => ({ id: x.id, name: x.name })), total: r.total ?? null };
     };
@@ -130,7 +149,7 @@ export default function AutomationLinkPicker({
 }: AutomationLinkPickerProps) {
   const { project, user } = useAuth();
   const perms = patternsForProject(project, user?.is_system_admin);
-  // 类型选项 = 四类 ∩ 有读权限。空集是「这四类一类都读不到」，那时整个弹窗没意义，
+  // 类型选项 = 五类 ∩ 有读权限。空集是「这五类一类都读不到」，那时整个弹窗没意义，
   // 由调用方（主卡）决定连「关联」钮都不画；这里兜一道空选项不崩。
   const readable = useMemo(() => SUBJECTS.filter((t) => can(perms, READ_PERM[t])), [perms]);
 
@@ -230,7 +249,10 @@ export default function AutomationLinkPicker({
     onSubmit(picked.map((r) => ({ subjectType: type, subjectId: r.id, name: r.name })));
   }
 
-  const typeOptions = readable.map((t) => ({ value: t, label: vocabMeta(SUBJECT_TYPES, t).label }));
+  // 类型下拉的中文名：perf_case 不在 SUBJECT_TYPES（那份与执行域 pattern 对表，压测不写 run_record），
+  // 它在叠加了功能/性能用例的 PLAN_SUBJECT_TYPES 里。先查叠加表、查无再回落基础表（其余四类两边同值）。
+  const typeOptions = readable.map((t) => ({ value: t,
+    label: t in PLAN_SUBJECT_TYPES ? vocabMeta(PLAN_SUBJECT_TYPES, t).label : vocabMeta(SUBJECT_TYPES, t).label }));
 
   return (
     <ModalShell open={open} size="md" title="关联测试用例" destroyOnClose

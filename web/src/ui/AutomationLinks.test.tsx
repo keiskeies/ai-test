@@ -110,8 +110,10 @@ const link = (id: string, subjectType: string, subjectId: string, name: string |
   ({ id, case_id: CID, subject_type: subjectType, subject_id: subjectId,
     subject_name: name, created_at: null, created_by: "u1" });
 
+// 缺口⑤：加 performance:case:read —— 候选轴从四类变五类，「全读得到」的集合也要跟着补一枚，
+// 否则用 ALL_PERMS 的用例里「性能用例」这一项会因为缺读位而不渲染（那是权限门禁，不是 bug）。
 const ALL_PERMS = ["functional:case:update", "functional:case:read", "api:case:read",
-  "ui:case:read", "adb:case:read", "scenario:read"];
+  "ui:case:read", "adb:case:read", "scenario:read", "performance:case:read"];
 
 /** 权限只在这一处 setState，别在每条用例里各抄一份 user 形状（UserOut 加字段时会集体红）。 */
 function perms(...p: string[]): void {
@@ -302,8 +304,8 @@ describe("关联的测试用例卡（F-4）", () => {
     await settledTwice();
     const posts = calls.filter((c) => c.method === "POST" && LINKS_CALL.test(c.url));
     expect(posts).toHaveLength(1);
-    // 后端词表：functional/schemas.py 的 subject_type pattern 就这四条。
-    expect(["api_case", "ui_case", "adb_case", "scenario"]).toContain(posts[0].body?.subject_type);
+    // 后端词表：functional/schemas.py 的 subject_type pattern（缺口⑤起含 perf_case，共五条）。
+    expect(["api_case", "ui_case", "adb_case", "scenario", "perf_case"]).toContain(posts[0].body?.subject_type);
     expect(posts[0].body?.subject_id).toBe("a9");
     // 列表以服务端回执为准（不乐观插行）→ GET 列表要出现两次。
     expect(calls.filter((c) => c.method === "GET" && LINKS_CALL.test(c.url)).length).toBe(2);
@@ -424,7 +426,7 @@ describe("关联的测试用例卡（F-4）", () => {
     expect(screen.getByTestId("auto-link-name-l2").textContent).toContain("登录成功");
   });
 
-  it("候选只列有读权限的那几条轴；四条全读不到时连「关联」都不渲染", async () => {
+  it("候选只列有读权限的那几条轴；全部读不到时连「关联」都不渲染", async () => {
     perms("functional:case:update", "functional:case:read", "api:case:read");
     stubs = [
       { match: LINKS_URL, body: LINKS([link("l1", "api_case", "a1", "登录成功")]) },
@@ -440,7 +442,7 @@ describe("关联的测试用例卡（F-4）", () => {
     expect(labels).not.toContain("UI 用例");
     r.unmount();
 
-    // 四条轴一条都读不到：入口按钮不渲染（不是置灰）。
+    // 各类轴一条都读不到：入口按钮不渲染（不是置灰）。
     perms("functional:case:update", "functional:case:read");
     const r2 = render(<AutomationLinks projectId={PID} caseId={CID} canEdit />);
     await screen.findByTestId("auto-link-table");
@@ -449,7 +451,7 @@ describe("关联的测试用例卡（F-4）", () => {
     r2.unmount();
   });
 
-  it("打开：四条轴的字面量前缀各跳各的路由；接口用例先换 definition_id", async () => {
+  it("打开：各轴的字面量前缀各跳各的路由；接口用例先换 definition_id；性能用例落列表页", async () => {
     perms(...ALL_PERMS);
     stubs = [
       { match: LINKS_URL,
@@ -458,6 +460,7 @@ describe("关联的测试用例卡（F-4）", () => {
           link("l2", "ui_case", "u1", "下单流程"),
           link("l3", "adb_case", "d1", "蓝牙连接"),
           link("l4", "scenario", "s1", "下单主链路"),
+          link("l5", "perf_case", "pc1", "下单压测"),
         ]) },
       { match: /\/runs/, body: RUNS([]) },
       { match: /\/api-cases\/a1/, body: { definition_id: "d9" } },
@@ -470,6 +473,10 @@ describe("关联的测试用例卡（F-4）", () => {
     expect(navSpy).toHaveBeenLastCalledWith("/ui/cases/u1");
     fireEvent.click(screen.getByTestId("auto-link-open-l3"));
     expect(navSpy).toHaveBeenLastCalledWith("/adb/cases/d1");
+    // 缺口⑤：性能用例没有详情页路由（app.tsx 只有 /performance-cases 列表页），
+    // 落点只能是列表页，不猜一个不存在的 /performance-cases/:id。
+    fireEvent.click(screen.getByTestId("auto-link-open-l5"));
+    expect(navSpy).toHaveBeenLastCalledWith("/performance-cases");
     fireEvent.click(screen.getByTestId("auto-link-open-l1"));
     // 接口用例的详情页住在 /api?def= 上，/api-cases 不读任何 query 参数（app.tsx 路由表 +
     // apiCases.tsx 只是 ApiCaseView 的壳）——少了这一次换取就落不到那一条用例上。
@@ -570,7 +577,7 @@ describe("关联的测试用例卡（F-4）", () => {
     expect((code.match(/data-testid="auto-link-open-pick"/g) ?? [])).toHaveLength(1);
   });
 
-  it("候选弹窗四条腿各查自己的端点（四条列表端点权限位互不相同，所以不是一条通用腿）", async () => {
+  it("候选弹窗五条腿各查自己的端点（各列表端点权限位互不相同，所以不是一条通用腿）", async () => {
     perms(...ALL_PERMS);
     stubs = [
       { match: LINKS_URL, body: LINKS([link("l1", "api_case", "a1", "登录成功")]) },
@@ -579,6 +586,8 @@ describe("关联的测试用例卡（F-4）", () => {
       { match: /\/ui-cases/, body: CAND([{ id: "u9", name: "下单流程" }]) },
       { match: /\/adb-cases/, body: CAND([{ id: "d9", name: "蓝牙连接" }]) },
       { match: /\/scenarios\?/, body: CAND([{ id: "s9", name: "下单主链路" }]) },
+      // 缺口⑤：性能用例腿走 /performance-cases（perf_case_list，perm=performance:case:read）。
+      { match: /\/performance-cases\?/, body: CAND([{ id: "pc9", name: "下单压测" }]) },
     ];
     render(<AutomationLinks projectId={PID} caseId={CID} canEdit />);
     await screen.findByTestId("auto-link-table");
@@ -589,12 +598,15 @@ describe("关联的测试用例卡（F-4）", () => {
     expect(calls.slice(urlsBefore).some((c) => /api-case-view/.test(c.url))).toBe(true);
     await pickOption("auto-link-pick-type", "UI 用例");
     expect(calls.some((c) => /\/ui-cases\?/.test(c.url))).toBe(true);
-    // 四条都要问到：这条用例的名字写的就是「四条腿」，只验三条时 ADB 那一条换成任何
+    // 五条都要问到：这条用例的名字写的就是「几条腿」，只验少数时 ADB/性能那一条换成任何
     // 别的端点都不会红（`fetcherFor` 的 UI/ADB 共用最后一支 return，最容易一起写错）。
     await pickOption("auto-link-pick-type", "ADB 用例");
     expect(calls.some((c) => /\/adb-cases\?/.test(c.url))).toBe(true);
     await pickOption("auto-link-pick-type", "场景");
     expect(calls.some((c) => /\/scenarios\?/.test(c.url))).toBe(true);
+    // 缺口⑤：性能用例腿必须真的打到 /performance-cases（而不是借了别人那条腿）。
+    await pickOption("auto-link-pick-type", "性能用例");
+    expect(calls.some((c) => /\/performance-cases\?/.test(c.url))).toBe(true);
     // 腿与腿之间不许串台：查 UI 用例的那一发不能顺手打到接口端点上。
     expect(calls.filter((c) => /\/api-case-view\?/.test(c.url)).length).toBe(1);
   });

@@ -26,7 +26,7 @@ import { ApiErr, get } from "../api/client";
 import { functionalApi, type AutomationLink } from "../api/functional";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
+import { PLAN_SUBJECT_TYPES, STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
 import type { Page, RunRow } from "../api/api";
 import EmptyState from "./EmptyState";
@@ -99,7 +99,11 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
 
   useEffect(() => { void load(); }, [load]);
 
-  const subjectIds = useMemo(() => items.map((i) => i.subject_id), [items]);
+  // 缺口⑤：perf_case 的结论写 `perf_run`、从不写 `run_record`（§173.2 / d340），而「最近执行」
+  // 这一格只查 `/runs`（run_record）。给 perf_case 发这一发，结果恒为空 ⇒ 画「未执行」，
+  // 那是把「这类对象不走这条执行轴」演成「它没跑过」——本仓最忌的谎。所以 perf_case 的行
+  // 不进这批发起，那一格改画「—」并说明原因（见 last_run 列的 perf 分支）。
+  const subjectIds = useMemo(() => items.filter((i) => i.subject_type !== "perf_case").map((i) => i.subject_id), [items]);
   const subjectIdKey = subjectIds.join(",");
   const runsPending = runDoneIds !== subjectIdKey;
 
@@ -187,6 +191,12 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
     if (r.subject_type === "scenario") { nav("/scene/" + encodeURIComponent(r.subject_id)); return; }
     if (r.subject_type === "ui_case") { nav("/ui/cases/" + encodeURIComponent(r.subject_id)); return; }
     if (r.subject_type === "adb_case") { nav("/adb/cases/" + encodeURIComponent(r.subject_id)); return; }
+    if (r.subject_type === "perf_case") {
+      // 缺口⑤：性能用例**没有详情页路由**（app.tsx 只有 `/performance-cases` 列表页，:268），
+      // 所以落点只能是列表页，不猜一个不存在的 `/performance-cases/:id`。MS 那边有用例详情页，
+      // 本仓没有——这一条是「能跳就跳到最近的真页面」的诚实折中，不是深链。
+      nav("/performance-cases"); return;
+    }
     if (r.subject_type !== "api_case") {
       // 词表外 = 前后端词表漂移，不是「跳转失败」，也不能猜一个目的地——直说。
       message.warning(`暂不知道「${r.subject_name ?? r.subject_id}」这类对象该在哪里打开`);
@@ -214,11 +224,13 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
 
   const columns: ColumnsType<AutomationLink> = [
     { title: "类型", dataIndex: "subject_type", key: "type", width: 110,
-      // 中文名取自 shared/runVocab.ts:95 的 SUBJECT_TYPES（本文件此前自己抄了一份
+      // 中文名取自 shared/runVocab.ts 的 SUBJECT_TYPES（本文件此前自己抄了一份
       // TYPE_LABELS，那是第二份真相）。两份的唯一差别：api_case 这里写「接口用例」，
       // 共享词表写「用例」——差 2 个字（删掉「接口」二字，CLAUDE.md 口径纪律要求
       // 「不在页面里各写一份」，以 shared 那份为准）。
-      render: (v: string) => vocabMeta(SUBJECT_TYPES, v).label },
+      // 缺口⑤：perf_case 不在 SUBJECT_TYPES（压测不写 run_record），它在叠加了功能/性能用例的
+      // PLAN_SUBJECT_TYPES 里。先查叠加表、查无再回落基础表（其余四类两边同值）。
+      render: (v: string) => (v in PLAN_SUBJECT_TYPES ? vocabMeta(PLAN_SUBJECT_TYPES, v).label : vocabMeta(SUBJECT_TYPES, v).label) },
     { title: "名称", key: "name",
       render: (_, r) => (r.subject_name == null
         // 后端现查对象表回填不到 = 那条对象已经删了（services.py:1795-1822）。
@@ -232,6 +244,16 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
       // 失败态存在，测试就没法问「这一格现在说的是哪一态」）。四种态必须逐行问得到：
       // 「a1 还在取的时候不许写未执行」这条若按整张表断言会被 a2 的真话（它确实没跑过）判死。
       render: (_, r) => {
+        // 缺口⑤：perf_case 不写 run_record（写 perf_run），这一格查的是 /runs ⇒ 查它必空。
+        // 与其画「未执行」（把「不走这条执行轴」演成「没跑过」），不如老实画「—」并说明。
+        if (r.subject_type === "perf_case") {
+          return (
+            <span data-testid={`auto-link-run-cell-${r.subject_id}`}>
+              <Typography.Text type="secondary" data-testid={`auto-link-run-na-${r.subject_id}`}
+                title="性能用例的结论写在压测报告里，不走这条执行记录">—</Typography.Text>
+            </span>
+          );
+        }
         const cell = runs[r.subject_id];
         return (
           <span data-testid={`auto-link-run-cell-${r.subject_id}`}>
