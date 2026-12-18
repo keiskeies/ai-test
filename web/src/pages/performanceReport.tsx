@@ -4,7 +4,7 @@
 // /performance-runs 列表行是同一行 perf_run 的同一次 SELECT——「与列表汇总一致」不靠
 // 两边算得一样，靠根本不重算。空样本场次分位是 0.0 占位（引擎 _percentile 空→0.0），
 // 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Modal, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -23,6 +23,11 @@ import type { PerfReportDetail, PerfReportPoint, PerfReportSampleLog } from "../
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
 import { downloadBlob } from "../api/ImportWizard";
+
+// D590：逐秒曲线（请求数 / 错误率 / 平均响应 + P90 整场参考线）单独 lazy 进——
+// echarts 只在曲线图里按需注册，本页其余部分（汇总卡 / 表格 / 页签）不背这坨依赖，
+// 口径同列表页的 CompareCharts。
+const RunCharts = lazy(() => import("./performance/RunCharts"));
 
 /**
  * 本页承认真正存在的来源（L-4）。名单放在**honour 它的那个页面**，不放 shared：
@@ -533,6 +538,15 @@ function Detail() {
 
           <Card size="small" title="每秒 RPS" data-testid="perf-report-chart-card">
             <RpsChart samples={report.time_series} />
+          </Card>
+
+          {/* D590：RPS 柱图之上补三条逐秒曲线。RpsChart 保留不动——它画的是「这一秒
+              发了多少」的量级，柱比线好读；曲线补的是它的三个盲区（请求数 / 错误率 /
+              响应耗时走势）。两张图数据同源（time_series），不会互相矛盾。 */}
+          <Card size="small" title="逐秒曲线" data-testid="perf-report-line-card">
+            <Suspense fallback={<Spin size="small" />}>
+              <RunCharts points={report.time_series} p90Ms={report.p90_ms} avgMs={report.avg_ms} />
+            </Suspense>
           </Card>
 
           <Card size="small" title="每秒采样明细" data-testid="perf-report-samples">

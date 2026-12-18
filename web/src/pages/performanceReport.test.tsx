@@ -29,6 +29,29 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
+// D590：本页新增的「逐秒曲线」卡 lazy 挂了 echarts，而 jsdom 没有 canvas ⇒
+// 每次渲染刷一片 Not implemented: getContext()，并把整页断言带红。
+//
+// 这里把 echarts 四个入口 mock 在模块边界（analysis.test / workbenchTrend.test 同法）。
+// 本文件的被测面是「数字直读不编造」，曲线绘制不是它的靶子——曲线自己的口径
+// 钉在 performanceReport.d590.test.tsx（那里连 setOption 入参一起断言）。
+//
+// 为什么不在 test.setup.ts 里全局 mock：setupFiles 的 mock 会被各文件自己的 vi.mock
+// 遮蔽/干扰，而 d590 那份要拿 setOption 当断言对象，全局桩会把它变哑。谁用 echarts
+// 谁自己声明，成本是多三行，换来的是各文件的 mock 意图互不串味。
+const echartsStub = vi.hoisted(() => {
+  const setOption = vi.fn();
+  const resize = vi.fn(); const dispose = vi.fn();
+  return { setOption, resize, dispose,
+    init: vi.fn(() => ({ setOption, resize, dispose })), use: vi.fn() };
+});
+vi.mock("echarts/core", () => ({ use: echartsStub.use, init: echartsStub.init }));
+vi.mock("echarts/charts", () => ({ LineChart: { __stub: "LineChart" } }));
+vi.mock("echarts/components", () => ({
+  GridComponent: { __stub: "Grid" }, TooltipComponent: { __stub: "Tooltip" },
+}));
+vi.mock("echarts/renderers", () => ({ CanvasRenderer: { __stub: "CanvasRenderer" } }));
+
 // D591「导出」走 downloadBlob → createObjectURL（jsdom 没实现，桩掉并记录 Blob，
 // analysis.test / api.test 同法）。下载触达的证明点就是这条桩被调到。
 URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;

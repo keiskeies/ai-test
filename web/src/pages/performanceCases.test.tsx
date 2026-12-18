@@ -16,6 +16,21 @@ Object.defineProperty(window, "matchMedia", {
 class RO { observe() {} unobserve() {} disconnect() {} }
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = RO;
 
+// D590：本文件顺带渲染报告详情页（跳转链那条腿），而报告页现在 lazy 挂了 echarts。
+// jsdom 没 canvas ⇒ 不 mock 就刷一片 getContext() 未实现。口径同 performanceReport.test。
+const echartsStub = vi.hoisted(() => {
+  const setOption = vi.fn();
+  const resize = vi.fn(); const dispose = vi.fn();
+  return { setOption, resize, dispose,
+    init: vi.fn(() => ({ setOption, resize, dispose })), use: vi.fn() };
+});
+vi.mock("echarts/core", () => ({ use: echartsStub.use, init: echartsStub.init }));
+vi.mock("echarts/charts", () => ({ LineChart: { __stub: "LineChart" } }));
+vi.mock("echarts/components", () => ({
+  GridComponent: { __stub: "Grid" }, TooltipComponent: { __stub: "Tooltip" },
+}));
+vi.mock("echarts/renderers", () => ({ CanvasRenderer: { __stub: "CanvasRenderer" } }));
+
 import PerformanceCasesPage from "./performanceCases";
 import PerformanceReportPage from "./performanceReport";
 import { useAuth } from "../auth/store";
