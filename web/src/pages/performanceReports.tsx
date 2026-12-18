@@ -16,10 +16,12 @@ import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { ApiErr } from "../api/client";
+import { ApiErr, get } from "../api/client";
+import type { Page } from "../api/api";
+import { MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { perfApi } from "../api/performance";
 import type { PerfRun } from "../api/performance";
-import { fmtTime } from "../shared/timefmt";
+import { fmtTime, parseUtc } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
@@ -57,6 +59,26 @@ const STATUS: Record<string, { color: string; label: string }> = {
  * （backend/app/shared/filter_registry.py 全量注册表核对过），接三件套会拖出一颗点开
  * 没有字段的「高级搜索」= 假门。列设置不依赖后端 meta，单独可拆——见该组件注释头。
  */
+/**
+ * D602 时间窗过滤：[since 00:00, until 次日 00:00) 半开区间，按 **UTC 时间戳**比较。
+ *
+ * 为什么不用字符串比：created_at 是带 Z 的 UTC ISO 串，而用户填的 since/until 是本地日期
+ * （yyyy-MM-dd）。直接拼串比较会把「本地日期」当成「UTC 日期」，在东八区差 8 小时——
+ * 用户点「12-18」会漏掉 12-18 00:00~08:00（UTC）建的那批。转成时间戳后，边界按本地日历
+ * 日算，与后端 SQL 的 [since, until) 语义对齐（后端那两个参数由前端传本地日起点的 UTC 值）。
+ * until 当天**不含**：「到某日为止」指那日之前建的，含上界会把当天 00:00 整点那条圈进来。
+ */
+type MemberRow = { user_id: string; account: string | null; name: string | null };
+
+function inWindow(iso: string | null | undefined, since: string, until: string): boolean {
+  if (!since && !until) return true;
+  const t = iso ? parseUtc(iso)?.getTime() : null;
+  if (t == null) return false;   // 没时间的行不满足任何窗口（不猜）
+  if (since && t < new Date(since + "T00:00:00").getTime()) return false;
+  if (until && t >= new Date(until + "T00:00:00").getTime() + 86400000) return false;
+  return true;
+}
+
 // F-7 接线：name / status / elapsed / time 四列改由 `ui/reportColumns.tsx`（kind="performance"）
 // 产出，**列 key 不变**（沿用 case_name / status / actual_seconds / created_at）。理由不是省事：
 // `useColumnPrefs("perf_report", …)`（本文件 :197）持久化的就是这套 key，换 key 等于把线上用户已存
@@ -204,6 +226,15 @@ function ReportsWorkbench() {
   const [failed, setFailed] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<string | undefined>();
+  // D602：报告列表筛选项（台账 :129）。创建人 + 时间窗。与 status/keyword 同走客户端过滤
+  // （load 一次拉全量再 filter），口径一致；后端已把同名条件下推（PerfRunListIn），
+  // 将来数据量大到不能全量拉时，把这三枚改成传参即可，控件不用动。
+  const [creator, setCreator] = useState<string | undefined>();
+  // D602：创建人选项要名字不是 id。成员表拉一次（与 adbCases/uiCases 同口径），失败如实标
+  // failed——ownerLabel 会说「名字未取到」，不静默把 uuid 当名字摊出去。
+  const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
+  const [since, setSince] = useState<string>("");   // yyyy-MM-dd（含当天 00:00）
+  const [until, setUntil] = useState<string>("");   // yyyy-MM-dd（不含当天，半开）
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
   // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
@@ -232,9 +263,32 @@ function ReportsWorkbench() {
     } finally { setLoading(false); }
   }, [pid]);
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
+  // D602：成员表拉一次（创建人选项要名字）。与 load 同挂 canRead——没读位连成员都不该拉。
+  useEffect(() => {
+    if (!canRead) return;
+    setMembers(MEMBERS_LOADING);
+    void (async () => {
+      try {
+        const m = await get<Page<MemberRow>>("/projects/" + encodeURIComponent(pid) + "/members", { silent: true });
+        const map: Record<string, string> = {};
+        for (const x of m.items) map[x.user_id] = x.name ?? x.account ?? x.user_id;
+        setMembers(membersReady(map));
+      } catch { setMembers(MEMBERS_FAILED); }
+    })();
+  }, [canRead, pid]);
 
   const filtered = rows.filter((r) => (!status || r.status === status)
-    && (!keyword.trim() || r.case_name.toLowerCase().includes(keyword.trim().toLowerCase())));
+    && (!keyword.trim() || r.case_name.toLowerCase().includes(keyword.trim().toLowerCase()))
+    && (!creator || r.created_by === creator)
+    // 时间窗半开：[since 00:00, until 次日 00:00)。until 当天**不含**——「到某日为止」
+    // 指那日之前建的，含上界会把当天 00:00 整点那条也圈进来，和日历格直觉差一天。
+    && inWindow(r.created_at, since, until));
+  // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
+  const hasFilter = Boolean(keyword.trim() || status || creator || since || until);
+  // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
+  const creatorName = creator
+    ? (members.state === "ready" ? members.names[creator] ?? creator.slice(0, 8) : creator.slice(0, 8))
+    : "";
 
   function exportCsv(): void {
     const headers = ["报告ID", "用例", "结果", "总请求", "成功", "失败", "错误", "RPS", "错误率%", "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间"];
@@ -411,6 +465,22 @@ function ReportsWorkbench() {
               onChange={(e) => setKeyword(e.target.value)} />
             <Select allowClear placeholder="结果" value={status} style={{ width: 120 }}
               onChange={(v) => setStatus(v)} options={Object.entries(STATUS).map(([value, m]) => ({ value, label: m.label }))} />
+            {/* D602：创建人 + 时间窗（台账 :129）。创建人选项来自成员表（名字不是 id）；
+                成员表查不到的 id 不会进选项，所以这里不摊 uuid。时间窗用
+                <Input type="date">：since 含当天、until 不含当天（半开区间，见 inWindow）。 */}
+            <Select allowClear placeholder="创建人" value={creator} style={{ width: 150 }}
+              data-testid="perf-reports-creator" listHeight={256}
+              onChange={(v) => setCreator(v)}
+              options={members.state === "ready"
+                ? Object.entries(members.names).map(([k, v]) => ({ value: k, label: v }))
+                : []} />
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Input type="date" value={since} style={{ width: 140 }} aria-label="开始日期"
+                onChange={(e) => setSince(e.target.value)} />
+              <Typography.Text type="secondary">至</Typography.Text>
+              <Input type="date" value={until} style={{ width: 140 }} aria-label="结束日期"
+                onChange={(e) => setUntil(e.target.value)} />
+            </span>
           </FilterBar>
           {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：对比需要恰好 2 份，
               不够两份就置灰，原因写在项名里（原来挂在 Tooltip 上，菜单里没有悬停语义）。 */}
@@ -456,14 +526,16 @@ function ReportsWorkbench() {
           }}
           locale={{ emptyText: <EmptyState
             // 空态按真实归因分三路（规范 §6.5）：取数失败 ≠ 筛空 ≠ 从来没跑过压测。
-            variant={failed ? "error" : keyword.trim() || status ? "filtered" : "first"}
+            variant={failed ? "error" : hasFilter ? "filtered" : "first"}
             title={failed ? "报告没取到"
               : keyword.trim() ? "没有名称包含「" + keyword.trim() + "」的报告"
                 : status ? "没有结果为「" + (STATUS[status]?.label ?? status) + "」的报告"
-                  : "还没有性能报告，运行性能用例后自动生成"}
-            primary={(!failed && (keyword.trim() || status))
+                  : creator ? "没有「" + creatorName + "」创建的报告"
+                    : since || until ? "所选时间范围内没有报告"
+                      : "还没有性能报告，运行性能用例后自动生成"}
+            primary={(!failed && hasFilter)
               ? <Button size="small" data-testid="perf-reports-clear-filters"
-                  onClick={() => { setKeyword(""); setStatus(undefined); }}>清除筛选</Button>
+                  onClick={() => { setKeyword(""); setStatus(undefined); setCreator(undefined); setSince(""); setUntil(""); }}>清除筛选</Button>
               : undefined} /> }} />
       </ListPanel>
       {compareIds && <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />}

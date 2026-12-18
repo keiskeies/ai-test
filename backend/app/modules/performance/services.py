@@ -22,6 +22,7 @@ import os
 import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -1330,6 +1331,16 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
     stmt = select(PerfRun).where(PerfRun.project_id == payload.project_id)
     if payload.case_id:
         stmt = stmt.where(PerfRun.case_id == payload.case_id)
+    # D602：筛选下推（台账 :129）。created_by 精确匹配；since/until 是 [since, until)
+    # 半开区间——上界用 < 而不是 <=，因为「到某日为止」在报告列表里指的是「那日之前
+    # 建的」，含上界会把当天 00:00:00 整点那条也圈进来，和日历格「点某天看那天」的
+    # 直觉差一天。naive 输入按 UTC 补齐（列是 UtcDateTime，存的是 aware）。
+    if payload.created_by:
+        stmt = stmt.where(PerfRun.created_by == payload.created_by)
+    if payload.since is not None:
+        stmt = stmt.where(PerfRun.created_at >= payload.since.replace(tzinfo=UTC))
+    if payload.until is not None:
+        stmt = stmt.where(PerfRun.created_at < payload.until.replace(tzinfo=UTC))
     stmt = stmt.order_by(PerfRun.id)
     page = await paginate(ctx.db, stmt, cursor_col=PerfRun.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)

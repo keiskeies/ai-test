@@ -365,6 +365,14 @@ class PerfReportRenameIn(BaseModel):
 class PerfRunListIn(BaseModel):
     project_id: str
     case_id: str | None = None
+    # D602：报告列表筛选下推服务端（台账 2026-12-15-gap-E-perf-report.md:129）。原先前端
+    # 一次拉全量再客户端过滤，报告一多就是「先全搬回来再扔」；筛选条件下推后，分页与
+    # 筛选在同一张 SQL 上，口径也只剩一处。created_by 是用户 id（不是用户名——列表行
+    # 本来就带 created_by，前端拿它比对即可）；since/until 是 [since, until) 半开区间，
+    # 用 ISO 串传，解析失败由 pydantic 挡成 422，不在服务层再写一份日期解析。
+    created_by: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
     cursor: str | None = None
     size: int = Field(default=50, ge=1, le=200)
 
