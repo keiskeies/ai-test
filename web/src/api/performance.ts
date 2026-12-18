@@ -114,6 +114,9 @@ export type PerfRun = {
   samples: PerfSample[];
 };
 
+/** D591：单份性能报告导出的 JSON 载体（content 是自包含 HTML 文本，前端 downloadBlob 落地为 .html）。 */
+export type PerfReportExport = { filename: string; media_type: string; content: string; sample_count: number };
+
 export type PerfCaseCreateBody = {
   project_id: string;
   name: string;
@@ -395,6 +398,14 @@ export const perfApi = {
 
   report: (runId: string, projectId: string) =>
     get<PerfRun>("/performance-reports/" + enc(runId) + "?project_id=" + enc(projectId)),
+
+  /** D591：导出单份性能报告（GET /performance-reports/{id}/export，perm performance:report:read）。
+   *  载体是 JSON 文本（content = 自包含 HTML），**不是** Blob 响应：本仓端点全在 @service
+   *  注册表里，raw 路由会漏权限/审计/OpenAPI 同一张网；前端 downloadBlob 把 content 落地为
+   *  .html（planApi.exportReport / defect_export 的 CSV 载体同款先例）。sample_count = 实际
+   *  导出的逐秒采样桶数（含空桶）。 */
+  exportReport: (runId: string, projectId: string) =>
+    get<PerfReportExport>("/performance-reports/" + enc(runId) + "/export?project_id=" + enc(projectId)),
 
   // D365：接口用例/场景一键转压测。搬请求面（method/url/headers/body/timeout），
   // 搬不走的进 discarded 如实回显（性能域无 params/auth/assertions/提取器/数据集槽位）。

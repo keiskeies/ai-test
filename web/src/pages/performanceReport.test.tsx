@@ -29,6 +29,11 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
+// D591「导出」走 downloadBlob → createObjectURL（jsdom 没实现，桩掉并记录 Blob，
+// analysis.test / api.test 同法）。下载触达的证明点就是这条桩被调到。
+URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
+URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+
 import PerformanceReportPage, { PERF_REPORT_ORIGINS } from "./performanceReport";
 import { useAuth } from "../auth/store";
 
@@ -81,12 +86,22 @@ function mockReport(over: Record<string, unknown> = {}, status = 200) {
   const calls: string[] = [];
   // D594「再次执行」走 POST /performance-cases/{id}/run（与用例列表 runOne 同一端点）。
   const runCalls: string[] = [];
+  // D591「导出」走 GET /performance-reports/{id}/export。
+  const exportCalls: string[] = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (/\/performance-cases\/[^/]+\/run$/.test(url)) {
       runCalls.push(url);
       return { ok: true, status: 200,
         json: async () => ({ run_id: "r2", status: "queued" }) } as unknown as Response;
+    }
+    // D591「导出」走 GET /performance-reports/{id}/export（JSON 载体，不是 Blob 响应）。
+    if (/\/performance-reports\/[^/]+\/export/.test(url)) {
+      exportCalls.push(url);
+      return { ok: true, status: 200,
+        json: async () => ({ filename: "下单压测-2026-11-25.html",
+          media_type: "text/html; charset=utf-8", content: "<html>导出</html>",
+          sample_count: 2 }) } as unknown as Response;
     }
     if (url.includes("/performance-reports/")) {
       calls.push(url);
@@ -100,7 +115,7 @@ function mockReport(over: Record<string, unknown> = {}, status = 200) {
     }
     throw new Error("未 mock 的请求: " + url + (init?.method ? " " + init.method : ""));
   }) as unknown as typeof fetch;
-  return { calls, runCalls };
+  return { calls, runCalls, exportCalls };
 }
 
 /** 异步化轮询 + 停止的腿：detail 先回非终态（queued/running）再回终态，stop 回受理回执。
@@ -600,5 +615,29 @@ describe("D594 报告详情再次执行", () => {
     renderPage();
     await screen.findByTestId("perf-report-summary");
     expect(screen.queryByTestId("perf-report-rerun")).toBeNull();
+  });
+});
+
+// ── D591：报告详情「导出」（单份报告的可交付成品文件，自包含 HTML）──────────────────
+describe("D591 报告详情导出", () => {
+  it("终态报告给「导出」：点了走 GET export，downloadBlob 落地为 .html", async () => {
+    const { exportCalls } = mockReport();
+    renderPage();
+    const btn = await screen.findByTestId("perf-report-export");
+    fireEvent.click(btn);
+    // 端点被调到（GET /performance-reports/r1/export）
+    await waitFor(() => expect(exportCalls.length).toBe(1), { timeout: 5000 });
+    expect(exportCalls[0]).toContain("/performance-reports/r1/export");
+    // downloadBlob 触达：createObjectURL 被调到，Blob 类型是后端给的 media_type
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled(), { timeout: 5000 });
+    const blobArg = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls[0][0] as Blob;
+    expect(blobArg.type).toBe("text/html; charset=utf-8");
+  });
+
+  it("加载失败/不存在：不渲染「导出」（没有报告可导）", async () => {
+    mockReport({}, 404);
+    renderPage();
+    await screen.findByTestId("perf-report-notfound");
+    expect(screen.queryByTestId("perf-report-export")).toBeNull();
   });
 });

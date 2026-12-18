@@ -369,5 +369,20 @@ class PerfRunListIn(BaseModel):
     size: int = Field(default=50, ge=1, le=200)
 
 
+class PerfReportExportOut(BaseModel):
+    """D591：单份性能报告导出的 JSON 载体（content 是自包含 HTML 文本，前端落地为 .html 文件）。
+
+    为什么不是 FileResponse：本仓所有端点都经 @service 注册表（权限矩阵/审计/OpenAPI
+    同一张网），raw 路由会漏一张；plan_report_export（D230）与 defect_export 的 CSV 文本
+    载体是同一条先例。media_type 由后端给死（text/html; charset=utf-8）：前端只负责
+    Blob 落地，不猜类型。sample_count 是**本次实际导出的逐秒采样桶数**（含空桶）。
+    """
+
+    filename: str
+    media_type: str
+    content: str
+    sample_count: int
+
+
 class OkOut(BaseModel):
     ok: bool = True

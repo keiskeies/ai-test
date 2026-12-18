@@ -22,6 +22,8 @@ GET /performance-reports/{run_id}/detail。
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+from html import escape
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -30,7 +32,7 @@ from sqlalchemy import select, text
 from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
 from app.modules.performance.models import PerfRun, PerfRunSample
-from app.modules.performance.schemas import iso
+from app.modules.performance.schemas import PerfReportExportOut, PerfRunGetIn, iso
 
 
 class PerfReportDetailIn(BaseModel):
@@ -215,4 +217,142 @@ async def perf_report_detail(payload: PerfReportDetailIn, ctx) -> PerfReportDeta
                                          failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
                      for s in samples],
         config_snapshot=dict(r.config_snapshot or {}),
+    )
+
+
+def _perf_html_filename(name: str, created_at: str | None) -> str:
+    """文件名 = 报告名-日期.html；Windows 禁用字符逐个换成 _（plan_report_export 同法）。"""
+    base = (name or "性能报告") + "-" + ((created_at or "")[:10] or "report")
+    for ch in '\\/:*?"<>|':
+        base = base.replace(ch, "_")
+    return base.strip() + ".html"
+
+
+def _perf_report_html(r: PerfRun, samples: Sequence[PerfRunSample]) -> str:
+    """把一行 perf_run + 它的逐秒采样渲染成自包含 HTML（内联 CSS、零外链、零取数）。
+
+    采样显式传进来（PerfRun 没有 samples 关系属性）：渲染器只碰传进来的两样东西，
+    不 join 别的表、不复算率（rps/error_rate/分位直接读 PerfRun 列）、不翻译词表外的值。
+    值一律 html.escape：用例名都是用户输入，导出文件会在浏览器里打开。空数据诚实口径
+    同详情页：total=0 不画错误分布、分位 0.0 是占位。
+    """
+    esc = escape
+    total = r.total_requests
+    enough = total > 0  # 分位 0.0 是引擎占位（_percentile 空列表），不是测量值
+
+    def ms(v: float) -> str:
+        return f"{v:.1f} ms"
+
+    percentiles = (
+        f"耗时分位：P50 {ms(r.p50_ms)} · P90 {ms(r.p90_ms)} · P95 {ms(r.p95_ms)}"
+        f" · P99 {ms(r.p99_ms)}（最小 {ms(r.min_ms)} / 最大 {ms(r.max_ms)}）"
+        if enough else
+        "耗时分位：样本不足（总请求为 0，分位列的 0 是占位，不是测出来的耗时）"
+    )
+    if enough:
+        parts = []
+        if r.failed > 0:
+            parts.append(f"断言失败 {r.failed} 条（{r.failed / total * 100:.2f}%）")
+        if r.error > 0:
+            parts.append(f"请求异常 {r.error} 条（{r.error / total * 100:.2f}%）")
+        errdist = "；".join(parts) if parts else "本次没有断言失败，也没有请求异常（这是测量结果，不是缺数据）"
+    else:
+        errdist = "总请求为 0——没有分母的「0%」是假测量，不画分布"
+
+    rows: list[str] = []
+    for s in samples:
+        rows.append(
+            "<tr><td>" + str(s.second) + "</td>"
+            + "<td>" + str(s.requests) + "</td><td>" + str(s.success) + "</td>"
+            + "<td>" + str(s.failed) + "</td><td>" + str(s.error) + "</td>"
+            + "<td>" + f"{s.rps:.1f}" + "</td><td>" + f"{s.avg_ms:.1f}" + "</td></tr>")
+    sample_rows = chr(10).join(rows) if rows else \
+        '<tr><td colspan="7" class="empty">（本次执行没有逐秒采样）</td></tr>'
+
+    status_label = {"passed": "通过", "failed": "未通过", "error": "执行错误"}.get(r.status, r.status)
+    name = r.name or r.case_name
+    err_msg = f'<p class="err">执行信息：{esc(r.error_message)}</p>' if r.error_message else ""
+    html_text = "".join([
+        '<!DOCTYPE html>',
+        '<html lang="zh-CN"><head><meta charset="utf-8">',
+        '<title>性能报告 · ' + esc(name) + '</title>',
+        '<style>',
+        'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:32px;color:#1f2329;background:#fff}',
+        'h1{font-size:20px;margin:0 0 6px}',
+        '.meta{color:#646a73;font-size:12px;margin-bottom:18px}',
+        '.cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}',
+        '.card{border:1px solid #dee0e3;border-radius:8px;padding:10px 16px;min-width:96px}',
+        '.card b{display:block;font-size:20px}',
+        '.card span{color:#646a73;font-size:12px}',
+        'table{border-collapse:collapse;width:100%;font-size:13px}',
+        'th,td{border-bottom:1px solid #dee0e3;padding:8px 10px;text-align:left}',
+        'th{background:#f5f6f7;font-weight:600}',
+        'td.empty{color:#646a73;text-align:center}',
+        'h2{font-size:15px;margin:20px 0 6px}',
+        '.err{color:#b03a33;font-size:13px}',
+        '.note{color:#646a73;font-size:12px}',
+        'footer{margin-top:18px;color:#8f959e;font-size:12px}',
+        '</style></head><body>',
+        '<h1>性能报告 · ' + esc(name) + '</h1>',
+        '<div class="meta">用例：' + esc(r.case_name) + ' ｜ 状态：' + esc(status_label)
+        + ' ｜ 执行时间：' + esc(iso(r.created_at) or "—") + ' ｜ 报告 ID：' + esc(r.id) + '</div>',
+        '<div class="cards">',
+        '<div class="card"><b>' + str(total) + '</b><span>总请求</span></div>',
+        '<div class="card"><b>' + str(r.success) + '</b><span>成功</span></div>',
+        '<div class="card"><b>' + str(r.failed) + '</b><span>失败</span></div>',
+        '<div class="card"><b>' + str(r.error) + '</b><span>异常</span></div>',
+        '<div class="card"><b>' + f"{r.rps:.1f}" + '</b><span>RPS</span></div>',
+        '<div class="card"><b>' + f"{r.error_rate * 100:.2f}" + '%</b><span>错误率</span></div>',
+        '<div class="card"><b>' + f"{r.avg_ms:.1f}" + ' ms</b><span>平均耗时</span></div>',
+        '<div class="card"><b>' + str(r.concurrency) + ' / ' + str(r.duration_seconds) + 's</b><span>并发 / 持续</span></div>',
+        '<div class="card"><b>' + f"{r.actual_seconds:.1f}" + 's</b><span>实际耗时</span></div>',
+        '</div>',
+        '<p class="note">' + esc(percentiles) + '</p>',
+        '<p class="note">错误分布：' + esc(errdist) + '</p>',
+        err_msg,
+        '<h2>每秒采样明细（含空桶）</h2>',
+        '<table><thead><tr><th>秒</th><th>请求数</th><th>成功</th><th>失败</th><th>异常</th><th>RPS</th><th>平均耗时(ms)</th></tr></thead>',
+        '<tbody>' + sample_rows + '</tbody></table>',
+        '<footer>汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算。TestPilot 导出。</footer>',
+        '</body></html>',
+    ])
+    return html_text
+
+
+@service(
+    perm="performance:report:read", effect="read", name="perf_report_export",
+    description="导出单份性能报告为自包含 HTML（返回 JSON 载体 {filename,media_type,content}，"
+                "由前端落地为文件；内容是 perf_run 存量行的换壳，零现算零 join——"
+                "格式偏差：MS 导出 PDF，本仓无 PDF 依赖，HTML 可离线打开/直接打印为 PDF）",
+    http={"method": "GET", "path": "/performance-reports/{run_id}/export", "tags": ["performance"]},
+    resident=False,
+)
+async def perf_report_export(payload: PerfRunGetIn, ctx) -> PerfReportExportOut:
+    """报告导出（D591）：读同一行 perf_run + 逐秒采样，渲染成 HTML 字符串。
+
+    三处裁决同 plan_report_export（D230）：
+    1. **不新建权限位**：纯读，复用 performance:report:read。
+    2. **载体 = JSON 文本**（content），不是 FileResponse：本仓所有端点在 @service
+       注册表里（权限/审计/OpenAPI 同一张网），前端 downloadBlob 落地为 .html。
+    3. **不重算**：率与分位直接读 PerfRun 列，采样读 perf_run_sample 原行。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:report:read")
+    assert ctx.db is not None
+    r = (await ctx.db.execute(
+        select(PerfRun).where(PerfRun.id == payload.run_id,
+                              PerfRun.project_id == payload.project_id)
+    )).scalar_one_or_none()
+    if r is None:
+        # 与 perf_report_get / perf_report_detail 同一口径：不存在就说「不存在」。
+        raise ApiError("not_found", "性能报告不存在", 404, {"run_id": payload.run_id})
+    samples = (await ctx.db.execute(
+        select(PerfRunSample).where(PerfRunSample.run_id == r.id).order_by(PerfRunSample.second)
+    )).scalars().all()
+    # 采样显式传给渲染器（PerfRun 无 samples 关系属性，async 下懒加载会 MissingGreenlet）。
+    return PerfReportExportOut(
+        filename=_perf_html_filename(r.name or r.case_name, iso(r.created_at)),
+        media_type="text/html; charset=utf-8",
+        content=_perf_report_html(r, samples),
+        sample_count=len(samples),
     )

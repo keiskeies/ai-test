@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Modal, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ArrowLeftOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -22,6 +22,7 @@ import { perfReportApi } from "../api/perfReport";
 import type { PerfReportDetail, PerfReportPoint, PerfReportSampleLog } from "../api/perfReport";
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
+import { downloadBlob } from "../api/ImportWizard";
 
 /**
  * 本页承认真正存在的来源（L-4）。名单放在**honour 它的那个页面**，不放 shared：
@@ -301,6 +302,8 @@ function Detail() {
   const [stopping, setStopping] = useState(false);
   // D594「再次执行」：复用 perfApi.run（与列表页 runOne 同一受理口径），进行中禁用防连点。
   const [rerunning, setRerunning] = useState(false);
+  // D591「导出」：把后端返回的自包含 HTML 快照落地成文件（页面不拼内容、不补数）。
+  const [exporting, setExporting] = useState(false);
   // 页签态（W1 四页签）：概览在前，四个新维度依次排；不持久化（切页签是浏览动作，不是状态）。
   const [activeTab, setActiveTab] = useState("overview");
   // 轮询定时器句柄：异步化后 queued/running 期间反复拉 detail，必须能在收口/卸载时清干净，
@@ -371,6 +374,18 @@ function Detail() {
     } catch { /* client 已 toast */ } finally { setRerunning(false); }
   }
 
+  // D591「导出」：把后端返回的**快照 HTML 文本**落地成文件（页面不拼内容、不补数）。
+  // 载体与 planReportDetail.exportReport / defect_export 同一手法：downloadBlob 落地为 .html。
+  async function exportReport(): Promise<void> {
+    if (!report || exporting) return;
+    setExporting(true);
+    try {
+      const out = await perfApi.exportReport(report.id, pid);
+      downloadBlob(new Blob([out.content], { type: out.media_type }), out.filename);
+      message.success("已导出（" + out.filename + "，含 " + out.sample_count + " 个逐秒采样桶）");
+    } catch { /* client 已 toast */ } finally { setExporting(false); }
+  }
+
   if (!canRead || denied) {
     const err = denied ?? new ApiErr("insufficient_permission", "缺少权限：performance:report:read", 403,
       { perm: "performance:report:read" });
@@ -425,6 +440,12 @@ function Detail() {
           {canStop && !isRunning && (
             <Button type="primary" icon={<PlayCircleOutlined />} data-testid="perf-report-rerun"
               loading={rerunning} onClick={() => void rerun()}>再次执行</Button>
+          )}
+          {/* D591「导出」：单份报告的可交付成品文件（自包含 HTML，可离线打开/打印为 PDF）。
+               权限同详情页（performance:report:read，canRead 为真才到这）；无报告不渲染。 */}
+          {report && (
+            <Button icon={<DownloadOutlined />} data-testid="perf-report-export"
+              loading={exporting} onClick={() => void exportReport()}>导出</Button>
           )}
           <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
         </Space>
