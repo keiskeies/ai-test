@@ -36,7 +36,9 @@ from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
 BUG = table("defect", column("id"), column("project_id"))
-FUNCTIONAL_CASE = table("functional_case", column("id"), column("project_id"))
+# D639 ⑥：用例反查要读 num/name/status 三列（表名 join 不 import，契约 1）。
+FUNCTIONAL_CASE = table("functional_case", column("id"), column("project_id"),
+                        column("num"), column("name"), column("status"))
 
 # D222：文件库列表的可筛面（D47-a 三件套铺到文件管理页）。字段来自列表实际 join 的
 # file_entry + file_blob 两张表，全是真实列，白名单外 400 带本页清单。这些轴刻意不进条件组：
@@ -553,6 +555,105 @@ async def file_purge(payload: schemas.FilePurgeIn, ctx) -> OkOut:
     await _gc_blob(ctx.db, b)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+# ══════════ 版本历史（D639 ⑥）══════════
+# 形状对齐 MS FileRepositoryController.selectFileVersion（GET fileVersion/{refId}）：
+# 同根（root_id）的全部版本行倒序。MS 的版本行带 Git commitId/commitMessage；
+# 本仓没有 Git 存储，版本行的可观测事实是「谁在什么时候传了哪份内容」——
+# 出参如实给 version/上传人/时间/大小，不编造 commit 字段。
+
+
+async def create_version_entry(db, *, project_id: str, file_id: str, data: bytes,
+                               filename: str, created_by: str) -> FileEntry:
+    """上传新版本：同根插新条目（version=旧+1），旧条目 is_latest=False。调用方 commit。
+
+    与 create_uploaded_entry 的差别只在「根」：新上传 root_id=自己的 id、version=1；
+    新版本沿用旧条目的 root_id，并把旧的最新标记摘掉。同名不拦（同根本来就该同名），
+    目录/名字/描述/标签都继承旧条目——新版本是「同一份文件的新内容」，不是新文件。
+    """
+    old = await _entry(db, project_id, file_id)
+    blob = await create_blob(db, project_id=project_id, data=data, filename=filename,
+                             created_by=created_by)
+    new = FileEntry(project_id=project_id, folder_id=old.folder_id, blob_id=blob.id,
+
+                    name=old.name, description=old.description, tags=old.tags,
+                    root_id=old.root_id, version=old.version + 1, is_latest=True,
+                    status=STATUS_NORMAL, created_by=created_by, updated_by=created_by,
+                    sort=old.sort)
+    db.add(new)
+    await db.flush()
+    old.is_latest = False
+    old.updated_by = created_by
+    return new
+
+
+@service(
+    perm="file:file:read", effect="read", name="file_version_list",
+    description="文件版本历史（同根全部版本，按版本号倒序；对齐 MS fileVersion/{refId}）",
+    http={"method": "GET", "path": "/files/{file_id}/versions", "tags": ["file"]},
+)
+async def file_version_list(payload: schemas.FileVersionListIn,
+                            ctx) -> schemas.FileVersionListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:read")
+    assert ctx.db is not None
+    e = await _entry(ctx.db, payload.project_id, payload.file_id)
+    # 同根全部版本（含回收站的：版本链是审计面，回收不该让历史断档）。
+    rows = (await ctx.db.execute(select(FileEntry).where(
+        FileEntry.project_id == payload.project_id,
+        FileEntry.root_id == e.root_id).order_by(FileEntry.version.desc()))).scalars().all()
+    blobs = {b.id: b for b in (await ctx.db.execute(select(FileBlob).where(
+        FileBlob.project_id == payload.project_id,
+        FileBlob.id.in_({r.blob_id for r in rows})))).scalars().all()}
+    names = await _user_names(ctx.db, {r.created_by for r in rows})
+    return schemas.FileVersionListOut(items=[
+        schemas.FileVersionOut(
+            id=r.id, version=r.version, is_latest=r.is_latest, name=r.name,
+            size=blobs[r.blob_id].size, mime=blobs[r.blob_id].mime,
+            created_by=r.created_by, created_by_name=names.get(r.created_by or ""),
+            created_at=schemas.iso(r.created_at))
+        for r in rows if r.blob_id in blobs])
+
+
+@service(
+    perm="file:file:read", effect="read", name="file_relevance_case",
+    description="文件被哪些用例引用（反查 file_link；对齐 MS relevance/case/{refId}）",
+    http={"method": "GET", "path": "/files/{file_id}/relevance", "tags": ["file"]},
+)
+async def file_relevance_case(payload: schemas.FileRelevanceCaseIn,
+                              ctx) -> schemas.FileRelevanceCaseListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:read")
+    assert ctx.db is not None
+    e = await _entry(ctx.db, payload.project_id, payload.file_id)
+    # 「这个文件」= 同根全部版本的所有 blob：版本升级换新 blob，旧版本的引用不断链。
+    root_rows = (await ctx.db.execute(select(FileEntry).where(
+        FileEntry.project_id == payload.project_id,
+        FileEntry.root_id == e.root_id))).scalars().all()
+    blob_version = {r.blob_id: r.version for r in root_rows}
+    if not blob_version:
+        return schemas.FileRelevanceCaseListOut(items=[])
+    links = (await ctx.db.execute(select(FileLink).where(
+        FileLink.project_id == payload.project_id,
+        FileLink.target_type == "functional_case",
+        FileLink.blob_id.in_(list(blob_version))).order_by(FileLink.created_at))).scalars().all()
+    if not links:
+        return schemas.FileRelevanceCaseListOut(items=[])
+    # 跨域取用例标题/编号走表名反射 join（services.py:38-39 同一先例，契约 1 不许 import）。
+    case_rows = (await ctx.db.execute(select(FUNCTIONAL_CASE.c.id, FUNCTIONAL_CASE.c.num,
+                                             FUNCTIONAL_CASE.c.name, FUNCTIONAL_CASE.c.status)
+                                      .where(FUNCTIONAL_CASE.c.id.in_(
+                                          {lnk.target_id for lnk in links})))).all()
+    cases = {row[0]: row for row in case_rows}
+    return schemas.FileRelevanceCaseListOut(items=[
+        schemas.FileRelevanceCaseOut(
+            link_id=lnk.id, case_id=lnk.target_id,
+            case_num=cases[lnk.target_id][1] if lnk.target_id in cases else None,
+            case_name=cases[lnk.target_id][2] if lnk.target_id in cases else None,
+            case_status=cases[lnk.target_id][3] if lnk.target_id in cases else None,
+            file_version=blob_version.get(lnk.blob_id, 1))
+        for lnk in links if lnk.target_id in cases])
 
 
 # ══════════ 批量动作（D681）══════════

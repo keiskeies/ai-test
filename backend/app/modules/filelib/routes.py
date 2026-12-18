@@ -22,7 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError
 from app.core.service import build_ctx
 from app.modules.filelib.models import FileBlob
-from app.modules.filelib.services import create_blob, create_uploaded_entry, entry_detail
+from app.modules.filelib.services import (
+    create_blob,
+    create_uploaded_entry,
+    create_version_entry,
+    entry_detail,
+)
 from app.modules.filelib.storage import MAX_FILE_BYTES, open_path
 
 # 上传位由本模块拥有（与 agent 域的 FULL_MODE_PERM 同法），常量在这、门在 upload_file 里。
@@ -59,6 +64,7 @@ def build_file_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) ->
         name: str | None = Form(default=None),
         description: str | None = Form(default=None),
         tags: str | None = Form(default=None),
+        file_id: str | None = Form(default=None),
         file: UploadFile = File(...),
         db: AsyncSession = Depends(get_db_dep),
         user: user_model = Depends(get_user_dep),
@@ -77,10 +83,18 @@ def build_file_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) ->
                                413, {"max_bytes": MAX_FILE_BYTES})
         if not data:
             raise ApiError("empty_file", "空文件不能上传", 422, {})
-        entry = await create_uploaded_entry(
-            db, project_id=project_id, folder_id=folder_id or None, name=name or "",
-            description=description, tags=[t for t in (tags or "").split(",") if t.strip()],
-            data=bytes(data), filename=file.filename or "file", created_by=ctx.user_id)
+        if file_id:
+            # D639 ⑥：显式「上传新版本」——同根插新条目（version+1），旧条目摘掉 is_latest。
+            # 显式分支而不是「同名自动变版本」：同名 409 是既有契约（重名是用户错误），
+            # 静默改语义会让「我以为传错了文件」变成「我的旧版本被顶掉了」。
+            entry = await create_version_entry(
+                db, project_id=project_id, file_id=file_id, data=bytes(data),
+                filename=file.filename or "file", created_by=ctx.user_id)
+        else:
+            entry = await create_uploaded_entry(
+                db, project_id=project_id, folder_id=folder_id or None, name=name or "",
+                description=description, tags=[t for t in (tags or "").split(",") if t.strip()],
+                data=bytes(data), filename=file.filename or "file", created_by=ctx.user_id)
         await db.commit()
         return await entry_detail(db, project_id, entry)
 

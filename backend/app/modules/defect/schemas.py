@@ -231,6 +231,11 @@ class DefectOut(BaseModel):
     source_run_id: str | None = None
     source_step_key: str | None = None
     source_row_no: int | None = None
+    # 缺口⑧：第三方平台身份（空 = 本地缺陷，未同步）。platform = 注册表键；
+    # external_key = 平台侧单号；platform_status = 平台侧状态原样（与本地 status 两个轴）。
+    platform: str | None = None
+    external_key: str | None = None
+    platform_status: str | None = None
 
 
 # ══════════════════════════ S-1 / D682 执行现场卡 ══════════════════════════
@@ -305,6 +310,11 @@ class DefectSceneOut(BaseModel):
     source_run_id: str | None = None
     source_step_key: str | None = None
     source_row_no: int | None = None
+    # 缺口⑧：第三方平台身份（空 = 本地缺陷，未同步）。platform = 注册表键；
+    # external_key = 平台侧单号；platform_status = 平台侧状态原样（与本地 status 两个轴）。
+    platform: str | None = None
+    external_key: str | None = None
+    platform_status: str | None = None
     run: DefectSceneRun | None = None
     step: DefectSceneStep | None = None
     artifacts: list[DefectSceneArtifact] = []
@@ -587,3 +597,58 @@ class DefectCaseReferencesOut(BaseModel):
     # 有引用但说不出是谁（缺 `defect:defect:read`）→ True。「查不到是哪个」要说出口，
     # 不能退化成「没挂着」这种会让人误删的假安慰（`_plan_ref_groups` 原话）。
     details_hidden: bool = False
+
+# ══════════════════════════ 缺口⑧：第三方缺陷平台 ══════════════════════════
+
+
+class DefectPlatformOut(BaseModel):
+    """一个已注册平台的展示位（defect_platform_list 的行）。"""
+    name: str
+    label: str
+    configured: bool  # 平台配置（platform_url/token）是否已存（kv_setting 有行）
+
+
+class DefectPlatformListIn(BaseModel):
+    """平台列表入参：只要 project_id（列表是目录，不需要指定平台）。"""
+    project_id: str
+
+
+class DefectPlatformListOut(BaseModel):
+    items: list[DefectPlatformOut] = Field(default_factory=list)
+
+
+class DefectPlatformConfigIn(BaseModel):
+    """平台配置写入（存 kv_setting，表名反射，不 import schedule 的 ORM）。
+
+    project_id 必填（项目级配置：不同项目可连不同平台实例）；platform 必须是
+    注册表里的名字；platform_url/token/project_key 是适配器的三个配置项。
+    """
+    project_id: str
+    platform: str = Field(min_length=1, max_length=32)
+    platform_url: str = Field(default="", max_length=500)
+    token: str = Field(default="", max_length=500)
+    project_key: str = Field(default="", max_length=128)
+
+
+class DefectPlatformConfigOut(BaseModel):
+    project_id: str
+    platform: str
+    platform_url: str
+    project_key: str
+    # token 不回显（安全：写进去就再也不出来）；configured 告诉前端「配没配过」。
+    configured: bool
+
+
+class DefectPlatformSyncIn(BaseModel):
+    """触发一次同步（defect_platform_sync）。project_id + platform 必填。"""
+    project_id: str
+    platform: str = Field(min_length=1, max_length=32)
+
+
+class DefectPlatformSyncOut(BaseModel):
+    """一次同步的结果摘要。一期 stub：synced 恒 0（没有真实平台可拉）。"""
+    platform: str
+    synced: int
+    # 一期 stub 恒 True（没有真实平台可连）；二期接真平台后才有意义。
+    stub: bool = True
+

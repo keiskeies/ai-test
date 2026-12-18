@@ -91,7 +91,10 @@ class Defect(ProjectScopedMixin, TimestampMixin, Base):
       建了就是「有列没写入方」。默认排序 `created_at desc`（§七 Q2 建议 = 不做）。
     - `handle_users`（复数，MS 那列写两次全仓无一处读，取证 §G 第 1 条）：死列，判据 1 直接毙。
       要「处理人」就只有一个 —— 下面的 `handle_user_id`。
-    - `platform` / `platform_bug_id`：不做第三方同步就没人写（§一）。
+    - ~~`platform` / `platform_bug_id`~~：D187 步 1 时「不做第三方同步就没人写」（§一）
+      所以不建。**缺口⑧（迁移 0114）已翻案**：第三方平台集成把同步接上线后，
+      `platform` / `external_key` / `platform_status` 三列有了明确写入方（defect_platform_sync）
+      与读取方（列表/详情「来源平台」+ 幂等键 + 平台状态列），豁免失效（门同步更新）。
       D280 补的 `source`/`severity` 不进这条：它们在缺陷表单里有写入口、列表有读方，
       与「等第三方同步才会有人写」的 platform 不是一类。
     - `version`（乐观锁）：与 ApiCase/UiCase/Scenario 同口径不做（R104）。
@@ -190,6 +193,17 @@ class Defect(ProjectScopedMixin, TimestampMixin, Base):
     delete_time: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # ---- 缺口⑧（迁移 0114）：第三方缺陷平台身份三列 ----
+    # 写入方 = defect_platform_sync（同步时落库）；读取方 = 列表/详情的「来源平台」列与
+    # 「按平台筛选」。空 = 本地缺陷（未同步）。D187 步 1 有意不建这两列（「不做第三方同步
+    # 就没人写」），缺口⑧把同步接上线后写入方/读取方齐了，豁免随之失效（门同步更新）。
+    platform: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 平台侧缺陷单号（Jira issue key / Tapd issue id）。同步时写入；再次同步按它定位本地行
+    # （幂等键，应用层 (platform, external_key) 查询，不建唯一键——跨项目可重复 + 外部改号）。
+    external_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 平台侧状态原样落库。本仓工作流状态（status）与平台状态是两个轴，不互改；
+    # 词表各异（Tapd 是自由文本），本仓只落库不校验。
+    platform_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class DefectCaseLink(ProjectScopedMixin, TimestampMixin, Base):

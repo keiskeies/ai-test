@@ -1,4 +1,4 @@
-﻿"""功能用例域 @service（D193）：用例本体 + 模块树 + 自定义值 + 回收站。
+"""功能用例域 @service（D193）：用例本体 + 模块树 + 自定义值 + 回收站。
 
 评审（127 端点里的 38）留给 D194；附件/关系图仍是后续域（需求关联在 D330 补上）。
 脑图在 D268 补齐：只读树 + 便签（空白节点）的新增/改名/移动/删除。
@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import column, func, select, table
 from sqlalchemy import delete as sa_delete
 
+from app.core.db import new_id
 from app.core.errors import ApiError, OkOut, Page, paginate_page
 from app.core.registry import REGISTRY
 from app.core.service import (
@@ -83,6 +84,15 @@ AUTOMATION_SUBJECT_TABLES = {
     "scenario": table("scenario", column("id"), column("project_id"), column("name")),
     "ui_case": table("ui_case", column("id"), column("project_id"), column("name")),
     "adb_case": table("adb_case", column("id"), column("project_id"), column("name")),
+    # D-TRACK-GAP5（缺口⑤ 用例关联性能用例）：加 perf_case 进「功能用例可关联的自动化对象」这一轴。
+    # 依据：MS PublicTestCase/用例可关联性能用例；本仓 perf_case 已有 name/project_id 两列
+    # （performance/models.py:30-35 的 __tablename__="perf_case"，ProjectScopedMixin 带 project_id），
+    # 与其余四家同构，故能走同一条 table() 反射 + _automation_subject 现查回填名字的路。
+    # 与「计划关联词表」区分：testplan/schemas.py:PLAN_LINK_SUBJECT_TYPES 已含 perf_case（排进计划读侧），
+    # 本轴只回答「功能用例能关联哪些自动化对象」，两轴各自诚实（见 test_d364 EXCLUDED_IN_SYNC）。
+    # 注意：这里加的是**关联/反查**面，不是**状态回填**面——perf_case 不写 run_record（§173.2），
+    # core/automation_sync.py 的白名单刻意仍不含它（d364 S2 钉 A−EXCLUDED，EXCLUDED 含 perf_case）。
+    "perf_case": table("perf_case", column("id"), column("project_id"), column("name")),
 }
 
 # D219：功能用例列表的可筛面（D47-a 三件套铺到功能用例页）。字段全是 functional_case
@@ -600,9 +610,14 @@ async def functional_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.
                        remark=payload.remark, case_status=payload.case_status,
                        owner_id=payload.owner_id, tags=join_tags(payload.tags),
                        demand_id=payload.demand_id,
+                       # 缺口⑥：首版 ref_id=id（同 MS createNewVersionOrNot 首版语义），
+                       # is_latest=1（当前版本）。ref_id 在 flush 后回填（id 是 flush 才生成的）。
+                       is_latest=1,
                        status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(c)
     await ctx.db.flush()
+    # 缺口⑥：首版 ref_id=id（id 是 flush 才生成的，这里回填）
+    c.ref_id = c.id
     await _replace_custom_values(ctx.db, c.id, payload.project_id, values)
     await ctx.db.commit()
     # D322 发射点：功能用例是对象轴上第二类走 object_event 的（口径与缺陷侧逐字同源：
@@ -691,6 +706,56 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
     ctx.require("functional:case:update")
     assert ctx.db is not None
     c = await _case(ctx.db, payload.project_id, payload.case_id)
+    # 缺口⑥（设计 §4.5）：跨版本编辑插新行（同 MS createNewVersionOrNot）。
+    # 判定：payload 带 version_id 且与当前行 version_id 不同、且本次改了内容字段
+    # （name/description/precondition/steps/remark 任一 *_set 或 name 非 None）。
+    # 同版本内编辑（含空 version_id 视为默认版本）原地 update，不插行。
+    # 插新行：新 UUID、继承 num/order/ref_id、旧行 is_latest=0、新行 is_latest=1。
+    _CONTENT_FIELDS = ("name", "description", "precondition", "steps", "remark")
+    _cross_version = (
+        payload.version_id is not None
+        and payload.version_id != c.version_id
+        and any(
+            getattr(payload, f + "_set", False) or (f == "name" and payload.name is not None)
+            for f in _CONTENT_FIELDS
+        )
+    )
+    if _cross_version:
+        new_c = FunctionalCase(
+            id=new_id(), project_id=c.project_id, num=c.num,
+            module_id=c.module_id, template_id=c.template_id,
+            name=payload.name if payload.name is not None else c.name,
+            priority=payload.priority if payload.priority is not None else c.priority,
+            description=payload.description if payload.description_set else c.description,
+            precondition=payload.precondition if payload.precondition_set else c.precondition,
+            # steps 是 list[CaseStep]（payload）/ JSON 文本（c.steps）——payload 带了就
+            # dump 成文本，没带就继承旧行文本（两处都是文本，类型一致）。
+            # steps_set 为真时 steps 必非 None（schema 哨兵语义），断言给 mypy。
+            steps=_dump_steps(payload.steps) if payload.steps_set and payload.steps is not None else c.steps,
+            remark=payload.remark if payload.remark_set else c.remark,
+            case_status=payload.case_status if payload.case_status is not None else c.case_status,
+            owner_id=payload.owner_id if payload.owner_set else c.owner_id,
+            tags=payload.tags if payload.tags is not None else c.tags,
+            version_id=payload.version_id,
+            ref_id=c.ref_id or c.id,  # 继承血缘键（首版 ref_id=id）
+            is_latest=1,
+            sort=c.sort, demand_id=c.demand_id,
+            status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id,
+        )
+        # 旧行置非 latest（同 ref_id 血缘内唯一 latest）
+        c.is_latest = 0
+        c.updated_by = ctx.user_id
+        ctx.db.add(new_c)
+        await ctx.db.flush()
+        # 自定义字段随抄（同 MS dealWithOtherInfoOfNewVersion）
+        old_custom = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
+        if old_custom:
+            await _replace_custom_values(ctx.db, new_c.id, c.project_id, old_custom)
+        await ctx.db.commit()
+        names = await _user_names(ctx.db, {new_c.created_by, new_c.updated_by, new_c.owner_id})
+        custom = (await _load_custom_values(ctx.db, [new_c.id])).get(new_c.id, {})
+        vname = (await _version_names(ctx.db, payload.project_id, {new_c.version_id})).get(new_c.version_id or "")
+        return _case_out(new_c, names, custom, vname)
     content_changed = False
     # 1.4 变更流水（对齐 D344 口径，写法照 defect_update）：旧值必须在动手**之前**取，
     # 下面逐字段比对、只收「真变了」的进 changes（每条 append 都写在该字段赋值之前）；
@@ -2063,3 +2128,165 @@ async def functional_case_change_list(payload: schemas.CaseChangeListIn,
         ) for r in page.items],
         total=page.total,
     )
+
+
+# ══════════ 缺口⑥：用例版本链（设计 §4.5，对齐 MS test_case 版本语义）══════════
+# 同一条用例的多个版本共享 num（人读编号跨版本复用，TestCaseService.java:572
+# setNum(oldTestCase.getNum()) 原样继承），靠 ref_id 区分血缘、is_latest 标记当前版本。
+# 编辑跨版本插新行（同 MS createNewVersionOrNot），检出=以旧版本快照插新行（不改历史链）。
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_versions",
+    description="用例版本链（按 ref_id 返回全链，含非 latest）",
+    http={"method": "GET", "path": "/functional-cases/{case_id}/versions",
+          "tags": ["functional"]},
+)
+async def functional_case_versions(payload: schemas.CaseVersionsIn,
+                                   ctx) -> schemas.CaseVersionsOut:
+    """按 ref_id 返回版本链（含非 latest），latest 行标 is_latest=true。
+
+    口径：ref_id 是血缘键（首版 ref_id=id）；同 ref_id 的所有行按 created_at 升序
+    排列（最老在前、最新在后）。is_latest 行只有一行（同 MS checkAndSetLatestVersion）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    c = await _case(ctx.db, payload.project_id, payload.case_id)
+    ref = c.ref_id or c.id
+    stmt = (
+        select(FunctionalCase)
+        .where(
+            FunctionalCase.project_id == payload.project_id,
+            FunctionalCase.ref_id == ref,
+            FunctionalCase.status == STATUS_NORMAL,
+        )
+        .order_by(FunctionalCase.created_at.asc())
+    )
+    rows = (await ctx.db.execute(stmt)).scalars().all()
+    names = await _user_names(ctx.db, {r.created_by for r in rows})
+    vnames = await _version_names(ctx.db, payload.project_id, {r.version_id for r in rows})
+    return schemas.CaseVersionsOut(
+        ref_id=ref,
+        items=[schemas.CaseVersionRow(
+            id=r.id, num=r.num, name=r.name,
+            version_id=r.version_id, version_name=vnames.get(r.version_id or ""),
+            is_latest=bool(r.is_latest),
+            created_by=r.created_by, created_by_name=names.get(r.created_by or ""),
+            created_at=schemas.iso(r.created_at), updated_at=schemas.iso(r.updated_at),
+        ) for r in rows],
+    )
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_diff",
+    description="用例字段级并排对比（名称/优先级/状态/步骤/前置/备注）",
+    http={"method": "POST", "path": "/functional-cases/diff",
+          "tags": ["functional"]},
+)
+async def functional_case_diff(payload: schemas.CaseDiffIn,
+                               ctx) -> schemas.CaseDiffOut:
+    """字段级并排对比：left/right 两个版本的六个内容字段逐字段比。
+
+    口径：只比内容字段（名称/优先级/用例状态/步骤/前置/备注），不比 id/num/ref_id
+    这些血缘键（它们本来就该相同）。changed=true 表示两个版本的值不同。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    left = await _case(ctx.db, payload.project_id, payload.left_id, include_recycled=True)
+    right = await _case(ctx.db, payload.project_id, payload.right_id, include_recycled=True)
+    # 血缘校验：两个版本必须同 ref_id（否则不是同一条用例的版本）
+    if (left.ref_id or left.id) != (right.ref_id or right.id):
+        raise ApiError("not_same_case", "两个版本不属于同一条用例（ref_id 不同）", 422)
+    names = await _user_names(ctx.db, {left.created_by, right.created_by})
+    vnames = await _version_names(ctx.db, payload.project_id,
+                                  {left.version_id, right.version_id})
+
+    def _row(c: FunctionalCase) -> schemas.CaseVersionRow:
+        return schemas.CaseVersionRow(
+            id=c.id, num=c.num, name=c.name,
+            version_id=c.version_id, version_name=vnames.get(c.version_id or ""),
+            is_latest=bool(c.is_latest),
+            created_by=c.created_by, created_by_name=names.get(c.created_by or ""),
+            created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
+        )
+
+    _FIELDS = [
+        ("name", "名称"), ("priority", "优先级"), ("case_status", "用例状态"),
+        ("steps", "步骤"), ("precondition", "前置条件"), ("remark", "备注"),
+    ]
+    fields = []
+    for key, label in _FIELDS:
+        lv = getattr(left, key, None)
+        rv = getattr(right, key, None)
+        # steps 是 JSON 文本，比对时解析成数组再比（避免格式差异造成假 diff）
+        if key == "steps":
+            try:
+                lv = json.dumps(json.loads(lv or "[]"), ensure_ascii=False, sort_keys=True)
+            except (json.JSONDecodeError, TypeError):
+                lv = lv or ""
+            try:
+                rv = json.dumps(json.loads(rv or "[]"), ensure_ascii=False, sort_keys=True)
+            except (json.JSONDecodeError, TypeError):
+                rv = rv or ""
+        fields.append(schemas.CaseDiffField(
+            field=key, label=label,
+            left=lv if lv is not None else None,
+            right=rv if rv is not None else None,
+            changed=(lv or "") != (rv or ""),
+        ))
+    return schemas.CaseDiffOut(
+        ref_id=left.ref_id or left.id, left=_row(left), right=_row(right), fields=fields,
+    )
+
+
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_checkout",
+    description="检出=以旧版本快照插新行（不改历史链）",
+    http={"method": "POST", "path": "/functional-cases/checkout",
+          "tags": ["functional"]},
+)
+async def functional_case_checkout(payload: schemas.CaseCheckoutIn,
+                                   ctx) -> schemas.CaseOut:
+    """检出=以旧版本快照插新行（不改历史链，同 §4.5 裁定）。
+
+    口径：旧版本行原样不动（历史链保持完整），新行继承旧版本的所有内容字段 +
+    num/order/ref_id，is_latest=1（旧行置 0）。新行 id 是新 UUID。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    old = await _case(ctx.db, payload.project_id, payload.version_id, include_recycled=True)
+    # 血缘校验：检出的版本必须与当前用例同 ref_id
+    cur = await _case(ctx.db, payload.project_id, payload.case_id)
+    if (old.ref_id or old.id) != (cur.ref_id or cur.id):
+        raise ApiError("not_same_case", "检出的版本不属于同一条用例（ref_id 不同）", 422)
+    new_c = FunctionalCase(
+        id=new_id(), project_id=old.project_id, num=old.num,
+        module_id=old.module_id, template_id=old.template_id,
+        name=old.name, priority=old.priority, description=old.description,
+        precondition=old.precondition, steps=old.steps, remark=old.remark,
+        case_status=old.case_status, owner_id=old.owner_id, tags=old.tags,
+        version_id=old.version_id,
+        ref_id=old.ref_id or old.id,  # 继承血缘键
+        is_latest=1,
+        sort=old.sort, demand_id=old.demand_id,
+        status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id,
+    )
+    # 当前 latest 行让位（同 ref_id 血缘内唯一 latest）：检出的新行成为 latest，
+    # 原来的当前行（cur）置非 latest。被检出的旧行（old）保持原样——它是历史行，
+    # 本来就该是 is_latest=0（除非血缘里只有它一行，那时 cur==old，置 0 也无妨）。
+    cur.is_latest = 0
+    cur.updated_by = ctx.user_id
+    ctx.db.add(new_c)
+    await ctx.db.flush()
+    # 自定义字段随抄（同 MS dealWithOtherInfoOfNewVersion）
+    old_custom = (await _load_custom_values(ctx.db, [old.id])).get(old.id, {})
+    if old_custom:
+        await _replace_custom_values(ctx.db, new_c.id, old.project_id, old_custom)
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {new_c.created_by, new_c.updated_by, new_c.owner_id})
+    custom = (await _load_custom_values(ctx.db, [new_c.id])).get(new_c.id, {})
+    vname = (await _version_names(ctx.db, payload.project_id, {new_c.version_id})).get(new_c.version_id or "")
+    return _case_out(new_c, names, custom, vname)

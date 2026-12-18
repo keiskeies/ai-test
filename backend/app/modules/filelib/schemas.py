@@ -114,6 +114,58 @@ class FileGetIn(BaseModel):
     file_id: str
 
 
+# ══════════ 版本历史（D639 ⑥：file_entry.root_id/version/is_latest 的读取面）══════════
+# 对齐 MS FileRepositoryController 的两个口（只读参照，实现自己写）：
+# · GET /file/repository/fileVersion/{refId} → 本仓 GET /files/{file_id}/versions
+#   （refId 语义 = 本仓 root_id：同根的所有版本行，按 version 倒序）。
+# · MS 的版本行带 commitId/commitMessage（Git attachInfo 解析）；本仓没有 Git 存储，
+#   版本行的可观测事实是「谁在什么时候传了哪份内容」——出参如实给 version/上传人/
+#   时间/大小，不编造 commit 字段。
+class FileVersionListIn(BaseModel):
+    project_id: str
+    file_id: str
+
+
+class FileVersionOut(BaseModel):
+    id: str
+    version: int
+    is_latest: bool
+    name: str
+    size: int
+    mime: str
+    created_by: str | None = None
+    created_by_name: str | None = None
+    created_at: str | None = None
+
+
+class FileVersionListOut(BaseModel):
+    items: list[FileVersionOut] = []
+
+
+# ══════════ 用例反向引用（D639 ⑥：file_link 的读面）══════════
+# 对齐 MS POST /file/repository/relevance/case/{refId}：给一个文件，反查哪些用例
+# 挂了它。MS 按 refId 聚合全部版本再查关联；本仓 file_link 挂在 blob 上，
+# 所以「这个文件」= 同根全部版本的所有 blob（版本升级换新 blob，旧版本引用不断）。
+class FileRelevanceCaseIn(BaseModel):
+    project_id: str
+    file_id: str
+
+
+class FileRelevanceCaseOut(BaseModel):
+    """一条引用 = 一个用例 + 它挂的文件版本。case 可能已被回收（status=recycled），
+    如实带出 status 让前端显形，不静默过滤。"""
+    link_id: str
+    case_id: str
+    case_num: int | None = None
+    case_name: str | None = None
+    case_status: str | None = None
+    file_version: int
+
+
+class FileRelevanceCaseListOut(BaseModel):
+    items: list[FileRelevanceCaseOut] = []
+
+
 class FileUpdateIn(BaseModel):
     project_id: str
     file_id: str

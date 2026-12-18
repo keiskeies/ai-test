@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Index, Integer, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
@@ -56,7 +56,14 @@ class FunctionalCase(ProjectScopedMixin, TimestampMixin, Base):
 
     __tablename__ = "functional_case"
     __table_args__ = (
-        UniqueConstraint("project_id", "num", name="uq_functional_case_project_num"),
+        # 缺口⑥（设计 §4.5）：版本链——同一条用例的所有版本行共享 num 与 ref_id
+        # （MS TestCaseService.java:572-573 原样继承），只有 id 不同。任何含
+        # (project_id, num, ref_id) 的唯一约束都会让「编辑插新行」必撞，所以这里
+        # **没有任何 num 相关唯一约束**（对齐 MS test_case 本体，V2 DDL 只有
+        # PRIMARY KEY(id)）。防重靠应用层：跨版本插行只在 version_id 变化时发生 +
+        # ref_id 血缘 + is_latest 唯一标记；num 的并发防线是 project_num_next 取号
+        # 服务（services.py:197 MAX(num)+1），不是 DB 约束。旧约束
+        # uq_functional_case_project_num 已由迁移 0115 drop。
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -81,6 +88,13 @@ class FunctionalCase(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # D295：所属项目版本（可空 = 旧数据/项目没启用版本）；新建时取默认版本。
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 缺口⑥（设计 §4.5）：版本链血缘键。同一条用例的多个版本共享 ref_id；首版
+    # ref_id=id（同 MS createNewVersionOrNot 首版语义）。可空 = 旧数据未回填（迁移 0115
+    # 已回填 ref_id=id，新代码不再写 NULL）。
+    ref_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 缺口⑥：当前版本标记。同 ref_id 血缘内唯一 latest（1=是，0=否）。编辑插新行时
+    # 旧行置 0、新行置 1；检出=以旧版本快照插新行（不改历史链）。
+    is_latest: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default="1")
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # D330（审计 A9）：需求单号。**只一列**，它同时是标识与显示文本——MS 的 `demand_name`

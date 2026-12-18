@@ -535,7 +535,10 @@ class CaseSummaryBatchOut(BaseModel):
 class AutomationLinkIn(BaseModel):
     project_id: str
     case_id: str
-    subject_type: str = Field(pattern="^(api_case|scenario|ui_case|adb_case)$")
+    # D-TRACK-GAP5（缺口⑤）：加 perf_case——与 services.AUTOMATION_SUBJECT_TABLES 同一份名单，
+    # 两边必须一起改（只改表不改 pattern = 关联写面 422；只改 pattern 不改表 = KeyError 500）。
+    # 词表外仍 422：这条 pattern 就是「功能用例可关联哪些自动化对象」的正门。
+    subject_type: str = Field(pattern="^(api_case|scenario|ui_case|adb_case|perf_case)$")
     subject_id: str = Field(min_length=1, max_length=36)
 
 
@@ -637,3 +640,73 @@ class CaseChangeOut(BaseModel):
 class CaseChangeListOut(BaseModel):
     items: list[CaseChangeOut] = Field(default_factory=list)
     total: int = 0
+
+
+# ══════════ 缺口⑥：用例版本链（设计 §4.5，对齐 MS test_case 版本语义）══════════
+# 同一条用例的多个版本共享 num（人读编号跨版本复用），靠 ref_id 区分血缘、
+# is_latest 标记当前版本。编辑跨版本插新行（同 MS createNewVersionOrNot），
+# 检出=以旧版本快照插新行（不改历史链）。
+
+class CaseVersionRow(BaseModel):
+    """版本链里的一行（一个版本 = 一行 functional_case）。"""
+
+    id: str
+    num: int
+    name: str
+    version_id: str | None = None
+    version_name: str | None = None
+    is_latest: bool = False
+    created_by: str | None = None
+    created_by_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class CaseVersionsIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class CaseVersionsOut(BaseModel):
+    """按 ref_id 返回版本链（含非 latest），latest 行标 is_latest=true。"""
+
+    ref_id: str
+    items: list[CaseVersionRow] = Field(default_factory=list)
+
+
+class CaseDiffField(BaseModel):
+    """字段级对比的一行：字段名 + 两个版本的值。"""
+
+    field: str
+    label: str
+    left: str | None = None
+    right: str | None = None
+    changed: bool = False
+
+
+class CaseDiffIn(BaseModel):
+    project_id: str
+    ref_id: str
+    left_id: str
+    right_id: str
+
+
+class CaseDiffOut(BaseModel):
+    """字段级并排对比（名称/优先级/状态/步骤/前置/备注）。"""
+
+    ref_id: str
+    left: CaseVersionRow
+    right: CaseVersionRow
+    fields: list[CaseDiffField] = Field(default_factory=list)
+
+
+class CaseCheckoutIn(BaseModel):
+    """检出=以旧版本快照插新行（不改历史链，同 §4.5 裁定）。"""
+
+    project_id: str
+    case_id: str
+    version_id: str
+
+
+class CaseCheckoutOut(CaseOut):
+    """检出回执 = 新行的完整 CaseOut（与 create/update 同形）。"""

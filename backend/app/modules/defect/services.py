@@ -28,7 +28,7 @@ import io
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, column, func, or_, select, table
+from sqlalchemy import JSON, DateTime, column, func, insert, or_, select, table, update
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, Page, paginate_page
@@ -363,6 +363,9 @@ def _out(row: Defect, names: dict[str, str], counts: tuple[int, int, int], follo
         follower_count=follower, followed=followed,
         source_run_id=row.source_run_id, source_step_key=row.source_step_key,
         source_row_no=row.source_row_no,
+        # 缺口⑧：第三方平台身份（空 = 本地缺陷）。_out 是列表/详情唯一出口，加这里两处同得。
+        platform=row.platform, external_key=row.external_key,
+        platform_status=row.platform_status,
     )
 
 
@@ -1692,3 +1695,177 @@ async def defect_scene(payload: schemas.DefectSceneIn, ctx) -> schemas.DefectSce
     return _scene_out(SCENE_ARCHIVED if archived else SCENE_OK,
                       run=run_out, step=step_out,
                       artifacts=_scene_artifacts(step_out, picked))
+
+
+# ══════════════════════════ 缺口⑧：第三方缺陷平台集成 ══════════════════════════
+#
+# 适配器在 defect/platforms/（注册表 + 抽象基类 + jira/tapd 骨架，zentao/azure_devops 留位）。
+# 平台配置存 kv_setting（表名反射，不 import schedule 的 ORM——契约 1），key 规则：
+#   `defect_platform:<project_id>`（项目级：不同项目可连不同平台实例；token 存 value JSON，
+#   读出不回显）。
+
+
+KV_SETTING = table(
+    "kv_setting", column("key"), column("value", JSON),
+    column("id"), column("created_at"), column("updated_at"),
+)
+
+
+def _platform_key(project_id: str) -> str:
+    return "defect_platform:" + project_id
+
+
+async def _platform_config(db, project_id: str) -> dict[str, Any] | None:
+    """读项目级平台配置（缺行 = 没配过，返回 None）。value 是 JSON 列，反射自动反序列化。"""
+    return (await db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == _platform_key(project_id))
+    )).scalar_one_or_none()
+
+
+async def _platform_config_write(db, project_id: str, value: dict) -> None:
+    """upsert 平台配置（kv_setting 无项目列，项目作用域编在 key 里，D389 同款）。"""
+    from app.core.db import new_id  # 局部 import：与 taskcenter 同款，避免动文件头 import 区
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    key = _platform_key(project_id)
+    existing = (await db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == key))).scalar()
+    if existing is not None:
+        await db.execute(update(KV_SETTING).where(KV_SETTING.c.key == key)
+                         .values(value=value, updated_at=now))
+    else:
+        await db.execute(insert(KV_SETTING).values(id=new_id(), key=key, value=value,
+                                                    created_at=now, updated_at=now))
+
+
+def _adapter_or_422(name: str) -> Any:
+    """按注册表名取适配器；未注册 422（platform 必须是注册表里的名字）。"""
+    from app.modules.defect.platforms import PLATFORM_REGISTRY
+
+    if name not in PLATFORM_REGISTRY:
+        raise ApiError("unknown_platform", "未知的缺陷平台：" + name, 422,
+                       {"platform": name, "known": sorted(PLATFORM_REGISTRY.keys())})
+
+
+@service(
+    perm="defect:defect:read", effect="read", name="defect_platform_list",
+    description="已注册的第三方缺陷平台列表（含留位空壳）与本项目是否已配置",
+    http={"method": "GET", "path": "/defects/platforms", "tags": ["defect"]},
+)
+async def defect_platform_list(payload: schemas.DefectPlatformListIn, ctx) -> schemas.DefectPlatformListOut:
+    """平台列表：注册表全量 + 本项目配置状态（configured）。
+
+    读位复用 `defect:defect:read`：平台列表只是「有哪些平台可连」的目录，不是平台数据本身；
+    不新造读位 = 不出现「能看缺陷列表却看不到平台目录」或反过来的错位。
+    """
+    from app.modules.defect.platforms import PLATFORM_REGISTRY, registered_platforms
+
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:read")
+    assert ctx.db is not None
+    cfg = await _platform_config(ctx.db, payload.project_id)
+    labels = {"jira": "Jira", "tapd": "Tapd", "zentao": "ZenTao", "azure_devops": "Azure DevOps"}
+    items = [schemas.DefectPlatformOut(
+        name=n, label=labels.get(n, n),
+        configured=cfg is not None and cfg.get("platform") == n,
+    ) for n in registered_platforms()]
+    assert PLATFORM_REGISTRY, "平台注册表为空（platforms/__init__ 没登记？）"
+    return schemas.DefectPlatformListOut(items=items)
+
+
+@service(
+    perm="defect:defect:update", effect="write", name="defect_platform_config",
+    description="配置项目的第三方缺陷平台连接（URL/token/project_key；token 写入后不回显）",
+    http={"method": "POST", "path": "/defects/platforms/config", "tags": ["defect"]},
+)
+async def defect_platform_config(payload: schemas.DefectPlatformConfigIn, ctx) -> schemas.DefectPlatformConfigOut:
+    """写平台配置（kv_setting upsert）。
+
+    token 只进不出：响应里只有 configured 布尔，没有 token 字段——「写进去就再也不出来」
+    是安全侧的确定形状，前端也不需要再读回来展示。
+    """
+    from app.modules.defect.platforms import PLATFORM_REGISTRY
+
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:update")
+    assert ctx.db is not None
+    if payload.platform not in PLATFORM_REGISTRY:
+        raise ApiError("unknown_platform", "未知的缺陷平台：" + payload.platform, 422,
+                       {"platform": payload.platform, "known": sorted(PLATFORM_REGISTRY.keys())})
+    value = {
+        "platform": payload.platform,
+        "platform_url": payload.platform_url,
+        "token": payload.token,
+        "project_key": payload.project_key,
+    }
+    await _platform_config_write(ctx.db, payload.project_id, value)
+    await ctx.db.commit()
+    return schemas.DefectPlatformConfigOut(
+        project_id=payload.project_id, platform=payload.platform,
+        platform_url=payload.platform_url, project_key=payload.project_key,
+        configured=True,
+    )
+
+
+@service(
+    perm="defect:defect:update", effect="write", name="defect_platform_sync",
+    description="从第三方平台同步缺陷到本项目（一期 stub：接口完整、不发真 HTTP、synced 恒 0）",
+    http={"method": "POST", "path": "/defects/platforms/sync", "tags": ["defect"]},
+)
+async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> schemas.DefectPlatformSyncOut:
+    """触发一次平台同步。
+
+    **一期是 stub，这是有意的**：没有可连的真实第三方平台，同步逻辑不真发 HTTP
+    （tests/test_gap8 用 monkeypatch httpx 断言零调用钉住）。接口形状完整——取配置、
+    建适配器、调 sync_issues、按 (platform, external_key) 幂等落库——二期把适配器
+    的 stub 换成真实现即可，服务层一行不改。
+
+    写位复用 `defect:defect:update`：同步是「把外部缺陷写进本项目缺陷表」，与手工建缺陷
+    同一种权限判断，不新造位。幂等键 = (platform, external_key)：已存在只更新平台侧三列，
+    不存在走 defect_create 同款路径（模板解析 + 取号 + 起始态）新建本地行。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:update")
+    assert ctx.db is not None
+    cfg = await _platform_config(ctx.db, payload.project_id)
+    if cfg is None or cfg.get("platform") != payload.platform:
+        raise ApiError("platform_not_configured",
+                       "本项目未配置该平台，请先在平台设置里配置连接", 422,
+                       {"platform": payload.platform})
+    _adapter_or_422(payload.platform)
+    from app.modules.defect.platforms import get_adapter
+
+    adapter = get_adapter(payload.platform, cfg)
+    external = await adapter.sync_issues()  # 一期 stub 恒 []；不发真 HTTP
+    synced = 0
+    for item in external:
+        external_key = str(item.get("external_key", ""))
+        if not external_key:
+            continue
+        existing = (await ctx.db.execute(
+            select(Defect).where(Defect.project_id == payload.project_id,
+                                 Defect.platform == payload.platform,
+                                 Defect.external_key == external_key)
+        )).scalar_one_or_none()
+        if existing is not None:
+            existing.platform_status = item.get("status")
+            existing.updated_by = ctx.user_id
+            synced += 1
+            continue
+        resolved = await _resolve_template(ctx, payload.project_id, None)
+        num = await _next_num(ctx, payload.project_id)
+        flow = await defect_flow.load_flow(ctx.db, payload.project_id)
+        row = Defect(project_id=payload.project_id, num=num, template_id=resolved.template_id,
+                     title=str(item.get("title", external_key)),
+                     description=item.get("description"), status=flow.start_key,
+                     # priority 词表是 P0-P3（models.PRIORITIES）；平台给的值不在词表就落 P2。
+                     priority=item.get("priority") if item.get("priority") in ("P0", "P1", "P2", "P3") else "P2",
+                     platform=payload.platform, external_key=external_key,
+                     platform_status=item.get("status"),
+                     recycled=False, created_by=ctx.user_id, updated_by=ctx.user_id)
+        ctx.db.add(row)
+        await ctx.db.flush()
+        synced += 1
+    await ctx.db.commit()
+    return schemas.DefectPlatformSyncOut(platform=payload.platform, synced=synced, stub=True)
+
