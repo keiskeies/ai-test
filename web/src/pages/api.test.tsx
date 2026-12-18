@@ -43,6 +43,10 @@ const DOC = {
   components: { schemas: {} },
 };
 
+// P1⑤ JMX 导出：后端返回的 JMeter JMX 文本（.jmx 落盘内容）。最小合法 JMX 骨架即可——
+// 前端只负责把它原样塞进 Blob 下载，内容正确性由后端 test_p1_jmx_export.py 的往返自证钉。
+const JMX_DOC = '<?xml version="1.0" encoding="UTF-8"?>\n<jmeterTestPlan version="1.2"><hashTree/></jmeterTestPlan>';
+
 /**
  * 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。
  * 勾选后必须先展开这枚竖排 ⋮，批量项才在 DOM 里（这也是「不再插一层 DOM」的判据）。
@@ -117,6 +121,9 @@ function mockBackend(notes: string[] = []) {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
+    if (url.includes("/api-jmx-export")) {
+      return { ok: true, status: 200, json: async () => ({ jmx: JMX_DOC, exported: 1, notes }) } as unknown as Response;
+    }
     if (url.includes("/api-export")) {
       return { ok: true, status: 200, json: async () => ({ openapi: DOC, exported: 1, notes }) } as unknown as Response;
     }
@@ -200,6 +207,37 @@ describe("接口列表页导出（1E T5）", () => {
     fireEvent.click(await screen.findByTestId("api-export"));
     await waitFor(() => expect(warnSpy).toHaveBeenCalled());
     expect(String(warnSpy.mock.calls[0][0])).toContain("草稿接口");
+    warnSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
+
+  // P1⑤ JMX 导出：与 OpenAPI 导出同口径，但打 /api-jmx-export、落盘 .jmx、内容是 JMX 文本。
+  it("点 [全量导出 JMX] → POST /api-jmx-export → blob 落盘 .jmx", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await openApiMore();
+    fireEvent.click(await screen.findByTestId("api-export-jmx"));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(calls.some((u) => u.includes("/api-jmx-export"))).toBe(true);
+    const body = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => String(c[0]).includes("/api-jmx-export"))?.[1]?.body as string;
+    expect(JSON.parse(body).project_id).toBe("p1");
+    const blobArg = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls[0][0] as Blob;
+    expect(blobArg).toBeInstanceOf(Blob);
+    expect(await blobArg.text()).toContain("<jmeterTestPlan");
+    clickSpy.mockRestore();
+  });
+
+  it("JMX 导出 notes 非空 → 出如实报 message", async () => {
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    mockBackend(["「TCP 口」是 TCP 协议，JMX 导出只支持 HTTP，未导出"]);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await openApiMore();
+    fireEvent.click(await screen.findByTestId("api-export-jmx"));
+    await waitFor(() => expect(warnSpy).toHaveBeenCalled());
+    expect(String(warnSpy.mock.calls[0][0])).toContain("TCP");
     warnSpy.mockRestore();
     clickSpy.mockRestore();
   });

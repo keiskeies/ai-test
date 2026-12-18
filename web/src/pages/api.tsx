@@ -1,4 +1,4 @@
-﻿// 接口管理（§11.4）：左模块树 + 右列表 + 全屏编辑器 + 详情抽屉 + 实时调试。
+// 接口管理（§11.4）：左模块树 + 右列表 + 全屏编辑器 + 详情抽屉 + 实时调试。
 // 行「最近结果」来自 GET /runs?subject_id=&size=1（后端保证最新在前）；页码分页、关键词、
 // 模块子树在 D47-b 步4b 全部下推到后端 SQL——本页不再「拉一页 200 条再本地过滤」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -401,6 +401,22 @@ function ApiWorkbench() {
         "testpilot-api-export.json");
       if (out.notes.length > 0) message.warning("导出 " + out.exported + " 条，另有 " + out.notes.length + " 条说明：\n" + out.notes.join("\n"));
       else message.success("已导出 " + out.exported + " 条（OpenAPI3，可被导入向导吃回）");
+    } catch { /* toast 在 client */ } finally { setExporting(false); }
+  }
+
+  // 接口 JMX 导出（P1⑤）：与 exportDefs 同口径（选中带 ids / 全量不带），但产出 JMeter JMX 文本，
+  // 落盘成 .jmx。notes 如实报（非 HTTP/草稿未导出、form-data/bearer/regex 降级），不谎称无损。
+  async function exportJmx(ids: string[] | null): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await post<{ jmx: string; exported: number; notes: string[] }>(
+        "/api-jmx-export", {
+          project_id: pid,
+          ...(ids ? { definition_ids: ids } : {}),
+        });
+      downloadBlob(new Blob([out.jmx], { type: "application/xml" }), "testpilot-api-export.jmx");
+      if (out.notes.length > 0) message.warning("导出 " + out.exported + " 条 JMX，另有 " + out.notes.length + " 条说明：\n" + out.notes.join("\n"));
+      else message.success("已导出 " + out.exported + " 条（JMeter JMX，可被 JMeter 导入向导吃回）");
     } catch { /* toast 在 client */ } finally { setExporting(false); }
   }
 
@@ -1454,6 +1470,8 @@ function ApiWorkbench() {
       ] : [
         { key: "export", label: "导出选中", testId: "api-export-selected",
           onClick: () => void exportDefs(selected) },
+        { key: "export-jmx", label: "导出选中 JMX", testId: "api-export-jmx-selected",
+          onClick: () => void exportJmx(selected) },
         ...(canUpdate ? [
           { key: "move", label: "批量移动", testId: "api-batch-move",
             onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
@@ -1564,10 +1582,12 @@ function ApiWorkbench() {
               items: [
                 ...(canCreate ? [{ key: "import", label: <span data-testid="api-import">导入</span> }] : []),
                 ...(canRead ? [{ key: "export", label: <span data-testid="api-export">全量导出</span> }] : []),
+                ...(canRead ? [{ key: "export-jmx", label: <span data-testid="api-export-jmx">全量导出 JMX</span> }] : []),
               ],
               onClick: ({ key }) => {
                 if (key === "import") setImportOpen(true);
                 if (key === "export") void exportDefs(null);
+                if (key === "export-jmx") void exportJmx(null);
               },
             }}>
               <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
@@ -1845,6 +1865,7 @@ function ApiWorkbench() {
               <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
                 {editorIsHttp ? (
                   <RequestEditor value={draft} onChange={setDraft} fill showResponse showScripts
+                    projectId={pid} canGenerateSample={canRead}
                     assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
                 ) : (
                   <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}

@@ -1,4 +1,4 @@
-﻿// 跨定义平铺 CASE 视图（Phase 2.2 / G14：GET /api-case-view 的消费链 DOM 腿）。
+// 跨定义平铺 CASE 视图（Phase 2.2 / G14：GET /api-case-view 的消费链 DOM 腿）。
 // 钉的是列表契约那一段——URL 带 project_id/current/size 与 keyword/priority（打字零请求、
 // 提交才发、切筛选回第 1 页）、「共 N 条」来自服务端 total、默认视图藏 env/upd（首屏 ≤8 列）、
 // 从没跑过 ≠「—」、取失败画错误态不画空表、批量执行走既有 POST /api-cases/batch-run 且
@@ -310,5 +310,109 @@ describe("跨定义 CASE 视图消费链", () => {
     await waitFor(() => expect(screen.getByTestId("apicaseview-no-gate")).toBeTruthy());
     expect(screen.getByTestId("apicaseview-no-gate").textContent).toContain("api:case:read");
     expect(listGets().length).toBe(0);
+  });
+
+  // ── W2：批量编辑（镜像 api.tsx 的 KEEP/CLEAR 哨兵；ApiCase 无 tags 列，只钉优先级/可见性/版本）
+
+  it("勾行 → 批量编辑 → 改优先级 → POST /api-cases/batch-update 恰好带这 2 个 id + priority，其余字段不发", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api-case-view")) return resp(200, okList());
+      if (method === "POST" && url.includes("/api-cases/batch-update")) {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return resp(200, { ok: true, affected: 2 });
+      }
+      return resp(200, {});
+    }) as unknown as typeof fetch;
+    renderView();
+    await waitFor(() => expect(rowBoxes().length).toBe(2));
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(rowBoxes()[1]);
+    const trig = document.querySelector<HTMLElement>("[data-testid='batch-menu-trigger']");
+    fireEvent.click(trig!);
+    await waitFor(() => expect(screen.getByTestId("apicase-batch-bar").textContent)
+      .toContain("批量处理（选中 2 项）"));
+    fireEvent.click(screen.getByTestId("apicase-batch-edit"));
+    await waitFor(() => expect(screen.getByTestId("apicase-edit-priority")).toBeTruthy());
+    await pickOption("apicase-edit-priority", "P1");
+    fireEvent.click(screen.getByTestId("apicase-edit-ok"));
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0].project_id).toBe("p1");
+    expect([...(bodies[0].case_ids as string[])].sort()).toEqual(["c1", "c2"]);
+    expect(bodies[0].priority).toBe("P1");
+    // 没动的字段一个都不发：KEEP 哨兵绝不能变成 undefined 溜进 body
+    expect(bodies[0].project_public).toBeUndefined();
+    expect(bodies[0].version_set).toBeUndefined();
+    expect(bodies[0].version_id).toBeUndefined();
+  });
+
+  it("批量编辑：版本选「解除版本绑定」→ version_set=true + version_id=null（CLEAR 哨兵）", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api-case-view")) return resp(200, okList());
+      if (method === "POST" && url.includes("/api-cases/batch-update")) {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return resp(200, { ok: true, affected: 1 });
+      }
+      return resp(200, {});
+    }) as unknown as typeof fetch;
+    renderView();
+    await waitFor(() => expect(rowBoxes().length).toBe(2));
+    fireEvent.click(rowBoxes()[0]);
+    const trig = document.querySelector<HTMLElement>("[data-testid='batch-menu-trigger']");
+    fireEvent.click(trig!);
+    fireEvent.click(screen.getByTestId("apicase-batch-edit"));
+    await waitFor(() => expect(screen.getByTestId("apicase-edit-version")).toBeTruthy());
+    await pickOption("apicase-edit-version", "解除版本绑定");
+    fireEvent.click(screen.getByTestId("apicase-edit-ok"));
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0].version_set).toBe(true);
+    expect(bodies[0].version_id).toBeNull();
+    // 只动了版本：优先级/可见性不发
+    expect(bodies[0].priority).toBeUndefined();
+    expect(bodies[0].project_public).toBeUndefined();
+  });
+
+  it("批量编辑：一项都没改 → 本地先拦，不发请求（empty_update 不该走到后端）", async () => {
+    let updateCalls = 0;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api-case-view")) return resp(200, okList());
+      if (method === "POST" && url.includes("/api-cases/batch-update")) updateCalls += 1;
+      return resp(200, {});
+    }) as unknown as typeof fetch;
+    renderView();
+    await waitFor(() => expect(rowBoxes().length).toBe(2));
+    fireEvent.click(rowBoxes()[0]);
+    const trig = document.querySelector<HTMLElement>("[data-testid='batch-menu-trigger']");
+    fireEvent.click(trig!);
+    fireEvent.click(screen.getByTestId("apicase-batch-edit"));
+    await waitFor(() => expect(screen.getByTestId("apicase-edit-priority")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("apicase-edit-ok"));
+    await new Promise((res) => setTimeout(res, 200));
+    expect(updateCalls).toBe(0);
+  });
+
+  it("缺 api:case:update：批量编辑入口不渲染（无权限的按钮不画，不是置灰）", async () => {
+    useAuth.setState({
+      user: { id: "u3", account: "c", name: "王五", email: null, is_system_admin: false, status: "active" },
+      project: { ...PROJECT, my_role: "PROJECT_MEMBER",
+        my_perms: ["api:case:read", "api:case:run"] }, ready: true,
+    });
+    stubFetch();
+    renderView();
+    await waitFor(() => expect(rowBoxes().length).toBe(2));
+    fireEvent.click(rowBoxes()[0]);
+    const trig = document.querySelector<HTMLElement>("[data-testid='batch-menu-trigger']");
+    fireEvent.click(trig!);
+    await waitFor(() => expect(screen.getByTestId("apicase-batch-bar")).toBeTruthy());
+    // 批量执行在（有 run 位），批量编辑不在（无 update 位）
+    expect(screen.getByTestId("apicase-batch-run")).toBeTruthy();
+    expect(screen.queryByTestId("apicase-batch-edit")).toBeNull();
   });
 });

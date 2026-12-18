@@ -1,4 +1,4 @@
-﻿// 跨定义平铺 CASE 视图（Phase 2.2 / 差距 G14：MS「接口测试→用例」列表页的诚实投影）。
+// 跨定义平铺 CASE 视图（Phase 2.2 / 差距 G14：MS「接口测试→用例」列表页的诚实投影）。
 //
 // 后端 app/modules/api_test/case_view_services.py 为准：GET /api-case-view（perm api:case:read），
 // 行集 = 非回收用例 ∩ 存活接口 ∩ 可见性——与接口管理页同一把尺，页面脚注把口径说在明处。
@@ -28,9 +28,11 @@ import EmptyState from "../../ui/EmptyState";
 import ListFooter from "../../ui/ListFooter";
 import ListPanel from "../../ui/ListPanel";
 import ModalShell from "../../ui/ModalShell";
+import EditorField from "../../ui/EditorField";
 import RowActions from "../../ui/RowActions";
 import { FilterBar } from "../../ui/Toolbar";
 import { ColumnSettingsPopover, useColumnPrefs } from "../../shared/listToolbar/ListToolbar";
+import { useVersionOptionsFetch } from "../../shared/versionOptions";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../../shared/listFilters";
 import { STATUSES, vocabMeta } from "../../shared/runVocab";
 import { fmtTime } from "../../shared/timefmt";
@@ -73,6 +75,7 @@ export default function ApiCaseView() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canRead = can(perms, "api:case:read");
   const canRun = can(perms, "api:case:run");
+  const canUpdate = can(perms, "api:case:update");
   const nav = useNavigate();
 
   const [current, setCurrent] = useState(1);
@@ -88,6 +91,40 @@ export default function ApiCaseView() {
   const [colPref, setColPref] = useColumnPrefs("api_case_view", CASE_VIEW_COL_KEYS);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<{ runs: BatchRunRow[]; failed: BatchRunFail[] } | null>(null);
+  // W2：批量编辑。镜像 api.tsx:1156 的三态哨兵——「不改动」与「清成空」是两件事，
+  // 混在一个 undefined 上就会误改 N 行的版本。ApiCase 无 tags 列，故只有优先级/可见性/版本。
+  const KEEP = "__keep__";
+  const CLEAR = "__clear__";
+  const [editOpen, setEditOpen] = useState(false);
+  const [editPrio, setEditPrio] = useState<string>(KEEP);
+  const [editPublic, setEditPublic] = useState<string>(KEEP);
+  const [editVersion, setEditVersion] = useState<string>(KEEP);
+  const [editBusy, setEditBusy] = useState(false);
+  const versionOpts = useVersionOptionsFetch(pid);
+
+  async function submitEdit(): Promise<void> {
+    const body: Record<string, unknown> = { project_id: pid, case_ids: selected };
+    if (editPrio !== KEEP) body.priority = editPrio;
+    if (editPublic !== KEEP) body.project_public = editPublic === "public";
+    if (editVersion !== KEEP) {
+      body.version_set = true;
+      body.version_id = editVersion === CLEAR ? null : editVersion;
+    }
+    // 后端 empty_update 会 422，但那一屏用户看不到「哪里没填」——本地先挡一次并说清楚
+    if (Object.keys(body).length <= 2) {
+      message.warning("至少改一项：优先级、公开性或所属版本");
+      return;
+    }
+    setEditBusy(true);
+    try {
+      const r = await post<{ ok: boolean; affected: number }>("/api-cases/batch-update", body);
+      message.success("已更新 " + r.affected + " 条用例");
+      setEditOpen(false);
+      setSelected([]);
+      await load();
+    } catch { /* client 已 toast */ }
+    finally { setEditBusy(false); }
+  }
 
   const load = useCallback(async () => {
     if (!canRead) return;   // 没有进门位就不打请求（请求也会被后端 403，前端先说不更诚实）
@@ -201,7 +238,16 @@ export default function ApiCaseView() {
     onClear: () => setSelected([]),
     busy: batchBusy,
     testId: "apicase-batch-bar",
-    actions: [{ key: "run", label: "批量执行", testId: "apicase-batch-run", onClick: batchRun }],
+    actions: [
+      { key: "run", label: "批量执行", testId: "apicase-batch-run", onClick: batchRun },
+      ...(canUpdate ? [{
+        key: "edit", label: "批量编辑", testId: "apicase-batch-edit",
+        onClick: () => {
+          setEditPrio(KEEP); setEditPublic(KEEP); setEditVersion(KEEP);
+          setEditOpen(true);
+        },
+      }] : []),
+    ],
   };
 
   return (
@@ -308,6 +354,44 @@ export default function ApiCaseView() {
             ))}
           </Space>
         )}
+      </ModalShell>
+
+      {/* W2：批量编辑（镜像 api.tsx:2033 的弹窗）。三项各自独立三态，「不改动」是显式 KEEP，
+          版本额外有 CLEAR（解绑）——用 undefined 兼职「清除」会误改 N 行的版本。
+          ApiCase 无 tags 列，故没有标签两项。 */}
+      <ModalShell centered open={editOpen} title={"批量编辑 " + selected.length + " 条用例"}
+        okText="应用" cancelText="取消" confirmLoading={editBusy} destroyOnHidden size="sm"
+        okButtonProps={{ "data-testid": "apicase-edit-ok" }}
+        onOk={() => void submitEdit()} onCancel={() => setEditOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只改你动过的那几项，其余保持各用例原值；全有或全无，预检不过整批都不改。
+        </Typography.Paragraph>
+        <EditorField label="优先级">
+          <Select data-testid="apicase-edit-priority" style={{ width: "100%" }} value={editPrio}
+            onChange={setEditPrio}
+            options={[
+              { value: KEEP, label: "不改动" },
+              ...PRIORITY_OPTIONS,
+            ]} />
+        </EditorField>
+        <EditorField label="可见性">
+          <Select data-testid="apicase-edit-public" style={{ width: "100%" }} value={editPublic}
+            onChange={setEditPublic}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: "public", label: "项目内公开" },
+              { value: "private", label: "仅负责人可见" },
+            ]} />
+        </EditorField>
+        <EditorField label="所属版本">
+          <Select data-testid="apicase-edit-version" style={{ width: "100%" }} value={editVersion}
+            onChange={setEditVersion}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: CLEAR, label: "解除版本绑定" },
+              ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
+            ]} />
+        </EditorField>
       </ModalShell>
     </div>
   );
