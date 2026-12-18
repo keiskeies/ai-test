@@ -627,6 +627,26 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
       if (!nonEmptyStr(c.interface)) miss.push("config.interface（Java 接口全名，如 com.example.DemoService）");
       if (!nonEmptyStr(c.method)) miss.push("config.method");
       break;
+    // W1：JDBC 前后置——与 sql_request 同尺（数据源 + SQL 必填）。
+    case "jdbc_pre": case "jdbc_post":
+      if (!nonEmptyStr(c.data_source)) miss.push("config.data_source（环境「数据库配置」里的数据源 id）");
+      if (!nonEmptyStr(c.sql)) miss.push("config.sql");
+      break;
+    // W1：JSR223 前后置——与 script 同尺（code / script_id 二选一）。
+    case "jsr223_pre": case "jsr223_post":
+      if (!nonEmptyStr(c.code) && !nonEmptyStr(c.script_id))
+        miss.push("config.code 或 config.script_id（二选一：内联脚本 / 公共脚本引用）");
+      break;
+    // W1：自定义请求——config.request 必须是一段带 url 的请求描述。
+    case "customize": {
+      const req = c.request;
+      if (!req || typeof req !== "object" || Array.isArray(req)) {
+        miss.push("config.request（请求描述对象）");
+      } else if (!nonEmptyStr((req as Record<string, unknown>).url)) {
+        miss.push("config.request.url");
+      }
+      break;
+    }
     default:
       break;
   }

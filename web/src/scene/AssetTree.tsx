@@ -10,7 +10,8 @@ import { DND_KIND, DND_NAME, DND_REF } from "./Canvas";
 import { labelOf, type Kind } from "./stepTypes";
 import { useSceneStore, type AssetsFailureSlot } from "./store";
 
-const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request"];
+// W1：新增 transaction/customize（容器）与 jdbc/jsr223 前后置（叶子），都进逻辑控件清单。
+const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"];
 
 export default function AssetTree() {
   const cases = useSceneStore((s) => s.cases);

@@ -11,6 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { ASSERT_TYPES } from "../api/req";
 import type { ExtractorRow, SceneAssertion } from "../api/req";
 import ExtractorListEditor from "../api/ExtractorListEditor";
+import { METHODS } from "../api/req";
 import { PairTable } from "../api/RequestEditor";
 import type { Pair } from "../api/req";
 import { findByKey, walk } from "./graphOps";
@@ -885,6 +886,31 @@ export default function PropsPanel() {
         return <AmqpRequestEditor node={node} readOnly={readOnly} />;
       case "dubbo_request":
         return <DubboRequestEditor node={node} readOnly={readOnly} />;
+      // W1：JDBC 前后置与 sql_request 同一套 config 形状，直接复用 SqlRequestEditor。
+      case "jdbc_pre":
+      case "jdbc_post":
+        return <SqlRequestEditor node={node} databases={databases} readOnly={readOnly} />;
+      // W1：JSR223 前后置与 script 同款正文（内联 code / 公共脚本 script_id 二选一）。
+      case "jsr223_pre":
+      case "jsr223_post":
+        return (
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Labeled label="引用公共脚本（优先于下方内联正文；执行链经 public_script_resolve 取）">
+              <ScriptRefField nodeKey={node.key}
+                value={String(node.config?.script_id ?? "")} readOnly={readOnly} />
+            </Labeled>
+            <Labeled label="脚本（受限沙箱，§8.5）">
+              <Suspense fallback={editorFallback}>
+                <CodeEditor language="javascript" height={224} readOnly={readOnly}
+                  value={String(node.config?.code ?? "")}
+                  onChange={(v) => updateConfig(node.key, { code: v })} />
+              </Suspense>
+            </Labeled>
+          </Space>
+        );
+      // W1：自定义请求——一段请求描述（method/url/headers/body）。
+      case "customize":
+        return <CustomizeRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -1284,6 +1310,38 @@ function SqlRequestEditor({ node, databases, readOnly }: {
         密码来自环境配置（这里不可见也不可填）；执行走参数化 SQL，后端不拼接用户输入。
       </Typography.Text>
       <ConfigProblems problems={sqlConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** W1 自定义请求：config.request 是一段请求描述（method/url/headers/body），与
+ *  http_direct 同形，但整段嵌在 request 对象里（后端 h_customize 经 _build_request 装配）。
+ *  这里只做「能填能存」的表单；请求形状的形状问题由后端兜底，面板不复制一套校验。 */
+function CustomizeRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const req = (cfg.request && typeof cfg.request === "object" && !Array.isArray(cfg.request)
+    ? cfg.request : {}) as Record<string, unknown>;
+  const patchReq = (patch: Record<string, unknown>) => updateConfig(node.key, { request: { ...req, ...patch } });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Labeled label="方法">
+        <Select data-testid="prop-customize-method" style={{ width: "100%" }} disabled={readOnly}
+          value={String(req.method ?? "GET")} options={METHODS.map((m) => ({ value: m, label: m }))}
+          onChange={(v) => patchReq({ method: String(v) })} />
+      </Labeled>
+      <Labeled label="URL（支持 ${变量} 渲染）">
+        <Input data-testid="prop-customize-url" disabled={readOnly} value={String(req.url ?? "")}
+          placeholder="https://…" onChange={(e) => patchReq({ url: e.target.value })} />
+      </Labeled>
+      <Labeled label="请求体（JSON 对象，可选）">
+        <JsonBox text={JSON.stringify(req.body ?? {}, null, 2)} ro={readOnly}
+          onCommit={(obj) => patchReq({ body: obj })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        自定义请求与「HTTP 直连」同为发请求的步骤，但请求描述整段挂在 config.request 下，
+        便于在同一容器里再挂子步骤（事务/自定义请求是容器）。
+      </Typography.Text>
     </Space>
   );
 }

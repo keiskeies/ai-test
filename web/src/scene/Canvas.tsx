@@ -309,7 +309,8 @@ export default function Canvas() {
       { key: "ctx-duplicate", label: <span data-testid="ctx-duplicate">复制</span>, onClick: () => duplicateKey(k) },
       { key: "ctx-disable", label: <span data-testid="ctx-disable">禁用/启用</span>, onClick: () => toggleDisableKey(k) },
       { key: "ctx-insert-after", label: <span data-testid="ctx-insert-after">插入到后…</span>,
-        children: (["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop", "break"] as const)
+        // W1：新 kind 也进「插入到后」菜单（容器 transaction/customize 与前后置 jdbc/jsr223）。
+        children: (["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop", "break", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"] as const)
           .map((kind) => ({
             key: "ins-" + kind, label: <span data-testid={"ctx-insert-" + kind}>{labelOf(kind)}</span>,
             onClick: () => api.getState().addStep(kind, k),

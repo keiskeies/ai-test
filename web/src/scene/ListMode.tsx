@@ -82,6 +82,24 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
         + String(n.config?.interface ?? "未填接口") + "." + String(n.config?.method ?? "未填方法");
     case "script":
       return "受限沙箱脚本";
+    // W1：新 kind 的行摘要——一眼可读，且只读 config 里真实存在的字段（不编造）。
+    case "transaction": {
+      const c = childrenOf(n).length;
+      return c > 0 ? c + " 子步" : "事务（串行容器）";
+    }
+    case "customize": {
+      const rq = (n.config?.request && typeof n.config.request === "object"
+        ? n.config.request : {}) as Record<string, unknown>;
+      return "自定义请求·" + String(rq.method ?? "GET") + " " + String(rq.url ?? "未填地址");
+    }
+    case "jdbc_pre":
+    case "jdbc_post":
+      return (n.kind === "jdbc_pre" ? "JDBC 前置·" : "JDBC 后置·")
+        + String(n.config?.data_source ?? "未选数据源");
+    case "jsr223_pre":
+    case "jsr223_post":
+      return (n.kind === "jsr223_pre" ? "JSR223 前置" : "JSR223 后置")
+        + "·" + (n.config?.script_id ? "公共脚本" : "内联脚本");
     case "assert":
       return ((n.config?.assertions as unknown[]) ?? []).length + " 条断言";
     case "extract":
@@ -97,8 +115,9 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
 
 // D338：scenario 与 api_case 同列「添加」菜单（都是 ref 类叶子，插进去 ref 空着由
 // validateLocal 报 missing_ref）；不进 INSERT_KINDS——那条菜单是容器内补逻辑步用的。
-const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "group", "if", "loop", "foreach"];
-const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "group", "if", "loop"];
+// W1：新增 transaction/customize（容器）与 jdbc/jsr223 前后置（叶子），都进「添加/插入」菜单。
+const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post", "group", "if", "loop", "foreach"];
+const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post", "group", "if", "loop"];
 
 function Toolbar(props: { q: string; setQ: (v: string) => void }) {
   const clipboard = useSceneStore((s) => s.clipboard);

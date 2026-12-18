@@ -509,6 +509,28 @@ describe("validateLocal 与后端 T4 同源", () => {
     // 空串 ref 也算缺（ref="" 是新建步骤的初值，后端 _text 同尺判空）
     expect(codes(validateLocal([{ key: "s", kind: "scenario", ref: "" }]))).toEqual(["missing_ref"]);
   });
+  // W1：6 个新 kind 的本地预检口径，与后端 graph.py._required_config 逐条同尺。
+  it("W1 新 kind：jdbc 要数据源+SQL、jsr223 要正文、customize 要 request.url；容器/叶子各归各", () => {
+    const jdbc = validateLocal([{ key: "j", kind: "jdbc_pre" }]);
+    expect(codes(jdbc)).toEqual(["missing_config", "missing_config"]);
+    const jdbcOk = validateLocal([{ key: "j", kind: "jdbc_post", config: { data_source: "ds-1", sql: "select 1" } }]);
+    expect(jdbcOk).toEqual([]);
+    const jsr = validateLocal([{ key: "r", kind: "jsr223_pre" }]);
+    expect(codes(jsr)).toEqual(["missing_config"]);
+    expect(jsr[0]?.message).toContain("config.code 或 config.script_id");
+    const jsrOk = validateLocal([{ key: "r", kind: "jsr223_post", config: { code: "ctx.vars['a']=1" } }]);
+    expect(jsrOk).toEqual([]);
+    expect(codes(validateLocal([{ key: "c", kind: "customize" }]))).toEqual(["missing_config"]);
+    const noUrl = validateLocal([{ key: "c", kind: "customize", config: { request: { method: "GET" } } }]);
+    expect(codes(noUrl)).toEqual(["missing_config"]);
+    expect(noUrl[0]?.message).toContain("config.request.url");
+    const custOk = validateLocal([{ key: "c", kind: "customize", config: { request: { method: "GET", url: "https://x" } } }]);
+    expect(custOk).toEqual([]);
+    const txnKids = validateLocal([{ key: "t", kind: "transaction", children: [{ key: "t.1", kind: "sleep", config: { ms: 1 } }] }]);
+    expect(txnKids).toEqual([]);
+    const jdbcKids = validateLocal([{ key: "j", kind: "jdbc_pre", config: { data_source: "d", sql: "s" }, children: [{ key: "j.1", kind: "sleep", config: { ms: 1 } }] }]);
+    expect(codes(jdbcKids)).toEqual(["children_not_allowed"]);
+  });
   it("break/continue 在循环外三种位置都报", () => {
     expect(codes(validateLocal([{ key: "b", kind: "break" }]))).toEqual(["break_outside_loop"]);
     const inIf: StepNode[] = [

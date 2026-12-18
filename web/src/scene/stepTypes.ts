@@ -16,10 +16,15 @@ export const KINDS = [
   "break", "continue", "script", "extract", "assert", "set_var", "group",
   "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request",
   "dubbo_request",
+  // W1（MeterSphere 全功能复刻）：事务控制器 / 自定义请求 / JDBC 前后置 / JSR223 前后置。
+  "transaction", "customize",
+  "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
-export const CONTAINER_KINDS = ["loop", "foreach", "if", "group"] as const;
+// W1：transaction（事务）与 customize（自定义请求）都是子步骤走 children 的串行容器，
+// 与 group 同款；区别在语义与报告聚合（transaction 聚合时长/成功率）。
+export const CONTAINER_KINDS = ["loop", "foreach", "if", "group", "transaction", "customize"] as const;
 export const REF_KINDS = ["api_case", "ui_case", "adb_case"] as const;
 /** 「缺 ref 就没得跑」的 kind：反查轴只认 REF_KINDS（用例/元素资产），scenario 走的是
  *  场景↔场景那条独立轴（后端 graph.py REF_REQUIRED_KINDS 同口径）；missing_ref 口径两处共用。 */
@@ -110,6 +115,13 @@ const LABELS: Record<string, string> = {
   assert: "断言",
   set_var: "设置变量",
   group: "分组",
+  // W1：6 个新 kind 的中文标签（与后端 graph.py KINDS 对齐）。
+  transaction: "事务",
+  customize: "自定义请求",
+  jdbc_pre: "JDBC 前置",
+  jdbc_post: "JDBC 后置",
+  jsr223_pre: "JSR223 前置",
+  jsr223_post: "JSR223 后置",
 };
 
 const ICONS: Record<string, string> = {
@@ -136,6 +148,13 @@ const ICONS: Record<string, string> = {
   assert: "check",
   set_var: "variable",
   group: "container",
+  // W1：新 kind 的图标名（只复用既有的 G6 图标命名，不造新的）。
+  transaction: "container",
+  customize: "link",
+  jdbc_pre: "database",
+  jdbc_post: "database",
+  jsr223_pre: "script",
+  jsr223_post: "script",
 };
 
 /** kind 的展示面板：标签/域色/图标名/默认 config（§11.6.3 域色与 G6 图标命名）。 */
@@ -214,6 +233,18 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
     case "foreach":
       return { list_var: "", item_var: "" };
     case "script":
+      return { code: "" };
+    // W1：事务控制器——与 group 同款串行容器，聚合口径在报告里另算。
+    case "transaction":
+      return { generate_parent_sample: false, include_timers: false };
+    // W1：自定义请求——config.request 是一段请求描述（method/url/headers/body…）。
+    case "customize":
+      return { request: { method: "GET", url: "" } };
+    // W1：JDBC 前后置——与 sql_request 同一套 config 形状（数据源 + SQL + 行数/超时）。
+    case "jdbc_pre": case "jdbc_post":
+      return { data_source: "", sql: "", params: {}, max_rows: 1000, timeout_ms: 10000 };
+    // W1：JSR223 前后置——与 script 同款正文（内联 code 或公共脚本 script_id）。
+    case "jsr223_pre": case "jsr223_post":
       return { code: "" };
     case "extract":
       return { rules: [{ var: "", from: "last_response", expr: "" }] };

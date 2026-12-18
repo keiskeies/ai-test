@@ -257,6 +257,14 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
       { kind: "assert", ids: ["prop-assert-0", "prop-assert-add"] },
       { kind: "set_var", ids: ["code-editor-stub"] },
       { kind: "group", ids: [], text: "分组是串行容器" },
+      // W1：新增 kind 的表单字段（jdbc 复用 sql 编辑器、jsr223 复用脚本编辑器、
+      // customize 有自己的 method/url/body 字段；transaction 暂无专属配置字段）。
+      { kind: "transaction", ids: [], absent: ["prop-url"] },
+      { kind: "customize", ids: ["prop-customize-method", "prop-customize-url"] },
+      { kind: "jdbc_pre", ids: ["prop-sql-datasource", "prop-sql-text"] },
+      { kind: "jdbc_post", ids: ["prop-sql-datasource", "prop-sql-text"] },
+      { kind: "jsr223_pre", ids: ["code-editor-stub"] },
+      { kind: "jsr223_post", ids: ["code-editor-stub"] },
     ];
     for (const r of rows) {
       cleanup();

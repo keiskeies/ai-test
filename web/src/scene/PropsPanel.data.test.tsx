@@ -97,9 +97,11 @@ afterEach(() => {
 });
 
 describe("D397 数据步骤", () => {
-  it("KINDS 23 种且新 kind 有标签与默认 config", () => {
-    expect(KINDS).toHaveLength(23);
-    expect(kindMeta("sql_request").label).toBe("SQL 请求");
+  it("KINDS 29 种且新 kind 有标签与默认 config", () => {
+    // W1（MeterSphere 全功能复刻）：在 D406 的 23 种上再开 6 种——事务/自定义请求容器，
+    // JDBC 前后置与 JSR223 前后置叶子。长度从 23 改 29；标签/默认 config 逐一对齐后端 graph.py。
+    expect(KINDS).toHaveLength(29);
+   expect(kindMeta("sql_request").label).toBe("SQL 请求");
     expect(kindMeta("tcp_request").label).toBe("TCP 请求");
     expect(kindMeta("ws_request").label).toBe("WebSocket 请求");
     expect(kindMeta("sql_request").defaultConfig().max_rows).toBe(1000);
@@ -115,6 +117,14 @@ describe("D397 数据步骤", () => {
     expect(kindMeta("dubbo_request").label).toBe("Dubbo 请求");
     expect(kindMeta("dubbo_request").defaultConfig().serialization).toBe("hessian2");
     expect(kindMeta("dubbo_request").defaultConfig().parameter_types).toEqual([]);
+    // W1：6 个新 kind 的标签与默认 config（与后端 graph.py KINDS / handlers 同尺）。
+    expect(kindMeta("transaction").label).toBe("事务");
+    expect(kindMeta("customize").label).toBe("自定义请求");
+    expect((kindMeta("customize").defaultConfig().request as { url: string }).url).toBe("");
+    expect(kindMeta("jdbc_pre").label).toBe("JDBC 前置");
+    expect(kindMeta("jdbc_post").defaultConfig().max_rows).toBe(1000);
+    expect(kindMeta("jsr223_pre").label).toBe("JSR223 前置");
+    expect((kindMeta("jsr223_post").defaultConfig().code as string)).toBe("");
   });
 
   it("Dubbo 步骤：直连地址/接口/方法可编辑；注册中心写法当场报形状问题", async () => {
