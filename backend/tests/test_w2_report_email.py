@@ -101,12 +101,12 @@ async def test_preview_renders_digest_from_stored_definition(client, make_user, 
     assert body["definition_id"] == did
     assert body["days"] == 30
     assert body["scanned"] == 2, body  # 「共 N 行」的 N 来自服务端 scanned
-    assert body["caliber_version"] == "f1"
+    assert body["caliber_version"] == "f2"  # D606 bump（created_by 轴）；邮件口径同目录版本号
     md = body["markdown"]
     assert "模块用例数" in md, md
     assert "统计窗口：近 30 天" in md, md
     assert "[打开分析](/analysis)" in md, md
-    assert "口径版本：f1" in md, md
+    assert "口径版本：f2" in md, md  # D606 bump：邮件正文口径版本随目录版本号走
     assert "共 2 行" in md, md
     # 正文只能服务端拼：调用方递不进正文（schema 里根本没有 markdown 入参位）。
     assert body["note"] == "", body

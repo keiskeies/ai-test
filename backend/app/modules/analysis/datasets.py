@@ -54,7 +54,10 @@ from app.shared.daywindow import day_local, utc_naive
 
 # 口径版本：写进每个快照 payload。目录里的口径将来修订（改分子/分母/词表）必须 bump，
 # 历史快照凭这格 + 自己存的 measures 元数据自证「我是按哪一版口径算的」。
-CALIBER_VERSION = "f1"
+# f2（D606）：四个数据集全部新增 created_by（创建人）分组维度——目录的轴清单变了，
+# 属口径修订，按本注释的纪律 bump。f1 与 f2 的分子/分母/词表零差异：旧快照凭自存
+# measures 元数据重放仍正确，差值对比只是「版本不同要标注」，不是「数变了」。
+CALIBER_VERSION = "f2"
 
 # app_user 反射（defect/services.py:83 同款局部 Core 表，不 import 用户域模型）。
 APP_USER = table("app_user", column("id"), column("name"))
@@ -64,6 +67,11 @@ UNSET = "未设置"
 UNFILED = "未分类"   # 与 analysis/services.UNFILED 同词同义（模块维空值桶）
 UNJUDGED = "未判定"  # failure_kind 空值桶（execution 模型注：NULL=未判定，不是没失败）
 NOT_EXECUTED = "未执行"
+# D606 created_by 空值桶。与 UNASSIGNED 刻意不同词：UNASSIGNED 是「有指派这个字段、
+# 但没指到人」（如用例责任人、缺陷处理人），本桶是「这一行根本没记录创建人」——
+# 前者是业务上的无主，后者是记录上的缺失。混用一个词，按创建人分桶时「没记录的」
+# 会被读成「指到了无主」，桶义就脏了。文案与既有空值桶同风格（「未」字头、四字）。
+UNATTRIBUTED = "未记录创建人"
 
 GRANULARITIES = ("day", "month")
 
@@ -135,6 +143,9 @@ CASES = DatasetSpec(
         DimSpec("priority", "优先级", FunctionalCase.priority, UNSET),
         DimSpec("case_status", "用例状态", FunctionalCase.case_status, UNSET),
         DimSpec("owner", "责任人", FunctionalCase.owner_id, UNASSIGNED, resolve="user"),
+        # D606：创建人轴，**追加在尾部**（既有轴顺序一字不动）。owner 可空是常态（无主用例），
+        # created_by 空 = 没记录创建人——两种缺失，两句话，所以两个桶不共用一个词。
+        DimSpec("created_by", "创建人", FunctionalCase.created_by, UNATTRIBUTED, resolve="user"),
     ),
     filters=(
         FilterSpec("priority", "优先级", FunctionalCase.priority),
@@ -166,6 +177,10 @@ PLAN_EXEC = DatasetSpec(
     dims=(
         DimSpec("subject_type", "对象类型", PlanCaseLink.subject_type, UNSET),
         DimSpec("result", "执行结论", PlanFunctionalExec.result, NOT_EXECUTED, resolve="result"),
+        # D606：谁把这条用例挂进计划的（PlanCaseLink.created_by，testplan models.py 注
+        # 「谁关联的」）。注意这是**关联行**的创建人，不是被挂用例的创建人——轴名如实叫
+        # 「创建人」，口径在 label 之外的数据集文档里说清。追加在尾部，既有轴顺序不动。
+        DimSpec("created_by", "创建人", PlanCaseLink.created_by, UNATTRIBUTED, resolve="user"),
     ),
     filters=(
         FilterSpec("subject_type", "对象类型", PlanCaseLink.subject_type),
@@ -204,6 +219,8 @@ RUNS = DatasetSpec(
         DimSpec("trigger", "触发方式", RunRecord.trigger, UNSET),
         DimSpec("status", "运行状态", RunRecord.status, UNSET),
         DimSpec("failure_kind", "失败归因", RunRecord.failure_kind, UNJUDGED),
+        # D606：谁触发的这次运行。追加在尾部，既有轴顺序不动。
+        DimSpec("created_by", "创建人", RunRecord.created_by, UNATTRIBUTED, resolve="user"),
     ),
     filters=(
         FilterSpec("subject_type", "对象类型", RunRecord.subject_type),
@@ -263,6 +280,9 @@ DEFECTS = DatasetSpec(
         DimSpec("severity", "严重程度", Defect.severity, "未评估"),
         DimSpec("priority", "优先级", Defect.priority, UNSET),
         DimSpec("handle_user", "处理人", Defect.handle_user_id, UNASSIGNED, resolve="user"),
+        # D606：缺陷登记人。handle_user 空 = 没指派处理人（业务无主），created_by 空 =
+        # 没记录登记人（记录缺失）——两种缺失，两句话。追加在尾部，既有轴顺序不动。
+        DimSpec("created_by", "创建人", Defect.created_by, UNATTRIBUTED, resolve="user"),
     ),
     filters=(
         FilterSpec("status", "状态", Defect.status),

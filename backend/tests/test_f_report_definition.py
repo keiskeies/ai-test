@@ -85,7 +85,7 @@ async def test_catalog_caliber_is_explicit(client, make_user) -> None:
                          params={"project_id": pid}, headers=h)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["caliber_version"] == "f1"
+    assert body["caliber_version"] == "f2"  # D606 bump（created_by 轴）；f1 快照仍按自存元数据重放
     keys = {d["key"] for d in body["datasets"]}
     assert keys == {"cases", "plan_exec", "runs", "defects"}
     for ds in body["datasets"]:
@@ -324,7 +324,7 @@ async def test_snapshot_is_immutable_ledger(client, session, make_user) -> None:
                            json={"project_id": pid, "definition_id": did}, headers=h1)
     assert rs.status_code == 201, rs.text
     sid = rs.json()["id"]
-    assert rs.json()["caliber_version"] == "f1" and rs.json()["definition_alive"] is True
+    assert rs.json()["caliber_version"] == "f2" and rs.json()["definition_alive"] is True  # D606 bump
 
     snap0 = (await client.get(_BASE + f"/analysis/report-history/{sid}",
                               params={"project_id": pid}, headers=h1)).json()
