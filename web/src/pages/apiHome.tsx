@@ -24,6 +24,7 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { apiHomeApi, type ApiHomeOut, type HomeSectionState } from "../api/apiHome";
+import { homeDrillHref } from "../shared/homeDrilldown";
 import { fmtTime } from "../shared/timefmt";
 
 /** 一段的「没取到」文案（track.tsx degradeText 同形）：请求失败优先，其次后端点名，都没有则 null。 */
@@ -108,12 +109,21 @@ function ApiHomeBody() {
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               与各自列表页默认视图同源（口径见下）
             </Typography.Text>}>
+            {/* D617：三格数字下钻（台账 §2.2.5 首批）。to 只给「点了真能筛出对的东西」的格：
+                三格的目标页默认视图与本页计数同口径（后端 home_services.py 同源红线），所以
+                落点零条件即可对上；写端统一走 shared/homeDrilldown（不许手拼 '?drill='）。
+                无权限的格不给 to：接口用例格缺 api:case:read 时 data.cases===null，场景格缺
+                scenario:read 时 data.scenarios===null——那种格画「—」也不画把手（本仓口径：
+                无权限的入口不渲染，不是点了没反应）。 */}
             <div className="tp-statstrip" data-testid="apihome-counts-strip">
-              <StatBlock size="md" label="接口定义" value={data.definitions} testId="apihome-def-count" />
+              <StatBlock size="md" label="接口定义" value={data.definitions} testId="apihome-def-count"
+                to={homeDrillHref("api_def")} />
               <StatBlock size="md" label="接口用例"
-                value={data.cases === null ? "—" : data.cases} testId="apihome-case-count" />
+                value={data.cases === null ? "—" : data.cases} testId="apihome-case-count"
+                to={data.cases === null ? undefined : homeDrillHref("api_case")} />
               <StatBlock size="md" label="场景"
-                value={data.scenarios === null ? "—" : data.scenarios} testId="apihome-scenario-count" />
+                value={data.scenarios === null ? "—" : data.scenarios} testId="apihome-scenario-count"
+                to={data.scenarios === null ? undefined : homeDrillHref("scenario")} />
             </div>
             {(() => {
               // 缺 api:case:read：cases=None，后端在 state 里点名（画 detail，不画 0）。

@@ -77,6 +77,11 @@ export default function ApiCaseView() {
   const canRun = can(perms, "api:case:run");
   const canUpdate = can(perms, "api:case:update");
   const nav = useNavigate();
+  // D617：首页「接口用例数」格的下钻入口（shared/homeDrilldown 写端拼 ?drill=api_case）。
+  // 写法 B：URL 当唯一真相。接口用例列表默认视图（status==normal + 可见，case_view_services.py
+  // 文件头）与首页 cases 计数同口径，所以这条参数**不新增筛选**——它只是「进场口径」的标记，
+  // 让深链可分享、可回退；目标页默认就是那一屏。故这里不读它、也不为它立 state（宁可不读，
+  // 也不立一个没人用的 state——那是下一份「只写不读的死路」，台账 §2.2 事实三的反面教材）。
 
   const [current, setCurrent] = useState(1);
   const [size, setSize] = useState(20);

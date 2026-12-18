@@ -137,4 +137,21 @@ describe("我的待办整页（D614 八桶）", () => {
     await waitFor(() => expect(screen.getByTestId("todos-open-scenario-sc1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-scenario-sc1").textContent).toContain("下单场景");
   });
+
+  // D617：?bucket= 读端（写法 B）。工作台待办卡推 /workbench/todo?bucket=<桶>，本页首帧
+  // 就落在对应桶——不是先渲染 exec 再跳，而是一上来就是那一桶。
+  it("D617 带 ?bucket=defect 进场：首帧直接画缺陷行", async () => {
+    mockBackend();
+    render(<MemoryRouter initialEntries={["/workbench/todo?bucket=defect"]}><WorkbenchTodoPage /></MemoryRouter>);
+    await screen.findByTestId("todos-total-exec");
+    await waitFor(() => expect(screen.getByTestId("todos-open-defect-df1")).toBeTruthy());
+    expect(screen.getByTestId("todos-open-defect-df1").textContent).toContain("登录超时");
+  });
+
+  it("D617 非法 ?bucket= 回落 exec：画待我执行行，不白屏", async () => {
+    mockBackend();
+    render(<MemoryRouter initialEntries={["/workbench/todo?bucket=nope"]}><WorkbenchTodoPage /></MemoryRouter>);
+    await screen.findByTestId("todos-total-exec");
+    await waitFor(() => expect(screen.getByTestId("todos-open-exec-lk1")).toBeTruthy());
+  });
 });

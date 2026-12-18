@@ -175,6 +175,36 @@ describe("接口测试首页聚合消费链", () => {
     expect(screen.getByTestId("apihome-note-scenarios").textContent).toContain("缺 scenario:read");
   });
 
+  // D617：三格数字下钻。StatBlock 给 to 才挂 role=button + data-drilldown（ui/StatBlock.tsx:95-110）。
+  it("D617 三格带 to：整块可点（role=button + data-drilldown），落点带 ?drill=", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-def-count")).toBeTruthy());
+    const def = screen.getByTestId("apihome-def-count");
+    const cs = screen.getByTestId("apihome-case-count");
+    const sc = screen.getByTestId("apihome-scenario-count");
+    for (const el of [def, cs, sc]) {
+      expect(el.getAttribute("role")).toBe("button");
+      expect(el.getAttribute("data-drilldown")).toBe("true");
+    }
+  });
+
+  it("D617 缺位格不给把手：cases=null 时用例格纯展示，兄弟格照挂", async () => {
+    stubFetch({ state: { ok: false, reason: "no_perm", detail: "缺 api:case:read" },
+      cases: null, cases_note: "缺 api:case:read，用例数不可见" });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-counts-degrade")).toBeTruthy());
+    const cs = screen.getByTestId("apihome-case-count");
+    expect(cs.getAttribute("data-drilldown")).toBeNull();
+    expect(screen.getByTestId("apihome-def-count").getAttribute("data-drilldown")).toBe("true");
+  });
+
+  it("D617 缺 scenario:read：场景格纯展示，不画点了白点的把手", async () => {
+    stubFetch({ scenarios: null, scenarios_note: "缺 scenario:read，场景数不可见" });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-note-scenarios")).toBeTruthy());
+    expect(screen.getByTestId("apihome-scenario-count").getAttribute("data-drilldown")).toBeNull();
+  });
   it("失败率分母 0（rate/total=null）→ 画「—」并明说无率可画，不是 0%", async () => {
     stubFetch({ fail_rate: { state: { ok: true }, window_days: 7, failed: null, total: null,
       rate: null, note: "分母口径原文" } });

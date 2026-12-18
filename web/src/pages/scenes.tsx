@@ -230,6 +230,11 @@ function ScenesWorkbench() {
   // （回车/放大镜/清空才进 load 依赖），空/全空白 = 参数不上线。
   // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
   const [sp, setSp] = useSearchParams();
+  // D617：首页「场景数」格的下钻入口（shared/homeDrilldown 写端拼 ?drill=scenario）。
+  // 写法 B：URL 当唯一真相。场景列表默认视图（非回收站 + status==normal）与首页场景计数
+  // 同口径（home_services.py 同源红线），所以这条参数**不新增筛选**——它只是「进场口径」
+  // 的标记，让深链可分享、可回退；目标页默认就是那一屏，无需再钉条件（SCENARIO_LIST_FILTER
+  // 白名单也无 status 列，钉了也是 400）。故这里不读它、也不为它立 state。
   const openPreview = (r: Row) => {
     setPreview(r);
     setSp((prev) => { const n = new URLSearchParams(prev); n.set("detail", r.id); return n; }, { replace: true });

@@ -113,6 +113,7 @@ function renderPageWithLanding() {
         <Route path="/ui/cases/:id" element={<div data-testid="landed-ui-case" />} />
         <Route path="/plans/:id" element={<div data-testid="landed-plan" />} />
         <Route path="/reviews/:id" element={<div data-testid="landed-review" />} />
+        <Route path="/workbench/todo" element={<div data-testid="landed-todo" />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -654,6 +655,15 @@ describe("我的待办（D227：待我执行 / 待我评审，total 与列表分
     renderPageWithLanding();
     fireEvent.click(within(await screen.findByTestId("wb-todo-review-rv1")).getByText("退款评审"));
     expect(await screen.findByTestId("landed-review")).not.toBeNull();
+  });
+
+  // D617：待办卡两桶标题可点 → 整页待办并切到该桶（写端走 shared/homeDrilldown 的 todoDrillHref）。
+  it("D617 点「待我执行」标题：落到 /workbench/todo 并带 ?bucket=exec", async () => {
+    mockFetch(TODO_STATS);
+    renderPageWithLanding();
+    const link = await screen.findByTestId("wb-todos-exec-link");
+    fireEvent.click(link);
+    expect(await screen.findByTestId("landed-todo")).not.toBeNull();
   });
 });
 

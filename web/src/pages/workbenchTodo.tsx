@@ -12,7 +12,7 @@
 // 诚实口径：请求失败时各读数画「-」而不是 0（「没取到」≠「没有待办」，workbench.tsx
 // 的钉死口径同族）；空态分清「真没有」与「没取到」。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Card, Space, Table, Tabs, Tag, Typography } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
@@ -21,8 +21,18 @@ import { ListPager } from "../shared/listPagination";
 import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
 import { workbenchListApi, type WorkbenchTodoPage } from "../api/workbench";
+import { todoDrillHref } from "../shared/homeDrilldown";
 
 type Tab = "exec" | "review" | "case" | "plan" | "defect" | "api_def" | "api_case" | "scenario";
+
+// D617：待办 8 桶的下钻入口（工作台待办卡 → /workbench/todo?bucket=<桶>）。
+// 写端统一走 shared/homeDrilldown 的 todoDrillHref（不许手拼 '?bucket='）。
+// 枚举与下面 Tab 联合同源：改 Tab 必须同步改 todoDrillHref 的入参类型。
+const BUCKETS: Tab[] = ["exec", "review", "case", "plan", "defect", "api_def", "api_case", "scenario"];
+
+function isBucket(s: string | null): s is Tab {
+  return s !== null && (BUCKETS as string[]).includes(s);
+}
 
 /** 「没取到」的画法：null →「-」，绝不画 0（与 workbench.tsx 的 NO_DATA 同尺）。 */
 const NO_DATA = "-";
@@ -30,7 +40,20 @@ const NO_DATA = "-";
 export default function WorkbenchTodoPage() {
   const { project } = useAuth();
   const nav = useNavigate();
-  const [tab, setTab] = useState<Tab>("exec");
+  // D617 写法 B：URL 当唯一真相。?bucket= 是 8 桶的进场口径——首帧读它定 tab，
+  // 之后点页签/换桶都写回 URL（setSp），页签已开着再点另一个桶也生效（首屏快照写法
+  // 在多页签壳里会静默失效，台账 §2.2 事实二）。非法/缺省的 ?bucket= 一律回落 exec。
+  const [sp, setSp] = useSearchParams();
+  const urlTab = sp.get("bucket");
+  const [tab, setTab] = useState<Tab>(isBucket(urlTab) ? urlTab : "exec");
+  // URL 上的 bucket 变了（别的页签推了不同桶）→ 本页跟着换，不重挂载也生效。
+  useEffect(() => {
+    if (isBucket(urlTab) && urlTab !== tab) setTab(urlTab);
+  }, [urlTab, tab]);
+  const pickTab = useCallback((t: Tab) => {
+    setTab(t);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.set("bucket", t); return n; }, { replace: true });
+  }, [setSp]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [data, setData] = useState<WorkbenchTodoPage | null>(null);
@@ -97,8 +120,12 @@ export default function WorkbenchTodoPage() {
       desc={err ? undefined : bucketDesc[what]} />
   );
 
+  // D617：计数格可点 → 切到对应桶。StatBlock 只有 to（点击即 navigate，ui/StatBlock.tsx:33），
+  // 没有 onClick——所以这里给 to=todoDrillHref(t)，导航到 ?bucket=<桶>；本页的 ?bucket= 读端
+  // （上面那个 useEffect）跟着 URL 换 tab，闭环成立。不传 onClick（StatBlock 不认，传了会被静默丢弃）。
   const statProps = (t: Tab, label: string, testId: string, hint: string) => ({
     label, size: "md" as const, testId, value: bucketTotal(t) ?? NO_DATA, hint,
+    to: todoDrillHref(t),
   });
 
   return (
@@ -123,7 +150,7 @@ export default function WorkbenchTodoPage() {
               <StatBlock {...statProps("api_case", "待处理接口用例", "todos-total-api-case", "我负责且未回收")} />
               <StatBlock {...statProps("scenario", "待处理场景", "todos-total-scenario", "我负责且未回收")} />
             </div>
-            <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => setTab(k as Tab)}
+            <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
               style={{ padding: "0 16px" }}
               items={[
                 { key: "exec", label: `待我执行${data ? " " + data.my_execution_total : ""}` },

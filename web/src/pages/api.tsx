@@ -355,6 +355,10 @@ function ApiWorkbench() {
   // 四类筛选只有 patchFilters 这一个写入口，回页钉在唯一入口处——各自 setState 漏接一个 reset 没人拦得住。
   // D513：useSearchParams 提前到 patchFilters 之前——协议轴要在 patchFilters 里写回 URL。
   const [sp, setSp] = useSearchParams();
+  // D617：首页「接口定义数」格的下钻入口（shared/homeDrilldown 写端拼 ?drill=api_def）。
+  // 写法 B：URL 当唯一真相——每次 sp 变化重算筛选，页签已开着也生效（首屏快照写法在
+  // 多页签壳里会静默失效，见台账 §2.2 事实二）。只认 drill=api_def 这一个值，别的一律当没带。
+  const drillDef = sp.get("drill") === "api_def";
   const patchFilters = useCallback((p: {
     moduleId?: string | null; kw?: string; tag?: string; advFilter?: FilterDoc; inRecycled?: boolean;
     followedOnly?: boolean; protocol?: string | null;
@@ -481,11 +485,17 @@ function ApiWorkbench() {
   };
 
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步4b 逐字一致。
+  // D617：?drill=api_def 时预置一条高级条件 status = complete——首页「接口定义数」的口径是
+  // 「非回收站的全部定义」（home_services.py 同源红线），列表默认视图同口径；回收与否是页面开关
+  // 不是属性（API_LIST_FILTER 刻意不可筛），所以这里只钉 status，不动 inRecycled。
+  const drillFilter = useMemo<FilterDoc>(() => drillDef
+    ? { search_mode: "AND", conditions: [{ field: "status", operator: "=", value: "complete" }] }
+    : emptyFilter(), [drillDef]);
   const query = useMemo<ApiQuery>(() => ({
     pid, inRecycled, protocol: filterProtocol, kw, tagKw, moduleId,
-    versionFilter, followedOnly, filter: advFilter, current, pageSize,
+    versionFilter, followedOnly, filter: drillDef ? drillFilter : advFilter, current, pageSize,
   }), [pid, inRecycled, filterProtocol, kw, tagKw, moduleId, versionFilter,
-    followedOnly, advFilter, current, pageSize]);
+    followedOnly, advFilter, drillDef, drillFilter, current, pageSize]);
 
   /** D398：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
    *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。
@@ -514,7 +524,7 @@ function ApiWorkbench() {
   }, []);
   /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, inRecycled, kw, tagKw, moduleId, versionFilter, followedOnly,
-    filterProtocol, isFilterEmpty(advFilter) ? null : advFilter]);
+    filterProtocol, drillDef, isFilterEmpty(advFilter) ? null : advFilter]);
 
   // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
   // 从旧 load 里搬出来单独成 effect：它只依赖筛选指纹，不该跟取数成败绑定。

@@ -31,6 +31,7 @@ import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import type { ProjectOut } from "../auth/store";
 import { fmtTime } from "../shared/timefmt";
+import { todoDrillHref } from "../shared/homeDrilldown";
 import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall";
 import { trendDensity, trendSparseNote, TREND_CALIBER_TIP } from "./workbenchTrendRules";
 import { tpv } from "../theme";
@@ -592,7 +593,11 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
         ) : (
           <Row gutter={[16, 8]}>
             <Col xs={24} lg={12} data-testid="wb-todos-exec">
-              <Typography.Text strong>待我执行</Typography.Text>
+              {/* D617：桶标题可点 → 整页待办并切到该桶（写端走 shared/homeDrilldown 的 todoDrillHref，
+                  不许手拼 '?bucket='）。落点页 workbenchTodo 用 ?bucket= 读端（写法 B）接住。 */}
+              <Typography.Link strong data-testid="wb-todos-exec-link" onClick={() => nav(todoDrillHref("exec"))}>
+                待我执行
+              </Typography.Link>
               <Typography.Text type="secondary" className="tp-text-sm">
                 （计划内指派给我、尚未记录结论的功能用例）
               </Typography.Text>
@@ -621,7 +626,10 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
               )}
             </Col>
             <Col xs={24} lg={12} data-testid="wb-todos-review">
-              <Typography.Text strong>待我评审</Typography.Text>
+              {/* D617：同上，评审桶下钻。 */}
+              <Typography.Link strong data-testid="wb-todos-review-link" onClick={() => nav(todoDrillHref("review"))}>
+                待我评审
+              </Typography.Link>
               <Typography.Text type="secondary" className="tp-text-sm">
                 （我是评审人、且名下有未出结论的用例）
               </Typography.Text>
