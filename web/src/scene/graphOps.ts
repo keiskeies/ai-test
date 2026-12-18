@@ -294,6 +294,18 @@ export function toggleDisable(nodes: StepNode[], key: string): StepNode[] {
   });
 }
 
+/** D542：确定性地设节点的禁/启用位（批量启用/停用要的是「都设成同一态」，
+ *  不是逐个切换——切换会让「批量启用」把已禁用的翻成启用、把已启用的翻成禁用）。 */
+export function setDisable(nodes: StepNode[], key: string, disabled: boolean): StepNode[] {
+  return editList(nodes, (list, _p) => {
+    const idx = list.findIndex((x) => x.key === key);
+    if (idx < 0) return null;
+    const copy = list.slice();
+    copy[idx] = { ...copy[idx], disable: disabled };
+    return copy;
+  });
+}
+
 /** 把 targetKey 节点移进某个容器（ancestorKey）的最末尾。
  * 顶层节点同样可移入——R69：旧实现借 findByKey 的 parentKey 判「有没有祖先可移」，
  * 顶层节点 parentKey 恒 null 被误拒；现委托 moveNode，由它统一判 guard。

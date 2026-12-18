@@ -58,7 +58,7 @@ class FakeDOMMatrixReadOnly {
 (window as unknown as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
 
 import Canvas, { DND_KIND, DND_NAME, DND_NODE, DND_REF } from "./Canvas";
-import type { Issue } from "./graphOps";
+import { createUndoStack, type Issue } from "./graphOps";
 import { useSceneStore } from "./store";
 import type { StepNode } from "./stepTypes";
 import type { CaseRow } from "../api/api";
@@ -95,6 +95,9 @@ function seed(over: Record<string, unknown> = {}): void {
     loading: false, projectId: "p1", scenarioId: "s1",
     nodes, baselineNodes: j(nodes), layout: {}, baselineEnvId: null, envId: null,
     collapsed: [], selectedKey: null, selectedKeys: [],
+    // 每个测试从干净的撤销栈开始：undo 是模块级工厂建的，不重置会跨测试累积，
+    // 导致「批量动作只压一次撤销」这类断言读到上一个测试残留的 present。
+    undo: createUndoStack({ nodes, layout: {} }),
     serverIssues: [], cases: [caseRow()], clipboard: null, readOnly: false,
     variables: {}, baselineVariables: "{}", failFast: true, baselineFailFast: true,
     maxRuntimeMs: null, baselineMaxRuntimeMs: null,
@@ -468,6 +471,60 @@ describe("Canvas（§11.4.9 画布，真 @xyflow/react + 真 store）", () => {
     act(() => { useSceneStore.getState().setMulti(["n1", "n2", "n3"]); });
     expect(screen.queryByTestId("canvas-group")).toBeNull();
     expect(screen.queryByTestId("canvas-group-note")).toBeNull();
+  });
+
+  // D542：框选之后的批量动作条。选中 ≥2 步浮出「已选 N 步 + 批量启用/停用/删除」；
+  // 成组钮仅同层追加。批量动作走 store.applyToSelected——对每个选中 key 折叠纯变换、
+  // 只压一次撤销（区别于逐个调 removeKey/toggleDisableKey 会压 N 次）。
+  it("D542 批量动作条：选中≥2浮出计数与三个批量钮；跨层仍给批量删除但不给成组", () => {
+    renderCanvas();
+    expect(screen.queryByTestId("canvas-batch-bar")).toBeNull();
+    act(() => { useSceneStore.getState().setMulti(["n1", "n2"]); }); // 同层（都顶层）
+    const bar = screen.getByTestId("canvas-batch-bar");
+    expect(bar.textContent).toContain("已选 2 步");
+    expect(screen.getByTestId("canvas-batch-enable")).not.toBeNull();
+    expect(screen.getByTestId("canvas-batch-disable")).not.toBeNull();
+    expect(screen.getByTestId("canvas-batch-delete")).not.toBeNull();
+    expect(screen.getByTestId("canvas-group")).not.toBeNull(); // 同层≥2 → 成组钮在
+    // 跨层：批量删除/启用/停用照给，成组钮降级成人话注记
+    act(() => { useSceneStore.getState().setMulti(["n1.1", "n3"]); });
+    expect(screen.getByTestId("canvas-batch-delete")).not.toBeNull();
+    expect(screen.queryByTestId("canvas-group")).toBeNull();
+    expect(screen.getByTestId("canvas-group-note").textContent).toContain("不在同一层");
+  });
+
+  it("D542 批量停用/启用真实改树：setDisable 确定性设值，且只压一次撤销", () => {
+    renderCanvas();
+    act(() => { useSceneStore.getState().setMulti(["n1.1", "n1.2"]); }); // n1 的两子步
+    fireEvent.click(screen.getByTestId("canvas-batch-disable"));
+    expect(findNode("n1.1")!.disable).toBe(true);
+    expect(findNode("n1.2")!.disable).toBe(true);
+    expect(useSceneStore.getState().selectedKeys).toEqual([]); // 批量后清选择
+    // 一次撤销即回到全选前：两步都恢复启用（n1.1 原本 disable 未设、n1.2 同）
+    act(() => { useSceneStore.getState().doUndo(); });
+    expect(findNode("n1.1")!.disable ?? false).toBeFalsy();
+    expect(findNode("n1.2")!.disable ?? false).toBeFalsy();
+  });
+
+  it("D542 批量删除真实删树：选中多步一次删掉，撤销整体恢复", async () => {
+    renderCanvas();
+    act(() => { useSceneStore.getState().setMulti(["n1", "n2"]); }); // 删两个顶层组
+    expect(countAll()).toBe(6); // n1+n1.1+n1.2 + n2+n2.1 + n3 = 6
+    fireEvent.click(screen.getByTestId("canvas-batch-delete"));
+    // Popconfirm 确认钮在门户里；点它才真删。触发钮文案是「批量删除」，确认钮是「删除」，
+    // 用全等（去空白）区分，避免误点触发钮导致删两次。
+    const okBtn = await waitFor(() => {
+      const btns = Array.from(document.querySelectorAll<HTMLElement>(".ant-btn"));
+      const ok = btns.find((b) => b.textContent?.replace(/\s/g, "") === "删除");
+      expect(ok).toBeDefined();
+      return ok!;
+    }, { timeout: 4000 });
+    fireEvent.click(okBtn);
+    await waitFor(() => expect(topKeys()).toEqual(["n3"])); // n1/n2 及其子树都没了
+    expect(findNode("n1")).toBeNull();
+    expect(findNode("n2.1")).toBeNull();
+    act(() => { useSceneStore.getState().doUndo(); });
+    expect(topKeys().sort()).toEqual(["n1", "n2", "n3"].sort()); // 一次撤销全恢复
   });
 
   it("dirty 提示：nodes 偏离 baseline 亮「有未保存修改」，对齐 baseline 不亮", () => {

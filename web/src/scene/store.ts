@@ -386,6 +386,8 @@ interface SceneState {
   moveNodeTo: (targetKey: string, toParent: string | null, index?: number) => boolean;
   /** D543：同层上移/下移一格（delta=±1）。到头/在顶层首末则原样返回不动。 */
   moveSibling: (key: string, delta: number) => boolean;
+  /** D542：对 selectedKeys 逐个跑 op(nodes, key) 折叠出新树，只压一次撤销、清一次选择。 */
+  applyToSelected: (op: (nodes: StepNode[], key: string) => StepNode[]) => void;
   updateConfig: (key: string, patch: Record<string, unknown>) => void;
   patchNode: (key: string, fn: (n: StepNode) => StepNode) => void;
   groupSelected: () => void;
@@ -972,6 +974,19 @@ export function createSceneStore(): SceneStoreApi {
     set({ nodes: out, undo: pushUndo(s.undo, { nodes: out, layout: s.layout }),
       refused: false, revision: s.revision + 1 });
     return true;
+  },
+  // D542：框选后的批量动作单一入口——对每个选中 key 跑 op(nodes, key) 折叠出新树，
+  // 只压一次撤销、清一次选择。比循环调 removeKey/toggleDisableKey 更省（后者压 N 次撤销）。
+  // 注意 selectedKeys 里若含某 key 的祖先，remove 掉祖先后子节点随之消失，后续对子 key
+  // 的 op 是 no-op（remove 找不到、toggleDisable 返回原树），语义安全。
+  applyToSelected: (op) => {
+    const s = getState();
+    if (s.selectedKeys.length === 0) return;
+    let nodes = s.nodes;
+    for (const key of s.selectedKeys) nodes = op(nodes, key);
+    if (nodes === s.nodes) return; // 全部 no-op，不压撤销
+    set({ nodes, undo: pushUndo(s.undo, { nodes, layout: s.layout }),
+      selectedKeys: [], revision: s.revision + 1 });
   },
   updateConfig: (key, patch) => {
     const s = getState();

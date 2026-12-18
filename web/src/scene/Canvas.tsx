@@ -8,8 +8,8 @@ import {
   type Edge, type Node, type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Button, Dropdown, Modal, message } from "antd";
-import { childrenOf, isValidKey, walk } from "./graphOps";
+import { Button, Dropdown, Modal, Popconfirm, Space, message } from "antd";
+import { childrenOf, isValidKey, remove, setDisable, walk } from "./graphOps";
 import { autoLayout, NODE_H, NODE_W } from "./layout";
 import { BLOCKED_1B, CONTAINER_KINDS, kindMeta, labelOf, type StepNode } from "./stepTypes";
 import { mergeIssues, selectDirty, useSceneApi, useSceneStore } from "./store";
@@ -378,28 +378,57 @@ export default function Canvas() {
   );
 }
 
+// D542：框选后的批量动作条。选中 ≥1 步即浮在画布左下角：计数 + 批量启用/停用/删除；
+// 成组钮只在「≥2 且同一层」时追加（同层判据与 store.groupSelected 同一套，见下）。
+// 批量动作走 store.applyToSelected——对每个选中 key 折叠纯变换、只压一次撤销。
 function GroupButton() {
   const nodes = useSceneStore((s) => s.nodes);
   const readOnly = useSceneStore((s) => s.readOnly);
   const selectedKeys = useSceneStore((s) => s.selectedKeys);
   const groupSelected = useSceneStore((s) => s.groupSelected);
-  // 只读画布不给结构编辑入口（D47 隐藏派）：拖放与右键菜单都闸了，成组这条以前漏着。
+  const applyToSelected = useSceneStore((s) => s.applyToSelected);
+  // 只读画布不给结构编辑入口（D47 隐藏派）：拖放与右键菜单都闸了，这条以前漏着。
+  // 「批量」语义＝至少选中两步；单选走右键菜单即可，不必浮条。
   if (readOnly || selectedKeys.length < 2) return null;
-  // groupSelected 只支持同层成组，且做不到时是**静默 return**。这里若照旧画一颗
-  // 「把选中的 N 步成组」的钮，点下去树纹丝不动——钮必须只在真能成组时给。
-  if (!sameLevelSelection(nodes, selectedKeys)) {
-    return (
-      <span className="tp-text-sm" data-testid="canvas-group-note" style={{ position: "absolute", bottom: 12, left: 12, zIndex: 5, color: tpv.text[3] }}>
-        选中的 {selectedKeys.length} 步不在同一层，成组只收同一层的步骤
-      </span>
-    );
-  }
+  const canGroup = selectedKeys.length >= 2 && sameLevelSelection(nodes, selectedKeys);
+  const barStyle: React.CSSProperties = {
+    position: "absolute", bottom: 12, left: 12, zIndex: 5,
+    display: "flex", alignItems: "center", gap: 8,
+  };
   return (
-    <Button size="small" type="primary" ghost data-testid="canvas-group"
-      style={{ position: "absolute", bottom: 12, left: 12, zIndex: 5 }}
-      onClick={() => groupSelected()}>
-      把选中的 {selectedKeys.length} 步成组
-    </Button>
+    <div data-testid="canvas-batch-bar" style={barStyle}>
+      <span className="tp-text-sm" style={{ color: tpv.text[3] }}>
+        已选 {selectedKeys.length} 步
+      </span>
+      <Space size={4}>
+        <Button size="small" data-testid="canvas-batch-enable"
+          onClick={() => applyToSelected((ns, k) => setDisable(ns, k, false))}>
+          批量启用
+        </Button>
+        <Button size="small" data-testid="canvas-batch-disable"
+          onClick={() => applyToSelected((ns, k) => setDisable(ns, k, true))}>
+          批量停用
+        </Button>
+        <Popconfirm
+          title="删除选中的步骤？"
+          description={`将删除 ${selectedKeys.length} 个步骤，可用撤销恢复。`}
+          okText="删除" cancelText="取消" okButtonProps={{ danger: true }}
+          onConfirm={() => applyToSelected((ns, k) => remove(ns, k))}>
+          <Button size="small" danger data-testid="canvas-batch-delete">批量删除</Button>
+        </Popconfirm>
+        {canGroup && (
+          <Button size="small" type="primary" ghost data-testid="canvas-group"
+            onClick={() => groupSelected()}>
+            把选中的 {selectedKeys.length} 步成组
+          </Button>
+        )}
+        {!canGroup && selectedKeys.length >= 2 && (
+          <span className="tp-text-sm" data-testid="canvas-group-note" style={{ color: tpv.text[3] }}>
+            选中的步骤不在同一层，成组只收同一层的步骤
+          </span>
+        )}
+      </Space>
+    </div>
   );
 }
 

@@ -20,6 +20,7 @@ import {
   rename,
   reorder,
   toggleDisable,
+  setDisable,
   undo,
   validateLocal,
   walk,
@@ -195,6 +196,16 @@ describe("插入 / 删除 / 重命名 / 禁用 / 排序（不可变）", () => {
     out = toggleDisable(out, "n6");
     expect(findAll(out, "n6")[0].disable).toBe(false);
     expect(toggleDisable(out, "zzz")).toBe(out);
+  });
+  it("setDisable 确定性设值（批量启用/停用要的不是翻转）、不存在则不动", () => {
+    // n6 初始 disable 未设：设 true 再设 true 仍是 true（区别于 toggleDisable 会翻回来）
+    let out = setDisable(docExample().nodes, "n6", true);
+    expect(findAll(out, "n6")[0].disable).toBe(true);
+    out = setDisable(out, "n6", true);
+    expect(findAll(out, "n6")[0].disable).toBe(true);
+    out = setDisable(out, "n6", false);
+    expect(findAll(out, "n6")[0].disable).toBe(false);
+    expect(setDisable(out, "zzz", true)).toBe(out);
   });
   it("reorder 搬移同层节点到目标位", () => {
     const out = reorder(docExample().nodes, "n1", 2);
