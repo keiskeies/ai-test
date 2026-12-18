@@ -126,7 +126,14 @@ const FunctionalCaseDetailPage = lazy(() => import("./pages/functionalCaseDetail
 const CaseReviewDetailPage = lazy(() => import("./pages/caseReviewDetail"));
 // D202：公开分享页（不登录），独立于 RequireAuth/Shell。
 const ShareViewPage = lazy(() => import("./pages/shareView"));
-const ShareManagePage = lazy(() => import("./pages/shareManage"));
+// 【2026-12-18 修：这行原本写的是 lazy(() => import("./pages/shareManage"))，而路由表
+// :230 是**静态挂载**（<ShareManagePage /> 外面没有 <Suspense>）—— lazy 组件在同步输入
+// 期间 suspend 会让整棵树被 ErrorBoundary 换成 "Something went wrong."。实测复现：
+// 直接输 #/share-manage 进页就白屏，控制台两条 error。改静态导入与同族的 reports /
+// analysis / track 一致 —— 它们本来就是静态的，注释里也早写了「本页无 Monaco/图表分片，
+// lazy 只会多一次往返」，那行代码和自己的注释是反的。若将来真要懒载，**必须同时**给
+// 路由表那个 element 包 <Suspense fallback={<Spin style={{display:'block'}} />}>。
+import ShareManagePage from "./pages/shareManage";
 // D293：性能压测报告详情（/performance-reports/:runId）。同族懒载，保持首屏不背详情组件。
 const PerformanceReportPage = lazy(() => import("./pages/performanceReport"));
 
