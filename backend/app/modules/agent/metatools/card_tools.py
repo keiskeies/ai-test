@@ -128,6 +128,18 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/workbench/todo",  # 我的待办
     "/workbench/focus",  # 我的关注
     "/workbench/creation",  # 我创建的
+    # 2026-12-19 第四次对账（双向门第四次抓红）：下列 5 条都是 2026-12-09 第三次对账
+    # （77c1d97，G01–G18 那批 13 条）之后新落地的页，落地时没顺手登记——和前三次是
+    # 同一个病：加页面顺手补白名单靠不住，只有这道门拦得住。git log -S 的出处：
+    # api/reports 与 adb/reports 出自 0da041f（12-10，G16 模块内报告入口），
+    # platform 出自 0da041f（12-10，平台治理页内 tab），system/auth-sources 出自
+    # ae601f5（12-18，G24 认证源），share-manage 出自 ed842cd（12-18，D620 分享
+    # 链接管理页）——5 条全部晚于 77c1d97（12-09 最后一次同步）。
+    "/api/reports",  # 接口报告（G16，nav-api-reports：API 模块自己的报告入口，subject_type 锁 api_case）
+    "/adb/reports",  # ADB 报告（G16，nav-adb-reports：同上，subject_type 锁 adb_case）
+    "/share-manage",  # 分享链接管理（D620 §1.F，nav-share-manage：全项目分享链接集中读面 + 吊销把手）
+    "/system/auth-sources",  # 认证源（G24 §4.3，nav-auth-sources：LDAP/CAS/OIDC/OAuth2 登录源；navMenu hidden 但确实可达，同 /system/dashboard）
+    "/platform",  # 平台治理（2026-12-10 起「系统设置 → 平台治理」，nav-platform：页内左侧 tab，切 tab 不动路由）
 )
 
 # graph 引用类 kind → 资产模型（ref 必须解析到本项目内可见资产，id/名内联进 payload）
