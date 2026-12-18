@@ -160,8 +160,8 @@ beforeEach(() => {
   // jsdom 没有 createObjectURL：桩掉并记录 Blob（下载触达的证明点）
   (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
   URL.revokeObjectURL = vi.fn();
-  // 默认视图只给 9 列（api.tsx 的 API_DEFAULT_HIDDEN），这里点名的描述/标签/用例结果/取消/
-  // 创建更新时间/最近结果都在被藏的那 6 列里。本文件绝大多数用例问的是「某一列画什么」，
+  // 默认视图只给 6 数据列（api.tsx 的 API_DEFAULT_HIDDEN），这里点名的描述/标签/用例结果/取消/
+  // 用例通过率/创建更新时间/最近结果都在被藏的那 10 列里。本文件绝大多数用例问的是「某一列画什么」，
   // 不是「默认给哪几列」，所以统一放开全列——否则每处都得先点一遍齿轮。
   // 默认列集由下面 D47-a 的「默认视图」一节与 api.columns.contract.test.ts 单独钉。
   localStorage.setItem("tp.listCols.api", JSON.stringify({ hidden: [] }));
@@ -2775,21 +2775,23 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     }));
   });
 
-  // 默认视图的列集：9 列 1058px 装进 1680 窗口下 1124 的容器（账在 api.columns.contract.test.ts）。
-  // 这条同时把「藏 ≠ 删」钉死：被藏的 6 列全在列设置里，勾一下就回来了。
-  it("默认视图：藏 8 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
+  // 默认视图的列集：8 格 th（6 数据列 + 勾选列 + 操作列）704px 装进 1680 窗口下 1124 的容器
+  // （账在 api.columns.contract.test.ts）。8 格是 D426 立下的硬尺（AGENTS.md §6「首屏可见列
+  // 含勾选列与操作列 ≤ 8」）——2026-12-19 补 MS 的「版本」列时是换轴：版本进、用例通过率出。
+  // 这条同时把「藏 ≠ 删」钉死：被藏的 10 列全在列设置里，勾一下就回来了。
+  it("默认视图：藏 10 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
     localStorage.removeItem("tp.listCols.api");   // 演「从没设过」
     mockPage([def({ description: "查询订单详情" })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
     expect(thead()).toContain("方法");
     expect(thead()).toContain("最近结果");
-    // 操作列 title 是空串（表头不写字），只能按「头条 = 选择列 + 9 列」和行里的按钮认；
+    // 操作列 title 是空串（表头不写字），只能按「头条 = 选择列 + 6 数据列 + 操作 = 8 格」认；
     // 「装得下、不用横滚」这半句 jsdom 量不了，由 api.columns.contract.test.ts 的表宽账钉。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     expect(screen.getByTestId("api-detail")).toBeTruthy();
-    for (const gone of ["模块", "标签", "描述", "用例数", "用例结果", "取消", "创建时间", "更新时间"]) {
-      expect(thead(), `默认视图不该有「${gone}」：15 列全开是 1800，横滚 676 才够得着操作`)
+    for (const gone of ["模块", "标签", "描述", "用例数", "用例结果", "取消", "用例通过率", "创建时间", "更新时间"]) {
+      expect(thead(), `默认视图不该有「${gone}」：全开是 1922，横滚 798 才够得着操作`)
         .not.toContain(gone);
     }
     // 2026-11-22：列设置从 ProTable options.setting 搬回工具条。options.setting 会让
@@ -2800,18 +2802,18 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
-    // 面板列的是 API_COL_CHOICES 那十五个可藏列（2026-12-11 补上 MS 的「ID」——
-    // UUID 前 8 位，默认藏）；操作列不进来——它带着恢复/彻底删除的
-    // 入口，被勾掉等于把回收站的出口藏起来。
-    expect(boxes).toHaveLength(15);
+    // 面板列的是 API_COL_CHOICES 那十七个可藏列（2026-12-11 补上 MS 的「ID」、
+    // 2026-12-19 补上 MS 的「版本」——默认可见，与 MS 原版同档）。操作列不进来——
+    // 它带着恢复/彻底删除的入口，被勾掉等于把回收站的出口藏起来。
+    expect(boxes).toHaveLength(16);
     expect(within(panel).queryByText("操作")).toBeNull();
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "接口", "方法", "模块", "状态", "负责人", "标签", "描述", "用例数",
+    expect(labels).toEqual(["ID", "接口", "方法", "模块", "状态", "版本", "负责人", "标签", "描述", "用例数",
       "用例结果", "取消", "用例通过率", "创建时间", "更新时间", "最近结果"]);
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
-    // 勾选态 = 屏上真画的那几列：藏起来的 6 个框必须是未勾
+    // 勾选态 = 屏上真画的那几列：藏起来的 10 个框必须是未勾
     expect(labels.filter((_, i) => boxes[i].checked))
-      .toEqual(["接口", "方法", "状态", "负责人", "用例通过率", "最近结果"]);
+      .toEqual(["接口", "方法", "状态", "版本", "负责人", "最近结果"]);
 
     // 勾回来：描述立刻出现在表头（藏 ≠ 删）
     fireEvent.click(byLabel("描述"));

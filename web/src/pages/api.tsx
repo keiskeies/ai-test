@@ -71,6 +71,9 @@ const API_COL_CHOICES: ColumnChoice[] = [
   { key: "method", label: "方法" },
   { key: "mod", label: "模块" },
   { key: "status", label: "状态" },
+  // MS 列表有「版本」列（v1.0.0）。我方 version_name 由后端一页一次解析（services.py:415），
+  // 默认版本名就是 "v1.0.0"（versioning.py:41 DEFAULT_VERSION_NAME），与 MS 同口径。
+  { key: "version", label: "版本" },
   { key: "owner", label: "负责人" },
   { key: "tags", label: "标签" },
   { key: "desc", label: "描述" },
@@ -85,13 +88,15 @@ const API_COL_CHOICES: ColumnChoice[] = [
   { key: "badge", label: "最近结果" },
 ];
 
-/** 默认视图不给的 6 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
- *  账：可见 9 列 = 接口 220 + 方法 80 + 模块 100 + 状态 88 + 负责人 96 + 用例数 76
- *  + 通过率 104 + 最近结果 104 + 操作 158 + 选择列 32 = 1058，1680 窗口下容器实测 1124。
- *  被藏的 742px 恰好是这张表横滚的长度——「操作」因此从屏外回到屏内。
+/** 默认视图不给的 10 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
+ *  账：可见 6 数据列 = 接口 220 + 方法 80 + 状态 88 + 负责人 96 + 版本 88 + 最近结果 104
+ *  + 操作 96 + 选择列 32 = 704，1680 窗口下容器实测 1124（余量 420，见契约门的 CONTAINER_1680）。
+ *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。2026-12-19
+ *  补 MS 的「版本」列时是**换轴不是加列**：版本进、用例通过率出，th 仍是 8。通过率是后端
+ *  回算的派生量、版本是 MS 原版的一等列，两者同在这里，换轴不损失任何列的可见性承诺。
  *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
  *  api.columns.contract.test.ts 钉着这一条。 */
-const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "created", "upd", "id"];
+const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id"];
 /** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽（32 = 16 内边距 ×2）。 */
 const API_SELECT_WIDTH = 32;
 /** 「接口」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
@@ -1318,10 +1323,10 @@ function ApiWorkbench() {
     </Card>
   );
 
-  // 默认视图的列集：9 列 = 1058px（接口列吃满余量），1680 窗口下容器实测 1150，不横滚。
-  // 以前 15 列全开是 1800，横滚 676px 才够得着「操作」——详情/回收站全在屏外。
+  // 默认视图的列集：6 数据列 = 704px（接口列吃满余量），1680 窗口下容器实测 1124，不横滚。
+  // 以前全开是 1922px，横滚 798px 才够得着「操作」——详情/回收站全在屏外。
   // 收窄单列不是解法：每个宽度都顶到实测下限（120=102+16、158=回收站两钮、104=84+16），
-  // 再压就折行截字；能收的只有列集。被藏的 6 列在列设置里都在，勾一下回来。
+  // 再压就折行截字；能收的只有列集。被藏的 10 列在列设置里都在，勾一下回来。
   // colPref 为 null = 用户从没设过 → 用默认集（正是 loadColumnPrefs 注释里「读不到 →
   // 用列的默认显隐」那句话）；用户勾过的偏好原样生效，不再掺默认值。
   const effColPref: ColumnPref = colPref ?? { hidden: API_DEFAULT_HIDDEN };
@@ -1334,7 +1339,12 @@ function ApiWorkbench() {
           <Tooltip title={r.id}>
             <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
               data-testid={"api-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
-          </Tooltip>) },
+            </Tooltip>) },
+          // MS 列表「版本」列。version_name 是项目版本名（默认 "v1.0.0"，versioning.py:41），
+          // 后端列表已回填（services.py:415）。空 = 未绑版本，照实画「—」不装知道。
+          { key: "version", title: "版本", width: 88, render: (_: unknown, r: ApiDef) => (
+            <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
+              data-testid={"api-version-" + r.id}>{r.version_name || "—"}</Typography.Text>) },
         // 「接口」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
         // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 32 + 220）。
         // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。
@@ -1710,7 +1720,7 @@ function ApiWorkbench() {
                     onClick={() => openEditor("new")}>新建接口</Button>
                 ) : undefined} />
           ) }}
-          // 表宽由可见列现算（columnsScrollX）：默认视图 9 列 1058，1680 窗口下容器实测
+          // 表宽由可见列现算（columnsScrollX）：默认视图 6 数据列 704，1680 窗口下容器实测
           // 1124~1150（有没有竖滚条差 26px），装得下（2026-12-02 实测 scrollWidth 1150 =
           // clientWidth 1150，一条横滚条都没有）。以前写死的 1800 是 15 列全开的下限，
           // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后

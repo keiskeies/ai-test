@@ -13,7 +13,7 @@
 // 2026-12-02 补第二笔账：X 不再写死 1800，改成 columnsScrollX(可见列) 现算——列设置真能
 // 藏列，写死的 X 在藏列后不缩，多出的那截全灌进「接口」列（实测撑到 916），横滚还在。
 // 于是这里同时钉住「默认视图装得下、全开装不下」这条分界：默认列集总宽必须 ≤ 1124
-// （1680 窗口下表格容器实测值），15 列全开必须 > 1124——否则「默认少给几列」这件事就白做了。
+// （1680 窗口下表格容器实测值），全开 17 列必须 > 1124——否则「默认少给几列」这件事就白做了。
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -90,9 +90,9 @@ const choiceKeys = quotedKeys(
 );
 
 describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可见列现算", () => {
-  it("分母站得住：16 列都抠到了（抠法脱钩时不许变假绿）", () => {
+  it("分母站得住：17 列都抠到了（抠法脱钩时不许变假绿）", () => {
     expect(Object.keys(widths).sort(), "列声明行的抠法失效了").toEqual(
-      ["badge", "cases", "cancelled", "created", "desc", "id", "method", "mod", "name", "ops",
+      ["badge", "cases", "cancelled", "created", "desc", "id", "method", "mod", "name", "ops", "version",
         "owner", "passrate", "result", "status", "tags", "upd"].sort());
   });
 
@@ -113,7 +113,7 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
     // 每一格的出处都写在该列上方的注释里（折行会把「运行记录没取到」说成半句话）。
     expect(widths).toMatchObject({
       // MS 列表首列 ID（UUID 前 8 位 + Tooltip 完整值）
-      id: 96,
+      id: 96, version: 88,   // MS 列表「版本」列（项目版本名，默认 v1.0.0）
       method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 96,
       // D276 批量用例规模四列
       cases: 76, result: 96, passrate: 104, created: 120,
@@ -131,7 +131,7 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
     expect(floor, "API_NAME_FLOOR 没了或不是数字").toBe(String(NAME_FLOOR));
   });
 
-  it("默认视图装得进 1680 的容器，15 列全开装不进（否则「默认少给几列」是白做的）", () => {
+  it("默认视图装得进 1680 的容器，17 列全开装不进（否则「默认少给几列」是白做的）", () => {
     const sum = (skipHidden: boolean) => Object.entries(widths)
       .filter(([k]) => k !== "name")
       .filter(([k]) => !skipHidden || !defaultHidden.includes(k))
