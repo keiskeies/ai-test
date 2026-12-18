@@ -3,7 +3,7 @@
 //   ② document.title = 「页面名 · TestPilot」，无 title 时回落「TestPilot」；
 //   ③ 没有 extra 时**零高度**（返回 null，正文第一行就是内容）；有 extra 才画动作条。
 // 第③条是 2026-11-26 业主裁定的形态：页头不画大标题块，标题收进顶栏面包屑。
-import { render, screen } from "@testing-library/react";
+import { render, screen, cleanup } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import PageHead from "./PageHead";
@@ -22,7 +22,7 @@ function renderAt(path: string, ui: React.ReactNode) {
 
 describe("PageHead", () => {
   beforeEach(() => resetPageMeta());
-  afterEach(() => resetPageMeta());
+  afterEach(() => { cleanup(); resetPageMeta(); });
 
   it("把 title/desc 登记进 pageMeta，path 取当前路由", () => {
     renderAt("/cases", <PageHead title="用例管理" desc="全部用例的口径" />);
