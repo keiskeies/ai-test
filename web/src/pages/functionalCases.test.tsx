@@ -262,6 +262,10 @@ function mockBackend(): void {
     if (/\/functional-cases\/batch-update$/.test(url) && method === "POST") {
       return resp(200, { ok: true, affected: (body.case_ids as string[]).length });
     }
+    // D552：批量移动到模块（端点 functional_case_batch_move，D676）——回执 moved=勾选数
+    if (/\/functional-cases\/batch-move$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, moved: (body.case_ids as string[]).length });
+    }
     if (/\/functional-cases\/batch-restore$/.test(url) && method === "POST") {
       // D253：后端是「能恢复的都恢复」，affected 可能小于勾选数——mock 按请求原样回
       return resp(200, { ok: true, affected: (body.case_ids as string[]).length });
@@ -832,6 +836,48 @@ describe("D232 批量编辑", () => {
     expect(rowBoxes().length).toBe(2);
     expect(screen.queryByTestId("fc-batch-edit")).toBeNull();
     expect(screen.queryByTestId("fc-copy")).toBeNull();
+  });
+});
+
+// ── D552：功能用例批量移动到模块 ────────────────────────────────────────────
+// 独立把手（与批量编辑里的「模块」下拉不同：模块树层级可见、语义是移动）。
+// 端点 functional_case_batch_move（D676）：全有或全无，不传 module_id = 移到未分类。
+describe("D552 批量移动到模块", () => {
+  it("勾选两条移到指定模块：body 带 module_id，成功后话术与刷新", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const listUrls = (): string[] => calls.filter((c) =>
+      c.method === "GET" && /\/functional-cases\?/.test(c.url)).map((c) => c.url);
+    const before = listUrls().length;
+
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-move"));
+    await waitFor(() => expect(screen.getByText("移动 2 条用例到哪个模块？")).toBeTruthy());
+    await pick("fc-move-target", "登录模块");
+    fireEvent.click(screen.getByTestId("fc-move-ok"));
+
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-move$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", case_ids: ["c1", "c2"], module_id: "m1" });
+    });
+    expect(await screen.findByText("已移动 2 条用例")).toBeTruthy();
+    await waitFor(() => expect(listUrls().length).toBeGreaterThan(before));
+  });
+
+  it("移到未分类：body 不带 module_id（后端缺省 = null = 未分类）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-move"));
+    await waitFor(() => expect(screen.getByText("移动 2 条用例到哪个模块？")).toBeTruthy());
+    // 默认就是「未分类」，直接点移动
+    fireEvent.click(screen.getByTestId("fc-move-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-move$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", case_ids: ["c1", "c2"] });
+    });
   });
 });
 

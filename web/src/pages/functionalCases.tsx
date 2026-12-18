@@ -629,6 +629,12 @@ function CasesList() {
   const [copyBusy, setCopyBusy] = useState(false);
   // D550：行内「复制」复用批量复制的弹窗与提交，只把目标行换成单条 id；null = 批量态。
   const [copyOne, setCopyOne] = useState<CaseRow | null>(null);
+  // D552：批量移动到模块（端点 functional_case_batch_move，D676 已落地；全有或全无，
+  // 不传 module_id = 移到未分类）。与批量编辑里的「模块」下拉不同：那是一个可改属性、
+  // 与优先级/需求单号同弹窗；这是一个独立把手，模块树层级可见、语义是「移动」。
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string>("__unfiled__");
+  const [moving, setMoving] = useState(false);
   // D205：Excel 导入/导出/模板。导入错误按后端 details.errors 原样列行号。
   const [importing, setImporting] = useState(false);
   const [importErrs, setImportErrs] = useState<{ message: string; rows: { row: number; message: string }[] } | null>(null);
@@ -990,6 +996,23 @@ function CasesList() {
     } catch { /* toast 已由 client 出 */ } finally { setBatchBusy(false); }
   }
 
+  // ── D552：批量移动到模块 ─────────────────────────────────────────────────
+  // 端点 functional_case_batch_move（D676）：全有或全无，任一不存在/已回收 → 404 整批不动。
+  // 不传 module_id = 移到未分类（与单条 PATCH 的 module_set=null 同口径）。
+  async function submitMove(): Promise<void> {
+    setMoving(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_ids: selectedIds };
+      if (moveTarget !== "__unfiled__") body.module_id = moveTarget;
+      const r = await post<{ moved: number }>("/functional-cases/batch-move", body);
+      message.success("已移动 " + r.moved + " 条用例");
+      setMoveOpen(false);
+      clearSel();
+      await reload();
+      await loadTree(); // 模块计数会变（用例移进移出）
+    } catch { /* toast 已由 client 出 */ } finally { setMoving(false); }
+  }
+
   // ── D233：批量复制 ───────────────────────────────────────────────────────
   function openCopy(): void {
     setCopyOne(null);
@@ -1166,6 +1189,11 @@ function CasesList() {
         onClick: () => void exportSelected(),
       }] : []),
       ...(canUpdate ? [{ key: "edit", label: "批量编辑", testId: "fc-batch-edit", onClick: openBatch }] : []),
+      // D552：独立「移动到模块」把手（与批量编辑里的模块下拉不同：模块树层级可见、语义是移动）。
+      ...(canUpdate ? [{
+        key: "move", label: "移动到模块", testId: "fc-batch-move",
+        onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); },
+      }] : []),
       ...(canCreate ? [{ key: "copy", label: "批量复制", testId: "fc-copy", onClick: openCopy }] : []),
     ],
   };
@@ -1663,6 +1691,23 @@ function CasesList() {
               只改优先级、模块与需求单号；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
             </Typography.Text>
           </Space>
+        </ModalShell>
+
+        {/* D552：批量移动到模块——独立把手，模块树层级可见（与批量编辑里的模块下拉不同）。 */}
+        <ModalShell centered open={moveOpen} size="sm"
+          title={`移动 ${selectedIds.length} 条用例到哪个模块？`}
+          okText="移动" cancelText="取消" confirmLoading={moving}
+          okButtonProps={{ "data-testid": "fc-move-ok" }}
+          onCancel={() => setMoveOpen(false)} onOk={() => void submitMove()}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm">
+            全有或全无：只要有一条已被回收或不存在，整批都不会移动。
+          </Typography.Paragraph>
+          <Select data-testid="fc-move-target" style={{ width: "100%" }} value={moveTarget}
+            onChange={setMoveTarget}
+            options={[
+              { value: "__unfiled__", label: "未分类" },
+              ...flattenModules(tree).map((m) => ({ value: m.value, label: m.label })),
+            ]} />
         </ModalShell>
 
         {/* D233：批量复制——副本是新建，评论与前后置关系不跟着走。 */}
