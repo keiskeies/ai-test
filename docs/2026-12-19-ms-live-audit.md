@@ -98,6 +98,28 @@ MS 把「路径」画成独立列；我方把 path 画在接口名下方第二�
 - API Keys「新建」**无确认弹窗**，点一次直接生成密钥（误建 2 行已清理）。
 - 报表统计模块在该部署下渲染空白（bundle 只有 /report 一条路由），非我方缺口。
 
+
+## 五、测试跟踪模块对账（ms-scan-track 实测 + 我方逐条核验，2026-12-19）
+
+MS 测试跟踪 6 页：首页/功能用例/用例评审/测试计划/缺陷管理/报告。逐条对我方：
+
+| MS 能力 | 我方状态 | 证据 |
+|---|---|---|
+| 功能用例（树+列表+创建表单+脑图） | ✅ 齐 | functionalCases.tsx + functional/MindWorkbench.tsx（脑图）|
+| 用例评审（创建弹窗含评审通过标准） | ✅ 齐 | caseReviews.tsx:145-147 passRule 选择器（单人通过/多人通过）；review/models.py:56 pass_rule 字段，PASS_RULES=(single,multiple)。⚠ 我方叫「规则」，MS 叫「评审通过标准」——同物异名，初搜「通过标准」漏判，实为有 |
+| 测试计划（列表+详情五tab） | ✅ 齐 | planDetail.tsx + planDetail/ 目录（caseTabs/linksTab/summaryTab/execModal）|
+| 计划详情批量执行状态机（通过/失败/阻塞/跳过） | ✅ 齐 | planDetail/execModal.tsx + cells.tsx |
+| 缺陷管理 | ✅ 齐 | defects.tsx（路由 /defects，MS 是 /track/issue——路由名不同，能力同）|
+| 跟踪首页（三张统计表） | ✅ 齐 | track.tsx |
+| 报告（计划报告列表） | ✅ 齐 | plan-reports 路由 |
+
+**结论：测试跟踪模块无真缺口。** 三个疑似点（脑图/批量执行/评审通过标准）逐一核完，全部已有实现。
+
+### 命名口径差异（非缺口，记录备查）
+- MS「评审通过标准」= 我方「规则」（pass_rule：single/multiple）
+- MS 缺陷路由 /track/issue = 我方 /defects
+- MS 计划列表路由 /track/plan/list = 我方 /plans
+
 ## 二、待三路扫描 agent 回填
 
 - [ ] 接口模块其余页面（用例列表/场景/报告/环境/Mock/文档）
