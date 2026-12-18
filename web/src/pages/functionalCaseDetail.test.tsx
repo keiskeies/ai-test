@@ -109,6 +109,10 @@ function mockBackend(over: {
     if (url.includes("/defects?") && method === "GET") {
       return resp(200, { items: [DEFECT], total: 1 });
     }
+    // D561：新建缺陷（POST /defects，无 query）——回执按请求覆盖，id 给 d2 便于区分
+    if (/\/defects$/.test(url) && method === "POST") {
+      return resp(200, { ...DEFECT, id: "d2", num: 900002, title: body?.title ?? "新缺陷" });
+    }
     if (/\/defect-links$/.test(url) && method === "POST") {
       return resp(200, { created: 1, skipped: 0 });
     }
@@ -367,6 +371,37 @@ describe("1.4 关联缺陷卡", () => {
     expect(screen.getByTestId("fcd-defects").textContent).toContain("关联缺陷（0）");
     expect(screen.queryByTestId("fcd-defect-add")).toBeNull();
     expect(screen.queryByTestId("fcd-defects-empty-add")).toBeNull();
+  });
+
+  it("D561 新建缺陷并关联：填标题 → POST /defects 建单 → 自动 POST /defect-links 关联本用例", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-defect-create"));
+    await waitFor(() => expect(screen.getByTestId("fcd-defect-create-title")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("fcd-defect-create-title"), { target: { value: "详情页建的缺陷" } });
+    fireEvent.click(screen.getByTestId("fcd-defect-create-ok"));
+    // 两步都发：先建单（POST /defects），再关联（POST /defect-links 带 functional_case）
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && /\/defects$/.test(c.url))).toBe(true));
+    const createBody = calls.find((c) => c.method === "POST" && /\/defects$/.test(c.url))!.body as {
+      project_id: string; title: string; priority: string;
+    };
+    expect(createBody).toMatchObject({ project_id: "p1", title: "详情页建的缺陷", priority: "P2" });
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && c.url.endsWith("/defect-links"))).toBe(true));
+    const linkBody = calls.find((c) => c.url.endsWith("/defect-links") && c.method === "POST")!.body as {
+      defect_id: string; case_type: string; case_ids: string[];
+    };
+    expect(linkBody).toMatchObject({ defect_id: "d2", case_type: "functional_case", case_ids: ["c1"] });
+  });
+
+  it("D561 标题留空：前端拦住，不发建单请求", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-defect-create"));
+    await waitFor(() => expect(screen.getByTestId("fcd-defect-create-title")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fcd-defect-create-ok"));
+    expect(await screen.findByText("请填写缺陷标题")).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST" && /\/defects$/.test(c.url))).toBe(false);
   });
 });
 

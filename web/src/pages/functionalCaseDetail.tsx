@@ -54,8 +54,8 @@ const nextStepKey = (): number => { stepKeySeq += 1; return stepKeySeq; };
  *  既有的 defectApi.addLinks / removeLink（perm defect:link:update），单一写入口。
  *  读入口随 functional:case:read（新端点本身就挂这一位，后端门禁永远在服务端）；
  *  候选挑选还要 defect:defect:read——缺它就不画「关联缺陷」钮，点开的 403 不该存在。 */
-function DefectLinksCard({ projectId, caseId, canLink, canPick }: {
-  projectId: string; caseId: string; canLink: boolean; canPick: boolean;
+function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate }: {
+  projectId: string; caseId: string; canLink: boolean; canPick: boolean; canCreate: boolean;
 }) {
   const nav = useNavigate();
   const [items, setItems] = useState<CaseDefectLink[]>([]);
@@ -65,6 +65,15 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick }: {
   const [candidates, setCandidates] = useState<DefectRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
+  // D561：在用例详情里直接新建缺陷并自动关联（MS case.create_defect 的对位）。
+  // 轻量三字段：标题（后端唯一必填）+ 优先级 + 描述。建完立刻 addLinks 到本用例——
+  // 「新建并关联」是一个动作的两半，分两步会让人建完忘了关联、或关联时缺陷已不在眼前。
+  const [createOpen, setCreateOpen] = useState(false);
+  const [cTitle, setCTitle] = useState("");
+  const [cPrio, setCPrio] = useState("P2");
+  const [cDesc, setCDesc] = useState("");
+  const [cBusy, setCBusy] = useState(false);
+  const [cErr, setCErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setErr(null);
@@ -102,12 +111,45 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick }: {
     } catch { /* toast */ }
   }
 
+  // D561：新建缺陷并自动关联到本用例。两步在同一事务里说清：缺陷建出来了但关联失败
+  // 时，话术是「缺陷已建，但关联没成」——不能让人以为要重头再建一遍。
+  function openCreate(): void {
+    setCTitle(""); setCPrio("P2"); setCDesc(""); setCErr(null); setCreateOpen(true);
+  }
+
+  async function submitCreate(): Promise<void> {
+    if (!cTitle.trim()) { setCErr("请填写缺陷标题"); return; }
+    setCBusy(true); setCErr(null);
+    try {
+      const created = await defectApi.create({
+        project_id: projectId, title: cTitle.trim(), priority: cPrio,
+        description: cDesc.trim() || null,
+      });
+      // 建完立刻关联到本用例（functional_case 是 DefectLinkAddIn 的白名单之一）。
+      try {
+        await defectApi.addLinks(projectId, created.id, "functional_case", [caseId]);
+      } catch {
+        message.warning("缺陷已建，但关联没成——去缺陷页手动关联");
+      }
+      message.success("已新建缺陷并关联");
+      setCreateOpen(false);
+      await load();
+    } catch (e) {
+      if (e instanceof ApiErr) setCErr(e.message);
+    } finally { setCBusy(false); }
+  }
+
   return (
     <div data-testid="fcd-defects">
       <Space style={{ marginBottom: 8 }} wrap>
         <Typography.Title level={5} style={{ margin: 0 }}>关联缺陷（{items.length}）</Typography.Title>
         {canLink && canPick && (
           <Button size="small" data-testid="fcd-defect-add" onClick={() => void openAdd()}>关联缺陷</Button>
+        )}
+        {/* D561：新建缺陷并自动关联——门控 defect:defect:create + defect:link:update
+            （建了关联不上等于白建，两位缺一就不画这根把手）。 */}
+        {canCreate && canLink && (
+          <Button size="small" data-testid="fcd-defect-create" onClick={openCreate}>新建缺陷</Button>
         )}
       </Space>
       {err ? (
@@ -157,6 +199,34 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick }: {
             回收站里的缺陷不出现在候选里；已关联过的也不会重复出现。
           </Typography.Text>
           {modalErr && <Typography.Text type="danger">{modalErr}</Typography.Text>}
+        </Space>
+      </ModalShell>
+
+      {/* D561：新建缺陷并自动关联。轻量三字段（标题必填 + 优先级 + 描述），
+          建完立刻 addLinks 到本用例——「新建并关联」是一个动作的两半。 */}
+      <ModalShell open={createOpen} onCancel={() => setCreateOpen(false)} centered size="md"
+        title="新建缺陷并关联到本用例" okText="新建并关联" cancelText="取消"
+        okButtonProps={{ loading: cBusy, "data-testid": "fcd-defect-create-ok" }}
+        onOk={() => void submitCreate()}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <div>
+            <Typography.Text type="secondary" className="tp-text-sm">标题（必填）</Typography.Text>
+            <Input value={cTitle} data-testid="fcd-defect-create-title" maxLength={255}
+              placeholder="一句话说清这个问题" onChange={(e) => setCTitle(e.target.value)} />
+          </div>
+          <div>
+            <Typography.Text type="secondary" className="tp-text-sm">优先级</Typography.Text>
+            <Select style={{ width: "100%" }} value={cPrio} data-testid="fcd-defect-create-prio"
+              options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))}
+              onChange={setCPrio} />
+          </div>
+          <div>
+            <Typography.Text type="secondary" className="tp-text-sm">描述（可选）</Typography.Text>
+            <Input.TextArea value={cDesc} data-testid="fcd-defect-create-desc" rows={3}
+              placeholder="复现步骤、期望与实际（可留空，建完再补）"
+              onChange={(e) => setCDesc(e.target.value)} />
+          </div>
+          {cErr && <Typography.Text type="danger">{cErr}</Typography.Text>}
         </Space>
       </ModalShell>
     </div>
@@ -666,7 +736,8 @@ function Detail({ id }: { id: string }) {
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <DefectLinksCard projectId={pid} caseId={row.id}
-              canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")} />
+              canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")}
+              canCreate={can(perms, "defect:defect:create")} />
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
