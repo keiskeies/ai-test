@@ -322,6 +322,8 @@ class PerfRunOut(BaseModel):
     project_id: str
     case_id: str
     case_name: str
+    # D593：报告自有名称。NULL = 没改过名（前端显示 case_name）。
+    name: str | None = None
     status: str
     total_requests: int
     success: int
@@ -350,6 +352,14 @@ class PerfRunOut(BaseModel):
 class PerfRunGetIn(BaseModel):
     project_id: str
     run_id: str
+
+
+class PerfReportRenameIn(BaseModel):
+    """D593 报告改名入参：name ≤255，空串 = 清除自有名（回落 case_name）。"""
+
+    project_id: str
+    run_id: str
+    name: str = Field(max_length=255)
 
 
 class PerfRunListIn(BaseModel):

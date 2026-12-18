@@ -102,6 +102,9 @@ class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     case_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     case_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # D593：报告自有名称。NULL = 没改过名（列表显示 case_name 快照）——「没改名」与
+    # 「改成了某个名字」分开说，零回填（0120 迁移）。改名端点 perf_report_rename 写它。
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="passed")
     total_requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     success: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

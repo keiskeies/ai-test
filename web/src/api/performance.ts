@@ -87,6 +87,8 @@ export type PerfRun = {
   project_id: string;
   case_id: string;
   case_name: string;
+  /** D593 报告自有名称。null = 没改过名（显示 case_name）。 */
+  name?: string | null;
   status: string;                    // passed | failed | error
   total_requests: number;
   success: number;
@@ -371,6 +373,10 @@ export const perfApi = {
 
   deleteReport: (runId: string, body: { project_id: string; run_id: string }) =>
     post<{ ok: boolean }>("/performance-reports/" + enc(runId) + "/delete", body),
+
+  // D593 报告改名：空串 = 清除自有名（回落 case_name）。出参是改名后的完整报告。
+  renameReport: (runId: string, body: { project_id: string; run_id: string; name: string }) =>
+    post<PerfRun>("/performance-reports/" + enc(runId) + "/rename", body),
 
   // 异步化（W1）：点「运行」只受理（建 queued 行 + 投递），立即回 {run_id, status:"queued"}；
   // 真压测在 worker/inline 兜底里跑，指标由前端轮询报告读取（perfApi.report / pollPerfRun）。

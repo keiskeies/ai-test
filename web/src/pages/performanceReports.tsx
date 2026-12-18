@@ -184,6 +184,8 @@ function ReportsWorkbench() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canRead = can(perms, "performance:report:read");
   const canDelete = can(perms, "performance:report:delete");
+  // D593：改名是写动作，门与 delete 同档（performance:report:update）。无位不渲染入口。
+  const canUpdate = can(perms, "performance:report:update");
   const [rows, setRows] = useState<PerfRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -191,6 +193,8 @@ function ReportsWorkbench() {
   const [status, setStatus] = useState<string | undefined>();
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
+  // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
+  const [renaming, setRenaming] = useState<{ run: PerfRun; value: string } | null>(null);
 
   // 列偏好与窄屏判定：必须挂在 !canRead 提前 return 之前（hooks 次序不能分支）。
   const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);
@@ -238,6 +242,24 @@ function ReportsWorkbench() {
     nav("/performance-reports/" + r.id + "?from=performance-reports");
   }
 
+  // D593 改名：弹窗输入 → 调后端 → 刷新列表。空串 = 清除自有名（回落 case_name）。
+  function openRename(r: PerfRun): void {
+    setRenaming({ run: r, value: r.name ?? "" });
+  }
+
+  async function submitRename(): Promise<void> {
+    if (!renaming) return;
+    const { run, value } = renaming;
+    try {
+      await perfApi.renameReport(run.id, { project_id: pid, run_id: run.id, name: value.trim() });
+      message.success(value.trim() ? "报告已改名" : "已恢复为用例名");
+      setRenaming(null);
+      await load();
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "改名失败");
+    }
+  }
+
   async function remove(r: PerfRun): Promise<void> {
     Modal.confirm({
       title: `删除「${r.case_name}」的这份性能报告？`,
@@ -275,11 +297,15 @@ function ReportsWorkbench() {
       // `perf-report-row-actions` / `perf-report-del`）在 renderActions 里面，一个字节没动。
       rowTestId: (key) => "perf-report-col-" + key,
       renderActions: (r) => (
-        canDelete ? (
+        (canDelete || canUpdate) ? (
           <RowActions testId="perf-report-row-actions"
             primary={{ label: "详情", testId: "perf-report-open", onClick: () => openDetail(r) }}
-            items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
-              testId: "perf-report-del", onClick: () => void remove(r) }]} />
+            items={[
+              ...(canUpdate ? [{ key: "rename", label: "改名", testId: "perf-report-rename",
+                onClick: () => openRename(r) }] : []),
+              ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
+                testId: "perf-report-del", onClick: () => void remove(r) }] : []),
+            ]} />
         ) : (
           <Button size="small" type="link" data-testid="perf-report-open"
             onClick={() => openDetail(r)}>详情</Button>
@@ -288,7 +314,8 @@ function ReportsWorkbench() {
     },
     (r) => ({
       id: r.id,
-      name: r.case_name,
+      // D593：自有名优先，没改过名（null）回落用例名快照。
+      name: r.name ?? r.case_name,
       status: r.status,
       // 秒→毫秒是**单位归一**不是重算（裁定 2）：模板明说它不认识 `actual_seconds`
       //（`reportColumns.tsx` 的 ReportColumnRow 注释头）。从此这一列走 `fmtDuration`，
@@ -427,6 +454,22 @@ function ReportsWorkbench() {
               : undefined} /> }} />
       </ListPanel>
       {compareIds && <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />}
+      {/* D593 改名弹窗：空串 = 恢复为用例名。≤255 与后端 max_length 同口径。 */}
+      {renaming && (
+        <ModalShell open title="报告改名"
+          onCancel={() => setRenaming(null)}
+          footer={<>
+            <Button onClick={() => setRenaming(null)}>取消</Button>
+            <Button type="primary" data-testid="perf-report-rename-ok"
+              onClick={() => void submitRename()}>保存</Button>
+          </>}
+        >
+          <Input value={renaming.value} maxLength={255} data-testid="perf-report-rename-input"
+            placeholder={"留空 = 恢复为用例名「" + renaming.run.case_name + "」"}
+            onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
+            onPressEnter={() => void submitRename()} autoFocus />
+        </ModalShell>
+      )}
     </div>
   );
 }

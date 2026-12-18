@@ -1339,6 +1339,7 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
 def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.PerfRunOut:
     return schemas.PerfRunOut(
         id=r.id, project_id=r.project_id, case_id=r.case_id, case_name=r.case_name,
+        name=r.name,
         status=r.status, total_requests=r.total_requests, success=r.success,
         failed=r.failed, error=r.error, passed=r.success,
         avg_ms=r.avg_ms, min_ms=r.min_ms, max_ms=r.max_ms,
@@ -1372,6 +1373,25 @@ async def perf_report_get(payload: schemas.PerfRunGetIn, ctx) -> schemas.PerfRun
         select(PerfRunSample).where(PerfRunSample.run_id == r.id).        order_by(PerfRunSample.second)
     )).scalars().all()
     return _run_out(r, list(samples))
+
+
+@service(
+    perm="performance:report:update", effect="write", name="perf_report_rename",
+    description="给性能报告改自有名称（D593）。空串 = 清除自有名，列表回落显示用例名快照",
+    http={"method": "POST", "path": "/performance-reports/{run_id}/rename"},
+)
+async def perf_report_rename(payload: schemas.PerfReportRenameIn, ctx) -> schemas.PerfRunOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:report:update")
+    assert ctx.db is not None
+    run = (await ctx.db.execute(select(PerfRun).where(
+        PerfRun.id == payload.run_id, PerfRun.project_id == payload.project_id))).scalar_one_or_none()
+    if run is None:
+        raise ApiError("not_found", "性能报告不存在", 404, {"run_id": payload.run_id})
+    # 空串 = 清除自有名（NULL），不是存空串——「没改名」与「改成了空名」是两件事。
+    run.name = payload.name.strip() or None
+    await ctx.db.commit()
+    return _run_out(run)
 
 
 @service(
