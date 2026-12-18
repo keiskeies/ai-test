@@ -1015,4 +1015,47 @@ describe("空态自带主行动（D417）", () => {
     expect(screen.queryByTestId("runs-empty-clear")).toBeNull();
     expect(screen.queryByTestId("runs-empty-debug")).toBeNull();
   });
+
+  // ─────────────── D672 删执行记录 ───────────────
+  //
+  // 两条门守的是两件事，不重复：① 有权限的人**看得到**删除项，点下去真发出 POST
+  // （不是摆假门）；② 没权限的人**根本不渲染**（不是置灰）—— 全站口径。
+  //
+  // 菜单项是 antd Dropdown 懒渲染的：必须先点开 ⋯ 才断得到。
+  it("有 testplan:report:delete 的人看得到删除项，点确认发出 POST /run-records/{id}/delete", async () => {
+    mockBackend({ pages: [{ items: [run("r1")], next_cursor: null, total: 1 }] });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("run-detail")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("runs-row-actions-more"));
+    await waitFor(() => expect(screen.getByTestId("runs-delete")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("runs-delete"));
+
+    await waitFor(() => expect(screen.getByTestId("run-delete-ok")).toBeTruthy());
+    const before = calls.length;
+    fireEvent.click(screen.getByTestId("run-delete-ok"));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(before));
+
+    const del = calls[calls.length - 1];
+    expect(del.url).toContain("/run-records/r1/delete");
+    expect(del.method).toBe("POST");
+    // body 已经是解析好的对象（mockBackend 存的就是它）——再 JSON.parse 会把对象
+    // 变成 "[object Object]" 然后炸，实测踩过。
+    expect((del.body as { run_id?: string }).run_id).toBe("r1");
+    expect((del.body as { project_id?: string }).project_id).toBeTruthy();
+  });
+
+  it("没有 testplan:report:delete 的人：菜单里根本没有删除项（不渲染，不是置灰）", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["run:read"] },
+    });
+    mockBackend({ pages: [{ items: [run("r1")], next_cursor: null, total: 1 }] });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("run-detail")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("runs-row-actions-more"));
+    // 等菜单真渲染出来再断「没有」——立刻断言会把「还没渲染」误读成「没有这一项」。
+    await waitFor(() => expect(screen.getByTestId("runs-copy-link")).toBeTruthy());
+    expect(screen.queryByTestId("runs-delete")).toBeNull();
+  });
 });

@@ -18,7 +18,7 @@ import RowActions from "../ui/RowActions";
 import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
-import { get } from "../api/client";
+import { ApiErr, get, post } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
@@ -33,6 +33,11 @@ import {
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import { sceneApi } from "../api/scene";
+import type { components } from "../api/schema";
+
+// = OkOut（backend/app/core/errors.py 的 OkOut：删成一条就回 ok=true）。取生成物而不是
+// 手抄一份：这个形状全站只有一个定义，抄第二份就是埋分叉（同 adb.ts:96 的处置）。
+type OkOut = components["schemas"]["OkOut"];
 import { siteOrigin } from "../api/systemParams";
 import { writeClipboard } from "../shared/clipboard";
 import { FailureKindCell } from "../shared/failureKindCell";
@@ -186,6 +191,12 @@ function RunsWorkbench() {
   // （api_test/services.py 的 perm="api:debug:run"），也是接口管理页调试钮自己的门
   // （api.tsx canDebug）。没这条权限的人到 /api 也按不动调试钮，空态不该给假门。
   const canDebug = can(perms, "api:debug:run");
+  // D672 删除的执行记录用的权限位：testplan:report:delete —— 与「删一份报告」同一位。
+  //
+  // 为什么不另立 testplan:run:delete：删执行记录与删报告都是「销毁执行事实」这一类
+  // 破坏权，后端 run_record_delete 也挂的就是这一位。前端另立一位会立刻对不上 ——
+  // 有 testplan:run:delete 的人后端照样 403，那是把权限模型撕成两半。
+  const canDeleteRun = can(perms, "testplan:report:delete");
   const [colPref, setColPref] = useColumnPrefs("run", RUN_COL_CHOICES.map((c) => c.key));
   const narrowCols = useNarrowColumns();
   useEffect(() => registerCommandActions([
@@ -270,6 +281,40 @@ function RunsWorkbench() {
             ? "；" + out.not_rerun_skipped + " 个未执行步骤不随失败步重跑" : ""));
       void reload(); // 新 run 各是一条记录；不刷列表，用户看不到重跑出来的那几条（读动作，幂等）
     } catch { /* client 已 toast（nothing_to_rerun / rerun_unsupported），历史不动 */ }
+  }
+
+  // D672 「删除」：POST /run-records/{id}/delete（perm testplan:report:delete）。
+  //
+  // 为什么这里才有删除、而计划报告明细页没有：明细行（PlanReportItemOut）**不存 run 指针**
+  // ——那是「生成时刻的结论快照」，删它等于改写历史。run_record 才是执行事实本身，
+  // 它在这一屏，删除也只能在这一屏。
+  //
+  // 文案只说后端真答过的事实（services.py 的 run_record_delete 现核）：删一条记录、
+  // 执行中的会被拒。不预告「顺带重算了容器计数」那种用户看不见的事。
+  //
+  // **不给「强制删除」**：正在跑的记录被删，worker 跑完回来写结果时行已没了 ——
+  // 用户看到的是「我明明跑了，报告里没有」。把静默消失做成一个按钮不是产品功能。
+  function removeRun(r: RunRow): void {
+    Modal.confirm({
+      title: "删除这条执行记录？",
+      content: "物理删除，不可恢复：这条记录及其结论会一并消失，报告里的计数会随之更新。",
+      okText: "删除", okButtonProps: { danger: true, "data-testid": "run-delete-ok" },
+      cancelText: "取消", centered: true,
+      onOk: async () => {
+        try {
+          await post<OkOut>("/run-records/" + encodeURIComponent(r.id) + "/delete",
+            { project_id: pid, run_id: r.id });
+          message.success("已删除");
+          // 删掉的就这一行 ⇒ 刷新当前页。不回列表首页：用户是在翻到这一页才决定删的，
+          // 把人弹回去等于让他重新翻一遍（读动作，幂等）。
+          void reload();
+        } catch (e: unknown) {
+          // 409「正在执行中」由 client toast 摊出原因；这里只补一件它不知道的事 ——
+          // 行还在，所以列表不用刷。其余错误同理（client 已 toast）。
+          if (e instanceof ApiErr && e.code === "conflict") void reload();
+        }
+      },
+    });
   }
 
   // D424③ 「复制链接」：把 siteOrigin() + /#/runs?run=<id> 写进剪贴板。失败必须摊出链接本身
@@ -384,6 +429,12 @@ function RunsWorkbench() {
             label: WRITTEN_STATUSES.includes(r.status) ? "请解释这次失败" : "请解读这次运行",
             testId: "runs-ask-pilot",
             onClick: () => askPilotAboutRun(r, null, (t) => usePilot.getState().seedDraft(t)) },
+          // D672 删除：危险项，置底（RowActions 契约）。没这条权限的人**不渲染**而不是置灰
+          // —— 无权限的按钮不渲染是全站口径（CLAUDE.md 三态那条）。
+          ...(canDeleteRun
+            ? [{ key: "delete", label: "删除", testId: "runs-delete",
+                onClick: () => removeRun(r) }]
+            : []),
         ]} />) },
   ];
 
