@@ -35,7 +35,7 @@ import type { CaseRow } from "../api/api";
 /** 被换掉的 store 动作；每次 renderWith 重新安装，收尾时逐字还原真实实现。 */
 const ACTION_NAMES = [
   "select", "addStep", "dropOn", "removeKey", "duplicateKey", "toggleDisableKey",
-  "moveInto", "moveNodeTo", "copyNode", "pasteInto",
+  "moveInto", "moveNodeTo", "copyNode", "pasteInto", "moveSibling",
 ] as const;
 const act = {} as Record<(typeof ACTION_NAMES)[number], ReturnType<typeof vi.fn>>;
 let saved: Array<[string, unknown]> = [];
@@ -399,6 +399,13 @@ describe("ListMode（§11.4.10 列表模式）", () => {
     await clickItem("list-delete");
     expect(act.removeKey).toHaveBeenCalledWith("n1.1");
     expect(act.removeKey).toHaveBeenCalledTimes(1);
+    // D543：上移/下移把手把 (key, ±1) 传给 moveSibling（同层挪一格的界面入口）。
+    openMenu("n1.1");
+    await clickItem("list-move-up");
+    expect(act.moveSibling).toHaveBeenCalledWith("n1.1", -1);
+    openMenu("n1.1");
+    await clickItem("list-move-down");
+    expect(act.moveSibling).toHaveBeenCalledWith("n1.1", 1);
   });
 
   it("「加一步到后…」子菜单：addStep(kind, 本行 key)——目标行错了就是插错位置", async () => {

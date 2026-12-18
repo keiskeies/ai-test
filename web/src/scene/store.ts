@@ -18,6 +18,7 @@ import type { CaseRow, EnvRow, Page } from "../api/api";
 import type { SceneAssertion } from "../api/req";
 import {
   allKeys,
+  childrenOf,
   cloneNode,
   createUndoStack,
   duplicate,
@@ -383,6 +384,8 @@ interface SceneState {
   moveInto: (targetKey: string, containerKey: string | null) => boolean;
   /** 列表模式拖把手排序：搬到 toParent 的 index 位（toParent=null → 顶层）。 */
   moveNodeTo: (targetKey: string, toParent: string | null, index?: number) => boolean;
+  /** D543：同层上移/下移一格（delta=±1）。到头/在顶层首末则原样返回不动。 */
+  moveSibling: (key: string, delta: number) => boolean;
   updateConfig: (key: string, patch: Record<string, unknown>) => void;
   patchNode: (key: string, fn: (n: StepNode) => StepNode) => void;
   groupSelected: () => void;
@@ -948,6 +951,23 @@ export function createSceneStore(): SceneStoreApi {
   moveNodeTo: (targetKey, toParent, index) => {
     const s = getState();
     const out = moveNode(s.nodes, { key: targetKey, toParent, index });
+    if (!out) return false;
+    set({ nodes: out, undo: pushUndo(s.undo, { nodes: out, layout: s.layout }),
+      refused: false, revision: s.revision + 1 });
+    return true;
+  },
+  moveSibling: (key, delta) => {
+    const s = getState();
+    const parents = new Map<string, string | null>();
+    for (const [node, parent] of walk(s.nodes)) parents.set(node.key, parent);
+    const parentKey = parents.get(key);
+    if (parentKey === undefined) return false; // 节点不存在
+    const parent = parentKey === null ? null : findByKey(s.nodes, parentKey)?.[0] ?? null;
+    const siblings = parentKey === null ? s.nodes : childrenOf(parent ?? { key: "", kind: "group" });
+    const idx = siblings.findIndex((x) => x.key === key);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= siblings.length) return false; // 到头/不在本层
+    const out = moveNode(s.nodes, { key, toParent: parentKey, index: to });
     if (!out) return false;
     set({ nodes: out, undo: pushUndo(s.undo, { nodes: out, layout: s.layout }),
       refused: false, revision: s.revision + 1 });

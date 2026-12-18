@@ -311,6 +311,11 @@ export default function ListMode() {
                       key: "la-" + k, label: <span data-testid={"list-ins-" + n.key + "-" + k}>{labelOf(k)}</span>,
                       onClick: () => { st().addStep(k, n.key); },
                     })) },
+                  // D543：同层上移/下移一格（graphOps.reorder 的稳定 swap 版，界面此前零把手）。
+                  { key: "move-up", label: <span data-testid="list-move-up">上移</span>,
+                    onClick: () => { st().moveSibling(n.key, -1); } },
+                  { key: "move-down", label: <span data-testid="list-move-down">下移</span>,
+                    onClick: () => { st().moveSibling(n.key, 1); } },
                   { key: "rename", label: <span data-testid="list-rename">重命名（去右面板）</span>,
                     onClick: () => { st().select(n.key); } },
                   { key: "copy", icon: <CopyOutlined />, label: <span data-testid="list-copy">复制</span>,
