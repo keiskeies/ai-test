@@ -35,12 +35,15 @@ vi.stubGlobal("Request", ShimRequest);
 
 import FunctionalCaseDetailPage from "./functionalCaseDetail";
 import { useAuth } from "../auth/store";
-import type { CaseChangeRow, CaseDefectLink, CaseDetail, CaseRelations } from "../api/functional";
+import type { CaseChangeRow, CaseDefectLink, CaseDetail, CaseRelations,
+  CaseDiffOut, CaseVersionsOut } from "../api/functional";
 import type { DefectRow } from "../api/defect";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 const READONLY = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] };
+// D684：真缺 functional:case:read 的项目（显式禁掉这一枚）——版本历史卡该整块不渲染。
+const NO_CASE_READ = { ...PROJECT, my_role: "PROJECT_MEMBER", my_perms: ["*:read", "-functional:case:read"] };
 
 const CASE: CaseDetail = {
   id: "c1", num: 100001, project_id: "p1", module_id: "m1", template_id: "tpl1",
@@ -79,6 +82,36 @@ const CHANGE: CaseChangeRow = {
   changes: [{ field: "priority", from: "P2", to: "P0" }],
 };
 
+// D684：版本链夹具——两行（created_at 升序，最老在前），第二行是当前版本。ref_id 血缘键
+// 取首版 id（c1）；两行共享 num（人读编号跨版本复用）。
+const VERSIONS: CaseVersionsOut = {
+  ref_id: "c1",
+  items: [
+    { id: "c1", num: 100001, name: "登录成功", version_id: null, version_name: null,
+      is_latest: false, created_by: "u1", created_by_name: "张三",
+      created_at: "2026-11-23T10:00:00+08:00", updated_at: null },
+    { id: "c2", num: 100001, name: "登录成功", version_id: null, version_name: null,
+      is_latest: true, created_by: "u2", created_by_name: "李四",
+      created_at: "2026-11-24T10:00:00+08:00", updated_at: null },
+  ],
+};
+// D684：字段级对比夹具——priority 变了，其余没变。steps 是后端归一化过的 JSON 串。
+const DIFF: CaseDiffOut = {
+  ref_id: "c1",
+  left: VERSIONS.items[0],
+  right: VERSIONS.items[1],
+  fields: [
+    { field: "name", label: "名称", left: "登录成功", right: "登录成功", changed: false },
+    { field: "priority", label: "优先级", left: "P2", right: "P0", changed: true },
+    { field: "case_status", label: "用例状态", left: "prepare", right: "prepare", changed: false },
+    { field: "steps", label: "步骤",
+      left: JSON.stringify([{ desc: "打开登录页", expected: "看到账号密码框" }]),
+      right: JSON.stringify([{ desc: "打开登录页", expected: "看到账号密码框" }]), changed: false },
+    { field: "precondition", label: "前置条件", left: null, right: "已登录", changed: true },
+    { field: "remark", label: "备注", left: null, right: null, changed: false },
+  ],
+};
+
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 function resp(status: number, json: unknown): Response {
@@ -88,6 +121,7 @@ function resp(status: number, json: unknown): Response {
 function mockBackend(over: {
   caseFail?: string; demandId?: string | null;
   defectLinks?: CaseDefectLink[]; changes?: CaseChangeRow[]; relations?: CaseRelations;
+  versions?: CaseVersionsOut; versionsFail?: boolean; diff?: CaseDiffOut;
 } = {}): void {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -119,6 +153,14 @@ function mockBackend(over: {
     }
     if (/\/functional-cases\/c1\/changes/.test(url)) {
       return resp(200, { items: over.changes ?? [], total: (over.changes ?? []).length });
+    }
+    // D684：版本链与字段级对比（缺口⑥）。未覆写时给空链——空态本身就是被测形状之一。
+    if (/\/functional-cases\/c1\/versions/.test(url)) {
+      if (over.versionsFail) return resp(500, { code: "server_error", message: "boom" });
+      return resp(200, over.versions ?? { ref_id: "", items: [] });
+    }
+    if (/\/functional-cases\/diff$/.test(url) && method === "POST") {
+      return resp(200, over.diff ?? { ref_id: "c1", left: VERSIONS.items[0], right: VERSIONS.items[1], fields: [] });
     }
     // 缺陷候选（只在「关联缺陷」弹窗打开时拉）与写面回执
     if (url.includes("/defects?") && method === "GET") {
@@ -642,5 +684,94 @@ describe("D553 依赖图谱抽屉", () => {
     await screen.findByTestId("rg-empty");
     expect(screen.getByTestId("rg-empty").textContent).toContain("当前没有前后置关系");
     expect(screen.queryByTestId("rg-node-cur")).toBeNull();
+  });
+});
+
+// ── D684（缺口⑥ 设计 §4.5）：版本历史卡 + 字段级对比 ─────────────────────────
+// 钉的是本刀真正动过的东西：版本链渲染（含当前版本标记）、对比请求带上血缘键 ref_id、
+// 改动字段高亮 / 未改字段淡化、空链与错误态各自的诚实形状。
+describe("D684 功能用例版本历史与对比", () => {
+  it("版本链按后端顺序渲染，当前版本行标「当前版本」", async () => {
+    mockBackend({ versions: VERSIONS });
+    renderPage();
+    await settle();
+    const rows = await screen.findAllByTestId("fcd-version-row");
+    expect(rows).toHaveLength(2);
+    // 第二行（较新）是当前版本；第一行（较旧）没有该标记。
+    expect(screen.getByTestId("fcd-version-latest-c2").textContent).toBe("当前版本");
+    expect(screen.queryByTestId("fcd-version-latest-c1")).toBeNull();
+    expect(screen.getByTestId("fcd-version-num-c1").textContent).toBe("#100001");
+  });
+
+  it("勾选两个版本点对比：请求带 project_id/ref_id/left_id/right_id，改动字段高亮", async () => {
+    mockBackend({ versions: VERSIONS, diff: DIFF });
+    renderPage();
+    await settle();
+    await screen.findAllByTestId("fcd-version-row");
+    const diffBtn = screen.getByTestId("fcd-versions-diff") as HTMLButtonElement;
+    // 只勾一个时对比钮不可用（不足两个版本无从对比）。
+    expect(diffBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("fcd-version-sel-c1"));
+    fireEvent.click(screen.getByTestId("fcd-version-sel-c2"));
+    await waitFor(() => expect((screen.getByTestId("fcd-versions-diff") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("fcd-versions-diff"));
+    // 请求形状：ref_id 来自版本链回包顶层（血缘键），left=较早（c1）、right=较新（c2）。
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && /\/functional-cases\/diff$/.test(c.url))).toBe(true));
+    const body = calls.find((c) => c.method === "POST"
+      && /\/functional-cases\/diff$/.test(c.url))!.body as Record<string, unknown>;
+    expect(body).toEqual({ project_id: "p1", ref_id: "c1", left_id: "c1", right_id: "c2" });
+    // 弹窗出来：改动字段（priority）高亮底色，未改字段（name）无底色。
+    await screen.findByTestId("fcd-diff-priority");
+    expect((screen.getByTestId("fcd-diff-priority") as HTMLElement).style.background).not.toBe("");
+    expect((screen.getByTestId("fcd-diff-name") as HTMLElement).style.background).toBe("");
+    // 左=较早（P2），右=较新（P0）。
+    expect(screen.getByTestId("fcd-diff-priority-left").textContent).toContain("P2");
+    expect(screen.getByTestId("fcd-diff-priority-right").textContent).toContain("P0");
+  });
+
+  it("steps 字段按「第 n 步 desc → expected」逐行摆，不甩 JSON 原文", async () => {
+    mockBackend({ versions: VERSIONS, diff: DIFF });
+    renderPage();
+    await settle();
+    await screen.findAllByTestId("fcd-version-row");
+    fireEvent.click(screen.getByTestId("fcd-version-sel-c1"));
+    fireEvent.click(screen.getByTestId("fcd-version-sel-c2"));
+    await waitFor(() => expect((screen.getByTestId("fcd-versions-diff") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("fcd-versions-diff"));
+    await screen.findByTestId("fcd-diff-steps");
+    const steps = screen.getByTestId("fcd-diff-steps").textContent ?? "";
+    expect(steps).toContain("1. 打开登录页 → 看到账号密码框");
+    expect(steps).not.toContain("[{&quot;");
+  });
+
+  it("空版本链给诚实空态，不摆「补一个版本」的假门", async () => {
+    mockBackend({ versions: { ref_id: "", items: [] } });
+    renderPage();
+    await settle();
+    await screen.findByTestId("fcd-versions-empty");
+    expect(screen.getByTestId("fcd-versions-empty").textContent).toContain("暂无版本记录");
+  });
+
+  it("版本链取失败画错误态 + 重试把手，不拿空链冒充实测为空", async () => {
+    mockBackend({ versionsFail: true });
+    renderPage();
+    await settle();
+    await screen.findByTestId("fcd-versions-error");
+    expect(screen.getByTestId("fcd-versions-error").textContent).toContain("版本历史没取到");
+    expect(screen.getByText("重试本卡片")).toBeTruthy();
+  });
+
+  it("缺 functional:case:read 时版本历史卡整块不进 DOM", async () => {
+    mockBackend({ versions: VERSIONS });
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: NO_CASE_READ, ready: true,
+    });
+    renderPage();
+    await settle();
+    expect(screen.queryByTestId("fcd-versions")).toBeNull();
+    // 读面缺位时一条版本请求都不该打（缺位整块不渲染，也不发注定 403 的请求）。
+    expect(calls.some((c) => c.url.includes("/versions"))).toBe(false);
   });
 });

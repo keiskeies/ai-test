@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography, message,
+  Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -25,6 +25,7 @@ import {
   type CaseChangeRow, type CaseDefectLink, type CaseDetail, type CaseRelationItem,
   type CaseRelations, type CaseRow, type CaseStep, type FunctionalModuleNode,
 } from "../api/functional";
+import type { CaseDiffOut, CaseVersionRow } from "../api/functional";
 import { defectApi, severityMeta, statusMeta, type DefectRow } from "../api/defect";
 import { projectMetaApi, type TemplateDetail } from "../api/projectMeta";
 import { reviewApi, REVIEW_STATUS_META, RESULT_META, type CaseReviewLink } from "../api/review";
@@ -412,6 +413,167 @@ function ChangeHistoryCard({ projectId, caseId, reloadKey }: {
   );
 }
 
+/** D684 版本历史卡：同一条用例（同 ref_id 血缘）的版本链。后端按 created_at 升序回全链
+ *  （最老在前），当前版本行 is_latest=true。本页只做只读呈现 + 两版本字段级对比——
+ *  检出（以旧版本快照插新行）不在本刀范围。保存成功后父层 bump versionKey 重拉：
+ *  跨版本编辑会插新行，链是服务端真值，不在前端拼假行。 */
+function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
+  projectId: string; caseId: string; canRead: boolean; reloadKey: number;
+}) {
+  const [rows, setRows] = useState<CaseVersionRow[]>([]);
+  const [refId, setRefId] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  // 对比弹窗：勾选两行（先勾的当左、后勾的当右）+ 回包。
+  const [sel, setSel] = useState<string[]>([]);
+  const [diff, setDiff] = useState<CaseDiffOut | null>(null);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffErr, setDiffErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!canRead) return;
+    setErr(null);
+    try {
+      const r = await functionalApi.caseVersions(projectId, caseId);
+      setRows(r.items);
+      setRefId(r.ref_id);
+    } catch { setErr("版本历史没取到——刷新或重试本卡片"); }
+  }, [projectId, caseId, canRead]);
+  useEffect(() => { void load(); }, [load, reloadKey]);
+
+  function toggle(id: string): void {
+    setSel((xs) => xs.includes(id) ? xs.filter((x) => x !== id)
+      : xs.length >= 2 ? xs : [...xs, id]);
+  }
+
+  async function doDiff(): Promise<void> {
+    if (sel.length !== 2 || !refId) return;
+    // 左=先勾的、右=后勾的；但按版本链时间序归位：链是 created_at 升序，下标小者较早。
+    // 用户从左读到右就是「从早到晚」，与后端「字段级并排」语义和人的时间直觉一致。
+    const li = rows.findIndex((r) => r.id === sel[0]);
+    const ri = rows.findIndex((r) => r.id === sel[1]);
+    const leftId = li <= ri ? sel[0] : sel[1];
+    const rightId = li <= ri ? sel[1] : sel[0];
+    setDiffBusy(true); setDiffErr(null);
+    try { setDiff(await functionalApi.caseDiff(projectId, refId, leftId, rightId)); }
+    catch (e) { setDiffErr(e instanceof ApiErr ? e.message : "对比没取到，重试或换个版本对"); }
+    finally { setDiffBusy(false); }
+  }
+
+  const canDiff = canRead && sel.length === 2 && Boolean(refId);
+  return (
+    <div data-testid="fcd-versions">
+      <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="fcd-versions-title">
+        版本历史（{rows.length}）
+      </Typography.Title>
+      {err ? (
+        <EmptyState variant="error" compact testId="fcd-versions-error" title={err}
+          primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
+      ) : rows.length === 0 ? (
+        // D417 账上正当无把手：当前版本行必在链里，这一支正常渲染不到；真到（历史数据
+        // 血缘键异常）只如实说「暂无版本」，desc 解释口径，不指路去别处点具名控件。
+        <EmptyState compact testId="fcd-versions-empty" title="暂无版本记录"
+          desc="版本链按血缘键归集同一条用例的多个版本；当前版本至少会在链里出现一行。" />
+      ) : (
+        <>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            勾选两个版本后可做字段级对比；最旧一行没有「更早版本」可对。
+          </Typography.Text>
+          <div className="tp-list" style={{ marginTop: 8 }}>
+            {rows.map((v, i) => (
+              <div key={v.id} data-testid="fcd-version-row" style={{ padding: "6px 0" }}>
+                <Space size={8} wrap>
+                  <Checkbox data-testid={"fcd-version-sel-" + v.id} checked={sel.includes(v.id)}
+                    disabled={i === 0 && rows.length < 2}
+                    onChange={() => toggle(v.id)} />
+                  <Typography.Text strong data-testid={"fcd-version-num-" + v.id}>
+                    #{v.num}
+                  </Typography.Text>
+                  <Typography.Text data-testid={"fcd-version-name-" + v.id}>{v.name}</Typography.Text>
+                  {v.is_latest && <Tag color="green" data-testid={"fcd-version-latest-" + v.id}>当前版本</Tag>}
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    {(v.created_by_name ?? v.created_by?.slice(0, 8)) || "—"} · {fmtTime(v.created_at) ?? "—"}
+                  </Typography.Text>
+                  {v.version_name && (
+                    <Typography.Text type="secondary" className="tp-text-sm">
+                      版本：{v.version_name}
+                    </Typography.Text>
+                  )}
+                </Space>
+              </div>
+            ))}
+          </div>
+          <Button size="small" data-testid="fcd-versions-diff" disabled={!canDiff}
+            loading={diffBusy} onClick={() => void doDiff()}>
+            对比选中版本
+          </Button>
+        </>
+      )}
+
+      {diff && (
+        <ModalShell centered open destroyOnHidden size="lg" title="版本对比"
+          okText="关闭" onCancel={() => setDiff(null)}
+          footer={[<Button key="c" data-testid="fcd-diff-close" onClick={() => setDiff(null)}>关闭</Button>]}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm">
+            左=较早版本，右=较新版本；改动字段高亮，未改字段淡化。
+          </Typography.Paragraph>
+          <div style={{ display: "flex", gap: 16 }}>
+            {(["left", "right"] as const).map((side) => {
+              const v = diff[side];
+              return (
+                <div key={side} style={{ flex: "1 1 0", minWidth: 0 }} data-testid={"fcd-diff-col-" + side}>
+                  <Typography.Text strong>{side === "left" ? "较早版本" : "较新版本"}</Typography.Text>
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    #{v.num} · {v.name}{v.is_latest ? "（当前）" : ""}
+                  </Typography.Text>
+                </div>
+              );
+            })}
+          </div>
+          <Space direction="vertical" size={10} style={{ width: "100%", marginTop: 12 }}>
+            {diff.fields.map((f) => (
+              <div key={f.field} data-testid={"fcd-diff-" + f.field}
+                style={f.changed ? { background: "#fffbe6", padding: 6, borderRadius: 4 } : undefined}>
+                <Typography.Text strong className="tp-text-sm">{f.label}</Typography.Text>
+                <div style={{ display: "flex", gap: 16, marginTop: 4 }}>
+                  {(["left", "right"] as const).map((side) => (
+                    <div key={side} style={{ flex: "1 1 0", minWidth: 0 }}
+                      data-testid={"fcd-diff-" + f.field + "-" + side}>
+                      <Typography.Text type={f.changed ? undefined : "secondary"} className="tp-text-sm">
+                        {renderDiffValue(f.field, side === "left" ? f.left : f.right)}
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </Space>
+        </ModalShell>
+      )}
+      {diffErr && <Alert type="error" showIcon style={{ marginTop: 8 }} message={diffErr} />}
+    </div>
+  );
+}
+
+/** D684：对比单元格的值渲染。steps 是后端归一化过的 JSON 串，解析成「第 n 步 desc →
+ *  expected」逐行摆；解析失败退回原串（不吞错误也不假装是步骤）。 */
+function renderDiffValue(field: string, raw: string | null) {
+  if (raw === null || raw === "") return <Typography.Text type="secondary">（空）</Typography.Text>;
+  if (field !== "steps") return <>{raw}</>;
+  try {
+    const arr = JSON.parse(raw) as { desc?: string; expected?: string }[];
+    if (!Array.isArray(arr) || arr.length === 0) return <Typography.Text type="secondary">（无步骤）</Typography.Text>;
+    return (
+      <div>
+        {arr.map((s, i) => (
+          <div key={i} className="tp-text-sm">
+            {i + 1}. {s.desc ?? ""}{s.expected ? " → " + s.expected : ""}
+          </div>
+        ))}
+      </div>
+    );
+  } catch { return <>{raw}</>; }
+}
+
 /**
  * D557：把一条服务端用例序列化成与 formSnapshot 同构的快照，用作 dirty 基线。
  * 必须与 formSnapshot 逐字段同构、同顺序、同归一化（steps 只取 desc/expected 两列，
@@ -431,6 +593,9 @@ function Detail({ id }: { id: string }) {
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "functional:case:update");
+  // D684：版本链与对比两端点同守 functional:case:read——页面能进来已隐含读权限，
+  // 但整块仍显式按读位门控（缺位整块不渲染，与其余卡同一纪律）。
+  const canRead = can(perms, "functional:case:read");
   const canComment = can(perms, "functional:case:comment");
   // F-2：加入公共库写的是公共用例库那个域（publiccase:item:add），不是 functional:*。
   const canAddPublicCase = can(perms, "publiccase:item:add");
@@ -471,6 +636,8 @@ function Detail({ id }: { id: string }) {
   const [delOpen, setDelOpen] = useState(false);
   // 1.4：保存成功后 bump 一下，变更历史卡据此重拉服务端流水（不在前端拼假行）。
   const [historyKey, setHistoryKey] = useState(0);
+  // D684：保存成功后 bump 一下，版本历史卡据此重拉版本链（跨版本编辑会插新行）。
+  const [versionKey, setVersionKey] = useState(0);
 
   // D557：未保存离开拦截。基线 = 最近一次「服务端真值落到表单」时的序列化快照；
   // 当前表单值偏离基线即 dirty。基线只在 load 成功与 save 成功后刷新——前者是进场，
@@ -550,6 +717,7 @@ function Detail({ id }: { id: string }) {
       setRemark(out.remark ?? "");
       setCaseStatus(out.case_status || "prepare");
       setHistoryKey((k) => k + 1);
+      setVersionKey((k) => k + 1);
       // D557：改动已落库，基线推到服务端回读的新值——保存后 dirty 归 false。
       baselineRef.current = snapshotFromCase(out);
       message.success("已保存");
@@ -802,6 +970,16 @@ function Detail({ id }: { id: string }) {
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <ChangeHistoryCard projectId={pid} caseId={row.id} reloadKey={historyKey} />
           </div>
+
+          {/* D684：版本历史卡。缺 functional:case:read 时整块不进 DOM（本仓口径：
+              无权限的入口点不进 DOM，不是画一枚按不动的钮）；页面能进来已隐含读权限，
+              显式门控只为与其余从属卡同一纪律。 */}
+          {canRead && (
+            <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+              <VersionHistoryCard projectId={pid} caseId={row.id} canRead={canRead}
+                reloadKey={versionKey} />
+            </div>
+          )}
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />

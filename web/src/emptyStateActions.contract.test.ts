@@ -295,7 +295,11 @@ const POINTER_ALLOW = new Set(["pages/publicCases.tsx", "agent/PilotPanel.tsx"])
 // 条评论」的钮就是同一动作的第二个入口（假门）。本卡另两条腿不记账：403 走
 // variant="locked"（needsCta 不数 locked），500 走 variant="error" + 重试。理由同步写在
 // ReviewCaseComments.tsx 空态那一处的 D417/D675 注释里。
-const NO_PRIMARY_BASELINE = 61;
+// 61 → 62（2026-12-19，D684 功能用例版本历史卡）：`pages/functionalCaseDetail.tsx`
+// 「暂无版本记录」——只读版本链子表的正当无把手：版本行由跨版本编辑被动插新行产生，
+// 本页没有任何「补一个版本」的动作（检出住在本刀范围之外），摆钮就是假门；与同页
+// 变更历史卡、api.tsx 变更记录页签同类同形。理由同步写在该站源码的 D417/D684 注释里。
+const NO_PRIMARY_BASELINE = 62;
 
 // ── 尺子自己的阳性对照 ────────────────────────────────────────────────
 // 「扫到 0 处违规」在植入正对照打红之前只是对尺子的信仰（台账 §113~§123 反复栽的地方）。

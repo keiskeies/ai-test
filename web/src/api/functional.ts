@@ -146,6 +146,50 @@ export type CaseChangeRow = {
   changes: { field: string; from: unknown; to: unknown }[] | null;
 };
 
+/** D684（缺口⑥ 设计 §4.5，对齐 MS test_case 版本语义）：版本链里的一行（一个版本 = 一行
+ *  functional_case）。后端镜像 `backend/app/modules/functional/schemas.py:657-669`：
+ *  num 人读编号跨版本复用（同一条用例的多个版本共享），is_latest 标记当前版本
+ *  （全链恰一行 true）。 */
+export type CaseVersionRow = {
+  id: string;
+  num: number;
+  name: string;
+  version_id: string | null;
+  version_name: string | null;
+  is_latest: boolean;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+/** D684：版本链回包。ref_id 是血缘键（旧行可能为空，后端回 rows[0].ref_id or rows[0].id，
+ *  空链回空串）；items 按 created_at 升序（最老在前）。镜像 `schemas.py:677-681`。 */
+export type CaseVersionsOut = {
+  ref_id: string;
+  items: CaseVersionRow[];
+};
+
+/** D684：字段级对比的一行。steps 由后端归一化（JSON 解析后按键排序重序列化）再比，
+ *  解析失败退回原串；changed=(左 or 空串)!=(右 or 空串)。镜像 `schemas.py:684-691`。 */
+export type CaseDiffField = {
+  field: string;
+  label: string;
+  left: string | null;
+  right: string | null;
+  changed: boolean;
+};
+
+/** D684：字段级并排对比回包。六个内容字段固定顺序 name/priority/case_status/steps/
+ *  precondition/remark（label 见后端 `services.py:2228-2231`）；ref_id 取左版本的
+ *  ref_id or id。镜像 `schemas.py:701-707`。 */
+export type CaseDiffOut = {
+  ref_id: string;
+  left: CaseVersionRow;
+  right: CaseVersionRow;
+  fields: CaseDiffField[];
+};
+
 export type CaseCreateBody = {
   project_id: string;
   module_id?: string | null;
@@ -395,6 +439,18 @@ export const functionalApi = {
   changes: (projectId: string, caseId: string, current = 1, size = 20) =>
     get<{ items: CaseChangeRow[]; total: number }>("/functional-cases/" + enc(caseId)
       + "/changes" + qs({ project_id: projectId, current, size })),
+
+  // ── D684：版本链与字段级对比（缺口⑥ 设计 §4.5，后端已落地，本刀补前端）────────
+  /** 版本链（created_at 升序，最老在前；当前版本行 is_latest=true）。回包顶层 ref_id
+   *  是血缘键——发对比时必须原样带回：后端校验两个版本同属一条用例（不同 ref_id 422）。 */
+  caseVersions: (projectId: string, caseId: string) =>
+    get<CaseVersionsOut>("/functional-cases/" + enc(caseId) + "/versions"
+      + qs({ project_id: projectId })),
+  /** 字段级并排对比（六个内容字段）。refId 由页面从 caseVersions 回包顶层取来传入，
+   *  封装不自己再发一次 GET 只为拿血缘键——版本链已在屏上，多发一次是浪费。 */
+  caseDiff: (projectId: string, refId: string, leftId: string, rightId: string) =>
+    post<CaseDiffOut>("/functional-cases/diff",
+      { project_id: projectId, ref_id: refId, left_id: leftId, right_id: rightId }),
 
   // ── D205：Excel 模板 / 导入 / 导出 ───────────────────────────────────────
   /** 模板下载（当前/默认模板的自定义字段列 + 填写说明页）。 */
