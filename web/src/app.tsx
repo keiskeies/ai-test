@@ -141,6 +141,7 @@ const ShareViewPage = lazy(() => import("./pages/shareView"));
 import ShareManagePage from "./pages/shareManage";
 // D293：性能压测报告详情（/performance-reports/:runId）。同族懒载，保持首屏不背详情组件。
 const PerformanceReportPage = lazy(() => import("./pages/performanceReport"));
+const PerformanceComparePage = lazy(() => import("./pages/performance/CompareReports"));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready, bootstrap } = useAuth();
@@ -301,6 +302,12 @@ export const shellRoutes: RouteObject[] = [
       // 两者是不同的整段，matchable 按段比，navTargets 门也按段比。
       { path: "performance", element: <PerformanceHomePage /> },
       { path: "performance-reports", element: <PerformanceReportsPage /> },
+      // 0141：性能报告独立对比页（可分享 ?left=&right=），精确段先于 :runId。
+      { path: "performance-reports/compare", element: (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
+          <PerformanceComparePage />
+        </Suspense>
+      ) },
       { path: "performance-reports/:runId", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
           <PerformanceReportPage />

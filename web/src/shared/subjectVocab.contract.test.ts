@@ -153,7 +153,8 @@ describe("subject_type 三簇：前端抄本与后端权威集合相等（D364�
     expect(() => frontendList(planPage, "NO_SUCH_LIST_XYZ", "planDetail.tsx")).toThrow();
     // 阳性对照：同一把尺子读已知存在的三把词表，成员数与台账 §189.2 的实测一致。
     // D340 起 A 簇（计划权威）是六类（加 perf_case 进计划读侧；§173.2 压测只写 perf_run）。
-    expect(A_PLAN.length).toBe(6);
+    // 2026-12-12：ui_scenario 进计划词表 → 七类。
+    expect(A_PLAN.length).toBe(7);
     expect(R_REF.length).toBe(3);
     // W1（MeterSphere 复刻）：execution SUBJECT_TYPE_PATTERN 加 ui_scenario（UI 场景实体）= 6。
     expect(E_PATTERN.length).toBe(6);

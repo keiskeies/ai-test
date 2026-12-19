@@ -333,7 +333,10 @@ class PlanFollowOut(BaseModel):
 # D340：性能用例可挂进计划（读侧）。perf_case 不进 _PLAN_RUN_SERVICES（plan_execute 对它
 # 走 svc_name is None 分支、如实回报「请在关联行单独执行」），但结论读 perf_run 表（压测
 # 不写 run_record，见 §173.2），计划状态/报告因此能算出性能关联行的「已执行/通过」。
-PLAN_LINK_SUBJECT_TYPES = ("api_case", "scenario", "ui_case", "adb_case", "functional_case", "perf_case")
+# 2026-12-12：ui_scenario（UI 场景）进计划词表——与 ui_case 同在 UI 域，但它是独立实体
+# （多步合一执行、独立 run_record.subject_type）；执行同样不随 plan_execute 批量投递
+# （四路投递契约不变），计划状态/报告按 run_record 的 (subject_type, subject_id) 现算。
+PLAN_LINK_SUBJECT_TYPES = ("api_case", "scenario", "ui_case", "ui_scenario", "adb_case", "functional_case", "perf_case")
 
 
 class PlanLinkCreateIn(BaseModel):
@@ -841,12 +844,13 @@ class PlanStatusBatchIn(BaseModel):
 
 class PlanSubjectCountsOut(BaseModel):
     """关联行按 subject_type 的规模（MS 列表的「各类型用例数」）。
-    五种可挂类型各一格；词汇表外的值进不了库（写入口 422），所以没有 other 兜底格。"""
+    词表内每类各一格；词汇表外的值进不了库（写入口 422），所以没有 other 兜底格。"""
 
     functional_case: int = 0
     api_case: int = 0
     scenario: int = 0
     ui_case: int = 0
+    ui_scenario: int = 0
     adb_case: int = 0
     perf_case: int = 0
 

@@ -1,7 +1,7 @@
 // 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Input, Select, Space, Spin, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -33,18 +33,9 @@ import type { ReportColumnKey } from "../ui/reportColumns";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 // 0138：版本筛选候选（顶栏/用例列表同一份真源；关掉版本管理 → 空 → 控件不出现）。
 import { useVersionOptionsFetch } from "../shared/versionOptions";
-// D603：对比曲线带 echarts，只在打开对比弹窗时才付这份依赖（lazy，不进列表页首屏）。
-const CompareCharts = lazy(() => import("./performance/CompareCharts"));
-
-const STATUS: Record<string, { color: string; label: string }> = {
-  // 异步化（W1）后 run 行预建即 queued/running，worker 收口才落终态——列表会真实出现
-  // 这两种在途态，不画就会把「正在跑」显示成生码。词与报告详情/用例列表同源。
-  queued: { color: "default", label: "排队中" },
-  running: { color: "processing", label: "运行中" },
-  passed: { color: "success", label: "通过" },
-  failed: { color: "error", label: "失败" },
-  error: { color: "warning", label: "错误" },
-};
+// 对比视图已抽到 pages/performance/CompareReports.tsx（同一份内容供弹窗与独立分享页复用）；
+// 状态词表也由那里导出，避免弹窗与列表各写一套中文。
+import { STATUS, CompareReportsBody } from "./performance/CompareReports";
 
 /**
  * D426 首屏可见列拆分（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
@@ -215,74 +206,9 @@ function CompareModal({ runIds, projectId, onClose }: {
   projectId: string;
   onClose: () => void;
 }) {
-  const [reports, setReports] = useState<PerfRun[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    setReports(null); setError(null);
-    if (runIds.length !== 2) return;
-    void Promise.all(runIds.map((id) => perfApi.report(id, projectId)))
-      .then((rows) => { if (alive) setReports(rows); })
-      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : "对比报告加载失败"); });
-    return () => { alive = false; };
-  }, [runIds, projectId]);
-
-  const metrics: Array<[string, (r: PerfRun) => string]> = [
-    ["结果", (r) => STATUS[r.status]?.label ?? r.status],
-    ["总请求", (r) => String(r.total_requests)],
-    ["成功", (r) => String(r.success)],
-    ["失败 / 错误", (r) => `${r.failed} / ${r.error}`],
-    ["RPS", (r) => r.rps.toFixed(1)],
-    ["错误率", (r) => (r.error_rate * 100).toFixed(2) + "%"],
-    ["成功率", (r) => (r.total_requests > 0
-      ? ((r.success / r.total_requests) * 100).toFixed(2) + "%"
-      : NO_DATA)],
-    ["平均耗时", (r) => r.avg_ms.toFixed(1) + " ms"],
-    ["P50", (r) => r.p50_ms.toFixed(1) + " ms"],
-    ["P90", (r) => r.p90_ms.toFixed(1) + " ms"],
-    ["P95", (r) => r.p95_ms.toFixed(1) + " ms"],
-    ["P99", (r) => r.p99_ms.toFixed(1) + " ms"],
-    ["并发", (r) => String(r.concurrency)],
-    ["实际耗时", (r) => r.actual_seconds.toFixed(1) + " s"],
-  ];
-
   return (
     <ModalShell open title="性能报告对比" size="lg" footer={null} onCancel={onClose}>
-      {error && <Alert type="error" showIcon message={error} />}
-      {!reports && !error && <Typography.Text>正在加载两份报告…</Typography.Text>}
-      {reports && (
-        <>
-        {reports[0].case_id !== reports[1].case_id && (
-          <Alert type="info" showIcon data-testid="perf-compare-diff-case" style={{ marginBottom: 10 }}
-            message="两份报告来自不同用例：指标差异可能来自请求内容/配置本身，不是同一负载下的对比" />
-        )}
-        {reports[0].case_id === reports[1].case_id && (
-          <Typography.Text type="secondary" className="tp-text-sm"
-            data-testid="perf-compare-same-case-note" style={{ display: "block", marginBottom: 10 }}>
-            同用例对比：两份报告属于同一用例「{reports[0].case_name}」，差异来自执行时刻的配置/环境
-          </Typography.Text>
-        )}
-        <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-table"
-          dataSource={metrics.map(([label]) => ({ metric: label }))}
-          columns={[
-            { title: "指标", dataIndex: "metric", width: 150 },
-            { title: reports[0].case_name, key: "a",
-              render: (_: unknown, row) => metrics.find(([label]) => label === row.metric)?.[1](reports[0]) },
-            { title: reports[1].case_name, key: "b",
-              render: (_: unknown, row) => metrics.find(([label]) => label === row.metric)?.[1](reports[1]) },
-          ]} />
-        // D603：数字并排之外补两条叠加时间轴（负载 RPS + 响应耗时）。samples 来自
-        // perfApi.report 的逐秒桶；两份都空时 CompareCharts 自己画「暂无」，不画假平线。
-        <div style={{ marginTop: 16 }}>
-          <Suspense fallback={<Spin style={{ display: "block", margin: "24px auto" }} />}>
-            <CompareCharts
-              a={{ label: reports[0].name ?? reports[0].case_name, samples: reports[0].samples }}
-              b={{ label: reports[1].name ?? reports[1].case_name, samples: reports[1].samples }} />
-          </Suspense>
-        </div>
-        </>
-      )}
+      <CompareReportsBody leftId={runIds[0] ?? ""} rightId={runIds[1] ?? ""} projectId={projectId} />
     </ModalShell>
   );
 }

@@ -44,7 +44,7 @@ from app.modules.env.models import Environment
 from app.modules.scenario.models import Scenario
 from app.modules.testplan.models import PlanCaseLink, PlanRecord
 from app.modules.testplan.schemas import PLAN_LINK_SUBJECT_TYPES
-from app.modules.ui_test.models import UiCase
+from app.modules.ui_test.models import UiCase, UiScenario
 
 _BASE = "/api/v1"
 
@@ -96,6 +96,9 @@ async def _seed_subject(session, subject_type: str, pid: str, *, row_id: str, na
                      step_graph={"version": 1, "nodes": []}, env_id=env_id)
     elif subject_type == "ui_case":
         s = UiCase(id=row_id, project_id=pid, name=name, steps=[], env_id=env_id, enabled=enabled)
+    elif subject_type == "ui_scenario":
+        s = UiScenario(id=row_id, project_id=pid, name=name, steps=[], env_id=env_id,
+                       enabled=enabled)
     else:
         s = AdbCase(id=row_id, project_id=pid, name=name, steps=[], enabled=enabled)
     session.add(s)
@@ -235,10 +238,10 @@ async def test_word_list_rejects_everything_else(client, session, conn, make_use
     D340 起多了第六种 perf_case（结论落 perf_run，同样不进 run_record；执行不随计划
     批量投递，只在关联行/性能域单独跑）。
     """
-    assert set(PLAN_LINK_SUBJECT_TYPES) == {"api_case", "scenario", "ui_case", "adb_case",
-                                            "functional_case", "perf_case"}, \
-        "词表长了少了都要过业主裁（前四个是 run_record 的『用例』；functional_case 是 D204 " \
-        "人工执行；perf_case 是 D340 读侧挂进计划、执行单独走）"
+    assert set(PLAN_LINK_SUBJECT_TYPES) == {"api_case", "scenario", "ui_case", "ui_scenario",
+                                            "adb_case", "functional_case", "perf_case"}, \
+        "词表长了少了都要过业主裁（ui_scenario 为 2026-12-12 加入；functional_case 人工执行；" \
+        "perf_case 读侧挂进计划、执行单独走）"
     boss, hb = await make_user("d183lk3", admin=True)
     pid = await _proj(client, hb, "D183词表")
     pl = await _create_plan(client, hb, pid, "词表计划")

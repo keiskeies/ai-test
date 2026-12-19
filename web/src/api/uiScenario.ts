@@ -174,16 +174,22 @@ export const uiScenarioApi = {
   update: (scenarioId: string, body: UiScenarioUpdateBody) =>
     patch<UiScenarioRow>("/ui-scenarios/" + enc(scenarioId), body),
 
-  /** 放入回收站（软删；已回收再删 404；没有「被引用」拦截轴——没有任何行指回场景）。 */
+  /** 放入回收站（软删；已回收再删 404；被未归档计划引用 → 409 referenced_by_plan，
+   *  先在计划里解除关联/归档计划；没有其它关联资产陪葬）。 */
   remove: (projectId: string, scenarioId: string) =>
     post<{ ok: boolean }>("/ui-scenarios/" + enc(scenarioId) + "/delete", { project_id: projectId }),
+
+  /** 批量放入回收站（全有或全无：任一不存在/已回收 → 404；任一被未归档计划引用 → 409 整批不动）。 */
+  batchDelete: (projectId: string, scenarioIds: string[]) =>
+    post<{ ok: boolean }>("/ui-scenarios/batch-delete",
+      { project_id: projectId, scenario_ids: scenarioIds }),
 
   /** 恢复（回收期间名字被占 → 409 conflict，不静默改名）。 */
   restore: (projectId: string, scenarioId: string) =>
     post<{ ok: boolean }>("/ui-scenarios/" + enc(scenarioId) + "/restore", { project_id: projectId }),
 
-  /** 彻底删除（仅回收站 + confirm_name 逐字相等，409 双闸门在后端；无陪葬动作——
-   *  没有任何表指回场景，物理删除就是删这一行，没有 detached 计数可报）。 */
+  /** 彻底删除（仅回收站 + confirm_name 逐字相等；被未归档计划引用 → 409 referenced_by_plan；
+   *  无其它关联资产陪葬，物理删除就是删这一行，没有 detached 计数可报）。 */
   purge: (projectId: string, scenarioId: string, confirmName: string) =>
     post<{ ok: boolean }>("/ui-scenarios/" + enc(scenarioId) + "/purge",
       { project_id: projectId, scenario_id: scenarioId, confirm_name: confirmName }),

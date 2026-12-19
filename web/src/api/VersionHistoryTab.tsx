@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Checkbox, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem } from "../ui/RowActions";
 import EditorField from "../ui/EditorField";
 import { get, post } from "./client";
 import type { ApiDef } from "./api";
@@ -196,7 +196,7 @@ export default function VersionHistoryTab({ def, canUpdate, canDelete, onChanged
               { title: "更新时间", dataIndex: "updated_at", width: 150,
                 render: (v?: string | null) => v ?? "—" },
               { title: "操作", key: "ops", width: 110, render: (_: unknown, r: VersionRow) => {
-                const items = [
+                const items: RowActionItem[] = [
                   {
                     key: "left", label: "选为左侧对比",
                     testId: "version-left-" + r.id, onClick: () => setLeftId(r.id),

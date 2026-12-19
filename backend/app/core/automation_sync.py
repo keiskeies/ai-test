@@ -47,7 +47,7 @@ async def sync_automation_case_status(
     if spec is None:
         return
     subject_type = str(run.subject_type)
-    if subject_type not in ("api_case", "scenario", "ui_case", "adb_case"):
+    if subject_type not in ("api_case", "scenario", "ui_case", "ui_scenario", "adb_case"):
         return
     # 跳过必须在 model_validate **之前**：先前它落在 try 里，pydantic 的 pattern 拒绝
     # 被下面那个"下游副作用不许拖垮执行结论"的 except 吞成一条带 trace 的 warning，

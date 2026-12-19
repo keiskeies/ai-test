@@ -13,8 +13,8 @@
 // 比看到「其他」更容易报出 bug。
 const SCHEDULE_SUBJECT_LABEL: Record<string, string> = {
   scenario: "场景", plan: "测试计划", plan_report: "计划报告", perf_case: "性能",
-  ui_case: "UI 用例", openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
-  report_email: "企业邮件报告",
+  ui_case: "UI 用例", ui_scenario: "UI 场景", openapi_sync: "OpenAPI同步",
+  retention_cleanup: "保留期清理", report_email: "企业邮件报告",
 };
 
 /** 主体类型的展示名。查不到 → 原样返回原码（见文件头最后一条）。 */

@@ -97,7 +97,7 @@ describe("fetchReferences 请求侧（F-10 编排）", () => {
     expect(out.unsupported).toBe(true);
   });
 
-  it("objectType 词表 = 后端 PLAN_LINK_SUBJECT_TYPES 六值（读后端源码钉，不许两边各写一份）", async () => {
+  it("objectType 词表 = 后端 PLAN_LINK_SUBJECT_TYPES 全量（读后端源码钉，不许两边各写一份）", async () => {
     // 读源码而不是抄一份常量：抄的那份会在后端加第七类对象时悄悄落后，
     // 落后的表现是「这类对象查引用永远说不支持」——静默少功能，最难发现的那类。
     const { readFileSync } = await import("node:fs");
@@ -178,7 +178,7 @@ describe("fetchReferences 请求侧（F-10 编排）", () => {
   });
 
   it("只有功能用例有评审轴（case_review_case 只关联功能用例 ⇒ 别类发出恒空 = 假页签）", async () => {
-    for (const t of ["api_case", "scenario", "ui_case", "adb_case", "perf_case"] as const) {
+    for (const t of ["api_case", "scenario", "ui_case", "ui_scenario", "adb_case", "perf_case"] as const) {
       hits.length = 0;
       stubAxes({ plan: planOut(0, []), scenario: scenOut(0), defect: defectOut(0), review: reviewOut(2) });
       await fetchReferences(t, "obj1", "prj1");
@@ -189,11 +189,12 @@ describe("fetchReferences 请求侧（F-10 编排）", () => {
   // 简报第 3 节那张表的实测面。**逐字钉死每格**：这一格数字是「抽屉打开几次请求」的
   // 唯一真相，将来谁给某类对象多挂一根轴（或少挂一根）都会红在这里 —— 那必须是有意为之，
   // 而不是「顺手加的轴没人注意」。每格的依据写在 references.ts 的 AXES.appliesTo 上。
-  it("每类对象开一次抽屉发几发（3/3/3/3/3/1，上界从 2 抬到 3）", async () => {
+  it("每类对象开一次抽屉发几发（3/3/3/3/3/3/1，上界从 2 抬到 3）", async () => {
     const table: Array<[string, number, string[]]> = [
       ["api_case", 3, ["plan", "scenario", "defect"]],
       ["scenario", 3, ["plan", "scenario", "defect"]],
       ["ui_case", 3, ["plan", "scenario", "defect"]],
+      ["ui_scenario", 1, ["plan"]],
       ["adb_case", 3, ["plan", "scenario", "defect"]],
       ["functional_case", 3, ["plan", "defect", "review"]],
       ["perf_case", 1, ["plan"]],

@@ -13,6 +13,7 @@ import { uiApi } from "../../api/ui";
 import { adbCaseApi } from "../../api/adbCase";
 import { perfApi } from "../../api/performance";
 import { functionalApi } from "../../api/functional";
+import { uiScenarioApi } from "../../api/uiScenario";
 import { can } from "../../auth/perms";
 import { PLAN_SUBJECT_TYPES } from "../../shared/runVocab";
 import ScrollArea from "../../ui/ScrollArea";
@@ -57,6 +58,16 @@ export const PICKERS: Record<string, { perm: string; serverSearch: boolean;
     fetch: async (pid) => {
       const r = await uiApi.listCases({ project_id: pid, recycled: false, size: 200 });
       return r.items.map((c) => ({ id: c.id, name: c.name, disabled: !c.enabled }));
+    },
+  },
+  // 2026-12-12：UI 场景（多步合一实体）进计划词表；列表端点支持 keyword 服务端搜索，
+  // enabled 与 ui_case 同义（停用场景后端 409 subject_disabled 拒收，行上先标）。
+  ui_scenario: {
+    perm: "ui:scenario:read", serverSearch: true,
+    fetch: async (pid, kw) => {
+      const r = await uiScenarioApi.list(pid, { includeRecycled: false, current: 1, size: 200,
+        keyword: kw || undefined });
+      return r.items.map((s) => ({ id: s.id, name: s.name, disabled: !s.enabled }));
     },
   },
   adb_case: {

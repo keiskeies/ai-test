@@ -671,6 +671,9 @@ TARGET_TABLES = {
     "functional_case": FUNCTIONAL_CASE,
     "scenario": table("scenario", column("id"), column("project_id"), column("name"),
                       column("status")),
+    # 2026-12-12：UI 场景作为附件/文件关联目标（表名反射，零跨模块 import）。
+    "ui_scenario": table("ui_scenario", column("id"), column("project_id"), column("name"),
+                         column("status")),
     "api_definition": table("api_definition", column("id"), column("project_id"),
                             column("name"), column("status")),
     "api_case": table("api_case", column("id"), column("project_id"), column("name"),

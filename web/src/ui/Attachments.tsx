@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Space, Tag, Typography, message } from "antd";
 import { PlusOutlined } from "./icons";
 import EmptyState from "./EmptyState";
-import { fileApi, fmtSize, type Attachment } from "../api/filelib";
+import { fileApi, fmtSize, type Attachment, type AttachmentTargetType } from "../api/filelib";
 import { ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 
 export default function Attachments({ projectId, targetType, targetId, canWrite, canDelete }: {
   projectId: string;
-  targetType: "bug" | "functional_case";
+  targetType: AttachmentTargetType;
   targetId: string;
   canWrite: boolean;
   canDelete?: boolean;

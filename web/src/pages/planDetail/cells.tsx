@@ -33,7 +33,7 @@ export const ENV_INHERIT = "沿用对象默认";
  *  词表本身归后端（schemas.PLAN_LINK_SUBJECT_TYPES），这里只管排班；集合相等的门在
  *  `web/src/shared/subjectVocab.contract.test.ts`（A 簇腿，两边源码现抠）。
  *  `planDetail.test.tsx:1152` 只数它自写的六个 testid、不读本数组 ⇒ 后端加一类不会红。 */
-export const LINK_TYPE_ORDER = ["functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case"] as const;
+export const LINK_TYPE_ORDER = ["functional_case", "api_case", "scenario", "ui_case", "ui_scenario", "adb_case", "perf_case"] as const;
 
 // ── 关联结论单元（口径 ②③ 的渲染落点） ──────────────────────────────────────
 

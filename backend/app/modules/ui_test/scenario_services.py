@@ -12,11 +12,10 @@
   后写覆盖先写（与 ui_case_update 同档）。
 - environment_json 一期**只落列不消费**：执行核今天读 run 级 env_id，环境映射的
   执行语义留给后续批次。落列不消费的列要在 Out 里如实回出来，不许悄悄吞掉。
-- 删除没有「被引用」拦截轴：PLAN_LINK_SUBJECT_TYPES 不含 ui_scenario（计划挂的是
-  用例/接口用例/功能用例/性能用例，没有 UI 场景），ui_scenario 也没有任何行指回来
-  ——ui_case 的 scenario_case_refs 是「场景步骤引用用例」的反方向。回收站与彻底
-  删除因此都是干净的单行操作（与 ui_suite_delete 的「容器回收 ≠ 资产回收」同族，
-  这里连陪葬动作都没有：没有别的东西要摘指针）。
+- 删除/彻底删除接入了计划轴引用保护：ui_scenario 已进 PLAN_LINK_SUBJECT_TYPES，
+  被未归档计划关联时回收与彻底删除都 409 referenced_by_plan（经 shared/plan_refs 桥问
+  plan_case_refs，零横向 import）；没有其它表指回 ui_scenario（ui_case 的
+  scenario_case_refs 是「场景步骤引用用例」的反方向），所以没有陪葬动作要摘。
 - 执行入口（POST /ui-scenarios/{id}/run）**不住这个文件**：ui_scenario_run 在
   suite_services.py（G08 那批把「跑一个 UI 资产」的三个入口并排放：用例/套件/场景），
   本文件不重复登记，避免一个实体两处注册。
@@ -41,6 +40,7 @@ from app.modules.ui_test.case_services import _check_elements, _check_variables,
 from app.modules.ui_test.element_services import _user_names
 from app.modules.ui_test.models import STATUS_RECYCLED, UiScenario, UiScenarioVersion
 from app.modules.ui_test.module_services import _ui_module
+from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
 from app.shared.visibility import assert_row_visible, visible_clause
@@ -340,20 +340,15 @@ async def ui_scenario_update(payload: schemas.UiScenarioUpdateIn, ctx) -> schema
 
 @service(
     perm="ui:scenario:delete", effect="destructive", name="ui_scenario_delete",
-    description="把 UI 场景放入回收站（软删；已回收再删 404；没有「被引用」拦截轴——没有任何行指回场景）",
+    description="把 UI 场景放入回收站（软删；已回收再删 404；被未归档计划引用时 409 referenced_by_plan 拦截）",
     http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/delete", "tags": ["ui"]},
     resident=False,
 )
 async def ui_scenario_delete(payload: schemas.UiScenarioDeleteIn, ctx) -> BaseModel:
-    """场景没有「被引用」拦截轴，这是量出来的不是省的：
+    """回收 UI 场景：被未归档计划关联时拒绝（回收 ≠ 解绑，计划里的关联行会悬空）。
 
-    · 计划轴：plan_refs 的 subject_type 词表（PLAN_LINK_SUBJECT_TYPES）是
-      api_case/scenario/ui_case/adb_case/functional_case/perf_case——没有 ui_scenario；
-    · 引用轴：scenario_case_refs 是「ui_case 被场景步骤引用」的反方向，ui_scenario 自己
-      不被任何表指回来。
-
-    所以回收/彻底删除都是干净的单行操作，不存在「回收 ≠ 解绑」要说的谎（ui_case_delete
-    的两道硬拦在这里没有对应物，不是漏写）。"""
+    计划轴经 shared/plan_refs 桥问 plan_case_refs（无 testplan:plan:read 时数量照报、明细隐瞒）；
+    除此之外没有别的表指回 ui_scenario，所以没有其它引用轴要拦、也没有陪葬动作要摘。"""
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("ui:scenario:delete")
     assert ctx.db is not None
@@ -361,6 +356,10 @@ async def ui_scenario_delete(payload: schemas.UiScenarioDeleteIn, ctx) -> BaseMo
     assert_row_visible(s, ctx, what="UI 场景不存在")
     if s.status == STATUS_RECYCLED:
         raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_id": s.id})
+    # 计划轴硬拦（与 ui_case_delete 同口径，无 force 出口）。
+    pref = (await plan_refs(ctx, payload.project_id, "ui_scenario", [s.id])).get(s.id)
+    if pref:
+        raise plan_blocked(pref, action="回收", subject_id=s.id)
     s.status = STATUS_RECYCLED
     # 回收这次写操作落 updated_by：§11.4.18 回收站「删除人」列读的就是它（与 ui_case/
     # ui_suite 同法——不写则列上挂着上一个编辑人，时间跟得上、人对不上是更难查的半错）。
@@ -402,16 +401,16 @@ async def ui_scenario_restore(payload: schemas.UiScenarioDeleteIn, ctx) -> schem
 
 @service(
     perm="ui:scenario:delete", effect="destructive", name="ui_scenario_purge",
-    description="彻底删除回收站中的 UI 场景（物理删除，不可恢复；须逐字确认场景名；无陪葬动作）",
+    description="彻底删除回收站中的 UI 场景（物理删除，不可恢复；须逐字确认场景名；"
+                "被未归档计划引用时 409 referenced_by_plan 拦截）",
     http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/purge", "tags": ["ui"]},
     tool=False, resident=False,
 )
 async def ui_scenario_purge(payload: schemas.UiScenarioPurgeIn, ctx) -> schemas.OkOut:
     """回收站出口（R53）：只有软删过的场景能到这里，且必须逐字确认名称。
 
-    没有「资产不陪葬」回执：没有任何表指回 ui_scenario（见 ui_scenario_delete 的
-    docstring），物理删除就是删这一行，没有要摘的指针、没有 detached 计数可报——
-    编一个 detached_cases=0 的字段是给回执装样子。"""
+    计划轴硬拦（与 ui_case_purge 同口径，无 force 出口）：归档计划不拦、未归档计划挂着就拦；
+    除此之外没有表指回 ui_scenario，没有 detached 计数可报——不编一个假的 detached_cases。"""
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("ui:scenario:delete")
     assert ctx.db is not None
@@ -422,6 +421,17 @@ async def ui_scenario_purge(payload: schemas.UiScenarioPurgeIn, ctx) -> schemas.
                        {"scenario_id": s.id})
     if payload.confirm_name != s.name:
         raise ApiError("name_mismatch", "确认名称与场景名不一致，未删除", 409, {"scenario_id": s.id})
+    pref = (await plan_refs(ctx, payload.project_id, "ui_scenario", [s.id])).get(s.id)
+    if pref:
+        raise plan_blocked(pref, action="彻底删除", subject_id=s.id)
+    # 同事务清掉该场景的附件链接并回收零引用 blob（经 REGISTRY，零横向 import；
+    # 与 defect/functional 彻底删除同款）。
+    from app.core.registry import REGISTRY
+    spec = REGISTRY.get("file_target_purge")
+    assert spec is not None, "filelib 服务未注册"
+    await spec.handler(spec.model.model_validate({
+        "project_id": payload.project_id, "target_type": "ui_scenario", "target_id": s.id,
+    }), ctx)
     await ctx.db.delete(s)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
@@ -478,6 +488,68 @@ async def ui_scenario_copy(payload: schemas.UiScenarioCopyIn,
     _save_scenario_version(ctx.db, ctx, s, "copy")
     await ctx.db.commit()
     return _scenario_out(s, issues=[])
+
+
+@service(
+    perm="ui:scenario:delete", effect="destructive", name="ui_scenario_batch_delete",
+    description="批量把 UI 场景放入回收站（全有或全无：任一不存在/已回收 → 404 整批不动；"
+                "任一被未归档计划引用 → 409 整批不动，不提供批量 force）",
+    http={"method": "POST", "path": "/ui-scenarios/batch-delete", "tags": ["ui"]},
+    tool=False, resident=False,
+)
+async def ui_scenario_batch_delete(payload: schemas.UiScenarioBatchDeleteIn,
+                                   ctx) -> schemas.OkOut:
+    """批量回收 UI 场景（纪律同 ui_case_batch_delete：全有或全无、可见性逐条把关）。
+
+    计划引用一次批量问完（plan_refs 桥）；任一被未归档计划挂着 → 409 referenced_by_plan
+    + blocked 清单、零写入。不提供批量 force：N 份引用清单叠一键，坏的是别人的计划。
+    回收逐行落 updated_by（回收站「删除人」列读它），与单删同法。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:delete")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.scenario_ids))
+    if len(uniq) != len(payload.scenario_ids):
+        raise ApiError("validation_failed", "scenario_ids 不能重复", 422,
+                       {"scenario_ids": payload.scenario_ids})
+    rows = (await ctx.db.execute(select(UiScenario).where(
+        UiScenario.project_id == payload.project_id,
+        UiScenario.id.in_(uniq),
+    ).order_by(UiScenario.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="UI 场景不存在")
+    refs = await plan_refs(ctx, payload.project_id, "ui_scenario", [r.id for r in rows])
+    blocked = [r for r in rows if (refs.get(r.id) or {}).get("count")]
+    if blocked:
+        details_list: list[dict] = []
+        hidden = False
+        for r in blocked:
+            ref = refs[r.id]
+            item: dict = {"scenario_id": r.id, "name": r.name, "count": ref["count"],
+                          "plans": ref["plans"]}
+            if ref["hidden"]:
+                item["hidden"] = True
+                hidden = True
+            details_list.append(item)
+        names = "、".join("「" + b["name"] + "」" for b in details_list[:5])
+        more = " 等 " + str(len(blocked)) + " 个场景" if len(blocked) > 5 else ""
+        details: dict = {"blocked": details_list}
+        if hidden:
+            details["reason"] = "missing_plan_read"
+        raise ApiError(
+            "referenced_by_plan",
+            "有 " + str(len(blocked)) + " 个场景被未归档计划关联：" + names + more
+            + "；整批一行未动。批量不提供 force——请先在计划里解除关联（或归档该计划）",
+            409, details)
+    for r in rows:
+        r.status = STATUS_RECYCLED
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
 
 
 @service(

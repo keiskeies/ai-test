@@ -107,9 +107,11 @@ export type RepositoryPullOut = {
   updated: number;
 };
 
+export type AttachmentTargetType = "bug" | "functional_case" | "ui_scenario";
+
 export type Attachment = {
   id: string;
-  target_type: "bug" | "functional_case";
+  target_type: AttachmentTargetType;
   target_id: string;
   role: "attachment" | "richtext";
   display_name: string | null;
@@ -242,11 +244,11 @@ export const fileApi = {
     return body as FileEntry;
   },
 
-  attachments: (projectId: string, targetType: "bug" | "functional_case", targetId: string,
+  attachments: (projectId: string, targetType: AttachmentTargetType, targetId: string,
                 role: "attachment" | "richtext" = "attachment") =>
     get<{ items: Attachment[] }>("/attachments" + qs({
       project_id: projectId, target_type: targetType, target_id: targetId, role })),
-  linkAttachments: (projectId: string, targetType: "bug" | "functional_case", targetId: string,
+  linkAttachments: (projectId: string, targetType: AttachmentTargetType, targetId: string,
                     blobIds: string[], role: "attachment" | "richtext" = "attachment") =>
     post<{ created: number; skipped: number }>("/attachments",
       { project_id: projectId, target_type: targetType, target_id: targetId,

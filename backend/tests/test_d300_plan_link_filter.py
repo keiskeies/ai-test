@@ -33,7 +33,7 @@ from app.modules.functional.models import FunctionalCase
 from app.modules.performance.models import PerfCase
 from app.modules.scenario.models import Scenario
 from app.modules.testplan.schemas import PLAN_LINK_SUBJECT_TYPES
-from app.modules.ui_test.models import UiCase
+from app.modules.ui_test.models import UiCase, UiScenario
 
 _BASE = "/api/v1"
 
@@ -65,6 +65,8 @@ async def _seed_subject(session, subject_type: str, pid: str, *, row_id: str, na
         s = Scenario(id=row_id, project_id=pid, name=name, step_graph={"version": 1, "nodes": []})
     elif subject_type == "ui_case":
         s = UiCase(id=row_id, project_id=pid, name=name, steps=[])
+    elif subject_type == "ui_scenario":
+        s = UiScenario(id=row_id, project_id=pid, name=name, steps=[])
     elif subject_type == "adb_case":
         s = AdbCase(id=row_id, project_id=pid, name=name, steps=[])
     elif subject_type == "perf_case":
@@ -107,9 +109,9 @@ async def test_filter_narrows_items_and_total_together(client, session, make_use
     allp = await _links(client, h, pid, plan["id"])
     assert allp.status_code == 200, allp.text
     body = allp.json()
-    assert body["total"] == 6, "不带过滤时分母必须是全计划的关联数"
+    assert body["total"] == len(PLAN_LINK_SUBJECT_TYPES), "不带过滤时分母必须是全计划的关联数"
     assert {i["subject_type"] for i in body["items"]} == set(PLAN_LINK_SUBJECT_TYPES)
-    assert len(body["items"]) == 6
+    assert len(body["items"]) == len(PLAN_LINK_SUBJECT_TYPES)
 
     for st in PLAN_LINK_SUBJECT_TYPES:
         r = await _links(client, h, pid, plan["id"], subject_type=st)

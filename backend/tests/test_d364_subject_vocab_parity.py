@@ -118,8 +118,8 @@ def test_authorities_have_the_measured_denominators() -> None:
     """三簇成员数＝测绘实测值；分母一变就红，逼着人回来重数站点（规则 49）。"""
     a = _authority("modules/testplan/schemas.py", "PLAN_LINK_SUBJECT_TYPES")
     r = _authority("modules/scenario/graph.py", "REF_KINDS")
-    # D340 起 A 是六类（加 perf_case 进计划读侧）；分母一变就红，逼着人回来重数站点。
-    assert len(a) == 6, f"A 的分母变了（{len(a)}={a}），先重数 S1/S2 再谈读数"
+    # 2026-12-12：A 是七类（加 ui_scenario 进计划侧）；分母一变就红，逼着人回来重数站点。
+    assert len(a) == 7, f"A 的分母变了（{len(a)}={a}），先重数 S1/S2 再谈读数"
     assert len(r) == 3, f"R 的分母变了（{len(r)}={r}），先重数 S3/S4 再谈读数"
     # 三簇互不相等＝「不许并成一份全局权威」的实证。哪天真的相等了，这条红，
     # 那时合并才是安全的（现在合并会把「计划能收」与「反查得到」混成一个口径）。

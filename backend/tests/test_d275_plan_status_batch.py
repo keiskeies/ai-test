@@ -78,7 +78,7 @@ async def test_batch_matches_single_status_and_counts(client, make_user, session
             assert b[k] == one[k], (plan_id, k, b[k], one[k])
 
     assert got[p1]["counts"] == {"functional_case": 0, "api_case": 1, "scenario": 1,
-                                 "ui_case": 0, "adb_case": 0, "perf_case": 0}
+                                 "ui_case": 0, "ui_scenario": 0, "adb_case": 0, "perf_case": 0}
     assert got[p1]["status"] == "in_progress" and got[p1]["pass_rate"] == 0.5
     assert got[p2]["counts"]["adb_case"] == 1 and got[p2]["failed"] == 1
     assert got[p2]["status"] == "in_progress"

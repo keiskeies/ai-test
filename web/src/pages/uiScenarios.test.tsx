@@ -464,14 +464,14 @@ describe("回收 / 恢复 / 彻底删除（口径③：场景没有陪葬）", (
     expect(screen.queryByText("删除时间")).toBeNull();
   });
 
-  it("READONLY：新建/编辑/回收/恢复/彻底删除全部不在 DOM；行照渲染（读面不动）", async () => {
+  it("READONLY：新建/编辑/回收/恢复/彻底删除全部不在 DOM；只读行入口（查看引用/附件）照常", async () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend({ normal: [scenarioRow("sc1")], recycled: [scenarioRow("sc9", { status: "recycled" })] });
     renderPage();
     await screen.findByTestId("ui-scenario-row-name");
     expect(screen.queryByTestId("ui-scenario-new")).toBeNull();
     expect(screen.queryByTestId("ui-scenario-edit")).toBeNull();
-    expect(screen.queryByTestId("ui-scenario-row-actions")).toBeNull();
+    expect(screen.queryByTestId("ui-scenario-delete")).toBeNull();
     expect(screen.queryByTestId("ui-scenario-new-empty")).toBeNull();
     fireEvent.click(screen.getByTestId("ui-scenario-recycled"));
     await waitFor(() => expect(screen.getByText("登录场景sc9")).toBeTruthy());

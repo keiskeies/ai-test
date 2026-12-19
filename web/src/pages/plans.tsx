@@ -1062,6 +1062,7 @@ function PlansPanel() {
         if (s.counts.api_case) parts.push("接口 " + s.counts.api_case);
         if (s.counts.scenario) parts.push("场景 " + s.counts.scenario);
         if (s.counts.ui_case) parts.push("UI " + s.counts.ui_case);
+        if (s.counts.ui_scenario) parts.push("UI 场景 " + s.counts.ui_scenario);
         if (s.counts.adb_case) parts.push("ADB " + s.counts.adb_case);
         if (s.counts.perf_case) parts.push("性能 " + s.counts.perf_case);
         return (

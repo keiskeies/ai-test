@@ -205,16 +205,17 @@ SUBJECT_LABELS = {
     "api_case": "接口用例",
     "scenario": "场景",
     "ui_case": "UI 用例",
+    "ui_scenario": "UI 场景",
     "adb_case": "ADB 用例",
     "functional_case": "功能用例",
     "perf_case": "性能用例",
 }
-# env_id **只出现在 scenario/ui_case 两份反射里**——api_case/adb_case/functional_case
-# 没有这一列（§四 末段的现查结论：api 的环境在执行时由请求体带、adb 的 §4.5 刻意不列；
-# 功能用例是人工执行，不绑环境）。反射列抄多了就是对不存在的列写 SQL。
-# enabled **只出现在 ui_case / adb_case 两份反射里**——只有这两类资产有「启用/停用」开关
-# （frontend 的「启用」列读的就是这列）。反射少抄一列不会报错，只会让 _subject 的停用拦截
-# 静默失效——所以这两份必须显式带上。
+# env_id **只出现在 scenario/ui_case/ui_scenario 三份反射里**——api_case/adb_case/
+# functional_case 没有这一列（§四 末段的现查结论：api 的环境在执行时由请求体带、adb 的
+# §4.5 刻意不列；功能用例是人工执行，不绑环境）。反射列抄多了就是对不存在的列写 SQL。
+# enabled **只出现在 ui_case / ui_scenario / adb_case 三份反射里**——只有这几类资产有
+# 「启用/停用」开关（frontend 的「启用」列读的就是这列）。反射少抄一列不会报错，只会让
+# _subject 的停用拦截静默失效——所以这几份必须显式带上。
 SUBJECT_TABLES = {
     "api_case": table("api_case", column("id"), column("project_id"), column("name"), column("status")),
     "scenario": table(
@@ -222,6 +223,10 @@ SUBJECT_TABLES = {
     ),
     "ui_case": table(
         "ui_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("env_id"), column("enabled"),
+    ),
+    "ui_scenario": table(
+        "ui_scenario", column("id"), column("project_id"), column("name"), column("status"),
         column("env_id"), column("enabled"),
     ),
     "adb_case": table(
@@ -3513,8 +3518,8 @@ async def plan_status_batch(payload: schemas.PlanStatusBatchIn, ctx) -> schemas.
     items: list[schemas.PlanStatusSummaryOut] = []
     for p in plans:
         passed = failed = fake = cancelled = executed = executing = 0
-        counts = {t: 0 for t in ("functional_case", "api_case", "scenario", "ui_case", "adb_case",
-                                   "perf_case")}
+        counts = {t: 0 for t in ("functional_case", "api_case", "scenario", "ui_case",
+                                   "ui_scenario", "adb_case", "perf_case")}
         rows = by_plan.get(p.id, [])
         for lk in rows:
             if lk.subject_type in counts:
@@ -4550,7 +4555,8 @@ async def plan_report_preview(
     buckets: dict[str, dict[str, int]] = {
         t: {"total": 0, "passed": 0, "failed": 0, "fake_error": 0,
             "executed": 0, "executing": 0}
-        for t in ("functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case")
+        for t in ("functional_case", "api_case", "scenario", "ui_case", "ui_scenario",
+                  "adb_case", "perf_case")
     }
     blocked = skipped = 0
     for lk, (ex, ing, result, _cancel) in agg:
@@ -5290,6 +5296,10 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                     # plan_execute = 一个 HTTP 请求同步串 N×60s）。如实回报让用户去关联行/
                     # 性能域单独执行，不静默吞、也不谎报「已投递」。
                     item.reason = "压测用例请在关联行单独执行（不随计划批量投递）"
+                elif lk.subject_type == "ui_scenario":
+                    # ui_scenario 已进计划词表、但维持四路投递契约（_PLAN_RUN_SERVICES 不加第五路）：
+                    # 如实回报去 UI 场景页/关联行单独执行，绝不静默吞或谎报投递。
+                    item.reason = "UI 场景请在 UI 场景页单独执行（不随计划批量投递）"
                 else:
                     item.reason = "未知关联类型：" + lk.subject_type
                 items.append(item)

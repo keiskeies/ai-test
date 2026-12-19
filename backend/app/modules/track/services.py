@@ -67,7 +67,7 @@ from app.shared.daywindow import (
 # slice ② 的 4 显示类＝本仓 6 类 subject_type 里 MS 那 4 张卡（见 schemas.TRACK_DISPLAY_TYPES）。
 # 失败判定按 type 分三路（§210.58.2 第 3 条）：接口/场景/UI/ADB 走 run_record（非 debug 失败），
 # 性能走 perf_run，功能走人工结论。这里只挑「本仓算得出」的，其余不假装。
-_AUTO_TYPES: frozenset[str] = frozenset(("api_case", "scenario", "ui_case", "adb_case"))
+_AUTO_TYPES: frozenset[str] = frozenset(("api_case", "scenario", "ui_case", "adb_case", "ui_scenario"))
 _FUNC_TYPE: str = "functional_case"
 _PERF_TYPE: str = "perf_case"
 # slice ③ 首页清单的上限（total 仍按全量失败行报，items 裁到这条线；同 workbench HANDLER_LIMIT 纪律）。

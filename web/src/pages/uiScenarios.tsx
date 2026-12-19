@@ -7,8 +7,9 @@
 // ② 步骤用共享的 StepListEditor + CommandParams 结构化编辑（与 uiCaseDetail 同一套
 //    descriptor/词表/校验），保存前仍用 ui/commands.validateCommands 本地预检，与后端
 //    同一把尺（后端是最终真相）；「导入 JSON / 导出 JSON」走同一份扁平命令序列形状；
-// ③ 「彻底删除」没有陪葬语义——没有任何表指回场景（PLAN_LINK_SUBJECT_TYPES 缺位），
-//    物理删除就是删这一行，回执也没有 detached 计数可报，文案不许编一个数。
+// ③ 「彻底删除」没有其它资产陪葬语义：唯一会指回场景的是测试计划关联（PLAN_LINK_SUBJECT_TYPES
+//    已含 ui_scenario），被未归档计划引用时回收/彻底删除/批量回收都会被 409 拦截；
+//    除此之外物理删除就是删这一行，回执没有 detached 计数可报，文案不许编一个数。
 //
 // 2026-12 补齐（ui 自动化对齐）：
 // - 场景级 模块 / 环境 / 变量（null=从未配过，{}=配过且清空，两态一路可分辨）；
@@ -59,6 +60,10 @@ import { assetPriorityColumn, assetUpdatedColumn } from "../ui/assetColumns";
 import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
 import ListFooter from "../ui/ListFooter";
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
+import PlanPickerModal from "../ui/PlanPickerModal";
+import ReferencesDrawer from "../ui/ReferencesDrawer";
+import Attachments from "../ui/Attachments";
+import { fileApi } from "../api/filelib";
 import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
 import type { Page } from "../api/api";
@@ -153,6 +158,13 @@ function ScenariosWorkbench() {
   const canEnvManage = can(perms, "env:config:update");
   const canEnvCreate = can(perms, "env:config:create");
   const canSchedule = can(perms, "schedule:task:read") || can(perms, "schedule:task:create");
+  // 计划关联写位（与 api/plan 的 plan_link_create 同位）；关联弹窗自己判 plan:read。
+  const canLinkAdd = can(perms, "testplan:link:create");
+  // 附件读写分离：读位决定入口是否渲染；写位管上传/关联；删位管移除（无权限不渲染）。
+  const canAttachRead = can(perms, "file:attachment:read");
+  const canAttachCreate = can(perms, "file:attachment:create");
+  const canAttachDelete = can(perms, "file:attachment:delete");
+  const canFileRead = can(perms, "file:file:read");
 
   const [items, setItems] = useState<Row[]>([]);
   const [recycled, setRecycled] = useState<Row[]>([]);
@@ -176,6 +188,21 @@ function ScenariosWorkbench() {
   const [versions, setVersions] = useState<{ version_no: number; action: string; created_at: string | null; created_by_name: string | null }[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [scheduleRow, setScheduleRow] = useState<Row | null>(null);
+  // 计划关联弹窗（复用通用 PlanPickerModal，subjectType=ui_scenario）。
+  const [planPickOpen, setPlanPickOpen] = useState(false);
+  const [planPickIds, setPlanPickIds] = useState<string[]>([]);
+  const [planPickBusy, setPlanPickBusy] = useState(false);
+  // 查看引用抽屉（计划轴经 ReferencesDrawer 编排；ui_scenario 只适用计划轴）。
+  const [refsRow, setRefsRow] = useState<Row | null>(null);
+  // 附件弹窗 + 关联已有文件弹窗（Attachments 负责上传/移除/下载；关联走 fileApi.linkAttachments）。
+  const [attRow, setAttRow] = useState<Row | null>(null);
+  const [attKey, setAttKey] = useState(0);
+  const [relOpen, setRelOpen] = useState(false);
+  const [relFiles, setRelFiles] = useState<{ blobId: string; name: string }[] | null>(null);
+  const [relLoading, setRelLoading] = useState(false);
+  const [relError, setRelError] = useState<string | null>(null);
+  const [relPicked, setRelPicked] = useState<string[]>([]);
+  const [relBusy, setRelBusy] = useState(false);
 
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
   // 不静默把 uuid 当名字摊出去——同 uiCases.tsx:437 的口径。
@@ -448,7 +475,10 @@ function ScenariosWorkbench() {
             body.variables_set = true;
           }
           const tagsArr = fTagsText.split(",").map((t) => t.trim()).filter(Boolean);
-          if (JSON.stringify(tagsArr) !== b.tagsJson) {
+          // 空标签在库里统一落 NULL（不是 []）：比较跟落库口径同一把尺，否则
+          // 未出现 tags 的存量行（tags=null）会在「一行没改」时被当成清空并多带 tags_set。
+          const tagsNow = tagsArr.length ? JSON.stringify(tagsArr) : "null";
+          if (tagsNow !== b.tagsJson) {
             body.tags = tagsArr.length ? tagsArr : null;
             body.tags_set = true;
           }
@@ -458,7 +488,7 @@ function ScenariosWorkbench() {
           name: r.name, priority: r.priority, enabled: r.enabled,
           stepsJson: JSON.stringify(asCommands(r.steps)), moduleId: r.module_id ?? null,
           envId: r.env_id ?? null, variablesJson: JSON.stringify(r.variables ?? null),
-          tagsJson: JSON.stringify(r.tags ?? []),
+          tagsJson: JSON.stringify(r.tags ?? null),
         };
         const body = build(snap);
         // 一个字段都没改就不发这个 PATCH：空 body 的请求「收了、什么都没做」。
@@ -559,13 +589,53 @@ function ScenariosWorkbench() {
     }
   }
 
-  // —— 回收：软删，可恢复。场景没有「被引用」拦截轴（没有表指回它），回收不牵连别的资产。——
+  // —— 回收：软删，可恢复。被未归档计划引用时后端 409 拦截（先解绑/归档计划）。——
   async function removeOne(r: Row): Promise<void> {
     try {
       await uiScenarioApi.remove(pid, r.id);
       message.success("场景已放入回收站");
       await load();
-    } catch { /* toast */ }
+    } catch { /* toast：含 409 referenced_by_plan */ }
+  }
+
+  function openPlanPick(ids: string[]): void {
+    if (!ids.length) return;
+    setPlanPickIds(ids);
+    setPlanPickOpen(true);
+  }
+
+  function openAttachments(r: Row): void {
+    setAttRow(r);
+    setAttKey((k) => k + 1);
+  }
+
+  async function openRelateFiles(): Promise<void> {
+    if (!attRow) return;
+    setRelOpen(true); setRelPicked([]); setRelError(null); setRelFiles(null); setRelLoading(true);
+    try {
+      const r = await fileApi.list({ project_id: pid, current: 1, size: 100 });
+      setRelFiles(r.items.map((e) => ({
+        blobId: e.blob.id, name: e.name || e.blob.original_name,
+      })).filter((x) => x.blobId));
+    } catch (e) {
+      setRelFiles([]);
+      setRelError(e instanceof ApiErr ? e.message : "文件库清单没取到");
+    } finally { setRelLoading(false); }
+  }
+
+  async function submitRelateFiles(): Promise<void> {
+    if (!attRow || relPicked.length === 0) return;
+    setRelBusy(true);
+    try {
+      const out = await fileApi.linkAttachments(pid, "ui_scenario", attRow.id, relPicked);
+      message.success(out.skipped
+        ? "已关联 " + out.created + " 个文件（" + out.skipped + " 个已关联过，跳过）"
+        : "已关联 " + out.created + " 个文件");
+      setRelOpen(false);
+      setAttKey((k) => k + 1);
+    } catch (e) {
+      setRelError(e instanceof ApiErr ? e.message : "关联失败");
+    } finally { setRelBusy(false); }
   }
 
   async function restoreOne(r: Row): Promise<void> {
@@ -576,23 +646,25 @@ function ScenariosWorkbench() {
     } catch { /* 同名被占 409：不静默改名，toast 说人话 */ }
   }
 
-  /** 批量回收 / 恢复：后端只有单行接口，逐条串行并逐条记账（shared/batchRun.ts）。 */
+  /** 批量回收（POST /ui-scenarios/batch-delete，全有或全无，计划引用整批拦截）/
+   *  批量恢复（后端只有单行接口，逐条串行并逐条记账，shared/batchRun.ts）。 */
   function batchRecycle(): void {
     const targets = rows.filter((r) => sel.selected.includes(r.id) && r.status !== "recycled");
     if (!targets.length) return;
     Modal.confirm({
       centered: true, title: "把选中的 " + targets.length + " 个场景放入回收站？",
-      content: "软删，可恢复；场景没有「被引用」拦截轴，回收不牵连别的资产。", okText: "放入回收站",
+      content: "软删，可恢复；全有或全无——任一场景被未归档计划引用时整批都不会回收，需先在计划里解除关联。",
+      okText: "放入回收站",
       cancelText: "取消", okButtonProps: { danger: true },
       onOk: async () => {
         setBatchBusy(true);
         try {
-          const res = await runEach(targets, (r) => uiScenarioApi.remove(pid, r.id).then(() => undefined),
-            (r) => r.id, (r) => r.name);
-          announceBatch(res, "已放入回收站");
+          await uiScenarioApi.batchDelete(pid, targets.map((r) => r.id));
+          announceBatch({ ok: targets.length, failed: [] }, "已放入回收站");
           sel.clear();
           await load();
-        } finally { setBatchBusy(false); }
+        } catch { /* 409 整批不动 / 404：client 已 toast 原话 */ }
+        finally { setBatchBusy(false); }
       },
     });
   }
@@ -831,7 +903,8 @@ function ScenariosWorkbench() {
                       separatorBefore: canUpdate, testId: "ui-scenario-purge",
                       onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
                 ) : null)
-                : (canUpdate || canDelete || canRun || canDebug || canCreate || runningRuns[r.id] ? (
+                : (canUpdate || canDelete || canRun || canDebug || canCreate || canLinkAdd
+                  || canAttachRead || runningRuns[r.id] ? (
                   <RowActions testId="ui-scenario-row-actions"
                     primary={canUpdate ? { label: "编辑", testId: "ui-scenario-edit",
                       onClick: () => openEdit(r) } : undefined}
@@ -848,6 +921,14 @@ function ScenariosWorkbench() {
                       ...(canCreate ? [{ key: "copy", label: "复制",
                         testId: "ui-scenario-row-copy-" + r.id,
                         onClick: () => openCopy(r) }] : []),
+                      ...(canLinkAdd ? [{ key: "plan", label: "加入计划",
+                        testId: "ui-scenario-row-plan-" + r.id,
+                        onClick: () => openPlanPick([r.id]) }] : []),
+                      ...(canAttachRead ? [{ key: "attachments", label: "附件",
+                        testId: "ui-scenario-row-attachments-" + r.id,
+                        onClick: () => openAttachments(r) }] : []),
+                      { key: "refs", label: "查看引用", testId: "ui-scenario-row-refs",
+                        onClick: () => setRefsRow(r) },
                       { key: "export", label: "导出 JSON", testId: "ui-scenario-row-export-" + r.id,
                         onClick: () => void exportOne(r) },
                       { key: "versions", label: "版本历史", testId: "ui-scenario-row-versions-" + r.id,
@@ -856,7 +937,9 @@ function ScenariosWorkbench() {
                         testId: "ui-scenario-row-schedule-" + r.id,
                         onClick: () => setScheduleRow(r) }] : []),
                       ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                        separatorBefore: canUpdate || canRun || canDebug || canCreate, testId: "ui-scenario-delete",
+                        separatorBefore: canUpdate || canRun || canDebug || canCreate || canLinkAdd
+                          || canAttachRead,
+                        testId: "ui-scenario-delete",
                         onClick: () => void removeOne(r) }] : []),
                     ]} />
                 ) : null)
@@ -932,6 +1015,10 @@ function ScenariosWorkbench() {
                 ? [{ key: "move", label: "批量移动到模块", testId: "ui-scenario-batch-move",
                   onClick: () => { setMoveTarget(MOVE_UNFILED); setMoveOpen(true); } }]
                 : []),
+              ...(canLinkAdd
+                ? [{ key: "plan", label: "加入计划", testId: "ui-scenario-batch-plan",
+                  onClick: () => openPlanPick(sel.selected) }]
+                : []),
               {
                 key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
                 onClick: batchExportCsv,
@@ -939,7 +1026,7 @@ function ScenariosWorkbench() {
               ...(canDelete
                 ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-scenario-batch-recycle", onClick: batchRecycle }]
                 : []),
-            ], "ui-scenario-batch-bar", batchBusy)}
+            ], "ui-scenario-batch-bar", batchBusy || planPickBusy)}
           rowSelection={sel.rowSelection}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="场景列表没取到，以上方的加载失败提示为准"
@@ -1105,7 +1192,7 @@ function ScenariosWorkbench() {
       </ModalShell>
 
       {/* 彻底删除（回收站出口）：逐字输名二确（同套件/元素库口径）。
-          后果文案说的是实测语义：没有陪葬动作——没有任何表指回场景，删了就是删了。 */}
+          后果文案说的是实测语义：被未归档计划引用会被 409 拦截；除此之外没有其它资产陪葬。 */}
       <ModalShell centered open={purge !== null} size="sm" title="彻底删除场景"
         data-testid="ui-scenario-purge-modal"
         okText="彻底删除" cancelText="取消" confirmLoading={purging}
@@ -1115,7 +1202,8 @@ function ScenariosWorkbench() {
         <Space direction="vertical" style={{ width: "100%" }}>
           <Typography.Paragraph>
             彻底删除「{purge?.name}」后不可恢复，场景名会空出来。
-            场景没有「被引用」拦截轴——没有任何资产指回它，删除不牵连别的对象。
+            若它仍被未归档测试计划引用，服务端会拒绝删除并点名计划——请先在计划里解除关联（或归档该计划）。
+            除此之外没有其它资产随场景删除。
           </Typography.Paragraph>
           <Input data-testid="ui-scenario-purge-name" value={purgeName} autoFocus
             placeholder={"逐字输入场景名：" + (purge?.name ?? "")}
@@ -1183,6 +1271,74 @@ function ScenariosWorkbench() {
         onClose={() => setScheduleRow(null)}
         onSaved={() => setScheduleRow(null)} />
 
+      {/* 加入计划：复用通用 PlanPickerModal（subjectType=ui_scenario；无写位时入口不渲染）。 */}
+      <PlanPickerModal open={planPickOpen} projectId={pid} perms={perms}
+        subjectType="ui_scenario" subjectIds={planPickIds} scope="page"
+        testId="ui-scenario-plan-pick"
+        onSubmittingChange={setPlanPickBusy}
+        onClose={() => setPlanPickOpen(false)}
+        onDone={() => {
+          setPlanPickOpen(false);
+          sel.clear();
+          void load();
+        }} />
+
+      {/* 查看引用：计划轴经 plan_case_refs（无 plan:read 时抽屉只报数量不报计划名）。 */}
+      <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+        objectType="ui_scenario" objectId={refsRow?.id ?? ""} projectId={pid}
+        objectName={refsRow?.name} />
+
+      {/* 场景附件：上传/移除/下载走共享 Attachments；「关联已有文件」走 fileApi.linkAttachments。 */}
+      <ModalShell centered open={attRow !== null} size="lg"
+        title={"场景附件 · " + (attRow?.name ?? "")}
+        data-testid="ui-scenario-attachments-modal" cancelText="关闭"
+        onCancel={() => setAttRow(null)}
+        footer={(
+          <Space>
+            {canAttachCreate && canFileRead && (
+              <Button data-testid="ui-scenario-relate-btn" onClick={() => void openRelateFiles()}>
+                关联已有文件
+              </Button>
+            )}
+            <Button data-testid="ui-scenario-attachments-close" onClick={() => setAttRow(null)}>
+              关闭
+            </Button>
+          </Space>
+        )}>
+        {attRow && (
+          <Attachments key={attRow.id + ":" + attKey} projectId={pid}
+            targetType="ui_scenario" targetId={attRow.id}
+            canWrite={canAttachCreate} canDelete={canAttachDelete} />
+        )}
+      </ModalShell>
+
+      {/* 关联已有文件：列文件库现有文件 → 取 blob 关联到当前场景；不伪造上传/存储。 */}
+      <ModalShell centered open={relOpen} size="md" title="关联已有文件"
+        data-testid="ui-scenario-relate-modal" okText="关联" cancelText="取消"
+        confirmLoading={relBusy}
+        okButtonProps={{ "data-testid": "ui-scenario-relate-ok",
+          disabled: relLoading || relPicked.length === 0 }}
+        onOk={() => void submitRelateFiles()} onCancel={() => setRelOpen(false)}>
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          {relError && <Alert type="error" showIcon message={relError} />}
+          {relLoading && <Typography.Text type="secondary">正在加载文件库清单…</Typography.Text>}
+          {!relLoading && relFiles !== null && relFiles.length === 0 && !relError && (
+            <EmptyState compact title="文件库里还没有可关联的文件" />
+          )}
+          {relFiles !== null && relFiles.length > 0 && (
+            <Select mode="multiple" style={{ width: "100%" }}
+              data-testid="ui-scenario-relate-select"
+              placeholder="选择文件库里的文件"
+              value={relPicked}
+              onChange={(v) => setRelPicked((v as string[]) ?? [])}
+              options={relFiles.map((f) => ({ value: f.blobId, label: f.name }))} />
+          )}
+          <Typography.Text type="secondary" className="tp-text-sm">
+            从文件库现有文件里挑，关联的是文件当前内容；上传新附件请用附件卡里的「上传附件」。
+          </Typography.Text>
+        </Space>
+      </ModalShell>
+
       {dbgOpen && (
         <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
           error={dbgError} note={dbgNote} onClose={() => setDbgOpen(false)} />
@@ -1196,7 +1352,7 @@ export default function UiScenariosPage() {
   return (
     <div data-testid="page-ui-scenarios" className="tp-fill-stack">
       <PageHead title="UI 测试场景"
-        desc="把多步 UI 操作编成一个可重复执行的场景：一步跑完出一份报告，回收/彻底删除只动场景本身。" />
+        desc="把多步 UI 操作编成一个可重复执行的场景：一步跑完出一份报告，可加入测试计划、挂附件，回收/彻底删除只动场景本身。" />
       <ProjectGate>
         {project ? <ScenariosWorkbench /> : null}
       </ProjectGate>

@@ -48,7 +48,7 @@ export type ReferenceKind = "plan" | "scenario" | "defect" | "review";
  *  词表外的值**不发请求**：`plan_case_refs` 对词表外的 subject_type 走服务端 422
  *  （`testplan/services.py:1733-1741`，它刻意不回空桶），发出去只会拿回一句参数报错。 */
 export const REFERENCE_OBJECT_TYPES = [
-  "functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case",
+  "functional_case", "api_case", "scenario", "ui_case", "ui_scenario", "adb_case", "perf_case",
 ] as const;
 
 export type ReferenceObjectType = (typeof REFERENCE_OBJECT_TYPES)[number];
@@ -267,7 +267,8 @@ async function fetchScenarioAxis(objectType: ReferenceObjectType, objectId: stri
 const DEFECT_CASE_OBJECT_TYPES: readonly ReferenceObjectType[] = REFERENCE_OBJECT_TYPES.filter(
   // 由 REFERENCE_OBJECT_TYPES 过滤而不是新写一份列表：新写的那份是第三份真相，
   // 而这里要的恰恰是「后端那五值 ∩ 本层支持的六值」。相等性由测试逐字钉，不靠这行注释。
-  (t) => t !== "perf_case",
+  // ui_scenario 也不在后端 DEFECT_CASE_TYPES 五值内（发出去会 422），一并排除。
+  (t) => t !== "perf_case" && t !== "ui_scenario",
 );
 
 /** 评审轴适用的 objectType：**只有 `functional_case`**。依据是关联表本身 ——
@@ -384,7 +385,7 @@ const AXES: Array<{
   fetch: (objectType: ReferenceObjectType, objectId: string, projectId: string) => Promise<ReferenceGroup>;
 }> = [
   {
-    // 六类对象都能挂进计划（PLAN_LINK_SUBJECT_TYPES 就是这六个），所以计划轴全适用。
+    // 七类对象都能挂进计划（PLAN_LINK_SUBJECT_TYPES 就是这七个），所以计划轴全适用。
     kind: "plan", appliesTo: REFERENCE_OBJECT_TYPES, fetch: fetchPlanAxis,
   },
   {

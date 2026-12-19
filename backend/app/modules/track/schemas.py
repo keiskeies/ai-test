@@ -35,6 +35,7 @@ SUBJECT_TYPE_LABELS: dict[str, str] = {
     "adb_case": "ADB 用例",
     "functional_case": "功能用例",
     "perf_case": "性能用例",
+    "ui_scenario": "UI 场景",
 }
 # MS 那 4 张卡（本仓 6 类里显出的 4 类）：顺序＝前端 buckets 的出卡序。
 TRACK_DISPLAY_TYPES: tuple[str, ...] = ("api_case", "scenario", "perf_case", "ui_case")

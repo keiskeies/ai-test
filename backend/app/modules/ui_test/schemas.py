@@ -408,6 +408,14 @@ class UiScenarioCopyIn(BaseModel):
     module_set: bool = False
 
 
+class UiScenarioBatchDeleteIn(BaseModel):
+    """批量回收 UI 场景（对齐 UiCaseBatchDeleteIn：全有或全无，不提供批量 force）。
+    上限 500 与前端「选择所有数据」同尺。任一场景被未归档计划引用 → 409 整批不动。"""
+
+    project_id: str
+    scenario_ids: list[str] = Field(min_length=1, max_length=500)
+
+
 class UiScenarioBatchMoveIn(BaseModel):
     """批量移动场景模块（对齐 UiCaseBatchMoveIn：全有或全无；上限 500 同尺）。"""
 

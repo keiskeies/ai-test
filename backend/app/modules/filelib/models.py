@@ -24,8 +24,11 @@ STATUS_NORMAL = "normal"
 STATUS_RECYCLED = "recycled"
 # 0132：附件/关联目标扩到跨用例类型（MS FileAssociationType：API/CASE/SCENARIO/TEST_CASE，
 # 加上本仓的缺陷与性能用例）。存量行只有 bug/functional_case，新值只扩不缩。
+# 2026-12-12：ui_scenario 接入附件（复用既有 file_link.target_type 字符串列，无新表/新列；
+# 权限与审计沿用 file_attachment_* 三服务）。
 TARGET_TYPES: tuple[str, ...] = (
-    "bug", "functional_case", "api_definition", "api_case", "scenario", "perf_case")
+    "bug", "functional_case", "api_definition", "api_case", "scenario", "perf_case",
+    "ui_scenario")
 LINK_ROLES: tuple[str, ...] = ("attachment", "richtext")
 MODULE_TYPES: tuple[str, ...] = ("folder", "repository")
 

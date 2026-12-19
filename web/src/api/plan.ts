@@ -265,6 +265,7 @@ export type PlanStatusSummary = {
     api_case: number;
     scenario: number;
     ui_case: number;
+    ui_scenario?: number;
     adb_case: number;
     /** D340：性能用例（压测只写 perf_run，结论读侧单独走，不进 run_record）。 */
     perf_case: number;

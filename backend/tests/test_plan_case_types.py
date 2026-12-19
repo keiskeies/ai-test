@@ -35,7 +35,7 @@ from app.modules.functional.models import FunctionalCase
 from app.modules.performance.models import PerfCase
 from app.modules.scenario.models import Scenario
 from app.modules.testplan.schemas import PLAN_CASE_TYPE_TABS, PLAN_LINK_SUBJECT_TYPES
-from app.modules.ui_test.models import UiCase
+from app.modules.ui_test.models import UiCase, UiScenario
 
 _BASE = "/api/v1"
 
@@ -70,6 +70,8 @@ async def _seed_subject(session, subject_type: str, pid: str, *, row_id: str, na
         s = Scenario(id=row_id, project_id=pid, name=name, step_graph={"version": 1, "nodes": []})
     elif subject_type == "ui_case":
         s = UiCase(id=row_id, project_id=pid, name=name, steps=[])
+    elif subject_type == "ui_scenario":
+        s = UiScenario(id=row_id, project_id=pid, name=name, steps=[])
     elif subject_type == "adb_case":
         s = AdbCase(id=row_id, project_id=pid, name=name, steps=[])
     elif subject_type == "perf_case":
