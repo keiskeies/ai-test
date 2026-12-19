@@ -33,11 +33,26 @@ import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { validateCommands } from "../ui/commands";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { assetPriorityColumn, assetUpdatedColumn } from "../ui/assetColumns";
+import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
 import type { Page } from "../api/api";
 
 type Row = UiScenarioRow;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
+
+// 列设置候选（D690 验收修）：键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
+// 负责人/更新时间是 P2 元信息，默认收起 → 首屏 7 列（AGENTS §6 ≤8）。
+// 回收站两列（delby/delat）hideInSetting 不入候选；行操作列无 key 不入候选。
+const UI_SCENARIO_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "priority", label: "优先级" },
+  { key: "enabled", label: "启用" },
+  { key: "step_count", label: "步骤数" },
+  { key: "owner", label: "负责人", defaultHidden: true },
+  { key: "last", label: "最近结果" },
+  { key: "upd", label: "更新时间", defaultHidden: true },
+];
 
 /** 新建 / 编辑弹窗的两种打开态共用一个 state：new 无初值，edit 带整行。 */
 type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
@@ -70,6 +85,9 @@ function ScenariosWorkbench() {
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
   // 不静默把 uuid 当名字摊出去——同 uiCases.tsx:437 的口径。
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
+  // 列偏好（D690 验收修）：defaultHidden 声明了就要接 applyColumnPrefs 才生效，
+  // 否则负责人/更新时间照画、首屏 9 列超 ≤8。与 uiCases/scenes 同一套 useColumnPrefs。
+  const [colPref, setColPref] = useColumnPrefs("ui_scenario", UI_SCENARIO_COL_CHOICES.map((c) => c.key));
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -323,70 +341,9 @@ function ScenariosWorkbench() {
     finally { setPurging(false); }
   }
 
-  return (
-    <>
-      <ListPanel toolbar={(
-        <FilterBar
-          actions={(<>
-            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-scenario-reload"
-              aria-label="刷新" onClick={() => void load()} /></Tooltip>
-            {/* 回收站是这一页唯一的视图轴（附加数组同一次取数，与套件页同形）。 */}
-            <Button data-testid="ui-scenario-recycled" type={inRecycled ? "primary" : "default"}
-              onClick={() => toggleRecycled(!inRecycled)}>
-              {inRecycled ? "退出回收站" : "♻ 回收站"}
-            </Button>
-            {canCreate && !inRecycled && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new"
-                onClick={openNew}>新建场景</Button>
-            )}
-          </>)}>
-          <Input.Search data-testid="ui-scenario-search" allowClear style={{ width: 220 }}
-            placeholder="搜场景名" value={kw} onChange={(e) => setKw(e.target.value)} />
-        </FilterBar>
-      )}>
-        {/* 刻意不给 ×：空态与脚注都读 loadError，关掉这条会把「场景没取到」
-            擦成「还没有场景」——能消证的错误提示比没有更会骗人（uiCases 同口径）。 */}
-        {loadError && (
-          <Alert type="error" showIcon style={{ margin: "0 12px 8px" }} data-testid="ui-scenario-load-error"
-            message="场景列表加载失败" description={loadError} />
-        )}
-        {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
-        <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
-          batchMenu={rowSelBatch(sel.bulk, shownRecycled
-            ? (canUpdate
-              ? [{ key: "restore", label: "批量恢复", testId: "ui-scenario-batch-restore", onClick: batchRestore }]
-              : [{
-                key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
-                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
-              }])
-            : (canDelete
-              ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-scenario-batch-recycle", onClick: batchRecycle }]
-              : [{
-                key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
-                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
-              }]), "ui-scenario-batch-bar", batchBusy)}
-          rowSelection={sel.rowSelection}
-          locale={{ emptyText: loadError ? (
-            <EmptyState variant="error" title="场景列表没取到，以上方的加载失败提示为准"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : (
-            // D417：变体与把手读同一条 isFiltered；回收站不是筛选（uiCases 裁定 B 同口径），
-            // 空回收站不塞 CTA；无新建权限那句直说，不指路右上角。
-            <EmptyState
-              variant={shownRecycled ? "first" : isFiltered ? "filtered" : "first"}
-              title={shownRecycled ? "回收站是空的"
-                : isFiltered ? "当前筛选下没有场景"
-                : canCreate ? "还没有场景" : "还没有场景（你没有新建权限）"}
-              desc={shownRecycled
-                ? "场景放入回收站后可恢复或彻底删除；这里没有别的动作。" : undefined}
-              primary={shownRecycled ? undefined : isFiltered ? (
-                <Button size="small" data-testid="ui-scenario-empty-clear" onClick={() => setKw("")}>清除筛选</Button>
-              ) : canCreate ? (
-                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new-empty"
-                  onClick={openNew}>新建场景</Button>
-              ) : undefined} />
-          ) }}
-          columns={[
+  // 列定义（D690 验收修：提取为 allCols 供 applyColumnPrefs 消费，首屏默认收起负责人/更新时间）。
+  // 显式 ColumnsType<Row> 标注让 render 回调参数获得上下文类型（内联进 applyColumnPrefs 会丢推断）。
+  const allCols: Array<ColumnsType<Row>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
             { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
               <span data-testid="ui-scenario-row-name">{v}</span>) },
             assetPriorityColumn<Row>({ key: "priority", testId: (r) => "ui-scenario-prio-" + r.priority }),
@@ -454,7 +411,74 @@ function ScenariosWorkbench() {
                     ]} />
                 ) : null)
             ) },
-          ]}
+          ];
+
+  return (
+    <>
+      <ListPanel toolbar={(
+        <FilterBar
+          actions={(<>
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-scenario-reload"
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            <ColumnSettingsPopover allColumns={UI_SCENARIO_COL_CHOICES} pref={colPref}
+              onChange={setColPref} />
+            {/* 回收站是这一页唯一的视图轴（附加数组同一次取数，与套件页同形）。 */}
+            <Button data-testid="ui-scenario-recycled" type={inRecycled ? "primary" : "default"}
+              onClick={() => toggleRecycled(!inRecycled)}>
+              {inRecycled ? "退出回收站" : "♻ 回收站"}
+            </Button>
+            {canCreate && !inRecycled && (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new"
+                onClick={openNew}>新建场景</Button>
+            )}
+          </>)}>
+          <Input.Search data-testid="ui-scenario-search" allowClear style={{ width: 220 }}
+            placeholder="搜场景名" value={kw} onChange={(e) => setKw(e.target.value)} />
+        </FilterBar>
+      )}>
+        {/* 刻意不给 ×：空态与脚注都读 loadError，关掉这条会把「场景没取到」
+            擦成「还没有场景」——能消证的错误提示比没有更会骗人（uiCases 同口径）。 */}
+        {loadError && (
+          <Alert type="error" showIcon style={{ margin: "0 12px 8px" }} data-testid="ui-scenario-load-error"
+            message="场景列表加载失败" description={loadError} />
+        )}
+        {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
+        <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          batchMenu={rowSelBatch(sel.bulk, shownRecycled
+            ? (canUpdate
+              ? [{ key: "restore", label: "批量恢复", testId: "ui-scenario-batch-restore", onClick: batchRestore }]
+              : [{
+                key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
+                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
+              }])
+            : (canDelete
+              ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-scenario-batch-recycle", onClick: batchRecycle }]
+              : [{
+                key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
+                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
+              }]), "ui-scenario-batch-bar", batchBusy)}
+          rowSelection={sel.rowSelection}
+          locale={{ emptyText: loadError ? (
+            <EmptyState variant="error" title="场景列表没取到，以上方的加载失败提示为准"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          ) : (
+            // D417：变体与把手读同一条 isFiltered；回收站不是筛选（uiCases 裁定 B 同口径），
+            // 空回收站不塞 CTA；无新建权限那句直说，不指路右上角。
+            <EmptyState
+              variant={shownRecycled ? "first" : isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下没有场景"
+                : canCreate ? "还没有场景" : "还没有场景（你没有新建权限）"}
+              desc={shownRecycled
+                ? "场景放入回收站后可恢复或彻底删除；这里没有别的动作。" : undefined}
+              primary={shownRecycled ? undefined : isFiltered ? (
+                <Button size="small" data-testid="ui-scenario-empty-clear" onClick={() => setKw("")}>清除筛选</Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new-empty"
+                  onClick={openNew}>新建场景</Button>
+              ) : undefined} />
+          ) }}
+          columns={applyColumnPrefs(allCols, colPref)}
         />
         <div className="tp-panel-foot">
           <Typography.Text type="secondary" className="tp-text-sm">
