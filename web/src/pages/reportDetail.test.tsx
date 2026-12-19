@@ -2249,3 +2249,67 @@ describe("P1⑨ 资源池露出（概览卡）", () => {
     expect(screen.getByTestId("report-detail-pool").textContent).toBe("—");
   });
 });
+
+// ── D687：步骤树「错误报告 / 未执行」过滤（对齐 MS ApiReportDetail 的 v-if 腿）──────────
+// 诚实口径：本仓步骤没有 error_code/un_execute 两个 MS 专有列，等价物就是步骤终态——
+// 「错误报告」= status==="error"（请求失败），「未执行」= status==="skip"（跳过）。
+// 钉三件事：①条件显示（报告里没有那类步时整组不画）；②过滤只动左树、命中行连祖先链保留；
+// ③筛出空集时给一句人话而不是裸空树。
+describe("D687 步骤树错误报告/未执行过滤", () => {
+  const STEP = (key: string, status: string, parent: string | null = null) =>
+    ({ step_key: key, kind: "http_direct", status, parent_step_key: parent,
+      subject_name: null, elapsed_ms: 100, attempts: 1, row_no: 0, pass_rows: null, total_rows: null });
+
+  async function renderSteps(steps: ReportDetail["steps"]) {
+    mockBackend({ ...REPORT, steps } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+  }
+
+  it("报告里没有 error/skip 步：整组过滤钮不画（条件显示，不画永远筛出空集的死钮）", async () => {
+    await renderSteps([STEP("login", "pass"), STEP("post", "fail")]);
+    expect(screen.queryByTestId("report-step-filter")).toBeNull();
+  });
+
+  it("有 error 步：出「错误报告」钮；选它只剩 error 步（含祖先链）", async () => {
+    await renderSteps([STEP("container", "pass"), STEP("child", "error", "container"), STEP("ok", "pass")]);
+    const group = screen.getByTestId("report-step-filter");
+    expect(within(group).queryByText("错误报告")).not.toBeNull();
+    fireEvent.click(within(group).getByText("错误报告"));
+    const rows = screen.getAllByTestId("report-step-row").map((n) => n.getAttribute("data-key"));
+    expect(rows).toEqual(["container", "child"]);
+  });
+
+  it("有 skip 步：出「未执行」钮；选它只剩 skip 步", async () => {
+    await renderSteps([STEP("a", "pass"), STEP("b", "skip"), STEP("c", "error")]);
+    const group = screen.getByTestId("report-step-filter");
+    expect(within(group).getByText("未执行")).not.toBeNull();
+    expect(within(group).getByText("错误报告")).not.toBeNull();
+    fireEvent.click(within(group).getByText("未执行"));
+    const rows = screen.getAllByTestId("report-step-row").map((n) => n.getAttribute("data-key"));
+    expect(rows).toEqual(["b"]);
+  });
+
+  it("只有 error 没有 skip：只出「错误报告」钮，不出「未执行」", async () => {
+    await renderSteps([STEP("a", "pass"), STEP("b", "error")]);
+    const group = screen.getByTestId("report-step-filter");
+    expect(within(group).getByText("错误报告")).not.toBeNull();
+    expect(within(group).queryByText("未执行")).toBeNull();
+  });
+
+  it("只有 skip 没有 error：只出「未执行」钮，不出「错误报告」", async () => {
+    await renderSteps([STEP("a", "pass"), STEP("b", "skip")]);
+    const group = screen.getByTestId("report-step-filter");
+    expect(within(group).getByText("未执行")).not.toBeNull();
+    expect(within(group).queryByText("错误报告")).toBeNull();
+  });
+
+  it("过滤只动左树：切回「全部」后两步都在（序随 summary_graph，不钉数组序）", async () => {
+    await renderSteps([STEP("login", "pass"), STEP("post", "error")]);
+    const group = screen.getByTestId("report-step-filter");
+    fireEvent.click(within(group).getByText("错误报告"));
+    expect(screen.getAllByTestId("report-step-row").map((n) => n.getAttribute("data-key")).sort()).toEqual(["post"]);
+    fireEvent.click(within(group).getByText("全部"));
+    expect(screen.getAllByTestId("report-step-row").map((n) => n.getAttribute("data-key")).sort()).toEqual(["login", "post"]);
+  });
+});

@@ -13,7 +13,7 @@
 //     代价在 UI 运行上明说（③钉它不许撒到 API/场景报告上）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Descriptions, Radio, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
 import { BugOutlined, CloseOutlined, DownloadOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -164,6 +164,31 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
     m.set(s.parent_step_key, list);
   }
   return m;
+}
+
+// D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
+// 命中口径直接读步骤终态：「错误报告」= status==="error"（请求失败），「未执行」= status==="skip"
+// （跳过）。不引入第二套状态词表——STEP_STATUSES 是唯一真相源（shared/runVocab.ts:77-85）。
+export type StepFilter = "all" | "error" | "skip";
+
+/** 过滤 + 祖先保链：命中行连同它的全部祖先链一起保留（否则容器步被滤掉后，
+ *  命中的子行就成了无父孤儿、左树画不出来）。all 原样返回。 */
+export function filterStepRows(steps: ReportStepSummary[], f: StepFilter): ReportStepSummary[] {
+  if (f === "all") return steps;
+  const byKey = new Map(steps.map((s) => [s.step_key, s]));
+  const keep = new Set<string>();
+  for (const s of steps) {
+    if (s.status !== f) continue;
+    // 自身 + 一路向上的祖先都进保留集（parent_step_key 缺失即止，防环：seen 兜底）。
+    let cur: ReportStepSummary | undefined = s;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.step_key)) {
+      seen.add(cur.step_key);
+      keep.add(cur.step_key);
+      cur = cur.parent_step_key ? byKey.get(cur.parent_step_key) : undefined;
+    }
+  }
+  return steps.filter((s) => keep.has(s.step_key));
 }
 
 function StepTree(props: {
@@ -364,6 +389,11 @@ function Detail() {
   const [rerunning, setRerunning] = useState(false);
   const [rerunBatch, setRerunBatch] = useState(false);
   const [pilotBusy, setPilotBusy] = useState(false);
+  // D687：步骤树按状态过滤（对齐 MS ApiReportDetail 的「错误报告 / 未执行」v-if 腿）。
+  // 诚实口径：本仓步骤没有 error_code/un_execute 这两个 MS 专有列，等价物就是步骤终态——
+  // 「错误报告」= status==="error"（请求失败，STEP_STATUSES 词表），「未执行」= status==="skip"
+  // （跳过）。过滤只作用于左树展示，不动右栏选中态与画布（见下方 filter 的 useEffect 兜底）。
+  const [stepFilter, setStepFilter] = useState<"all" | "error" | "skip">("all");
   // D422 §4.8.3 消费端（D425 排位依赖的那份读模型）：flaky 推断只在详情页取——
   // 单份报告一次请求；列表侧不拉（⋯ 逐行拉它既贵又会被读成「这一行的稳定性」，D425 §4）。
   const [flaky, setFlaky] = useState<FlakyOut | null>(null);
@@ -473,6 +503,13 @@ function Detail() {
   // 位置在 early return 之前：hook 不能有条件跑（下面两条 return 会跳过它）。
   const treeHints = useMemo(() => stepTreeHints(report?.summary_graph), [report?.summary_graph]);
 
+  // D687：报告载荷换了（首次装载 / running 轮询）⇒ 过滤回「全部」，不把上一份报告的
+  // 过滤状态带到下一份（与 marks 的「载荷换就跟服务端走」同一条纪律）。
+  const reportIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (report && reportIdRef.current !== report.id) { reportIdRef.current = report.id; setStepFilter("all"); }
+  }, [report]);
+
   if (failed && !report) {
     return <Alert type="error" showIcon message="报告没取到"
       description="链接可能过期、报告属于别的项目，或网络不通" style={{ margin: 24 }} />;
@@ -480,6 +517,12 @@ function Detail() {
   if (!report) return <SkeletonDetail testId="report-loading" rows={6} />;
 
   const st = vocabMeta(STATUSES, report.status);
+  // D687：过滤选项**条件显示**（对齐 MS ApiReportDetail 的 v-if）：报告里根本没有
+  // error/skip 步时，对应的过滤项不画——画一个永远筛出空集的死钮是假入口。
+  const hasErrorStep = report.steps.some((s) => s.status === "error");
+  const hasSkipStep = report.steps.some((s) => s.status === "skip");
+  const stepFilterVisible = hasErrorStep || hasSkipStep;
+  const visibleSteps = stepFilter === "all" ? report.steps : filterStepRows(report.steps, stepFilter);
   const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
   const subjType = SUBJECT_TYPES[report.subject_type]; // 未知类型渲染原文，绝不回落成「接口」（R112）
   // L-1：概览卡标题里的对象名 = 回用例/场景详情的去处。路由与前缀的唯一真相源是
@@ -881,10 +924,28 @@ function Detail() {
           用 dvh 不用 vh：移动端地址栏收起时 vh 不变而视觉高度变大，滚动区会突然短一截。 */}
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
+          extra={stepFilterVisible ? (
+            /* D687：错误报告 / 未执行 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
+               报告里没有 error/skip 步时整组不画（见上方 stepFilterVisible）。 */
+            <Radio.Group size="small" value={stepFilter} data-testid="report-step-filter"
+              onChange={(e) => setStepFilter(e.target.value as StepFilter)}>
+              <Radio.Button value="all">全部</Radio.Button>
+              {hasErrorStep && <Radio.Button value="error">错误报告</Radio.Button>}
+              {hasSkipStep && <Radio.Button value="skip">未执行</Radio.Button>}
+            </Radio.Group>
+          ) : undefined}
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤清单">
-            <StepTree steps={report.steps} active={active} hints={treeHints} marks={marks}
-              onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
+            {visibleSteps.length === 0 ? (
+              <div data-testid="report-step-filter-empty" style={{ padding: "12px 12px" }}>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {stepFilter === "error" ? "这份报告没有「请求失败」的步骤" : "这份报告没有「跳过」的步骤"}
+                </Typography.Text>
+              </div>
+            ) : (
+              <StepTree steps={visibleSteps} active={active} hints={treeHints} marks={marks}
+                onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
+            )}
           </ScrollArea>
         </Card>
         {canvasDecision.mode === "compact" ? (
