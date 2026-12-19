@@ -7,7 +7,7 @@
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import CustomFieldForm from "./CustomFields";
-import type { TemplateField } from "../api/projectMeta";
+import type { FieldType, TemplateField } from "../api/projectMeta";
 
 // antd Select/Radio 要 matchMedia（全仓同款桩）。
 Object.defineProperty(window, "matchMedia", {
@@ -49,7 +49,9 @@ describe("CustomFieldForm", () => {
   });
 
   it("未知类型原样渲染只读文本（R112）", () => {
-    render(<CustomFieldForm fields={[f({ type: "weird_type" })]} values={{}} onChange={() => {}} />);
+    // 未知类型是后端可能回传的陌生码，测试故意构造一个不在 FieldType 里的值；
+    // TemplateField.type 是闭合联合，这里只在夹具处对这一个值断言一次类型边界。
+    render(<CustomFieldForm fields={[f({ type: "weird_type" as unknown as FieldType })]} values={{}} onChange={() => {}} />);
     expect(screen.getByText("未知字段类型：weird_type")).toBeTruthy();
   });
 

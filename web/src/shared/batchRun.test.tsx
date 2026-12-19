@@ -5,6 +5,7 @@
 //      带 BOM 头、文件名含条数；空行不下载。
 // 用 .tsx：exportRowsCsv 要动 document/Blob，而 vitest 只让 *.test.tsx 进 jsdom。
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import type { MockInstance } from "vitest";
 import { runEach, announceBatch, exportRowsCsv } from "./batchRun";
 
 type Item = { id: string; name: string };
@@ -37,12 +38,15 @@ describe("runEach", () => {
 });
 
 describe("announceBatch", () => {
-  let success: ReturnType<typeof vi.fn>;
-  let warning: ReturnType<typeof vi.fn>;
+  // antd 的 message.success/warning 是带 callable 属性的对象方法，vitest 2.1.9 的
+  // spyOn 对这种形状推不出 Mock<Procedure>（TS2322）。spyOn 运行时行为不变，
+  // 这里只把变量类型写成 vitest 自己导出的 MockInstance（spyOn 的实际返回类型）。
+  let success: MockInstance<(...args: string[]) => void>;
+  let warning: MockInstance<(...args: string[]) => void>;
   beforeEach(async () => {
     const antd = await import("antd");
-    success = vi.spyOn(antd.message, "success");
-    warning = vi.spyOn(antd.message, "warning");
+    success = vi.spyOn(antd.message, "success") as unknown as MockInstance<(...args: string[]) => void>;
+    warning = vi.spyOn(antd.message, "warning") as unknown as MockInstance<(...args: string[]) => void>;
   });
   afterEach(() => vi.restoreAllMocks());
 
