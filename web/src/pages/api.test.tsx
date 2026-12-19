@@ -519,6 +519,85 @@ describe("接口定义批量复制（D698）", () => {
   });
 });
 
+
+// ── 0124 缺口 P2-9：复制版本数据（对位 MS copyCaseByVersion）─────────────────────
+// 钉：① 勾 2 行 → 复制版本数据 → 选源版本 → POST copy-by-version 恰好带 version_id + 这 2 个 id；
+//     ② 后端逐条回报（copied/skipped），跳过条目点名进 warning，不假装整批成功。
+describe("复制版本数据（0124 P2-9）", () => {
+  const VERSIONS = [{ id: "v1", name: "v1.0.0", latest: true }, { id: "v2", name: "v2.0.0", latest: false }];
+  function mockVerBackend(rows: ApiDef[], out: { status: number; body: unknown }) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/project-version-options")) {
+        return { ok: true, status: 200, json: async () => VERSIONS } as unknown as Response;
+      }
+      if (method === "POST" && url.includes("/api-definitions/copy-by-version")) {
+        return { ok: out.status < 400, status: out.status, json: async () => out.body } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items: rows, next_cursor: null }
+        : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  function rowBoxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+  function copyVerBodies(): Record<string, unknown>[] {
+    return (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String(c[0]).includes("/api-definitions/copy-by-version"))
+      .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
+  }
+  /** 打开源版本下拉并点中文本匹配的选项（antd Select 浮层挂 document，同 CaseList.d685 pickOption 手法）。 */
+  async function pickVerOption(label: string): Promise<void> {
+    const sel = screen.getByTestId("api-copy-by-version-source");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") ?? sel);
+    await waitFor(() => expect(document.querySelector(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden)")).toBeTruthy());
+    const opts = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"));
+    const hit = opts.find((o) => o.textContent?.includes(label));
+    expect(hit, "选项「" + label + "」不在下拉里").toBeTruthy();
+    fireEvent.click(hit!);
+  }
+
+  it("勾 2 行 → 复制版本数据 → 选源版本 → POST 恰好带 version_id + 这 2 个 id", async () => {
+    mockVerBackend([def({ id: "d1" }), def({ id: "d2", name: "创建订单" }), def({ id: "d3", name: "取消订单" })],
+      { status: 200, body: { ok: true, copied: [{ definition_id: "d1", moved: 2 }, { definition_id: "d2", moved: 1 }], skipped: [] } });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect((await screen.findAllByTestId("api-row")).length).toBe(3);
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(rowBoxes()[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-copy-by-version"));
+    // 源版本下拉：选 v1（antd Select 浮层挂 document，用 pickVerOption 手法）
+    await pickVerOption("v1.0.0");
+    fireEvent.click(await screen.findByTestId("api-copy-by-version-ok"));
+    await waitFor(() => expect(copyVerBodies().length).toBe(1));
+    expect(copyVerBodies()[0].project_id).toBe("p1");
+    expect(copyVerBodies()[0].version_id).toBe("v1");
+    expect([...(copyVerBodies()[0].definition_ids as string[])].sort()).toEqual(["d1", "d2"]);
+    // 成功后：勾选清空 ⇒ 批量菜单消失
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+  });
+
+  it("后端回报跳过：跳过条目点名进 warning，不假装整批成功", async () => {
+    mockVerBackend([def({ id: "d1" }), def({ id: "d2", name: "创建订单" })],
+      { status: 200, body: { ok: true, copied: [{ definition_id: "d1", moved: 3 }], skipped: [{ definition_id: "d2", reason: "回收站" }] } });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect((await screen.findAllByTestId("api-row")).length).toBe(2);
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(rowBoxes()[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-copy-by-version"));
+    await pickVerOption("v1.0.0");
+    fireEvent.click(await screen.findByTestId("api-copy-by-version-ok"));
+    // 诚实回报：复制 1 个、跳过 1 个，跳过的点名
+    await waitFor(() => expect(document.body.textContent).toContain("1 个跳过"));
+    expect(document.body.textContent).toContain("回收站");
+  });
+});
+
 // ── D252：回收站批量恢复（与 D251 对称）────────────────────────────────────────
 // 钉：① 回收站视图也能勾行，确认后 POST batch-restore 带 ids；② 404（有行不在回收站）
 //     时整批不动、选择保留——用户得能照着错误改名单。

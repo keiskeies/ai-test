@@ -1211,6 +1211,11 @@ function ApiWorkbench() {
   const [batchCopyOpen, setBatchCopyOpen] = useState(false);
   const [batchCopyModule, setBatchCopyModule] = useState<string>(COPY_FOLLOW);
   const [batchCopying, setBatchCopying] = useState(false);
+  // 0124 缺口 P2-9：复制版本数据——把某个源版本的用例按名搬到选中的目标定义上（对位 MS copyCaseByVersion）。
+  // 只搬用例不搬定义；目标无同名插入、有同名覆盖。源版本必选（没有源就没有可搬的用例）。
+  const [copyVerOpen, setCopyVerOpen] = useState(false);
+  const [copyVerSource, setCopyVerSource] = useState<string>("__choose__");
+  const [copyVerBusy, setCopyVerBusy] = useState(false);
   async function submitBatchCopy(): Promise<void> {
     setBatchCopying(true);
     try {
@@ -1233,6 +1238,27 @@ function ApiWorkbench() {
       await reload();
     } catch { /* client 已 toast（重复 id 422 / 回收站源 404 整批不动原话） */ }
     finally { setBatchCopying(false); }
+  }
+
+  /** 0124：把源版本的用例按名复制到选中的目标定义上。诚实回报：搬了几条目标、跳过几条（回收/不可见）。 */
+  async function submitCopyByVersion(): Promise<void> {
+    if (copyVerSource === "__choose__") return; // 没选源版本不放行（按钮置灰，这里再兜一道）
+    setCopyVerBusy(true);
+    try {
+      const out = await post<{ copied: { definition_id: string; moved: number }[]; skipped: { definition_id: string; reason: string }[] }>("/api-definitions/copy-by-version", {
+        project_id: pid, version_id: copyVerSource, definition_ids: selected,
+      });
+      const movedN = out.copied.reduce((s, c) => s + c.moved, 0);
+      if (out.skipped.length === 0) {
+        message.success("已把源版本用例复制到 " + out.copied.length + " 个接口，共 " + movedN + " 条用例");
+      } else {
+        message.warning("已复制到 " + out.copied.length + " 个接口（" + movedN + " 条用例），" + out.skipped.length + " 个跳过：" + out.skipped.map((s) => s.reason).join("；"));
+      }
+      setCopyVerOpen(false); setCopyVerSource("__choose__");
+      clearSel();
+      await reload();
+    } catch { /* client 已 toast */ }
+    finally { setCopyVerBusy(false); }
   }
 
   // 批量编辑：三态一律用显式哨兵，绝不用 undefined 兼职「清除」——
@@ -1557,6 +1583,13 @@ function ApiWorkbench() {
           { key: "batch-copy", label: "批量复制", testId: "api-batch-copy",
             onClick: () => { setBatchCopyModule(COPY_FOLLOW); setBatchCopyOpen(true); } },
         ] : []),
+
+        // 0124 缺口 P2-9：复制版本数据走 canUpdate（copy_by_version 后端守 api:def:update，
+        // 对位 MS PROJECT_API_DEFINITION_READ_EDIT_API）——它改的是选中接口的用例，不是另起新资产。
+        ...(canUpdate ? [{
+          key: "copy-by-version", label: "复制版本数据", testId: "api-copy-by-version",
+          onClick: () => { setCopyVerSource("__choose__"); setCopyVerOpen(true); },
+        }] : []),
 
         ...(canDelete ? [{
           key: "recycle", label: "批量回收", danger: true, testId: "api-batch-delete",
@@ -2144,6 +2177,24 @@ function ApiWorkbench() {
               { value: COPY_FOLLOW, label: "跟随各自源所在模块" },
               ...moveOptions,
             ]} />
+        </EditorField>
+      </Modal>
+
+      {/* 0124 缺口 P2-9：复制版本数据——把某个源版本的用例按名搬到选中的目标定义上（对位 MS copyCaseByVersion）。
+          文案说清三件事：只搬用例不搬定义；目标无同名插入、有同名覆盖；源版本必选。 */}
+      <Modal centered open={copyVerOpen} title={"复制版本数据到 " + selected.length + " 个接口"}
+        okText="复制" cancelText="取消" confirmLoading={copyVerBusy} destroyOnHidden
+        okButtonProps={{ "data-testid": "api-copy-by-version-ok", disabled: copyVerSource === "__choose__" }}
+        onOk={() => void submitCopyByVersion()} onCancel={() => setCopyVerOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          把所选源版本里的用例，按用例名搬到这几个接口上：目标没有同名用例就新增，有同名就覆盖（保留它的排序）。
+          只搬用例、不搬接口定义本身；回收站里的接口会跳过并点名。
+        </Typography.Paragraph>
+        <EditorField label="从哪个版本的用例复制">
+          <Select data-testid="api-copy-by-version-source" style={{ width: "100%" }}
+            value={copyVerSource} onChange={setCopyVerSource}
+            placeholder="选择源版本"
+            options={[{ value: "__choose__", label: "请选择源版本" }, ...versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))]} />
         </EditorField>
       </Modal>
 
