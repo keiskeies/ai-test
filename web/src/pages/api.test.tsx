@@ -450,6 +450,75 @@ describe("接口定义批量回收（D251）", () => {
   });
 });
 
+// ── D698：接口定义批量复制（对位 MS ApiDefinitionController.batchCopy）──────────────
+// 钉：① 勾 2 行 → 批量复制 → POST batch-copy 恰好带这 2 个 id，成功后清选择并重拉；
+//     ② 后端逐条回报（copied/failed），失败条目点名进 warning，不假装整批成功。
+describe("接口定义批量复制（D698）", () => {
+  function mockCopyBackend(rows: ApiDef[], batch: { status: number; body: unknown }) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.includes("/api-definitions/batch-copy")) {
+        return { ok: batch.status < 400, status: batch.status,
+          json: async () => batch.body } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items: rows, next_cursor: null }
+        : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  function rowBoxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+  function copyBodies(): Record<string, unknown>[] {
+    return (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String(c[0]).includes("/api-definitions/batch-copy"))
+      .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
+  }
+
+  it("勾 2 行 → 批量复制 → POST batch-copy 恰好带这 2 个 id；成功后清选择并重拉", async () => {
+    mockCopyBackend([def({ id: "d1" }), def({ id: "d2", name: "创建订单" }),
+      def({ id: "d3", name: "取消订单" })],
+      { status: 200, body: { ok: true,
+        copied: [def({ id: "c1", name: "查询订单 - 副本" }), def({ id: "c2", name: "创建订单 - 副本" })],
+        failed: [] } });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect((await screen.findAllByTestId("api-row")).length).toBe(3);
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(rowBoxes()[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-copy"));
+    // 批量复制 Modal：默认「跟随各自源所在模块」，直接确认
+    fireEvent.click(await screen.findByTestId("api-batch-copy-ok"));
+    await waitFor(() => expect(copyBodies().length).toBe(1));
+    expect(copyBodies()[0].project_id).toBe("p1");
+    expect([...(copyBodies()[0].definition_ids as string[])].sort()).toEqual(["d1", "d2"]);
+    // 默认跟随源：不发 module_set / module_id
+    expect(copyBodies()[0].module_set).toBeUndefined();
+    expect(copyBodies()[0].module_id).toBeUndefined();
+    // 成功后：勾选清空 ⇒ 批量菜单消失，且列表重拉
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("api-batch-bar")).toBeNull();
+  });
+
+  it("后端逐条回报：失败条目点名进 warning，不假装整批成功", async () => {
+    mockCopyBackend([def({ id: "d1" }), def({ id: "d2", name: "创建订单" })],
+      { status: 200, body: { ok: true,
+        copied: [def({ id: "c2", name: "创建订单 - 副本" })],
+        failed: [{ definition_id: "d1", code: "conflict", message: "接口名已存在" }] } });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect((await screen.findAllByTestId("api-row")).length).toBe(2);
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(rowBoxes()[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-copy"));
+    fireEvent.click(await screen.findByTestId("api-batch-copy-ok"));
+    // 诚实回报：成功 1 个、失败 1 个，失败的逐条点名
+    await waitFor(() => expect(document.body.textContent).toContain("已复制 1 个，1 个失败"));
+    expect(document.body.textContent).toContain("接口名已存在");
+  });
+});
+
 // ── D252：回收站批量恢复（与 D251 对称）────────────────────────────────────────
 // 钉：① 回收站视图也能勾行，确认后 POST batch-restore 带 ids；② 404（有行不在回收站）
 //     时整批不动、选择保留——用户得能照着错误改名单。

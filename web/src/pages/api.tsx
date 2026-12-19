@@ -1204,6 +1204,37 @@ function ApiWorkbench() {
     finally { setCopying(false); }
   }
 
+  // D698 批量复制接口（对位 MS ApiDefinitionController.batchCopy）。与单条复制同一诚实口径：
+  // 只复制定义不带用例；撞名/配额满这类「合并完才知道」的事实进 failed 逐条报，不假装整批成功。
+  // 落点是批次级的（整批副本落到同一模块），与单条复制的「跟随源」默认刻意不同——批量时
+  // 用户是想把一批接口归置到一处，逐个跟随源反而散得到处都是。默认仍给「跟随源」兜底。
+  const [batchCopyOpen, setBatchCopyOpen] = useState(false);
+  const [batchCopyModule, setBatchCopyModule] = useState<string>(COPY_FOLLOW);
+  const [batchCopying, setBatchCopying] = useState(false);
+  async function submitBatchCopy(): Promise<void> {
+    setBatchCopying(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, definition_ids: selected };
+      if (batchCopyModule !== COPY_FOLLOW) {
+        body.module_set = true;
+        body.module_id = batchCopyModule === "__unfiled__" ? null : batchCopyModule;
+      }
+      const out = await post<{ copied: ApiDef[]; failed: { definition_id: string; code: string; message: string }[] }>("/api-definitions/batch-copy", body);
+      const okN = out.copied.length;
+      const badN = out.failed.length;
+      if (badN === 0) {
+        message.success("已复制 " + okN + " 个接口");
+      } else {
+        // 诚实回报：成功几条、失败几条，失败的逐条点名（不拿一句「部分成功」糊弄）
+        message.warning("已复制 " + okN + " 个，" + badN + " 个失败：" + out.failed.map((f) => f.message).join("；"));
+      }
+      setBatchCopyOpen(false); setBatchCopyModule(COPY_FOLLOW);
+      clearSel();
+      await reload();
+    } catch { /* client 已 toast（重复 id 422 / 回收站源 404 整批不动原话） */ }
+    finally { setBatchCopying(false); }
+  }
+
   // 批量编辑：三态一律用显式哨兵，绝不用 undefined 兼职「清除」——
   // 「不改动」与「清成空」是两件事，混在一个 undefined 上就会误删 N 行的版本。
   const KEEP = "__keep__";
@@ -1522,6 +1553,11 @@ function ApiWorkbench() {
               setEditOpen(true);
             } },
         ] : []),
+        ...(canCreate ? [
+          { key: "batch-copy", label: "批量复制", testId: "api-batch-copy",
+            onClick: () => { setBatchCopyModule(COPY_FOLLOW); setBatchCopyOpen(true); } },
+        ] : []),
+
         ...(canDelete ? [{
           key: "recycle", label: "批量回收", danger: true, testId: "api-batch-delete",
           onClick: batchRemove,
@@ -2086,6 +2122,26 @@ function ApiWorkbench() {
             value={copyModule} onChange={setCopyModule}
             options={[
               { value: COPY_FOLLOW, label: "跟随源所在模块" },
+              ...moveOptions,
+            ]} />
+        </EditorField>
+      </Modal>
+
+      {/* D698 批量复制接口：落点批次级（整批副本归置到一处），与单条复制的「跟随源」默认刻意不同。
+          文案说清两件事：只复制定义不带用例；撞名/配额满的条目进失败清单逐条点名，不假装整批成功。 */}
+      <Modal centered open={batchCopyOpen} title={"批量复制 " + selected.length + " 个接口"}
+        okText="复制" cancelText="取消" confirmLoading={batchCopying} destroyOnHidden
+        okButtonProps={{ "data-testid": "api-batch-copy-ok" }}
+        onOk={() => void submitBatchCopy()} onCancel={() => setBatchCopyOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只复制接口定义本身，不带着它下面的用例；撞名或配额已满的条目会单独列为失败并点名，
+          其余照常复制——不会因为你勾的某一条有问题就整批不动。
+        </Typography.Paragraph>
+        <EditorField label="整批落到哪个模块">
+          <Select data-testid="api-batch-copy-module" style={{ width: "100%" }}
+            value={batchCopyModule} onChange={setBatchCopyModule}
+            options={[
+              { value: COPY_FOLLOW, label: "跟随各自源所在模块" },
               ...moveOptions,
             ]} />
         </EditorField>

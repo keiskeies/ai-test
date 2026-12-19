@@ -491,6 +491,34 @@ class ApiDefCopyIn(BaseModel):
     module_set: bool = False  # 显式指定落点（module_id=null 即「未分类」）；False = 跟随源
 
 
+class ApiDefBatchCopyIn(BaseModel):
+    """D698 接口定义批量复制（对位 MS ApiDefinitionController.batchCopy）。
+
+    `definition_ids` 1-100 条（与 api_case_batch_run 同上限）；`module_id`/`module_set` 是
+    **批次级**的：整批副本落到同一目标模块（MS batchCopy 的 moduleId/modulePath 同语义），
+    不存在「每条复制到自己的模块」——留 per-item 字段只会让人以为有。
+    """
+
+    project_id: str
+    definition_ids: list[str] = Field(min_length=1, max_length=100)
+    module_id: str | None = None
+    module_set: bool = False  # 同 ApiDefCopyIn：True 时 module_id=null 即「未分类」；False = 各跟随源模块
+
+
+class ApiDefBatchCopyFailed(BaseModel):
+    definition_id: str
+    code: str
+    message: str
+
+
+class ApiDefBatchCopyOut(BaseModel):
+    """`copied` 与 `failed` 之和 = 请求的 definition_ids 去重后的条数（D332 批量同尺，测试钉这条不变式）。"""
+
+    copied: list[ApiDefOut] = []
+    failed: list[ApiDefBatchCopyFailed] = []
+    ok: bool = True
+
+
 class ApiDefChangeListIn(BaseModel):
     project_id: str
     definition_id: str

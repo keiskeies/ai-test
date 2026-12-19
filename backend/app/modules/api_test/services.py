@@ -491,6 +491,94 @@ async def api_definition_copy(payload: schemas.ApiDefCopyIn,
 
 
 @service(
+    perm="api:def:create",
+    effect="write",
+    name="api_definition_batch_copy",
+    description=("批量复制 API 接口定义（对位 MS ApiDefinitionController.batchCopy）：预检全有或全无，"
+                  "复制逐条进行并逐条回报失败；只复制定义不带用例（与单条 api_definition_copy 同语义）。"),
+    http={"method": "POST", "path": "/api-definitions/batch-copy", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_definition_batch_copy(payload: schemas.ApiDefBatchCopyIn,
+                                    ctx) -> schemas.ApiDefBatchCopyOut:
+    """D698：替代前端 N 次单复制（对照 api_case_batch_run 的两段式）。
+
+    - **预检全有或全无**：重复 id、不存在/已回收、当前用户不可见 → 当场整批拒，一条都不复制。
+      这几类全是「点开批次就能知道」的事实，没有理由留到执行期（api_case_batch_run 同一条理由）。
+
+    - **复制阶段逐条 commit**：与单条 api_definition_copy 同口径——每条都是独立造新资产，
+      第 3 条撞重名/配额满时前 2 条已落库，回滚只会得到「界面说复制了、库里查无」的半批。
+      失败的用 `failed` 逐条说明，不假装整批成功。
+
+    - **`len(copied) + len(failed) == 去重后请求条数`** 是被测试钉住的不变式。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+
+    # 预检①：重复 id 整批拒（与 api_case_batch_run 同款）
+    uniq = list(dict.fromkeys(payload.definition_ids))
+    if len(uniq) != len(payload.definition_ids):
+        raise ApiError("validation_failed", "definition_ids 不能重复", 422,
+                      {"duplicates": [i for i in set(payload.definition_ids)
+                                       if payload.definition_ids.count(i) > 1]})
+
+    # 预检②：逐条取行 + 可见性 + 非回收，任一不过整批拒（_fetch 自带 404，回收态点名）
+    srcs: list[ApiDefinition] = []
+    for did in uniq:
+        src = await _fetch(ctx.db, payload.project_id, did)
+        assert_row_visible(src, ctx, what="接口定义不存在")
+        if src.status == "recycled":
+            raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": did})
+        srcs.append(src)
+
+    # 目标模块声明位（批次级）：先校验一次，避免每条都重复校验同一悬空 id
+    if payload.module_set and payload.module_id is not None:
+        await _mod(ctx.db, payload.project_id, payload.module_id)
+
+    out = schemas.ApiDefBatchCopyOut()
+    for src in srcs:
+        try:
+            # 复制是造新资产，创建侧三道门一道都不能少（与单条同口径）：配额 / 重名。
+            await quota_gate(ctx, payload.project_id, kind="api", module="api")
+            name = f"{src.name} - 副本".strip()
+            if not name:
+                raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": name})
+            dup = (
+                await ctx.db.execute(select(ApiDefinition).where(
+                    ApiDefinition.project_id == payload.project_id, ApiDefinition.name == name))
+            ).scalar_one_or_none()
+            if dup is not None:
+                msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
+                raise ApiError("conflict", msg, 409, {"name": name})
+            module_id = payload.module_id if payload.module_set else src.module_id
+            e = ApiDefinition(
+                project_id=payload.project_id, module_id=module_id, name=name,
+                protocol=src.protocol, method=src.method, path=src.path,
+                request=copy.deepcopy(src.request),
+                status=src.status,
+                version=1,
+                owner_id=ctx.user_id,
+                project_public=src.project_public,
+                description=src.description, tags=src.tags,
+                version_id=src.version_id or await resolve_version_id(ctx.db, payload.project_id, None),
+                sort=0,
+            )
+            ctx.db.add(e)
+            await ctx.db.commit()
+            names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
+            vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+            out.copied.append(_out(e, produced=True, owner_name=names.get(e.owner_id or ""),
+                                   version_name=vnames.get(e.version_id or "")))
+        except ApiError as exc:
+            # 只 catch ApiError：别的异常（传输层炸、ORM bug）必须原样抛，不掩盖故障。
+            out.failed.append(schemas.ApiDefBatchCopyFailed(
+                definition_id=src.id, code=exc.code, message=str(exc)))
+    return out
+
+
+@service(
     perm="api:def:read",
     effect="read",
     name="api_definition_list",
