@@ -18,7 +18,9 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:  # 直接 python sc
 
 from sqlalchemy import select
 
-TARGET = "http://127.0.0.1:9999"
+# 靶场端口：默认 9999（e2e/演示的历史约定），与 target_app.py 的 TP_TARGET_PORT 同一族。
+# 9999 被第三方应用占用时（实测发生过），设 TP_TARGET_PORT 让两者一起挪，口径不分叉。
+TARGET = "http://127.0.0.1:" + os.environ.get("TP_TARGET_PORT", "9999")
 
 # 1E 演示通知渠道的本机假接收端（一条 `python -m http.server` 级的临时收端即可，
 # 手册 README-1e-demo.md 给了命令）。URL 由 env 覆盖（TP_DEMO_HOOK_URL）：

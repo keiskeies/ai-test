@@ -23,12 +23,13 @@
 //    api-cases 空表抛错时，同档另外四页的读数一个字没留下。
 import { expect, test } from "@playwright/test";
 import { APP } from "./frontLane.mjs";
+import { TARGET } from "./targetLane.mjs";
 import { asUser, parkBallAway, seedProject } from "./helpers.mjs";
 // 尺子的实现搬进 layoutRulers.mjs（逐字未改）：§L39 还欠 23 张列表页表尺，
 // 并行还债时每个 agent 写自己的播种 spec，谁都不必改本文件。
 import { TIERS, READINGS, dumpReadings, measure, positiveControl, sweep } from "./layoutRulers.mjs";
 
-const TARGET = "http://127.0.0.1:9999";
+// 靶场端口唯一来源在 targetLane.mjs（TP_E2E_TARGET_PORT 可覆盖，理由见其文件头）。
 
 // 逐字抄 e2e/closeout.spec.mjs:20-23 的既有夹具：这条形状是被后端验过的。
 // （自己按记忆编的 `{params, headers, asserts}` 直接 422——播种失败的分母等于没量。）

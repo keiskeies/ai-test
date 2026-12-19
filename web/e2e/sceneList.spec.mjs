@@ -5,11 +5,12 @@
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
 import { APP } from "./frontLane.mjs";
+import { TARGET } from "./targetLane.mjs";
 
 /** 三个顶层步骤（其中一个容器带 1 个子步骤）：http_direct 打靶场 healthz，调试能真跑绿。 */
 const NODES3 = [
   { key: "a", kind: "http_direct", name: "健康检查",
-    config: { method: "GET", url: "http://127.0.0.1:9999/healthz" } },
+    config: { method: "GET", url: TARGET + "/healthz" } },
   { key: "g", kind: "group", name: "包装", children: [
     { key: "g.1", kind: "sleep", name: "等100", config: { ms: 100 } },
   ] },

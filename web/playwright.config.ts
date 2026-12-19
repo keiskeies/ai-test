@@ -4,6 +4,9 @@ import { defineConfig } from "@playwright/test";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./e2e/dbEnv.mjs";
 // e2e 自己的前端车道（D428）：默认 5321，端口出处与理由见 e2e/frontLane.mjs 文件头
 import { APP, E2E_FRONT_PORT } from "./e2e/frontLane.mjs";
+// e2e 的靶场车道：默认 9999，可被 TP_E2E_TARGET_PORT 覆盖（9999 被第三方应用占用时），
+// 端口出处与理由见 e2e/targetLane.mjs 文件头
+import { TARGET, E2E_TARGET_PORT } from "./e2e/targetLane.mjs";
 
 const BACKEND = "http://127.0.0.1:8321";
 const FRONT = APP;
@@ -72,10 +75,15 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
-      // 靶场：真 HTTP 目标（e2e 的调试请求真的打到它，不用假传输）
+      // 靶场：真 HTTP 目标（e2e 的调试请求真的打到它，不用假传输）。
+      // 端口经 TP_TARGET_PORT 转接 targetLane 的唯一来源（默认 9999；被占的机器上
+      // 设 TP_E2E_TARGET_PORT 即可挪走，理由见 e2e/targetLane.mjs 文件头）。
+      // reuseExistingServer: true 保留——9999 若被**别人的**应用占着（实测发生过），
+      // 健康检查通过 = 那上面恰好跑着可用的靶场就复用，不通 = 响亮失败，不静默。
       command: `"${PY}" scripts/target_app.py`,
       cwd: path.join(ROOT, "backend"),
-      url: "http://127.0.0.1:9999/healthz",
+      env: { TP_TARGET_PORT: String(E2E_TARGET_PORT) },
+      url: TARGET + "/healthz",
       timeout: 120_000,
       reuseExistingServer: true,
       stdout: "pipe",
