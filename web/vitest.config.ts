@@ -35,6 +35,22 @@ export default defineConfig({
     // 收尾：关掉 antd 的 message/notification/Modal 定时器（见 src/test.setup.ts）。
     // 不设这一条时，jsdom 拆掉后仍有一次 notice 的关闭回调在排队，vitest 记成
     // Unhandled Error → 2750 条断言全绿但退出码 1。
+    // 并行度上限：8（= 物理核数的一半，留一半给系统/编辑器/浏览器 HMR）。
+    // 依据：本机 16 物理核 / 32 逻辑核（Get-CimInstance Win32_Processor）。vitest 2.x
+    // 默认按**逻辑核**开 worker（run 模式 threadsCount = numCpus-1 = 31），在 16 物理核上
+    // 超订 2 倍；叠加 jsdom 渲染 20 行 AntD 表 + 模块树的真实成本（见上方 testTimeout 注释
+    // 的实测），32 路并行把 CPU 压满，异步渲染的 waitFor 赶不上 → 全量套件偶发红（三次全量
+    // r4 1红 / r5 3红 / r5-t8 1红，每次失败组不同，单独/小批量跑必过——tree-c01a8a0913ead223
+    // 诊断结论：系统性过载，非个别测试 bug）。65 处 toast 断言散落 30+ 文件，多数已有
+    // waitForToast 惯例，逐个修 ROI 低；降并行是一处配置、可回退、直接消掉过载根因。
+    // 8 不是拍脑袋：物理核 16 的一半，保证每个 worker 有整物理核可用、不与超线程争抢；
+    // 再低（4）全量会从 ~110s 明显变长，再高（16）又开始与系统抢核。
+    // maxWorkers 与 minWorkers 必须同设：vitest 2.x 的 forks 池里 minThreads 默认 = numCpus-1
+    // （resolveConfig：minThreads = minWorkers ?? threadsCount），只设 maxWorkers=8 会让
+    // minThreads(31) > maxThreads(8) 抛「minThreads and maxThreads must not conflict」。
+    // 回退：删掉这两行即回到默认 31 路。
+    maxWorkers: 8,
+    minWorkers: 8,
     setupFiles: ["./src/test.setup.ts"],
   },
 });
