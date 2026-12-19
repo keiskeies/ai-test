@@ -191,3 +191,98 @@ async def test_private_scenario_never_leaks(client, make_user) -> None:
     s2 = await _mk(client, hm2, pid, name="成员自留地", project_public=False)
     out2 = await _export(client, hm2, pid, [s2["id"]])
     assert out2["exported"] == 1 and out2["scenarios"][0]["name"] == "成员自留地"
+
+
+# —————————————————————— D686：打包导出 ZIP（/scenario-export-zip）——————————————————————
+#
+# 与 scenario_export 同一把围栏尺（跨项目/回收/私有），但载体是 base64 的 zip：
+# ① 注册形状（perm=:read、READONLY glob 盖得住）；② 解包后内容逐字（快照 JSON + refs + README）；
+# ③ 诚实降级（不打包被引用资产，notes/README 如实说）；④ 围栏与 404/422 口径同 scenario_export。
+
+
+async def _export_zip(client, h, pid, ids=None):
+    body: dict[str, Any] = {"project_id": pid}
+    if ids is not None:
+        body["scenario_ids"] = ids
+    r = await client.post("/api/v1/scenario-export-zip", json=body, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_zip_registry_shape(client) -> None:
+    from app.core.permissions import match_perm
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("scenario_export_zip")
+    assert spec is not None and spec.perm == "scenario:read" and spec.effect == "read"
+    assert match_perm({"*:read"}, "scenario:read")
+
+
+async def test_zip_content_verbatim_and_refs(client, make_user) -> None:
+    import base64
+    import io
+    import json as _json
+    import zipfile
+
+    _, h, pid = await _setup(client, make_user, "Z1")
+    s = await _mk(client, h, pid, name="打包场景", step_graph=GRAPH, variables={"uid": "9"})
+    out = await _export_zip(client, h, pid, [s["id"]])
+    assert out["exported"] == 1 and out["media_type"] == "application/zip"
+    assert out["filename"].endswith(".zip")
+    raw = base64.b64decode(out["content"])
+    zf = zipfile.ZipFile(io.BytesIO(raw))
+    names = zf.namelist()
+    # 每条场景一份快照 JSON + 引用清单 + README；被引用资产不打包（诚实降级）。
+    assert "refs.json" in names and "README.md" in names
+    scene_files = [n for n in names if n.startswith("scenarios/")]
+    assert len(scene_files) == 1, names
+    snap = _json.loads(zf.read(scene_files[0]).decode("utf-8"))
+    assert snap["scenario_id"] == s["id"] and snap["name"] == "打包场景"
+    assert snap["step_graph"] == GRAPH and snap["variables"] == {"uid": "9"}
+    # 引用清单点名到场景（原样 id 指针，不跨域解析）。
+    refs = _json.loads(zf.read("refs.json").decode("utf-8"))
+    assert refs and refs[0]["kind"] == "api_case" and refs[0]["ref"] == "case-login"
+    assert refs[0]["scenario_id"] == s["id"]
+    # README 如实说明未打包被引用资产。
+    readme = zf.read("README.md").decode("utf-8")
+    assert "未打包" in readme and "id 指针" in readme
+    # notes 也要如实报这条降级。
+    assert any("未打包" in n and "接口/UI/ADB" in n for n in out["notes"])
+
+
+async def test_zip_full_export_excludes_recycled_and_private(client, make_user) -> None:
+    import base64
+    import io
+    import json as _json
+    import zipfile
+
+    boss, hb, pid = await _setup(client, make_user, "Z2")
+    keep = await _mk(client, hb, pid, name="留下的")
+    gone = await _mk(client, hb, pid, name="要回收的")
+    secret = await _mk(client, hb, pid, name="老板私藏", project_public=False)
+    assert (await client.post("/api/v1/scenarios/" + gone["id"] + "/delete",
+                              json={"project_id": pid}, headers=hb)).status_code == 200
+    _m, hm = await _member(client, make_user, hb, pid, "Z2")
+    out = await _export_zip(client, hm, pid)
+    assert out["exported"] == 1
+    zf = zipfile.ZipFile(io.BytesIO(base64.b64decode(out["content"])))
+    scene_files = [n for n in zf.namelist() if n.startswith("scenarios/") and "留下的" in n]
+    snap = _json.loads(zf.read(scene_files[0]).decode("utf-8"))
+    assert snap["scenario_id"] == keep["id"]
+    # 回收站与私有都进不了包（围栏同 scenario_export）。
+    assert "要回收的" not in out["content"]
+    r = await client.post("/api/v1/scenario-export-zip", json={
+        "project_id": pid, "scenario_ids": [secret["id"]]}, headers=hm)
+    assert r.status_code == 404, r.text
+
+
+async def test_zip_edge_cases_404_and_422(client, make_user) -> None:
+    _, h, pid = await _setup(client, make_user, "Z3")
+    s = await _mk(client, h, pid, name="在场")
+    miss = await client.post("/api/v1/scenario-export-zip", json={
+        "project_id": pid, "scenario_ids": ["不存在"]}, headers=h)
+    assert miss.status_code == 404, miss.text
+    dup = await client.post("/api/v1/scenario-export-zip", json={
+        "project_id": pid, "scenario_ids": [s["id"], s["id"]]}, headers=h)
+    assert dup.status_code == 422 and dup.json()["code"] == "validation_failed", dup.text
+

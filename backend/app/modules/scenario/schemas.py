@@ -566,6 +566,33 @@ class ScenarioJmxExportOut(BaseModel):
     notes: list[str] = []
 
 
+class ScenarioExportZipIn(BaseModel):
+    """D686 场景打包导出 ZIP：勾选（scenario_ids）或全量（缺省 = 项目内全部非回收可见场景）。
+
+    与 ScenarioExportIn / ScenarioJmxExportIn 同口径（勾选/全量、重复 id 422、缺失 404 fail-fast）。
+    """
+
+    project_id: str
+    scenario_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class ScenarioExportZipOut(BaseModel):
+    """D686：ZIP 的 JSON 载体（与 PlanReportExportOut 同形——本仓导出统一回 JSON 载体，
+    不用 FileResponse：@service 注册表是权限/审计/OpenAPI 同一张网，raw 路由会漏一张）。
+
+    content = base64(zip 字节)：前端 atob 解回 Uint8Array 落 .zip。media_type 后端给死
+    （application/zip），前端不猜类型。zip 内只装场景快照 JSON + 引用清单 + README——
+    **不打包被引用的接口/UI/ADB 资产**（export_services 头注的诚实降级：跨域解析会把
+    scenario:read 变成权限交集，README 里如实说明）。
+    """
+
+    filename: str
+    media_type: str
+    content: str
+    exported: int = 0
+    notes: list[str] = []
+
+
 class ScenarioVariableImportIn(BaseModel):
     """导入 = 把变量数组合并进当前场景（同 name 覆写、新 name 追加）。
     敏感键若已存在保留旧值（不把导出的 *** 或旧密文导进去）；新敏感键追加时 value 原样。"""

@@ -28,6 +28,11 @@ api_export 也没做同类解析，照抄它就不发明。导入侧同样不解
 """
 from __future__ import annotations
 
+import base64
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -181,4 +186,103 @@ async def scenario_jmx_export(payload: schemas.ScenarioJmxExportIn, ctx) -> sche
     notes.append("本导出只含 HTTP 主干步骤；非 HTTP/资产引用/子场景/脚本等 kind 已逐条点名降级"
                  "（见上方 notes），JMX 无法表达它们")
     return schemas.ScenarioJmxExportOut(jmx=jmx_text, exported=len(rows), notes=notes)
+
+
+@service(
+    perm="scenario:read", effect="read", name="scenario_export_zip",
+    description="场景打包导出 ZIP（D686，§11.4.8 批量条 [导出] 的 ZIP 形态）：勾选/全量场景"
+                "→ 一个 .zip（每场景一份只读快照 JSON + refs.json 引用清单 + README.md）。"
+                "读类动作故 perm 以 :read 结尾；只打包场景快照与引用 id 指针，**不打包被引用的"
+                "接口/UI/ADB 资产**（跨域解析会把 scenario:read 变成权限交集，README 如实说明）",
+    http={"method": "POST", "path": "/scenario-export-zip", "tags": ["scenario"], "status": 200},
+    tool=False,
+)
+async def scenario_export_zip(payload: schemas.ScenarioExportZipIn, ctx) -> schemas.ScenarioExportZipOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:read")
+    assert ctx.db is not None
+    # 围栏三件套逐字照抄 scenario_export（export_services.py:102）：项目归属 + 可见性 + 非回收。
+    stmt = select(Scenario).where(
+        Scenario.project_id == payload.project_id,
+        visible_clause(Scenario, ctx),
+        Scenario.status != "recycled",
+    )
+    if payload.scenario_ids is not None:
+        if len(set(payload.scenario_ids)) != len(payload.scenario_ids):
+            raise ApiError("validation_failed", "scenario_ids 含重复 id", 422)
+        stmt = stmt.where(Scenario.id.in_(payload.scenario_ids))
+    rows = (await ctx.db.execute(stmt.order_by(Scenario.id))).scalars().all()
+    if payload.scenario_ids is not None:
+        # 同 scenario_export 的既有口径：整批 404 fail-fast，不静默少导几条。
+        missing = sorted(set(payload.scenario_ids) - {r.id for r in rows})
+        if missing:
+            raise ApiError("not_found", "场景不存在、已回收或不可见：" + ", ".join(missing), 404,
+                           {"scenario_ids": missing})
+
+    entries = [_entry(r) for r in rows]
+    # 引用清单：把所有场景的 refs 汇到一份 refs.json（原样 id 指针，不跨域解析）。
+    all_refs: list[dict[str, str]] = []
+    for e in entries:
+        for ref in e["refs"]:
+            all_refs.append({"scenario_id": e["scenario_id"], "scenario_name": e["name"], **ref})
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for e in entries:
+            # 文件名安全化：场景名可能含路径分隔符/保留字符，zip 条目名只留安全字符。
+            safe = _safe_name(e["name"]) + ".json"
+            zf.writestr("scenarios/" + safe, json.dumps(e, ensure_ascii=False, indent=2))
+        zf.writestr("refs.json", json.dumps(all_refs, ensure_ascii=False, indent=2))
+        zf.writestr("README.md", _zip_readme(len(entries), all_refs))
+    notes: list[str] = []
+    notes.append("本 ZIP 只含场景快照 JSON 与引用 id 清单；被引用的接口/UI/ADB 资产**未打包**"
+                 "（refs 是原样 id 指针，跨域解析会引入目标域读权限交集，如实说明）")
+    if entries:
+        notes.append("场景快照可在场景列表用「导入」回灌成本项目的新场景（id 重新生成，"
+                     "旧报告/计划关联不指到新行；module_id/env_id 目标项目不存在时清空）")
+    return schemas.ScenarioExportZipOut(
+        filename="scenarios-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S") + ".zip",
+        media_type="application/zip",
+        content=base64.b64encode(buf.getvalue()).decode("ascii"),
+        exported=len(entries), notes=notes,
+)
+
+
+def _safe_name(name: str) -> str:
+    """场景名 → zip 条目可用的安全文件名：逐字符把保留字符/空白换成下划线，空则用 scene。
+
+    不用原名直拼：场景名可能含路径分隔符与保留字符，进 zip 条目名会破坏包结构或落地炸路径。
+    """
+    # 码位：42=* 58=: 60=< 62=> 63=? 124=| 47=/ 92=反斜杠（Windows/zip 保留 + 路径分隔）
+    bad = {42, 58, 60, 62, 63, 124, 47, 92}
+    cleaned = "".join("_" if (ord(ch) in bad or ch.isspace()) else ch for ch in name)
+    cleaned = cleaned.strip("._")
+    return cleaned or "scene"
+
+
+def _zip_readme(count: int, refs: list[dict[str, str]]) -> str:
+    """ZIP 内 README：说清装了什么、没装什么、怎么回灌（诚实口径，对齐 export_services 头注）。"""
+    lines = [
+        "# TestPilot 场景导出包",
+        "",
+        "本包由场景列表「导出 ZIP」生成，含 " + str(count) + " 条场景的只读快照。",
+        "",
+        "## 内容",
+        "- scenarios/*.json：每条场景一份快照（step_graph 逐字 + 保存期同口径 validate 判定 + refs）。",
+        "- refs.json：所有场景的跨域引用清单（step_key/kind/ref，原样 id 指针）。",
+        "",
+        "## 未包含（如实说明）",
+        "- 被引用的接口/UI/ADB 资产**未打包**：refs 只是 id 指针。跨域解析会要求目标域的读权限，",
+        "  把「scenario:read 能导出」变成权限交集，故不解析（与 scenario_export 同一口径）。",
+        "- 截图/制品等原始字节不在范围内。",
+        "",
+        "## 回灌",
+        "场景快照可在场景列表用「导入」回灌成本项目的新场景：id 会重新生成、校验重新现算、",
+        "module_id/env_id 在目标项目不存在时清空；这是「复制成新资产」，不是恢复旧 id 的备份。",
+        "",
+    ]
+    if refs:
+        lines.append("本次共 " + str(len(refs)) + " 个跨域引用步骤（明细见 refs.json）。")
+    return chr(10).join(lines) + chr(10)
+
 

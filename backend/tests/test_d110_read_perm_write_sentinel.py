@@ -113,6 +113,10 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     "scenario_jmx_export": "场景 JMX 导出：select 场景后 build_scenario_threadgroup 纯折叠（export_services.py:146-183），零写入零外呼；POST 承载勾选 id。",
     "scenario_variable_export": "场景变量导出：select 场景后变量投影（敏感值降级）（variable_services.py:81-113），零写入；POST 承载 scenario_id。",
     "ui_element_export": "UI 元素导出：select + 元素快照折叠（element_services.py:583-615），零写入零外呼；POST 承载勾选 id。",
+    # D686：场景打包导出 ZIP。函数体逐行核过：一次 select（围栏 = project_id + visible_clause + 非回收）
+    # 后全是纯折叠——_entry 读列、_refs_of 遍历、zipfile 在内存 BytesIO 里打包（不落盘）、base64 编码；
+    # 零 add/flush/commit、零 delete、零外呼。POST 承载勾选 id（GET 装不下 list 会 422）。
+    "scenario_export_zip": "场景打包导出 ZIP：select 场景后 zipfile 内存打包（export_services.py），零写入零外呼；POST 承载勾选 id。",
 }
 
 
