@@ -8,7 +8,7 @@ import {
   AndroidOutlined, ApiOutlined, BellOutlined, BookmarkOutlined, BoxesOutlined, BugOutlined,
   ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
   ExperimentOutlined, FileTextOutlined, FolderOutlined, GaugeOutlined, HddOutlined, ImportOutlined, LayersOutlined,
-  NodeIndexOutlined, OrderedListOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
+  NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
   ScheduleOutlined, SendOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
   TerminalOutlined, ToolOutlined, UsergroupOutlined,
 } from "../ui/icons";
@@ -70,6 +70,9 @@ export const MENU: Group[] = [
       // 图标用 BoxesOutlined（成组装物），不与元素库的 LayersOutlined 撞语义。
       { key: "ui-suites", label: "UI 套件", testid: "nav-ui-suites", to: "/ui/suites", icon: <BoxesOutlined /> },
       { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", to: "/ui/cases", icon: <OrderedListOutlined /> },
+      // P0-6：UI 场景（多步骤合一执行的资产），排在用例之后、报告之前（写→跑→看结论）。
+      // 图标用 PlayCircleOutlined（「一键跑完一份报告」的语义），不与用例的 OrderedList 撞。
+      { key: "ui-scenarios", label: "UI 场景", testid: "nav-ui-scenarios", to: "/ui/scenarios", icon: <PlayCircleOutlined /> },
       // G06：UI 执行的结论面（报告中心混排所有对象类型，这一页只讲 UI）。
       { key: "ui-reports", label: "UI 报告", testid: "nav-ui-reports", to: "/ui/reports", icon: <FileTextOutlined /> },
     ],
@@ -296,6 +299,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   // G04：套件是 UI 用例的容器，与用例同生共死——关掉 UI 测试还留着套件入口就是假入口。
   "ui-suites": "ui.test",
   "ui-cases": "ui.test",
+  // P0-6：UI 场景同属 ui.test 那个模块（关掉 UI 测试后还留着场景入口 = 假入口）。
+  "ui-scenarios": "ui.test",
   // G06：UI 报告同属 ui.test 那个模块（关掉 UI 测试后还留着报告入口 = 假入口，
   // 点进去是一页恒为空的列表）。
   "ui-reports": "ui.test",

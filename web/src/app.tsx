@@ -28,6 +28,8 @@ import UiElementsPage from "./pages/uiElements";
 import UiCasesPage from "./pages/uiCases";
 // G04：UI 套件（场景层容器）管理页。只引 antd + ui 共用件，静态挂载同 ui-cases。
 import UiSuitesPage from "./pages/uiSuites";
+// P0-6：UI 场景（多步骤合一执行的资产）管理页。只引 antd + ui 共用件，静态挂载同 ui-suites。
+import UiScenariosPage from "./pages/uiScenarios";
 import UiReportsPage from "./pages/uiReports";
 // G16：接口报告 / ADB 报告——模块自己的报告入口，复用报告中心组件骨架（只锁 subject_type）。
 import ApiReportsPage from "./pages/apiReports";
@@ -263,6 +265,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "ui/cases", element: <UiCasesPage /> },
       // G04：UI 套件（场景层容器）。静态挂载同两个兄弟页——本页只引 antd + ui 共用件。
       { path: "ui/suites", element: <UiSuitesPage /> },
+      // P0-6：UI 场景。静态挂载同两个兄弟页——本页只引 antd + ui 共用件。
+      { path: "ui/scenarios", element: <UiScenariosPage /> },
       // G06：UI 报告。详情是本页 Drawer 而非子路由，所以没有 ui/reports/:id。
       // 静态挂载与两个兄弟页一致（本页无 Monaco/图表分片，lazy 只会多一次往返）。
       { path: "ui/reports", element: <UiReportsPage /> },
