@@ -74,16 +74,16 @@ async def test_perf_case_list_filters(client, session, make_user) -> None:
     pid = await _proj(client, h, "D600筛选用例")
     now = datetime.now(UTC)
     day = timedelta(days=1)
-    # 三条：A 是 boss 建的（**两天前**，env-e1）；B 是 other 建的（今天，env-e2）；
+    # 三条：A 是 boss 建的（**18 小时前**，env-e1）；B 是 other 建的（今天，env-e2）；
     # C 是 boss 建的（今天，env-e1，无环境）——updated_at 与 created_at 同值，
     # 便于下面单轴断言；轴差异由「时间轴用 updated_at」那条用例单独钉。
     #
-    # A 刻意放在 2 天前而不是 1 天前：下面 :115 那个边界查询的下界是 now-day，
-    # A 原先正好压在 now-day 这条线上。MySQL DATETIME 是秒级精度而 now 带微秒，
-    # A 入库后会被**截断**，截断方向取决于微秒位——实测会落到下界之外，于是
-    # `a.id in edge` 拿到 []。把 A 拉远一天，边界断言才钉在真正的边界上（C 那一侧），
-    # 而不是钉在「A 恰好在不在下界内」这件与 D600 无关的事上。
-    a = await _case(session, pid, boss.id, now - day, env_id="env-e1")
+    # A 放在 18 小时前而不是贴线：下面 :139 那个三条件叠加查询的下界是 now-day，
+    # A 必须落在 [now-day, now+day] 窗口内（:142 要它被圈到），但 MySQL DATETIME 是
+    # 秒级精度而 now 带微秒，A 若正好压在 now-day 这条线上，入库截断方向取决于微秒位，
+    # 会不会被下界排除就成了掷硬币。放 18 小时前：在窗口内、离下界 6 小时（远离截断线），
+    # 又不在 :106 的 [now-12h, now+12h] 窗口里（那两条只圈今天的 B/C）。
+    a = await _case(session, pid, boss.id, now - timedelta(hours=18), env_id="env-e1")
     b = await _case(session, pid, other.id, now, env_id="env-e2")
     c = await _case(session, pid, boss.id, now, env_id=None)
     await session.commit()

@@ -117,6 +117,12 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     # 后全是纯折叠——_entry 读列、_refs_of 遍历、zipfile 在内存 BytesIO 里打包（不落盘）、base64 编码；
     # 零 add/flush/commit、零 delete、零外呼。POST 承载勾选 id（GET 装不下 list 会 422）。
     "scenario_export_zip": "场景打包导出 ZIP：select 场景后 zipfile 内存打包（export_services.py），零写入零外呼；POST 承载勾选 id。",
+    # D694（缺口 B3）：场景版本对比。函数体逐行核过：ensure_project_access + _scen +
+    # assert_row_visible 三处 select（场景行与可见性），之后只 select ScenarioRevision 区间
+    # 流水（>lo 且 <=hi，升序）后纯折叠成字段级 before/after——零 add/flush/commit、零外呼。
+    # POST 承载 left/right 双版本号（GET 装不下两个路径参数会 422）；权限位 scenario:read
+    # 与 scenario_revisions 一致，读不到场景自然 404。
+    "scenario_revision_diff": "场景版本对比：select 区间流水后纯折叠字段级 before/after（scenario/services.py:705-751），零写入零外呼；POST 承载 left/right 版本。",
 }
 
 

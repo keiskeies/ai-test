@@ -26,6 +26,7 @@ analysis（实测零命中），无环。schedule 在契约 1 清单里，**只�
 from __future__ import annotations
 
 import os
+import re as _re
 from datetime import UTC, datetime
 
 from sqlalchemy import JSON, column, insert, select, table, update
@@ -109,8 +110,6 @@ async def _get_def(db, project_id: str, definition_id: str) -> ReportDefinition:
         raise ApiError("not_found", "报表定义不存在", 404, {"definition_id": definition_id})
     return row
 
-
-import re as _re
 
 # D693（缺口 A7）：邮箱形状校验。设计依据：收件人是对外 SMTP 的 to/cc，格式坏的值
 # 会让 send_message 在打开 SMTP 后才报错（senders.py:224 的「打开 SMTP 之前」防线），

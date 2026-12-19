@@ -140,6 +140,7 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/share-manage",  # 分享链接管理（D620 §1.F，nav-share-manage：全项目分享链接集中读面 + 吊销把手）
     "/system/auth-sources",  # 认证源（G24 §4.3，nav-auth-sources：LDAP/CAS/OIDC/OAuth2 登录源；navMenu hidden 但确实可达，同 /system/dashboard）
     "/platform",  # 平台治理（2026-12-10 起「系统设置 → 平台治理」，nav-platform：页内左侧 tab，切 tab 不动路由）
+    "/ui/scenarios",  # UI 场景（B1/D690，nav-ui-scenarios：UI 场景管理页，可导航）
 )
 
 # graph 引用类 kind → 资产模型（ref 必须解析到本项目内可见资产，id/名内联进 payload）
