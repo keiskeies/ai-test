@@ -102,6 +102,14 @@ class JmxThreadGroup(BaseModel):
     # 组级失败样本策略：随 thread_groups 快照走（models.py 纪律——jmx/scenario 形态
     # 执行读快照里的这一项，不读 perf_case.on_sample_error 列）。词表见上方 ON_SAMPLE_ERRORS。
     on_sample_error: OnSampleError = "continue"
+    # 0129 压力配置（老快照缺键落到默认，执行行为不变）：运行模式/迭代次数/阶梯爬坡/
+    # 迭代爬坡/RPS 限额。mode=ITERATION 时 iterations 为每 worker 轮数。
+    mode: Literal["DURATION", "ITERATION"] = "DURATION"
+    iterations: int | None = Field(default=None, ge=1, le=9999999)
+    step_seconds: float = Field(default=0, ge=0, le=60)
+    iterate_ramp_up_seconds: float = Field(default=0, ge=0, le=60)
+    rps_limit_enable: bool = False
+    rps_limit: int | None = Field(default=None, ge=1, le=99999)
     samplers: list[JmxSampler] = Field(default_factory=list, max_length=200)
 
 
@@ -158,6 +166,13 @@ class LoadOverrideIn(BaseModel):
     # 全量失败分布，是改 JMX 之外的正当诉求。与 threads 同口径——None = 不改、保持原值，
     # 所以这一栏**不是**"清空"而是"未覆盖"（词表里没有 null 这个值，见 ON_SAMPLE_ERRORS）。
     on_sample_error: OnSampleError | None = None
+    # 0129 压力页签扩展覆盖（None = 不改，保持 JMX/快照原值）
+    mode: Literal["DURATION", "ITERATION"] | None = None
+    iterations: int | None = Field(default=None, ge=1, le=9999999)
+    step_seconds: float | None = Field(default=None, ge=0, le=60)
+    iterate_ramp_up_seconds: float | None = Field(default=None, ge=0, le=60)
+    rps_limit_enable: bool | None = None
+    rps_limit: int | None = Field(default=None, ge=1, le=99999)
 
 
 class ImportCommitIn(BaseModel):

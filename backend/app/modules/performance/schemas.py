@@ -67,6 +67,187 @@ class RequestBody(BaseModel):
     content: str | None = None
 
 
+# ── 0129 负载配置 / 高级配置（对齐 MeterSphere PerformancePressureConfig /
+#    PerformanceAdvancedConfig 的字段与取值域；每项上限都注出处，不凭空写数） ──
+
+# 运行模式：MS threadGroup 的 threadType（DURATION / ITERATION）。
+RUN_MODES = ("DURATION", "ITERATION")
+RunMode = Literal["DURATION", "ITERATION"]
+
+# 统计粒度可选值：MS PerformanceAdvancedConfig.vue:517-527 granularityData 的 9 档
+# （1/5/10/30/60/300/600/1800/3600 秒），逐项照抄。单位秒（本仓采样桶是秒桶）。
+GRANULARITIES = (1, 5, 10, 30, 60, 300, 600, 1800, 3600)
+
+# 节点资源策略：MS PerformancePressureConfig.vue:207-214 的 auto/specify/custom 三档。
+RESOURCE_STRATEGIES = ("auto", "specify", "custom")
+ResourceStrategy = Literal["auto", "specify", "custom"]
+
+# CSV 共享模式：MS PerformanceAdvancedConfig.vue:201-207 的 shareMode.all/group/thread。
+CSV_SHARE_MODES = ("all", "group", "thread")
+CsvShareMode = Literal["all", "group", "thread"]
+
+# 迭代次数上限：MS PerformancePressureConfig.vue:147 `:max="9999999"`。
+ITERATIONS_MAX = 9_999_999
+# RPS 上限：MS PerformancePressureConfig.vue:202 `:max="99999"`。
+RPS_LIMIT_MAX = 99_999
+# 自动停止延迟上限：MS PerformancePressureConfig.vue:33 `:max="9999"`（单位秒）。
+AUTOSTOP_DELAY_MAX = 9_999
+# 单用例负载线程组数量上限：沿用 jmx_schemas.JmxPreview.thread_groups max_length=50。
+LOAD_GROUPS_MAX = 50
+
+
+class LoadGroupIn(BaseModel):
+    """一个线程组的压力配置（MS PerformancePressureConfig 单组卡片字段）。
+
+    mode=DURATION 时按 duration_seconds 窗口跑（ramp_seconds 必须 ≤ duration_seconds，
+    与既有 perf 口径一致）；mode=ITERATION 时按 iterations 轮迭代跑，duration_seconds
+    仍是引擎的安全窗口上限（它同时决定报告秒桶铺设长度，不参与迭代数计算）。
+    rps_limit 只在 rps_limit_enable=true 时生效（组级总请求速率上限）。
+    """
+
+    name: str = Field(default="线程组", min_length=1, max_length=255)
+    threads: int = Field(default=10, ge=1, le=200)
+    mode: RunMode = "DURATION"
+    duration_seconds: int = Field(default=5, ge=1, le=60)
+    ramp_seconds: float = Field(default=0, ge=0, le=60)
+    step_seconds: float = Field(default=0, ge=0, le=60)
+    iterations: int | None = Field(default=None, ge=1, le=ITERATIONS_MAX)
+    iterate_ramp_up_seconds: float = Field(default=0, ge=0, le=60)
+    rps_limit_enable: bool = False
+    rps_limit: int | None = Field(default=None, ge=1, le=RPS_LIMIT_MAX)
+    on_sample_error: OnSampleError = "continue"
+
+    @model_validator(mode="after")
+    def _rules(self) -> LoadGroupIn:
+        if self.mode == "DURATION" and self.ramp_seconds > self.duration_seconds:
+            raise ValueError("爬坡秒数不能大于持续时间")
+        if self.mode == "ITERATION" and self.iterations is None:
+            raise ValueError("ITERATION 模式必须填迭代次数")
+        if self.mode == "ITERATION" and self.iterate_ramp_up_seconds > self.duration_seconds:
+            raise ValueError("迭代爬坡秒数不能大于持续时间")
+        if self.rps_limit_enable and self.rps_limit is None:
+            raise ValueError("开启 RPS 限额必须填 rps_limit")
+        return self
+
+
+class LoadNodeIn(BaseModel):
+    """节点比例表的一行（MS custom 策略的 maxConcurrency / ratio 两列 + 节点 IP）。"""
+
+    ip: str = Field(min_length=1, max_length=64)
+    max_concurrency: int | None = Field(default=None, ge=1, le=200)
+    ratio: float = Field(default=0, ge=0, le=1)
+
+
+class LoadConfigIn(BaseModel):
+    """负载配置（压力页签）：全局选项 + 线程组数组。
+
+    资源池字段如实保存：本仓没有资源池/节点数据源（services 文件头：进程内协程执行），
+    所以 resource_pool_id / resource_strategy / nodes 只做配置记录与报告快照展示，
+    执行仍在本进程；报告里资源池段如实说「未采集」，不画假节点。
+    """
+
+    serialize_threadgroups: bool = False
+    autostop_threadgroups: bool = False
+    reaches_duration: int = Field(default=1, ge=1, le=AUTOSTOP_DELAY_MAX)
+    resource_pool_id: str | None = Field(default=None, max_length=36)
+    resource_strategy: ResourceStrategy = "auto"
+    nodes: list[LoadNodeIn] = Field(default_factory=list, max_length=200)
+    groups: list[LoadGroupIn] = Field(default_factory=list, max_length=LOAD_GROUPS_MAX)
+
+
+class DomainBindIn(BaseModel):
+    domain: str = Field(min_length=1, max_length=255)
+    ip: str = Field(min_length=1, max_length=64)
+    enable: bool = True
+
+
+class CsvConfigIn(BaseModel):
+    """CSV 数据集高级选项（MS PerformanceAdvancedConfig.vue:171-211 五列）。"""
+
+    csv_split: bool = False
+    csv_has_header: bool = True
+    recycle: bool = True
+    stop_thread: bool = False
+    share_mode: CsvShareMode = "thread"
+
+
+class KeyValueIn(BaseModel):
+    """params / properties / system_properties 共用的一行（MS name/value/enable）。"""
+
+    name: str = Field(min_length=1, max_length=255)
+    value: str = Field(default="", max_length=4000)
+    enable: bool = True
+
+
+class MonitorMetricIn(BaseModel):
+    """监控器的一条 PromQL 指标模板（MS MonitorKeyValue）。"""
+
+    label: str = Field(min_length=1, max_length=255)
+    promql: str = Field(default="", max_length=4000)
+
+
+class MonitorIn(BaseModel):
+    """监控器（MS EditMonitor：名称 / IP / Port / 描述 + 指标模板）。"""
+
+    name: str = Field(min_length=1, max_length=255)
+    ip: str = Field(min_length=1, max_length=255)
+    port: int = Field(ge=1, le=65535)
+    description: str = Field(default="", max_length=500)
+    metrics: list[MonitorMetricIn] = Field(default_factory=list, max_length=50)
+
+
+class AdvancedConfigIn(BaseModel):
+    """高级配置（高级页签）。执行侧真正生效的字段：connect/response 超时、统计粒度、
+    自定义响应码、DNS 绑定、CSV 选项、params（变量表）。properties/system_properties/
+    cache_script 只保存与导出——本引擎不跑 JMeter JVM，没有属性注入与脚本缓存这一层，
+    报告配置页签会如实标注，不假装生效。
+    """
+
+    connect_timeout_ms: int | None = Field(default=None, ge=0, le=120000)
+    response_timeout_ms: int | None = Field(default=None, ge=0, le=120000)
+    # 统计粒度（秒）：只认 MS 的 9 档；None = 默认 1 秒（既有口径）。
+    granularity: int | None = None
+    custom_http_codes: list[int] = Field(default_factory=list, max_length=100)
+    cache_script: bool = False
+    domain_bind: list[DomainBindIn] = Field(default_factory=list, max_length=200)
+    csv_configs: dict[str, CsvConfigIn] = Field(default_factory=dict)
+    params: list[KeyValueIn] = Field(default_factory=list, max_length=200)
+    properties: list[KeyValueIn] = Field(default_factory=list, max_length=200)
+    system_properties: list[KeyValueIn] = Field(default_factory=list, max_length=200)
+    monitors: list[MonitorIn] = Field(default_factory=list, max_length=100)
+
+    @field_validator("granularity")
+    @classmethod
+    def _granularity(cls, v: int | None) -> int | None:
+        if v is not None and v not in GRANULARITIES:
+            raise ValueError("统计粒度只支持：" + "/".join(str(x) for x in GRANULARITIES))
+        return v
+
+    @field_validator("custom_http_codes")
+    @classmethod
+    def _codes(cls, v: list[int]) -> list[int]:
+        for c in v:
+            if c < 100 or c > 599:
+                raise ValueError("自定义响应码必须是 100..599 的整数")
+        if len(set(v)) != len(v):
+            raise ValueError("自定义响应码不能重复")
+        return v
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> AdvancedConfigIn:
+        # MS 的 validConfig（PerformanceAdvancedConfig.vue:662-692）逐表拒绝重名/空值：
+        # 同名两行会让执行期变量/绑定取谁变成不确定。
+        for label, rows in (("DNS 域名绑定", self.domain_bind), ("参数", self.params),
+                            ("JMeter 属性", self.properties), ("系统属性", self.system_properties)):
+            names = [r.domain if label.startswith("DNS") else r.name for r in rows]
+            if len(names) != len(set(names)):
+                raise ValueError(label + "不能重名")
+        monitor_names = [m.name for m in self.monitors]
+        if len(monitor_names) != len(set(monitor_names)):
+            raise ValueError("监控器名称不能重复")
+        return self
+
+
 class PerfCaseCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
@@ -83,6 +264,9 @@ class PerfCaseCreateIn(BaseModel):
     # 失败样本策略（词表 jmx_schemas.ON_SAMPLE_ERRORS，五值；默认 continue）。
     # 只有 source=request 的用例真正读它执行；jmx/scenario 用快照里的组级策略（models.py 口径）。
     on_sample_error: OnSampleError = "continue"
+    # 0129：压力配置 / 高级配置（可选；不传 = 走上面既有单组字段与引擎默认）。
+    load_config: LoadConfigIn | None = None
+    advanced_config: AdvancedConfigIn | None = None
     env_id: str | None = None
     tags: list[str] = Field(default_factory=list)
     description: str | None = None
@@ -125,6 +309,11 @@ class PerfCaseUpdateIn(BaseModel):
     # None = 不改。不需要 *_set 声明位：词表里没有 null 这个值，"改回默认"就显式传
     # "continue"，与"不改"（不传/null）天然可区分——给一个永远用不上的清空位只会撒谎。
     on_sample_error: OnSampleError | None = None
+    # 0129：三态（*_set=true 才认，含 null=清空）；不传 = 不改。
+    load_config: LoadConfigIn | None = None
+    load_config_set: bool = False
+    advanced_config: AdvancedConfigIn | None = None
+    advanced_config_set: bool = False
     env_id: str | None = None
     env_id_set: bool = False        # true 才认 env_id（含 null=清空）
     tags: list[str] | None = None   # None=不改；[]=清空
@@ -194,6 +383,11 @@ class PerfCaseOut(BaseModel):
     thread_groups: list[dict[str, Any]] = []
     csv_files: list[dict[str, Any]] = []
     source_scenario_id: str | None = None
+    # 0129：负载配置 / 高级配置原样 JSON（NULL = 存量没配过）。前端编辑弹窗读它回填。
+    load_config: dict[str, Any] | None = None
+    advanced_config: dict[str, Any] | None = None
+    # 0129：列表排序位（0 = 未排过）。
+    sort: int = 0
     # D601（台账 gap-E :76）：关注两枚。followed 是**现查**的（真相在 perf_case_follower
     # 表里这一行在不在，无冗余列），所以它是按读端 user_id 算的——同一行换人看翻 False。
     # 默认 False：create/update/copy/convert/restore 这些复用 _case_out 的写侧读面不查关注
@@ -375,6 +569,10 @@ class PerfSampleOut(BaseModel):
     error: int
     rps: float
     avg_ms: float
+    # 0129 采样器维度（存量 run 为 NULL = 当时没采该维度，不画 0）。
+    p90_ms: float | None = None
+    response_bytes: int | None = None
+    active_threads: int | None = None
 
 
 class PerfRunOut(BaseModel):
@@ -478,3 +676,69 @@ class PerfReportExportOut(BaseModel):
 
 class OkOut(BaseModel):
     ok: bool = True
+
+
+# ── 0129：列表拖拽排序 / 版本历史 / 报告批量删除与文件导出 ──
+class PerfCaseVersionOut(BaseModel):
+    id: str
+    case_id: str
+    version_no: int
+    created_at: str | None = None
+    created_by: str | None = None
+    created_by_name: str | None = None
+    snapshot: dict[str, Any] = {}
+
+
+class PerfCaseVersionListIn(BaseModel):
+    project_id: str
+    case_id: str
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class PerfCaseVersionListOut(BaseModel):
+    items: list[PerfCaseVersionOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class PerfCaseVersionGetIn(BaseModel):
+    project_id: str
+    case_id: str
+    version_no: int = Field(ge=1)
+
+
+class PerfCaseVersionDeleteIn(BaseModel):
+    project_id: str
+    case_id: str
+    version_no: int = Field(ge=1)
+
+
+class PerfCaseSyncScenarioIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class PerfReportBatchDeleteIn(BaseModel):
+    project_id: str
+    run_ids: list[str] = Field(min_length=1, max_length=200)
+
+    @field_validator("run_ids")
+    @classmethod
+    def _uniq(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("run_ids 不能重复")
+        return v
+
+
+class PerfReportBatchDeleteOut(BaseModel):
+    deleted: int = 0
+    missing: list[str] = Field(default_factory=list)
+
+
+class PerfFileOut(BaseModel):
+    """文本/二进制文件导出载体（本仓端点都在 @service 网内，不走 raw FileResponse）。"""
+
+    filename: str
+    media_type: str
+    content: str
+    content_b64: str | None = None

@@ -25,7 +25,11 @@ import { apiCaseViewApi, type CaseViewRow } from "../../api/apiCase";
 import { sceneApi, type ScenarioListRow } from "../../api/scene";
 import { useVersionOptions } from "../../shared/versionOptions";
 import { perfApi, JMX_LIMITS } from "../../api/performance";
-import type { PerfAssertion, PerfCaseCreateBody } from "../../api/performance";
+import type { AdvancedConfig, LoadConfig, PerfAssertion, PerfCaseCreateBody } from "../../api/performance";
+import PressureConfigEditor, {
+  defaultLoadConfig, loadConfigFromCase, newLoadGroup,
+} from "./PressureConfig";
+import AdvancedConfigEditor, { advancedConfigFromCase } from "./AdvancedConfig";
 import JmxImport from "./JmxImport";
 // G08：失败样本策略词表（与 performanceCases.tsx 同一份前端标签源，不各抄一遍）。
 import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint } from "./onSampleError";
@@ -115,6 +119,13 @@ export default function PerfCreateTabs(props: {
   const [form] = Form.useForm<Draft>();
   // 失败样本策略副标题随选择变（getFieldValue 不触发重渲染）。
   const manualOse = Form.useWatch("on_sample_error", form);
+  // 0129：手动新建可选的高级能力——多线程组负载配置 / 高级配置。默认关闭：
+  // 不启用时 POST body 逐字仍是旧形状（并发/时长/爬坡走用例列），启用后才带上
+  // load_config / advanced_config（后端 source=request 见 groups 走 _execute_plan）。
+  const [loadEnabled, setLoadEnabled] = useState(false);
+  const [advEnabled, setAdvEnabled] = useState(false);
+  const [manualLoad, setManualLoad] = useState<LoadConfig>(() => loadConfigFromCase(null));
+  const [manualAdv, setManualAdv] = useState<AdvancedConfig>(() => advancedConfigFromCase(null));
 
   // —— 从接口用例转换 ——
   const [apiKw, setApiKw] = useState("");
@@ -142,7 +153,14 @@ export default function PerfCreateTabs(props: {
   // 弹窗没开也打」；父页进项目时必然拉一次，这里只读那一件。
   const versionOpts = useVersionOptions(pid);
 
-  useEffect(() => { if (open) form.setFieldsValue(EMPTY_DRAFT); }, [open, form]);
+  useEffect(() => {
+    if (!open) return;
+    form.setFieldsValue(EMPTY_DRAFT);
+    setLoadEnabled(false);
+    setAdvEnabled(false);
+    setManualLoad(loadConfigFromCase(null));
+    setManualAdv(advancedConfigFromCase(null));
+  }, [open, form]);
 
   // permsCan 是父层传入的函数（每轮 render 换引用）——不许进 effect 依赖，
   // 否则「effect → setState → 父重渲染 → 新函数 → effect」闭环。先折成稳定布尔值。
@@ -172,6 +190,19 @@ export default function PerfCreateTabs(props: {
     if (open && tab === "scenario" && canReadScenario) void loadSc();
   }, [open, tab, loadSc, canReadScenario]);
 
+  /** 启用多线程组时用当前草稿的并发/时长/爬坡/失败策略初始化第一组（不启用就不发 load_config）。 */
+  function enableManualLoad(on: boolean): void {
+    setLoadEnabled(on);
+    if (!on) return;
+    const d = form.getFieldsValue() as Partial<Draft>;
+    const g = newLoadGroup("线程组1");
+    if (typeof d.concurrency === "number") g.threads = d.concurrency;
+    if (typeof d.duration_seconds === "number") g.duration_seconds = d.duration_seconds;
+    if (typeof d.ramp_up_seconds === "number") g.ramp_seconds = d.ramp_up_seconds;
+    if (d.on_sample_error) g.on_sample_error = d.on_sample_error;
+    setManualLoad(defaultLoadConfig([g]));
+  }
+
   async function saveManual(): Promise<boolean> {
     let d: Draft;
     try { d = await form.validateFields() as Draft; } catch { return false; }
@@ -193,6 +224,8 @@ export default function PerfCreateTabs(props: {
       tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
       description: d.description || null, project_public: d.project_public,
       version_id: d.version_id || undefined,
+      ...(loadEnabled ? { load_config: manualLoad } : {}),
+      ...(advEnabled ? { advanced_config: manualAdv } : {}),
     };
     await perfApi.create(payload);
     message.success("已创建性能用例");
@@ -317,6 +350,31 @@ export default function PerfCreateTabs(props: {
           <Input.TextArea data-testid="perf-form-desc" rows={2} />
         </Form.Item>
       </Form>
+      {/* 0129：可选高级能力（默认关闭，不启用时请求体与旧版逐字一致）。 */}
+      <div style={{ marginTop: 12 }} data-testid="perf-manual-advanced">
+        <Space size={6} style={{ marginBottom: 8 }}>
+          <Switch data-testid="perf-form-load-enable" checked={loadEnabled}
+            onChange={enableManualLoad} />
+          <Typography.Text strong>启用多线程组负载配置</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            启用后执行按下列线程组（模式/迭代/RPS 限额/顺序执行/自动停止）运行，上面的并发/时长/爬坡仅作占位
+          </Typography.Text>
+        </Space>
+        {loadEnabled && (
+          <PressureConfigEditor value={manualLoad} onChange={setManualLoad} testId="perf-new-load" />
+        )}
+        <Space size={6} style={{ marginTop: 12, marginBottom: 8 }}>
+          <Switch data-testid="perf-form-adv-enable" checked={advEnabled}
+            onChange={setAdvEnabled} />
+          <Typography.Text strong>启用高级配置</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            超时/统计粒度/自定义响应码/DNS 绑定/CSV 选项/参数/监控器（监控器仅保存与回显）
+          </Typography.Text>
+        </Space>
+        {advEnabled && (
+          <AdvancedConfigEditor value={manualAdv} onChange={setManualAdv} testId="perf-new-adv" />
+        )}
+      </div>
     </div>
   );
 

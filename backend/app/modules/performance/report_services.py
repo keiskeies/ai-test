@@ -22,6 +22,10 @@ GET /performance-reports/{run_id}/detail。
 """
 from __future__ import annotations
 
+import base64
+import io
+import json
+import zipfile
 from collections.abc import Sequence
 from html import escape
 from typing import Literal
@@ -32,7 +36,7 @@ from sqlalchemy import select, text
 from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
 from app.modules.performance.models import PerfRun, PerfRunSample
-from app.modules.performance.schemas import PerfReportExportOut, PerfRunGetIn, iso
+from app.modules.performance.schemas import PerfFileOut, PerfReportExportOut, PerfRunGetIn, iso
 
 
 class PerfReportDetailIn(BaseModel):
@@ -54,7 +58,8 @@ class PerfReportErrorBucket(BaseModel):
 
 
 class PerfReportPoint(BaseModel):
-    """时间序列的一个每秒桶（读 perf_run_sample 原行；含空桶——0 请求也要画在轴上）。"""
+    """时间序列的一个桶（读 perf_run_sample 原行；含空桶——0 请求也要画在轴上）。
+    0129 三列可空：NULL = 存量 run 当时没采该维度（不画 0 冒充测量值）。"""
 
     second: int
     requests: int
@@ -63,6 +68,9 @@ class PerfReportPoint(BaseModel):
     avg_ms: float
     failed: int
     error: int
+    p90_ms: float | None = None
+    response_bytes: int | None = None
+    active_threads: int | None = None
 
 
 class PerfReportSampleLog(BaseModel):
@@ -79,6 +87,29 @@ class PerfReportSampleLog(BaseModel):
     error: int
     rps: float
     avg_ms: float
+    p90_ms: float | None = None
+    response_bytes: int | None = None
+    active_threads: int | None = None
+
+
+class PerfReportLogResource(BaseModel):
+    """日志详情页的资源实例。本仓压测在进程内执行，只有「本地执行实例」这一档。"""
+
+    id: str
+    name: str
+    note: str
+
+
+class PerfReportMonitorOut(BaseModel):
+    """报告监控段：监控器配置来自执行时快照（0129），本仓无 Prometheus 采集源 → not_collected。"""
+
+    name: str
+    ip: str = ""
+    port: int = 0
+    description: str = ""
+    metrics: list[dict] = Field(default_factory=list)
+    state: Literal["not_collected"] = "not_collected"
+    note: str = "未采集：本仓压测进程未接入 Prometheus/监控数据源，仅回显当时配置的监控器"
 
 
 class PerfReportEnvOut(BaseModel):
@@ -146,6 +177,16 @@ class PerfReportDetailOut(BaseModel):
     sample_logs: list[PerfReportSampleLog] = Field(default_factory=list)
     # ④ 配置：本次执行生成时刻的配置快照（并发/时长/线程组…）。存量 run NULL → 空 dict。
     config_snapshot: dict = Field(default_factory=dict)
+    # ── 0129：报告详情补齐 ──
+    # 统计粒度（秒，读 config_snapshot.advanced_config.granularity，缺省 1）。
+    granularity: int = 1
+    # 错误样本（请求/响应摘要头部，来自 error_log.samples；存量 run 只有 details 时
+    # 降级映射，response 段为 null 如实说明当时没记摘要）。
+    error_samples: list[dict] = Field(default_factory=list)
+    # 日志资源实例（本仓仅本地执行实例一档；无远程 jmeter.log 资源）。
+    log_resources: list[PerfReportLogResource] = Field(default_factory=list)
+    # 监控器配置回显（快照里的 monitors；state=not_collected 如实说没采集）。
+    monitors: list[PerfReportMonitorOut] = Field(default_factory=list)
 
 
 async def _env_info(db, project_id: str, env_id: str | None) -> PerfReportEnvOut:
@@ -194,6 +235,26 @@ async def perf_report_detail(payload: PerfReportDetailIn, ctx) -> PerfReportDeta
         if r.error > 0:
             dist.append(PerfReportErrorBucket(kind="error", label="请求异常",
                                               count=r.error, share=r.error / total))
+    snapshot = dict(r.config_snapshot or {})
+    adv = snapshot.get("advanced_config") if isinstance(snapshot.get("advanced_config"), dict) else {}
+    gran = adv.get("granularity") if isinstance(adv, dict) else None
+    granularity = int(gran) if isinstance(gran, int) and gran > 0 else 1
+    error_log = dict(r.error_log or {})
+    error_samples = list(error_log.get("samples") or [])
+    if not error_samples and error_log.get("details"):
+        # 存量报告只有 details（无请求/响应摘要）：降级映射成同形状，response=null 如实说明。
+        error_samples = [{
+            "no": d.get("no"), "kind": d.get("kind"), "label": d.get("label"),
+            "reason": d.get("reason"), "status": d.get("status"),
+            "request": {"method": d.get("method"), "url": d.get("url")},
+            "response": None,
+        } for d in error_log.get("details") or [] if isinstance(d, dict)]
+    monitors_raw = adv.get("monitors") if isinstance(adv, dict) else None
+    monitors = [PerfReportMonitorOut(
+        name=str(m.get("name") or ""), ip=str(m.get("ip") or ""),
+        port=int(m.get("port") or 0), description=str(m.get("description") or ""),
+        metrics=[dict(x) for x in (m.get("metrics") or []) if isinstance(x, dict)])
+        for m in (monitors_raw or []) if isinstance(m, dict)]
     return PerfReportDetailOut(
         id=r.id, project_id=r.project_id, case_id=r.case_id, case_name=r.case_name,
         status=r.status, total_requests=total, success=r.success, failed=r.failed,
@@ -206,17 +267,27 @@ async def perf_report_detail(payload: PerfReportDetailIn, ctx) -> PerfReportDeta
         samples_enough=total > 0,
         error_distribution=dist,
         time_series=[PerfReportPoint(second=s.second, requests=s.requests, success=s.success,
-                                     rps=s.rps, avg_ms=s.avg_ms, failed=s.failed, error=s.error)
+                                     rps=s.rps, avg_ms=s.avg_ms, failed=s.failed, error=s.error,
+                                     p90_ms=s.p90_ms, response_bytes=s.response_bytes,
+                                     active_threads=s.active_threads)
                      for s in samples],
         environment=await _env_info(ctx.db, payload.project_id, r.env_id),
         # 四页签数据：三列 JSON 直接投影（NULL → 空容器，D10「没产出该维度」≠「占比 0%」），
         # 日志详情逐秒桶原样回出。全部读同一行 perf_run / perf_run_sample，不重算。
         request_stats=list(r.request_stats or []),
-        error_log=dict(r.error_log or {}),
+        error_log=error_log,
         sample_logs=[PerfReportSampleLog(second=s.second, requests=s.requests, success=s.success,
-                                         failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
+                                         failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms,
+                                         p90_ms=s.p90_ms, response_bytes=s.response_bytes,
+                                         active_threads=s.active_threads)
                      for s in samples],
-        config_snapshot=dict(r.config_snapshot or {}),
+        config_snapshot=snapshot,
+        granularity=granularity,
+        error_samples=error_samples,
+        log_resources=[PerfReportLogResource(
+            id="local", name="本地执行实例",
+            note="本仓压测在后端进程内执行，无远程资源实例；日志为本次执行汇总与逐秒采样")],
+        monitors=monitors,
     )
 
 
@@ -313,10 +384,66 @@ def _perf_report_html(r: PerfRun, samples: Sequence[PerfRunSample]) -> str:
         '<h2>每秒采样明细（含空桶）</h2>',
         '<table><thead><tr><th>秒</th><th>请求数</th><th>成功</th><th>失败</th><th>异常</th><th>RPS</th><th>平均耗时(ms)</th></tr></thead>',
         '<tbody>' + sample_rows + '</tbody></table>',
+        _extra_sections_html(r),
         '<footer>汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算。TestPilot 导出。</footer>',
         '</body></html>',
     ])
     return html_text
+
+
+def _extra_sections_html(r: PerfRun) -> str:
+    """0129 导出补三段：请求统计 / 失败原因分组 / 配置快照（只有数据在时才出，空不造假表）。"""
+    esc = escape
+    parts: list[str] = []
+
+    def cell(v: object) -> str:
+        return "<td>" + esc("" if v is None else str(v)) + "</td>"
+
+    stats = list(r.request_stats or [])
+    if stats:
+        rows = []
+        for s in stats:
+            if not isinstance(s, dict):
+                continue
+            rows.append(
+                "<tr>" + cell(s.get("label")) + cell(s.get("method")) + cell(s.get("url"))
+                + cell(s.get("total")) + cell(s.get("success")) + cell(s.get("failed"))
+                + cell(s.get("error"))
+                + cell(f"{float(s.get('avg_ms') or 0):.1f}")
+                + cell(f"{float(s.get('p90_ms') or 0):.1f}")
+                + cell(f"{float(s.get('p95_ms') or 0):.1f}")
+                + cell(f"{float(s.get('p99_ms') or 0):.1f}")
+                + cell(f"{float(s.get('throughput') or 0):.1f}")
+                + "</tr>")
+        parts.append(
+            "<h2>请求统计（按请求标签聚合）</h2>"
+            "<table><thead><tr><th>请求</th><th>方法</th><th>地址</th><th>总数</th><th>成功</th>"
+            "<th>失败</th><th>异常</th><th>均值(ms)</th><th>P90</th><th>P95</th><th>P99</th>"
+            "<th>吞吐/s</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+
+    elog = dict(r.error_log or {})
+    groups = [g for g in (elog.get("groups") or []) if isinstance(g, dict)]
+    if groups:
+        rows = []
+        for g in groups:
+            rows.append("<tr>" + cell(g.get("kind")) + cell(g.get("group"))
+                        + cell(g.get("count")) + cell(g.get("label")) + "</tr>")
+        parts.append(
+            "<h2>失败原因分组</h2>"
+            "<table><thead><tr><th>类型</th><th>原因</th><th>次数</th><th>请求</th></tr></thead>"
+            "<tbody>" + "".join(rows) + "</tbody></table>")
+
+    snap = dict(r.config_snapshot or {})
+    if snap:
+        rows = []
+        for k in sorted(snap.keys()):
+            v = snap[k]
+            rows.append("<tr>" + cell(k) + cell(json.dumps(v, ensure_ascii=False)
+                                                if isinstance(v, (dict, list)) else v) + "</tr>")
+        parts.append("<h2>配置快照（执行时刻副本）</h2>"
+                     "<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody>"
+                     + "".join(rows) + "</tbody></table>")
+    return "".join(parts)
 
 
 @service(
@@ -355,4 +482,122 @@ async def perf_report_export(payload: PerfRunGetIn, ctx) -> PerfReportExportOut:
         media_type="text/html; charset=utf-8",
         content=_perf_report_html(r, samples),
         sample_count=len(samples),
+    )
+
+
+def _safe_stem(name: str) -> str:
+    base = name or "性能报告"
+    for ch in '\\/:*?"<>|':
+        base = base.replace(ch, "_")
+    return base.strip()
+
+
+def _log_text(r: PerfRun, samples: Sequence[PerfRunSample]) -> str:
+    """生成可下载的本地执行实例日志文本（每行都来自 perf_run / perf_run_sample 真值）。"""
+    lines = [
+        "TestPilot 性能执行日志（本地执行实例）",
+        "run_id=" + str(r.id),
+        "case=" + str(r.case_name),
+        "status=" + str(r.status),
+        "started_at=" + str(iso(r.started_at) or "—"),
+        "ended_at=" + str(iso(r.ended_at) or "—"),
+        "total_requests=" + str(r.total_requests) + " success=" + str(r.success)
+        + " failed=" + str(r.failed) + " error=" + str(r.error),
+        "rps=" + f"{r.rps:.2f}" + " avg_ms=" + f"{r.avg_ms:.1f}"
+        + " p90_ms=" + f"{r.p90_ms:.1f}" + " p95_ms=" + f"{r.p95_ms:.1f}"
+        + " p99_ms=" + f"{r.p99_ms:.1f}",
+    ]
+    if r.error_message:
+        lines.append("error_message=" + str(r.error_message))
+    lines.append("--- 逐桶采样（second requests success failed error rps avg_ms）---")
+    for smp in samples:
+        lines.append(
+            f"{smp.second} {smp.requests} {smp.success} {smp.failed} {smp.error} "
+            f"{smp.rps:.2f} {smp.avg_ms:.1f}")
+    return "\n".join(lines) + "\n"
+
+
+@service(
+    perm="performance:report:read", effect="read", name="perf_report_log_download",
+    description="下载性能报告本地执行日志文本（逐桶采样真值；本仓无远程 jmeter.log 资源）",
+    http={"method": "GET", "path": "/performance-reports/{run_id}/log/download",
+          "tags": ["performance"]},
+    resident=False,
+)
+async def perf_report_log_download(payload: PerfRunGetIn, ctx) -> PerfFileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:report:read")
+    assert ctx.db is not None
+    r = (await ctx.db.execute(
+        select(PerfRun).where(PerfRun.id == payload.run_id,
+                              PerfRun.project_id == payload.project_id)
+    )).scalar_one_or_none()
+    if r is None:
+        raise ApiError("not_found", "性能报告不存在", 404, {"run_id": payload.run_id})
+    samples = (await ctx.db.execute(
+        select(PerfRunSample).where(PerfRunSample.run_id == r.id).order_by(PerfRunSample.second)
+    )).scalars().all()
+    return PerfFileOut(
+        filename=_safe_stem(r.name or r.case_name) + "-local.log",
+        media_type="text/plain; charset=utf-8",
+        content=_log_text(r, samples),
+    )
+
+
+@service(
+    perm="performance:report:read", effect="read", name="perf_report_export_zip",
+    description="导出性能报告 zip 包（JSON 载体 content_b64）：report.html + request_stats.csv "
+                "+ error_samples.json + config_snapshot.json + manifest.json",
+    http={"method": "GET", "path": "/performance-reports/{run_id}/export-zip",
+          "tags": ["performance"]},
+    resident=False,
+)
+async def perf_report_export_zip(payload: PerfRunGetIn, ctx) -> PerfFileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:report:read")
+    assert ctx.db is not None
+    r = (await ctx.db.execute(
+        select(PerfRun).where(PerfRun.id == payload.run_id,
+                              PerfRun.project_id == payload.project_id)
+    )).scalar_one_or_none()
+    if r is None:
+        raise ApiError("not_found", "性能报告不存在", 404, {"run_id": payload.run_id})
+    samples = (await ctx.db.execute(
+        select(PerfRunSample).where(PerfRunSample.run_id == r.id).order_by(PerfRunSample.second)
+    )).scalars().all()
+    html = _perf_report_html(r, samples)
+    stats = list(r.request_stats or [])
+    csv_lines = ["label,method,url,total,success,failed,error,error_rate,avg_ms,min_ms,max_ms,"
+                 "p50_ms,p90_ms,p95_ms,p99_ms,throughput,req_bytes,resp_bytes"]
+    for row in stats:
+        if not isinstance(row, dict):
+            continue
+        vals = [row.get(k) for k in (
+            "label", "method", "url", "total", "success", "failed", "error", "error_rate",
+            "avg_ms", "min_ms", "max_ms", "p50_ms", "p90_ms", "p95_ms", "p99_ms",
+            "throughput", "req_bytes", "resp_bytes")]
+        csv_lines.append(",".join('"' + str(v if v is not None else "").replace('"', '""')
+                                  + '"' for v in vals))
+    elog = dict(r.error_log or {})
+    manifest = {
+        "run_id": r.id, "case_id": r.case_id, "case_name": r.case_name,
+        "status": r.status, "created_at": iso(r.created_at),
+        "sample_count": len(samples), "request_stat_count": len(stats),
+        "files": ["report.html", "request_stats.csv", "error_samples.json",
+                  "config_snapshot.json", "manifest.json"],
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("report.html", html)
+        zf.writestr("request_stats.csv", "\ufeff" + "\r\n".join(csv_lines) + "\r\n")
+        zf.writestr("error_samples.json", json.dumps(
+            list(elog.get("samples") or elog.get("details") or []), ensure_ascii=False, indent=2))
+        zf.writestr("config_snapshot.json", json.dumps(
+            dict(r.config_snapshot or {}), ensure_ascii=False, indent=2))
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    return PerfFileOut(
+        filename=_safe_stem(r.name or r.case_name) + ".zip",
+        media_type="application/zip",
+        content="",
+        content_b64=base64.b64encode(buf.getvalue()).decode("ascii"),
     )

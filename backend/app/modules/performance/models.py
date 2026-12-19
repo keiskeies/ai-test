@@ -89,6 +89,46 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     # 回填 "request" 的理由，不是编造默认值）。二期接 remote_node/k8s 分发时不改存量行形状。
     executor_kind: Mapped[str] = mapped_column(String(16), nullable=False,
                                                default="local", server_default="local")
+    # ── 0129 负载/高级配置（对齐 MS PerformancePressureConfig / PerformanceAdvancedConfig）──
+    # 两列全可空：NULL = 存量用例没配过（负载形状沿用上面那批既有列；高级配置走默认），
+    # 与「显式保存了一份空配置」区分。形状与校验在 schemas.LoadConfigIn / AdvancedConfigIn。
+    # load_config：{serialize_threadgroups, autostop_threadgroups, reaches_duration,
+    #               resource_pool_id, resource_strategy, nodes: [...],
+    #               groups: [{name, threads, mode, duration_seconds, ramp_seconds,
+    #                         step_seconds, iterations, iterate_ramp_up_seconds,
+    #                         rps_limit_enable, rps_limit, on_sample_error}]}
+    load_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # advanced_config：{connect_timeout_ms, response_timeout_ms, granularity,
+    #                   custom_http_codes: [int], cache_script, domain_bind: [...],
+    #                   csv_configs: {name: {...}}, params: [{name,value,enable}],
+    #                   properties: [...], system_properties: [...],
+    #                   monitors: [{name, ip, port, description, metrics: [{label, promql}]}]}
+    advanced_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 列表行拖拽排序位（0129，与 shared/reorder 的 sort 列口径一致）。0 = 未排过：
+    # sort_key 把 0 排最后、全 0 时列表按 id 升序（既有行为不变）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0",
+                                      index=True)
+
+
+class PerfCaseVersion(Base):
+    """性能用例版本快照（0129，对齐 MS 用例版本历史/对比/回滚）。
+
+    每次用例写入（create/update）生成一条 version_no 递增的快照；snapshot 是当时
+    可编辑字段的副本（不含运行/统计派生字段）。无外键（全仓纪律）；删用例不连删版本
+    ——版本是历史事实，用例回收后仍可按 case_id 查历史。
+    """
+
+    __tablename__ = "perf_case_version"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    case_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
 
 class PerfCaseFollower(Base):
@@ -192,3 +232,9 @@ class PerfRunSample(ProjectScopedMixin, TimestampMixin, Base):
     error: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rps: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     avg_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    # ── 0129 采样器维度补齐（可空、零回填）：存量 run 是 NULL = 当时没采该维度。 ──
+    # p90_ms = 该桶 P90 耗时；response_bytes = 该桶响应体字节总量；
+    # active_threads = 该桶内真实发出过请求的 worker 数（不是配置并发数）。
+    p90_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    response_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    active_threads: Mapped[int | None] = mapped_column(Integer, nullable=True)

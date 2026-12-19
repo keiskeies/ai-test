@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import os
 import socket
 import time
@@ -50,15 +51,26 @@ from app.modules.performance import schemas
 from app.modules.performance.executor_map import (
     ExternalStopWatcher,
     ReqRecord,
+    _http_timeout,
+    _request_bytes,
     aggregate_request_stats,
+    apply_domain_bind,
     build_error_log,
+    custom_code_reason,
+    normalize_bindings,
 )
 from app.modules.performance.executor_map import assert_fail_reason as _assert_fail_reason
 from app.modules.performance.executor_map import build_run_plan as _build_run_plan
 from app.modules.performance.executor_map import execute_plan as _execute_plan
 from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
-from app.modules.performance.models import PerfCase, PerfCaseFollower, PerfRun, PerfRunSample
+from app.modules.performance.models import (
+    PerfCase,
+    PerfCaseFollower,
+    PerfCaseVersion,
+    PerfRun,
+    PerfRunSample,
+)
 from app.shared.env_domains import DomainMissing, apply_domain, default_domain
 from app.shared.filters import _like
 from app.shared.object_change import ObjectChange, record_change
@@ -66,6 +78,7 @@ from app.shared.pairs import pair_enabled, pair_kv, pair_rows
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.vars import MissingVar, render
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -196,6 +209,30 @@ def _actor_from_ctx(ctx) -> dict:
             "perms": set(ctx.perms or set()), "entry": ctx.entry}
 
 
+def _advanced_runtime(c: PerfCase) -> dict[str, Any]:
+    """高级配置 → 执行核可直接消费的参数集（缺省/None 全是我安全默认）。
+
+    params 的 enable=false 行不参与变量表（MS 参数表有启用开关）；params 优先级在环境
+    变量之后、数据集之前（run_load/execute_plan 的变量合并口径）。其余属性/脚本缓存
+    本引擎无消费方（不跑 JVM），不在这假装能生效。
+    """
+    adv = getattr(c, "advanced_config", None) or {}
+    params: dict[str, str] = {}
+    for row in adv.get("params") or []:
+        if isinstance(row, dict) and row.get("name") and row.get("enable", True) is not False:
+            params[str(row["name"])] = str(row.get("value") or "")
+    gran = adv.get("granularity")
+    return {
+        "connect_timeout_ms": adv.get("connect_timeout_ms"),
+        "response_timeout_ms": adv.get("response_timeout_ms"),
+        "granularity": int(gran) if isinstance(gran, int) and gran > 0 else 1,
+        "custom_http_codes": [int(x) for x in (adv.get("custom_http_codes") or [])
+                              if isinstance(x, int)],
+        "domain_bind": list(adv.get("domain_bind") or []),
+        "params": params,
+    }
+
+
 async def _preflight_perf_case(c: PerfCase, ctx) -> None:
     """预检变量/域名：入队前把「缺变量 / 域名没配」这类**确定会炸**的输入拦成 422。
 
@@ -206,13 +243,14 @@ async def _preflight_perf_case(c: PerfCase, ctx) -> None:
     render/apply_domain 唯一会抛的可预期校验错，其余异常一律不在此吞（那不是入参问题）。
     """
     env = await _resolve_perf_env(c, ctx)
+    vars_with_params = {**env["vars"], **_advanced_runtime(c)["params"]}
     # apply_domain 只在相对路径补域名；缺域名会在这里抛。kwargs 一并预检：body/headers 的
     # 渲染错误与 url 同源，别等 worker 里才炸。真发请求时 run_load 会按同一套重算一遍。
     # 预检当场把 MissingVar/DomainMissing 转成与 run_load 同形的 422（不落 run 行）——
     # 异步化后请求在 worker 里才真发，不在这拦就会变成一条凭空 error 的 queued 报告。
     try:
-        apply_domain(render(c.url, env["vars"]), env["domains"], [])
-        _build_request_kwargs(c, env["vars"], env["headers"])
+        apply_domain(render(c.url, vars_with_params), env["domains"], [])
+        _build_request_kwargs(c, vars_with_params, env["headers"])
     except MissingVar as e:
         raise ApiError("validation_error", "缺少变量： + e.name + ", 422,
                        {"var": e.name}) from e
@@ -356,6 +394,9 @@ async def _finish_run(db, r: PerfRun, c: PerfCase, metrics: dict[str, Any]) -> N
             id=new_id(), project_id=c.project_id, run_id=r.id, second=s["second"],
             requests=s["requests"], success=s["success"], failed=s["failed"], error=s["error"],
             rps=s["rps"], avg_ms=s["avg_ms"],
+            # 0129 采样器维度：老执行结果 dict 没这三键（替身测试）→ 写 None（= 未采集）。
+            p90_ms=s.get("p90_ms"), response_bytes=s.get("response_bytes"),
+            active_threads=s.get("active_threads"),
         ))
     await db.commit()
 
@@ -371,6 +412,47 @@ def _tags_load(raw: str | None) -> list[str]:
 
 def _body_dump(body: schemas.RequestBody | None) -> dict:
     return {"type": body.type, "content": body.content} if body else {"type": "none", "content": None}
+
+
+def _case_snapshot(c: PerfCase) -> dict[str, Any]:
+    """用例可编辑字段的快照（0129 版本历史）：只收「改了什么会生效」的字段。
+
+    运行/统计派生列（列表的最近结果、run_count、关注态）不进快照——版本对比看的是
+    配置前后值，不是「当时跑过没」。payload 形态与 perf_case_update 的白名单同源。
+    """
+    return {
+        "name": c.name, "method": c.method, "url": c.url,
+        "headers": copy.deepcopy(c.headers or []),
+        "body": copy.deepcopy(c.body or {"type": "none", "content": None}),
+        "assertions": copy.deepcopy(c.assertions or []),
+        "concurrency": c.concurrency, "duration_seconds": c.duration_seconds,
+        "ramp_up_seconds": c.ramp_up_seconds, "think_time_seconds": c.think_time_seconds,
+        "timeout_ms": c.timeout_ms, "on_sample_error": c.on_sample_error,
+        "env_id": c.env_id, "tags": _tags_load(c.tags), "description": c.description,
+        "project_public": c.project_public, "version_id": c.version_id,
+        "source": c.source or "request", "jmx_file_id": c.jmx_file_id,
+        "thread_groups": copy.deepcopy(c.thread_groups or []),
+        "csv_files": copy.deepcopy(c.csv_files or []),
+        "source_scenario_id": c.source_scenario_id,
+        "load_config": copy.deepcopy(c.load_config) if c.load_config is not None else None,
+        "advanced_config": (copy.deepcopy(c.advanced_config)
+                            if c.advanced_config is not None else None),
+    }
+
+
+async def _save_case_version(db, c: PerfCase, ctx) -> PerfCaseVersion:
+    """落一条用例版本快照（version_no = 当前最大 + 1，从 1 起）。调用方负责 commit。"""
+    current = (await db.execute(
+        select(func.max(PerfCaseVersion.version_no)).where(PerfCaseVersion.case_id == c.id)
+    )).scalar_one_or_none()
+    v = PerfCaseVersion(
+        case_id=c.id, project_id=c.project_id, version_no=int(current or 0) + 1,
+        snapshot=_case_snapshot(c), created_by=ctx.user_id,
+        created_by_name=ctx.user_name or ctx.user_id,
+        created_at=datetime.now(UTC),
+    )
+    db.add(v)
+    return v
 
 
 async def _case(db: AsyncSession, project_id: str, case_id: str) -> PerfCase:
@@ -512,6 +594,10 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None,
         thread_groups=[dict(g) for g in (c.thread_groups or [])],
         csv_files=[dict(f) for f in (c.csv_files or [])],
         source_scenario_id=c.source_scenario_id,
+        # 0129：两列 JSON 原样出（NULL = 存量没配过）；sort 0 = 未排过。
+        load_config=copy.deepcopy(c.load_config) if c.load_config is not None else None,
+        advanced_config=copy.deepcopy(c.advanced_config) if c.advanced_config is not None else None,
+        sort=c.sort or 0,
     )
 
 
@@ -599,6 +685,9 @@ def _config_snapshot(c: PerfCase) -> dict[str, Any]:
         "on_sample_error": getattr(c, "on_sample_error", None) or "continue",
         "thread_groups": [dict(g) for g in (getattr(c, "thread_groups", None) or [])],
         "env_id": getattr(c, "env_id", None),
+        # 0129：负载/高级配置进快照（报告配置页签只读展示；旧用例两键为 None）。
+        "load_config": copy.deepcopy(getattr(c, "load_config", None)),
+        "advanced_config": copy.deepcopy(getattr(c, "advanced_config", None)),
     }
 
 
@@ -608,7 +697,12 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                    variables: dict[str, str] | None = None,
                    env_headers: list | None = None,
                    domains: list | None = None,
-                   stop_signal: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
+                   stop_signal: Callable[[], Awaitable[bool]] | None = None,
+                   connect_timeout_ms: int | None = None,
+                   response_timeout_ms: int | None = None,
+                   granularity: int = 1,
+                   custom_http_codes: list[int] | None = None,
+                   domain_bind: list[dict] | None = None) -> dict[str, Any]:
     """真发请求直到 duration 截止，返回汇总指标 + 每秒样本（不落库，落库由调用方做）。
 
     concurrency 个 worker 同时在跑；ramp_up 把它们的**启动时刻**错峰摊到 [0, ramp_up]；
@@ -629,14 +723,22 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
       （与 stoptest 的唯一可观测区别；触发停的那条失败样本本身已先入表，是既成事实）。
       think 不睡。
     提前收场时 actual_seconds 是真实墙钟，秒桶仍按 duration 铺满、后段为真实的 0。
+
+    0129 高级配置：connect/response 超时进 httpx.Timeout（缺省/0 = 沿用 timeout_ms）；
+    granularity 是采样桶宽（秒，默认 1 = 既有逐秒桶）；custom_http_codes 非空时不在表内
+    的状态码判 failed；domain_bind 把域名换成 IP 并带原 Host 头。
     """
     dur = int(c.duration_seconds)
     conc = int(c.concurrency)
     ramp = max(0.0, float(c.ramp_up_seconds))
     think = max(0.0, float(c.think_time_seconds))
-    timeout = c.timeout_ms / 1000.0
+    g = max(1, int(granularity or 1))
+    n_buckets = max(1, math.ceil(dur / g))
+    timeout = _http_timeout(c.timeout_ms, connect_timeout_ms, response_timeout_ms)
     assertions = [dict(a) for a in (c.assertions or [])]
     variables = variables or {}
+    bindings = normalize_bindings(domain_bind)
+    codes = list(custom_http_codes or [])
     try:
         # 环境语义与 API 执行链同一套：先渲染 ${var}，相对路径再按默认域名补齐；
         # 绝对地址原样发（imported 的 localhost URL 不会被环境域名偷偷改写）。
@@ -647,9 +749,18 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                        {"var": e.name}) from e
     except DomainMissing as e:
         raise ApiError("validation_error", str(e), 422) from e
+    bound_host: str | None = None
+    if bindings:
+        url, bound_host = apply_domain_bind(url, bindings)
+        if bound_host:
+            hdrs = dict(kwargs.get("headers") or {})
+            if not any(k.lower() == "host" for k in hdrs):
+                hdrs["Host"] = bound_host
+            kwargs["headers"] = hdrs
+    req_len = _request_bytes(kwargs)
     policy = on_sample_error if on_sample_error in ON_SAMPLE_ERRORS else "continue"
-    # record = (second_bucket, elapsed_ms, kind)  kind ∈ success/failed/error
-    records: list[tuple[int, float, str]] = []
+    # record = (second_bucket, elapsed_ms, kind, nbytes, worker_key)  kind ∈ success/failed/error
+    records: list[tuple[int, float, str, int, str]] = []
     # 单请求形态每条请求的最小事实（报告 request_stats/error_log 的输入）；label 即
     # "METHOD url"——本形态一个用例只打一个地址，聚合后天然是一格。
     label = f"{c.method.upper()} {url}"
@@ -697,6 +808,7 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                 status: int | None = None
                 reason: str | None = None
                 nbytes = 0
+                excerpt = ""
                 try:
                     resp = await client.request(c.method.upper(), url, **kwargs)
                     elapsed = (time.monotonic() - t0) * 1000
@@ -706,22 +818,27 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                     # reason 为 None = 全过 = success；非 None = 断言失败 = failed。
                     reason = _assert_fail_reason(assertions, resp.status_code, resp.headers,
                                                 text, elapsed)
+                    if reason is None:
+                        reason = custom_code_reason(resp.status_code, codes)
                     kind = "success" if reason is None else "failed"
                     nbytes = len(resp.content) if resp.content else 0
+                    if kind != "success":
+                        excerpt = (text or "")[:200]
                 except Exception as exc:  # noqa: BLE001  连接/超时/断言解析失败统一记 error
                     elapsed = (time.monotonic() - t0) * 1000
                     kind = "error"
                     reason = f"{type(exc).__name__}: {str(exc)[:160]}"
                 done = time.monotonic()
-                bucket = max(0, min(int(done - start), dur - 1))
+                bucket = max(0, min(int((done - start) // g), n_buckets - 1))
                 # 记录闸（stoptestnow）：全局立即停已置位，这条在途请求的结果不进报表。
                 # 触发者自己不会误伤——stop_now 总在"自己的记录已进表"之后才置位。
                 if stop_now:
                     return
                 async with records_lock:
-                    records.append((bucket, elapsed, kind))
+                    records.append((bucket, elapsed, kind, nbytes, str(idx)))
                     req_records.append(ReqRecord(label, c.method.upper(), url, kind,
-                                                 elapsed, status, reason, nbytes))
+                                                 elapsed, status, reason, nbytes,
+                                                 response_excerpt=excerpt, req_bytes=req_len))
                 if kind != "success":
                     if policy == "stoptest":
                         request_stop(policy)
@@ -760,24 +877,31 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
 
     actual = max(0.001, time.monotonic() - start)
     buckets: list[dict[str, Any]] = [
-        {"second": i, "requests": 0, "success": 0, "failed": 0, "error": 0,
-         "elapsed": []} for i in range(dur)
+        {"second": i * g, "requests": 0, "success": 0, "failed": 0, "error": 0,
+         "elapsed": [], "bytes": 0, "workers": set()} for i in range(n_buckets)
     ]
     elapsed_all: list[float] = []
     counts = {"success": 0, "failed": 0, "error": 0}
-    for bucket, ms, kind in records:
+    for bucket, ms, kind, nbytes, wkey in records:
         b = buckets[bucket]
         b["requests"] += 1
         b[kind] += 1
         b["elapsed"].append(ms)
+        b["bytes"] += nbytes
+        b["workers"].add(wkey)
         counts[kind] += 1
         elapsed_all.append(ms)
     total = len(records)
     sorted_all = sorted(elapsed_all)
     for b in buckets:
         n = b["requests"]
-        b["rps"] = float(n)              # 1 秒桶窗口
+        el_sorted = sorted(b["elapsed"])
+        b["rps"] = float(n) / g              # 桶宽 g 秒
         b["avg_ms"] = sum(b["elapsed"]) / n if n else 0.0
+        b["p90_ms"] = _percentile(el_sorted, 0.90) if el_sorted else 0.0
+        b["response_bytes"] = b.pop("bytes")
+        b["active_threads"] = len(b["workers"])
+        b.pop("workers", None)
         b.pop("elapsed", None)
     avg = sum(elapsed_all) / total if total else 0.0
     err = counts["error"] + counts["failed"]
@@ -810,6 +934,9 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
         "error_log": build_error_log(req_records),
         "config_snapshot": _config_snapshot(c),
         "error_message": "压测窗口内未发出任何请求" if total == 0 else None,
+        # 0129：本次实际统计粒度（秒）。报告读面从 config_snapshot 也可得，这里供 _finish_run
+        # 写 config_snapshot 兜底/校验用。
+        "granularity": g,
     }
 
 
@@ -827,22 +954,77 @@ async def _metrics_for_case(c: PerfCase, ctx=None,
     if source not in ("request", "jmx", "scenario"):
         raise ApiError("conflict", f"暂不支持的执行来源：{source}", 409, {"source": source})
     env = await _resolve_perf_env(c, ctx)
+    adv = _advanced_runtime(c)
+    lc = getattr(c, "load_config", None) or {}
+    vars_with_params = {**env["vars"], **adv["params"]}
+    exec_adv = {
+        "connect_timeout_ms": adv["connect_timeout_ms"],
+        "response_timeout_ms": adv["response_timeout_ms"],
+        "granularity": adv["granularity"],
+        "custom_http_codes": adv["custom_http_codes"],
+        "domain_bind": adv["domain_bind"],
+        "case_params": adv["params"],
+        "advanced_config": getattr(c, "advanced_config", None),
+    }
     if source == "request":
-        return await run_load(c, on_sample_error=c.on_sample_error or "continue",
-                              variables=env["vars"], env_headers=env["headers"],
-                              domains=env["domains"], stop_signal=stop_signal)
+        # 0129：request 形态配了多线程组负载（load_config.groups）→ 走统一的 RunPlan/执行映射
+        # （与 jmx/scenario 同一执行核，inline 与 celery 同源）；没配 → 原单请求 run_load 路径。
+        groups_in = [g for g in (lc.get("groups") or []) if isinstance(g, dict)]
+        if not groups_in:
+            return await run_load(c, on_sample_error=c.on_sample_error or "continue",
+                                  variables=vars_with_params, env_headers=env["headers"],
+                                  domains=env["domains"], stop_signal=stop_signal,
+                                  connect_timeout_ms=adv["connect_timeout_ms"],
+                                  response_timeout_ms=adv["response_timeout_ms"],
+                                  granularity=adv["granularity"],
+                                  custom_http_codes=adv["custom_http_codes"],
+                                  domain_bind=adv["domain_bind"])
+        csv_bytes: dict[str, bytes] = {}
+        if ctx is not None:
+            csv_bytes = await _load_csv_blobs(ctx, c)
+        base = default_domain(env["domains"])
+        sampler = {
+            "name": (c.url[:100] or "请求"), "method": c.method, "url": c.url,
+            "headers": [list(h) for h in (c.headers or [])],
+            "body": dict(c.body or {"type": "none", "content": None}),
+            "think_ms": int(max(0.0, float(c.think_time_seconds)) * 1000),
+            "assertions": [dict(a) for a in (c.assertions or [])], "variables": [],
+        }
+        groups = []
+        for g in groups_in:
+            groups.append({
+                "name": str(g.get("name") or "线程组"),
+                "threads": int(g.get("threads") or c.concurrency),
+                "ramp_seconds": float(g.get("ramp_seconds") or 0),
+                "duration_seconds": int(g.get("duration_seconds") or c.duration_seconds),
+                "loops": -1, "mode": g.get("mode") or "DURATION",
+                "iterations": g.get("iterations"),
+                "step_seconds": g.get("step_seconds") or 0,
+                "iterate_ramp_up_seconds": g.get("iterate_ramp_up_seconds") or 0,
+                "rps_limit_enable": bool(g.get("rps_limit_enable")),
+                "rps_limit": g.get("rps_limit"),
+                "on_sample_error": g.get("on_sample_error") or "continue",
+                "samplers": [sampler],
+            })
+        plan = _build_run_plan(groups, list(c.csv_files or []), csv_bytes,
+                               default_domain=base, env_vars=vars_with_params,
+                               load_config=lc, advanced_config=getattr(c, "advanced_config", None))
+        return await _execute_plan(plan, timeout_ms=c.timeout_ms,
+                                   env_vars=vars_with_params, env_headers=env["headers"],
+                                   default_domain=base, stop_signal=stop_signal, **exec_adv)
     if not (c.thread_groups or []):
         raise ApiError("conflict", "用例没有落库的线程组快照，无法执行（请重新导入 JMX）", 409,
                        {"case_id": c.id})
-    csv_bytes: dict[str, bytes] = {}
+    csv_bytes = {}
     if ctx is not None:
         csv_bytes = await _load_csv_blobs(ctx, c)
     base = default_domain(env["domains"])
     plan = _build_run_plan(list(c.thread_groups or []), list(c.csv_files or []), csv_bytes,
-                           default_domain=base, env_vars=env["vars"])
+                           default_domain=base, env_vars=vars_with_params,
+                           load_config=lc, advanced_config=getattr(c, "advanced_config", None))
     return await _execute_plan(plan, timeout_ms=c.timeout_ms,
-                               env_vars=env["vars"], env_headers=env["headers"],
-                               default_domain=base, stop_signal=stop_signal)
+                               env_vars=vars_with_params, env_headers=env["headers"],
+                               default_domain=base, stop_signal=stop_signal, **exec_adv)
 
 
 async def _load_csv_blobs(ctx, c: PerfCase) -> dict[str, bytes]:
@@ -916,12 +1098,17 @@ async def perf_case_create(payload: schemas.PerfCaseCreateIn, ctx) -> schemas.Pe
         concurrency=payload.concurrency, duration_seconds=payload.duration_seconds,
         ramp_up_seconds=payload.ramp_up_seconds, think_time_seconds=payload.think_time_seconds,
         timeout_ms=payload.timeout_ms, on_sample_error=payload.on_sample_error,
+        load_config=(payload.load_config.model_dump() if payload.load_config is not None else None),
+        advanced_config=(payload.advanced_config.model_dump()
+                         if payload.advanced_config is not None else None),
         env_id=payload.env_id, tags=_tags_dump(payload.tags),
         description=payload.description, project_public=payload.project_public,
         version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
         created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
     )
     ctx.db.add(c)
+    await ctx.db.flush()
+    await _save_case_version(ctx.db, c, ctx)
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
 
@@ -935,10 +1122,11 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:read")
     assert ctx.db is not None
+    # 0129：拖拽排序位（shared/reorder.sort_key：0 排最后，全 0 时按 id 升序 = 既有行为）。
     stmt = (select(PerfCase).where(PerfCase.project_id == payload.project_id,
                                    visible_clause(PerfCase, ctx),
                                    PerfCase.status == ("recycled" if payload.recycled else "normal"))
-            .order_by(PerfCase.id))
+            .order_by(*sort_key(PerfCase), PerfCase.id))
     if payload.version_id:
         stmt = stmt.where(PerfCase.version_id == payload.version_id)
     if payload.keyword and payload.keyword.strip():
@@ -1075,12 +1263,30 @@ async def perf_case_update(payload: schemas.PerfCaseUpdateIn, ctx) -> schemas.Pe
             changes.append({"field": "version_id", "from": c.version_id,
                             "to": payload.version_id})
         c.version_id = payload.version_id
+    # 0129：负载配置 / 高级配置三态（*_set=true 才认，含 null=清空）。整份替换而非深合并
+    # ——前端编辑弹窗回填的是整份 JSON，合并会让「删掉一个线程组」永远删不掉。
+    if payload.load_config_set:
+        new_lc = (payload.load_config.model_dump()
+                  if payload.load_config is not None else None)
+        if new_lc != c.load_config:
+            changes.append({"field": "load_config", "from": c.load_config, "to": new_lc})
+            c.load_config = new_lc
+    if payload.advanced_config_set:
+        new_adv = (payload.advanced_config.model_dump()
+                   if payload.advanced_config is not None else None)
+        if new_adv != c.advanced_config:
+            changes.append({"field": "advanced_config", "from": c.advanced_config,
+                            "to": new_adv})
+            c.advanced_config = new_adv
     # D601：变更流水与用例本体同事务落库（下面 commit 一并提交）；actor 记当前操作人。
     # 空 changes 不落行（record_change 的既有语义），与功能用例同一条纪律。
     await record_change(
         ctx.db, project_id=c.project_id, object_type=CHANGE_OBJECT_TYPE, object_id=c.id,
         action="perf_case_update", changes=changes or None, actor_id=ctx.user_id,
     )
+    # 0129：有实质变更才落一条版本快照（没改任何东西的保存不产生重复版本）。
+    if changes:
+        await _save_case_version(ctx.db, c, ctx)
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
 
@@ -1244,6 +1450,8 @@ async def perf_case_copy(payload: schemas.PerfCaseCopyIn, ctx) -> schemas.PerfCa
         duration_seconds=src.duration_seconds, ramp_up_seconds=src.ramp_up_seconds,
         think_time_seconds=src.think_time_seconds, timeout_ms=src.timeout_ms,
         on_sample_error=src.on_sample_error,
+        load_config=copy.deepcopy(src.load_config),
+        advanced_config=copy.deepcopy(src.advanced_config),
         env_id=src.env_id, tags=src.tags, description=src.description,
         project_public=src.project_public,
         # 「版本完整复制」照旧，但只在源**有**版本时成立：源是 NULL（老数据、或版本开关
@@ -1257,6 +1465,8 @@ async def perf_case_copy(payload: schemas.PerfCaseCopyIn, ctx) -> schemas.PerfCa
         created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
     )
     ctx.db.add(c)
+    await ctx.db.flush()
+    await _save_case_version(ctx.db, c, ctx)
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
 
@@ -1739,7 +1949,9 @@ def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.
         trigger_source=r.trigger_source,
         samples=[] if samples is None else [schemas.PerfSampleOut(
             id=s.id, run_id=s.run_id, second=s.second, requests=s.requests,
-            success=s.success, failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
+            success=s.success, failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms,
+            p90_ms=s.p90_ms, response_bytes=s.response_bytes,
+            active_threads=s.active_threads)
             for s in samples],
     )
 
@@ -1869,7 +2081,12 @@ def _apply_overrides(preview: jmx_schemas.JmxPreview, overrides: list[jmx_schema
         groups.append(g.model_copy(update={
             k: v for k, v in (("threads", o.threads), ("ramp_seconds", o.ramp_seconds),
                               ("duration_seconds", o.duration_seconds),
-                              ("on_sample_error", o.on_sample_error)) if v is not None}))
+                              ("on_sample_error", o.on_sample_error),
+                              ("mode", o.mode), ("iterations", o.iterations),
+                              ("step_seconds", o.step_seconds),
+                              ("iterate_ramp_up_seconds", o.iterate_ramp_up_seconds),
+                              ("rps_limit_enable", o.rps_limit_enable),
+                              ("rps_limit", o.rps_limit)) if v is not None}))
     unknown = set(by_name) - {g.name for g in preview.thread_groups}
     if unknown:
         raise ApiError("validation_error", "压力覆盖里的线程组名在预览里不存在：" + "、".join(sorted(unknown)),
@@ -2035,3 +2252,232 @@ async def perf_case_from_scenario(payload: jmx_schemas.FromScenarioIn,
         source={"kind": "scenario", "id": payload.scenario_id, "name": src_name},
         discarded=discarded,
     )
+
+
+# ── 0129：拖拽排序 / 版本历史 / 同步场景 / 导出 JMX / 报告批量删除 ──────────────
+
+@service(
+    perm="performance:case:update", effect="write", name="perf_case_sort",
+    description="性能用例列表拖拽排序（ids 的先后即新顺序；只含本次可见的行，"
+                "共享 shared/reorder 的位置槽位重编号）",
+    http={"method": "POST", "path": "/performance-cases/sort", "tags": ["performance"]},
+)
+async def perf_case_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, PerfCase,
+        (PerfCase.project_id == payload.project_id, PerfCase.status == "normal",
+         visible_clause(PerfCase, ctx)),
+        payload.ids)
+    return ReorderOut(updated=updated)
+
+
+def _version_out(v: PerfCaseVersion) -> schemas.PerfCaseVersionOut:
+    return schemas.PerfCaseVersionOut(
+        id=v.id, case_id=v.case_id, version_no=v.version_no,
+        created_at=schemas.iso(v.created_at), created_by=v.created_by,
+        created_by_name=v.created_by_name, snapshot=dict(v.snapshot or {}),
+    )
+
+
+@service(
+    perm="performance:case:read", effect="read", name="perf_case_version_list",
+    description="性能用例版本快照列表（version_no 倒序；含每个版本的可编辑字段快照，供对比）",
+    http={"method": "GET", "path": "/performance-cases/{case_id}/versions",
+          "tags": ["performance"]},
+)
+async def perf_case_version_list(payload: schemas.PerfCaseVersionListIn,
+                                 ctx) -> schemas.PerfCaseVersionListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id)
+    stmt = (select(PerfCaseVersion)
+            .where(PerfCaseVersion.project_id == payload.project_id,
+                   PerfCaseVersion.case_id == payload.case_id)
+            .order_by(PerfCaseVersion.version_no.desc()))
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    return schemas.PerfCaseVersionListOut(
+        items=[_version_out(v) for v in page.items], total=page.total)
+
+
+@service(
+    perm="performance:case:read", effect="read", name="perf_case_version_get",
+    description="取一个性能用例版本快照（按 version_no）",
+    http={"method": "GET", "path": "/performance-cases/{case_id}/versions/{version_no}",
+          "tags": ["performance"]},
+)
+async def perf_case_version_get(payload: schemas.PerfCaseVersionGetIn,
+                                ctx) -> schemas.PerfCaseVersionOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id)
+    v = (await ctx.db.execute(
+        select(PerfCaseVersion).where(
+            PerfCaseVersion.project_id == payload.project_id,
+            PerfCaseVersion.case_id == payload.case_id,
+            PerfCaseVersion.version_no == payload.version_no))).scalar_one_or_none()
+    if v is None:
+        raise ApiError("not_found", "版本快照不存在", 404,
+                       {"case_id": payload.case_id, "version_no": payload.version_no})
+    return _version_out(v)
+
+
+@service(
+    perm="performance:case:delete", effect="destructive", name="perf_case_version_delete",
+    description="删除一个性能用例版本快照（只删历史快照，不动用例本体）",
+    http={"method": "POST",
+          "path": "/performance-cases/{case_id}/versions/{version_no}/delete",
+          "tags": ["performance"]},
+)
+async def perf_case_version_delete(payload: schemas.PerfCaseVersionDeleteIn,
+                                   ctx) -> schemas.OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:delete")
+    assert ctx.db is not None
+    v = (await ctx.db.execute(
+        select(PerfCaseVersion).where(
+            PerfCaseVersion.project_id == payload.project_id,
+            PerfCaseVersion.case_id == payload.case_id,
+            PerfCaseVersion.version_no == payload.version_no))).scalar_one_or_none()
+    if v is None:
+        raise ApiError("not_found", "版本快照不存在", 404,
+                       {"case_id": payload.case_id, "version_no": payload.version_no})
+    await ctx.db.delete(v)
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="performance:case:update", effect="write", name="perf_case_sync_scenario",
+    description="同步来源场景：重新抄一次源场景的 HTTP 步骤到当前用例的采样器（source=scenario）",
+    http={"method": "POST", "path": "/performance-cases/{case_id}/sync-scenario",
+          "tags": ["performance"]},
+)
+async def perf_case_sync_scenario(payload: schemas.PerfCaseSyncScenarioIn,
+                                  ctx) -> schemas.PerfCaseConvertOut:
+    """MS syncScenario：把源场景最新步骤重新抄进性能用例（抄一次后再各自演化）。
+
+    只允许 source == "scenario" 且 source_scenario_id 非空；重新解析源场景并替换
+    快照的采样器列表（线程组负载参数保留用户当前值，不覆盖压力配置）。源场景被删/
+    无 HTTP 步骤 → 409 明说，不保留旧快照冒充同步成功。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:update")
+    assert ctx.db is not None
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    if (c.source or "request") != "scenario" or not c.source_scenario_id:
+        raise ApiError("conflict", "只有从场景创建的压测用例才能同步场景", 409,
+                       {"case_id": c.id})
+    spec = REGISTRY.get("scenario_resolve")
+    assert spec is not None, "scenario_resolve 服务未注册"
+    try:
+        out = await spec.handler(spec.model.model_validate({
+            "project_id": payload.project_id, "scenario_id": c.source_scenario_id,
+        }), ctx)
+    except ApiError as e:
+        raise ApiError("conflict", "来源场景不可用，无法同步：" + e.message, 409,
+                       {"scenario_id": c.source_scenario_id}) from e
+    reqs = _first_http_requests(out.step_graph)
+    if not reqs:
+        raise ApiError("conflict", "来源场景里没有可压测的 HTTP 请求步骤", 409,
+                       {"scenario_id": c.source_scenario_id})
+    old_groups = [dict(g) for g in (c.thread_groups or [])]
+    old_samplers = (old_groups[0].get("samplers") or []) if old_groups else []
+    think_ms = int((old_samplers[0].get("think_ms") or 0) if old_samplers else 0)
+    samplers = []
+    for req in reqs:
+        fields, _ = _perf_from_request(req)
+        samplers.append({
+            "name": (fields["url"][:100] or "请求"), "method": fields["method"],
+            "url": fields["url"], "headers": fields["headers"], "body": fields["body"],
+            "think_ms": int(think_ms or 0), "assertions": [],
+            "variables": jmx_parse._vars_in(
+                fields["url"], str(fields["body"].get("content") or "")),
+        })
+    if old_groups:
+        old_groups[0]["samplers"] = samplers
+    else:
+        old_groups = [{"name": (out.scenario_name or "场景")[:100], "threads": c.concurrency,
+                       "ramp_seconds": c.ramp_up_seconds, "loops": -1,
+                       "duration_seconds": c.duration_seconds,
+                       "on_sample_error": c.on_sample_error or "continue",
+                       "samplers": samplers}]
+    new_groups = copy.deepcopy(old_groups)
+    if new_groups != (c.thread_groups or []):
+        await record_change(
+            ctx.db, project_id=c.project_id, object_type=CHANGE_OBJECT_TYPE,
+            object_id=c.id, action="perf_case_sync_scenario",
+            changes=[{"field": "thread_groups", "from": c.thread_groups, "to": new_groups}],
+            actor_id=ctx.user_id,
+        )
+        c.thread_groups = new_groups
+        await _save_case_version(ctx.db, c, ctx)
+        await ctx.db.commit()
+    discarded = [
+        schemas.ConvertDiscard(
+            field="steps",
+            reason=f"场景共 {len(reqs)} 个 HTTP 步骤全部重新映射为顺序采样器；"
+                   "步骤间变量传递与非 HTTP 步骤不参与压测"),
+        schemas.ConvertDiscard(field="extractors", reason="提取器是执行期动作，压测引擎无变量池"),
+    ]
+    return schemas.PerfCaseConvertOut(
+        perf_case=await _case_out(ctx.db, c),
+        source={"kind": "scenario", "id": c.source_scenario_id,
+                "name": out.scenario_name or c.source_scenario_id},
+        discarded=discarded,
+    )
+
+
+@service(
+    perm="performance:case:read", effect="read", name="perf_case_export_jmx",
+    description="从性能用例导出 JMeter .jmx 文本（自包含 XML；MS 私有监控器/资源池不导出）",
+    http={"method": "GET", "path": "/performance-cases/{case_id}/export-jmx",
+          "tags": ["performance"]},
+)
+async def perf_case_export_jmx(payload: schemas.PerfCaseGetIn, ctx) -> schemas.PerfFileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:read")
+    assert ctx.db is not None
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    out = await _case_out(ctx.db, c)
+    content = jmx_parse.export_jmx(out.model_dump())
+    base = c.name or "性能用例"
+    for ch in '\\/:*?"<>|':
+        base = base.replace(ch, "_")
+    return schemas.PerfFileOut(
+        filename=base + ".jmx",
+        media_type="application/xml; charset=utf-8",
+        content=content,
+    )
+
+
+@service(
+    perm="performance:report:delete", effect="destructive", name="perf_report_batch_delete",
+    description="批量删除性能报告及其每秒采样（不改用例；不存在的 id 如实回缺）",
+    http={"method": "POST", "path": "/performance-reports/batch-delete",
+          "tags": ["performance"]},
+)
+async def perf_report_batch_delete(payload: schemas.PerfReportBatchDeleteIn,
+                                   ctx) -> schemas.PerfReportBatchDeleteOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:report:delete")
+    assert ctx.db is not None
+    runs = (await ctx.db.execute(select(PerfRun).where(
+        PerfRun.project_id == payload.project_id,
+        PerfRun.id.in_(payload.run_ids)))).scalars().all()
+    found = {r.id: r for r in runs}
+    missing = [rid for rid in payload.run_ids if rid not in found]
+    deleted = 0
+    for r in runs:
+        samples = (await ctx.db.execute(select(PerfRunSample).where(
+            PerfRunSample.run_id == r.id))).scalars().all()
+        for sample in samples:
+            await ctx.db.delete(sample)
+        await ctx.db.delete(r)
+        deleted += 1
+    await ctx.db.commit()
+    return schemas.PerfReportBatchDeleteOut(deleted=deleted, missing=missing)

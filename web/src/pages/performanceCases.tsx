@@ -15,8 +15,8 @@ import { MEMBERS_FAILED, MEMBERS_LOADING, membersReady } from "../shared/ownerNa
 import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { ChartOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { ChartOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 perf_case ⇒ 只有计划轴一发
@@ -42,7 +42,11 @@ import { tpv } from "../theme";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
-import type { PerfCase, PerfCaseUpdateBody, PerfAssertion, OnSampleError } from "../api/performance";
+import type { AdvancedConfig, LoadConfig, PerfCase, PerfCaseUpdateBody, PerfAssertion, OnSampleError } from "../api/performance";
+import { downloadBlob } from "../api/ImportWizard";
+import PressureConfigEditor, { loadConfigFromCase } from "./performance/PressureConfig";
+import AdvancedConfigEditor, { advancedConfigFromCase } from "./performance/AdvancedConfig";
+import PerfHistoryModal from "./performance/PerfHistoryModal";
 import { useServerList } from "../shared/useServerList";
 import { ListPager } from "../shared/listPagination";
 // C-3② + F-14：本站原先**完全没有列设置**（台账 D15：`ColumnChoice|applyColumnPrefs|
@@ -112,6 +116,8 @@ const PERF_COL_CHOICES: ColumnChoice[] = [
   // product.contract.test.ts 的 NARROW_PAIRS 静态对账「窄屏硬收的列 == 清单 defaultHidden 集」，
   // 只改一边必红（它读源文件文本，不是组件行为；jsdom 的 matchMedia 桩恒 false 也永远看不到窄档）。
   { key: "runs", label: "报告数", defaultHidden: true },
+  // 0129：版本列（列表 version_name 快照，缺省收起，保持首屏 ≤8 列）。
+  { key: "version", label: "版本", defaultHidden: true },
   { key: "result", label: "最近结果" },
 ];
 
@@ -254,6 +260,19 @@ function Workbench() {
   const [pageSize, setPageSize] = useState(20);
   // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
   const [editing, setEditing] = useState<PerfCase | null>(null);
+  // 0129：编辑弹窗三段页签（基本配置默认激活，既有 perf-form-* 仍在首屏）；
+  // 负载/高级配置用受控 state，只有真的改过（dirty）才把整键发进 PATCH，
+  // 存量用例打开就保存的请求体逐字不变（既有测试与旧后端兼容）。
+  const [editTab, setEditTab] = useState("basic");
+  const [loadCfg, setLoadCfg] = useState<LoadConfig>(() => loadConfigFromCase(null));
+  const [advCfg, setAdvCfg] = useState<AdvancedConfig>(() => advancedConfigFromCase(null));
+  const [loadDirty, setLoadDirty] = useState(false);
+  const [advDirty, setAdvDirty] = useState(false);
+  // 版本/变更历史弹窗目标行（null = 关）。
+  const [historyRow, setHistoryRow] = useState<PerfCase | null>(null);
+  // 行拖拽排序：仅当当前页即全量（无分页/无筛选/非回收站）且有权更新时开启。
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
   // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
   // 要显示看的是谁，拿 id 回列表里查名字是第二次真相（翻过页后就查不到了）。
   const [refsRow, setRefsRow] = useState<PerfCase | null>(null);
@@ -468,6 +487,11 @@ function Workbench() {
   useEffect(() => {
     if (!editing) return;
     form.setFieldsValue(toDraft(editing));
+    setEditTab("basic");
+    setLoadCfg(loadConfigFromCase(editing));
+    setAdvCfg(advancedConfigFromCase(editing));
+    setLoadDirty(false);
+    setAdvDirty(false);
   }, [editing, form]);
 
   function open(c: PerfCase): void {
@@ -528,6 +552,9 @@ function Workbench() {
           tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
           description: d.description || null, description_set: true,
           project_public: d.project_public, version_id: d.version_id || null, version_set: true,
+          // 0129：负载/高级配置只在本次弹窗里真改过时才整键替换（三态 *_set 同 env_id_set）。
+          ...(loadDirty ? { load_config: loadCfg, load_config_set: true } : {}),
+          ...(advDirty ? { advanced_config: advCfg, advanced_config_set: true } : {}),
         };
         await perfApi.update(target.id, payload);
         message.success("已保存");
@@ -587,6 +614,56 @@ function Workbench() {
     } catch { /* client 已 toast */ }
   }
 
+  /** 0129：导出 JMX（GET export-jmx 回 XML 文本载体，落地为 .jmx）。 */
+  async function exportJmx(c: PerfCase): Promise<void> {
+    setBusyId(c.id);
+    try {
+      const out = await perfApi.exportJmx(c.id, pid);
+      downloadBlob(new Blob([out.content], { type: out.media_type }), out.filename);
+      message.success("已导出 " + out.filename);
+    } catch { /* client 已 toast */ } finally { setBusyId(null); }
+  }
+
+  /** 0129：同步来源场景（只对 source=scenario 且有来源场景 id 的用例给出入口）。 */
+  function syncScenario(c: PerfCase): void {
+    Modal.confirm({
+      title: `同步来源场景到「${c.name}」？`,
+      content: "会用源场景最新的 HTTP 请求步骤替换本用例的采样器快照；线程组压力参数保留当前配置。",
+      okText: "同步", cancelText: "取消",
+      onOk: async () => {
+        try {
+          await perfApi.syncScenario(c.id, { project_id: pid, case_id: c.id });
+          message.success("已同步来源场景");
+          void reload();
+        } catch { /* client 已 toast */ }
+      },
+    });
+  }
+
+  /** 0129：行拖拽排序（仅当前页即全量时启用；落库失败回滚重拉）。 */
+  function dropRow(targetId: string): void {
+    const from = dragId;
+    setDragId(null);
+    if (!from || from === targetId || reordering) return;
+    const fromIdx = items.findIndex((r) => r.id === from);
+    const toIdx = items.findIndex((r) => r.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...items];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setRows(next);
+    void (async () => {
+      setReordering(true);
+      try {
+        await perfApi.reorderCases({ project_id: pid, ids: next.map((r) => r.id) });
+        message.success("顺序已保存");
+      } catch {
+        // client 已 toast；恢复服务端顺序（不保留乐观更新）。
+        void reload();
+      } finally { setReordering(false); }
+    })();
+  }
+
   /** 批量回收：后端只有单行 POST /performance-cases/{id}/delete，逐条串行发并逐条记账
    *  （见 shared/batchRun.ts）；一条失败不停下整批，但结果里必须说清是哪几条。 */
   function batchRemove(): void {
@@ -643,11 +720,20 @@ function Workbench() {
   // F-14：列数组按**可见列**现算（同 api.tsx / uiCases.tsx 的做法）：先套窄屏收列、
   // 再套用户偏好，最后按可见列算列宽保底。列对象的 title/dataIndex 一字未改
   // （⇒ 表头文案与 CSV 表头逐字不变，那是冻结口径）。
+  // 0129：拖拽排序开关——只有当前页即全量（total === 当前行数）且无筛选/回收站/重排中时允许。
+  // 多页时拖动只改当前页会与后端 1..N 重编号冲突（会把第 2 页顶到最前），所以宁可不给。
+  const reorderEnabled = !recycled && canUpdate && !saving && !reordering && total !== null
+    && items.length > 1 && items.length === total && !hasFilter && !failed;
   const allCols: NonNullable<AdminTableProps<PerfCase>["columns"]> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, r: PerfCase) => (
         <Space size={4} wrap>
+          {reorderEnabled && (
+            <span title="拖拽行可排序" aria-label={"拖拽排序 " + r.name}
+              data-testid={"perf-drag-" + r.id}
+              style={{ cursor: "grab", color: tpv.text[3], userSelect: "none" }}>⠿</span>
+          )}
           {/* D601：关注星（同 plans.tsx:767-777 口径）。关注是写副作用
               （performance:case:update），缺位不渲染——无权限的按钮不渲染，不是置灰。
               followed 来自列表行的现查结果（perf_case_list 批量 IN 查询），不在前端存第二份。 */}
@@ -731,8 +817,19 @@ function Workbench() {
       // 创建人等一串数字，`getAllByText("3")` 抓到的可能是并发那一格（假绿），
       // 口径同上面名称列的 perf-env-{id}、publicCases.tsx:400 的 pc-count-{id}。
       render: (_: unknown, r: PerfCase) => (
-        <span data-testid={"perf-runs-" + r.id}>{fmtCount(r.run_count)}</span>
+        <span data-testid={"perf-runs-" + r.id}
+          title="查看该用例的性能报告"
+          style={{ cursor: "pointer", color: tpv.func.processing }}
+          onClick={() => nav("/performance-reports?case_id=" + encodeURIComponent(r.id))}>
+          {fmtCount(r.run_count)}
+        </span>
       ),
+    },
+    // 0129：版本列（所属版本名快照；列为空画全角「—」，与创建人列同一兜底）。
+    // 默认收起（同时进 PERF_COL_CHOICES 与窄屏 filter，口径一致由 product.contract 门对账）。
+    {
+      title: "版本", key: "version", dataIndex: "version_name", width: 100, defaultHidden: true,
+      render: (v: string | null | undefined) => v || "—",
     },
     {
       title: "最近结果", key: "result", width: 120,
@@ -762,12 +859,18 @@ function Workbench() {
               items={[
                 // F-10「查看引用」是读面动作，按 RowActions 的「查看 → 修改 → 危险」序排在
                 // 编辑/复制之前（主操作位现在是「运行」，不是打开/详情）。回收站那一分支不挂
-                // ⋯（只有一个「恢复」主操作），也就不加这一项——简报 §2 回收站裁定。
-                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-                // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                // ⋯（只有一个「恢复」主操作），也就不加这一项。
                 { key: "refs", label: "查看引用", testId: "perf-row-refs-" + r.id, onClick: () => setRefsRow(r) },
+                // 0129：版本与变更历史（读面；无写权也能看历史与差异）。
+                { key: "history", label: "版本历史", testId: "perf-history-" + r.id,
+                  onClick: () => setHistoryRow(r) },
+                // 0129：导出 JMX（读 permission performance:case:read，与页面门槛同）。
+                { key: "jmx", label: "导出 JMX", testId: "perf-export-jmx-" + r.id,
+                  onClick: () => void exportJmx(r) },
+                ...(canUpdate && (r.source || "request") === "scenario" && r.source_scenario_id ? [{
+                  key: "sync", label: "同步场景", testId: "perf-sync-scenario-" + r.id,
+                  onClick: () => syncScenario(r),
+                }] : []),
                 // D598：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
                 // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
                 ...(can(perms, "schedule:task:create") ? [{
@@ -794,7 +897,7 @@ function Workbench() {
   // 与 PERF_COL_CHOICES 的 defaultHidden 集做**集合相等**断言（读源文件文本，不是组件行为；
   // jsdom 的 matchMedia 桩恒 false ⇒ 窄档在任何渲染断言里都看不见），只改清单不改这里必红。
   const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs")
+    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs" && c.key !== "version")
     : allCols;
   const columns = applyColumnPrefs(shownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
@@ -915,7 +1018,17 @@ function Workbench() {
               allCols as unknown as Parameters<typeof exportRowsCsv<PerfCase>>[1], "性能用例"),
           }], "perf-case-batch-bar", batchBusy)}
         rowSelection={sel.rowSelection}
-        onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
+        onRow={(r) => ({
+          "data-testid": "perf-row",
+          // 0129：可排序时整行可拖（HTML5 DnD，不引入新依赖）；不可排序时逐字仍是旧属性。
+          ...(reorderEnabled ? {
+            draggable: true,
+            onDragStart: () => setDragId(r.id),
+            onDragOver: (e: React.DragEvent<HTMLTableRowElement>) => { e.preventDefault(); },
+            onDrop: (e: React.DragEvent<HTMLTableRowElement>) => { e.preventDefault(); dropRow(r.id); },
+            onDragEnd: () => setDragId(null),
+          } : {}),
+        } as React.HTMLAttributes<HTMLTableRowElement>)}
         locale={{ emptyText: (
           <div data-testid="perf-empty">
             {/* 四种空态里这一页有四种要说：取数失败 / 库里明明有条数但这一页没取回 /
@@ -991,6 +1104,11 @@ function Workbench() {
           )}
         </>)}
       >
+        <Tabs activeKey={editTab} onChange={setEditTab} data-testid="perf-edit-tabs"
+          items={[
+            {
+              key: "basic", label: "基本配置", forceRender: true,
+              children: (
         <Form form={form} layout="vertical" initialValues={toDraft(null)}>
           <Form.Item label="名称" name="name" rules={[{ required: true, message: "请输入名称" }]}>
             <Input data-testid="perf-form-name" maxLength={200} placeholder="如：首页压测" />
@@ -1084,6 +1202,23 @@ function Workbench() {
             <Input.TextArea data-testid="perf-form-desc" rows={2} />
           </Form.Item>
         </Form>
+              ),
+            },
+            {
+              key: "load", label: "压力配置",
+              children: (
+                <PressureConfigEditor value={loadCfg} testId="perf-load"
+                  onChange={(v) => { setLoadCfg(v); setLoadDirty(true); }} />
+              ),
+            },
+            {
+              key: "adv", label: "高级配置",
+              children: (
+                <AdvancedConfigEditor value={advCfg} testId="perf-adv"
+                  onChange={(v) => { setAdvCfg(v); setAdvDirty(true); }} />
+              ),
+            },
+          ]} />
       </ModalShell>
 
       {/* G07：新建的四来源页签。手动/JMX 建完关窗刷列表；转换/场景留窗看 discarded 回显
@@ -1122,6 +1257,10 @@ function Workbench() {
       <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
         objectType="perf_case" objectId={refsRow?.id ?? ""} projectId={pid}
         objectName={refsRow?.name} />
+
+      {/* 0129：版本快照与变更历史（版本对比 / 删除历史快照）。 */}
+      <PerfHistoryModal open={historyRow !== null} projectId={pid} current={historyRow}
+        canDelete={canDelete} onClose={() => setHistoryRow(null)} />
 
       {/* D598：行内定时任务——lockedSubject 形态：主体类型 perf_case 与对象定死，
           候选名单由抽屉自拉单份（页体供候选的六份名单本页没有也不该有）。 */}

@@ -1,7 +1,7 @@
 // 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, Select, Spin, Table, Tooltip, Typography, message, Modal } from "antd";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Alert, Button, Input, Select, Space, Spin, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -231,7 +231,12 @@ function CompareModal({ runIds, projectId, onClose }: {
     ["失败 / 错误", (r) => `${r.failed} / ${r.error}`],
     ["RPS", (r) => r.rps.toFixed(1)],
     ["错误率", (r) => (r.error_rate * 100).toFixed(2) + "%"],
+    ["成功率", (r) => (r.total_requests > 0
+      ? ((r.success / r.total_requests) * 100).toFixed(2) + "%"
+      : NO_DATA)],
     ["平均耗时", (r) => r.avg_ms.toFixed(1) + " ms"],
+    ["P50", (r) => r.p50_ms.toFixed(1) + " ms"],
+    ["P90", (r) => r.p90_ms.toFixed(1) + " ms"],
     ["P95", (r) => r.p95_ms.toFixed(1) + " ms"],
     ["P99", (r) => r.p99_ms.toFixed(1) + " ms"],
     ["并发", (r) => String(r.concurrency)],
@@ -244,7 +249,17 @@ function CompareModal({ runIds, projectId, onClose }: {
       {!reports && !error && <Typography.Text>正在加载两份报告…</Typography.Text>}
       {reports && (
         <>
-        <Table size="small" rowKey="metric" pagination={false}
+        {reports[0].case_id !== reports[1].case_id && (
+          <Alert type="info" showIcon data-testid="perf-compare-diff-case" style={{ marginBottom: 10 }}
+            message="两份报告来自不同用例：指标差异可能来自请求内容/配置本身，不是同一负载下的对比" />
+        )}
+        {reports[0].case_id === reports[1].case_id && (
+          <Typography.Text type="secondary" className="tp-text-sm"
+            data-testid="perf-compare-same-case-note" style={{ display: "block", marginBottom: 10 }}>
+            同用例对比：两份报告属于同一用例「{reports[0].case_name}」，差异来自执行时刻的配置/环境
+          </Typography.Text>
+        )}
+        <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-table"
           dataSource={metrics.map(([label]) => ({ metric: label }))}
           columns={[
             { title: "指标", dataIndex: "metric", width: 150 },
@@ -303,6 +318,9 @@ function ReportsWorkbench() {
   const [sort, setSort] = useState<PerfRunSort | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
+  // P0-3：按用例范围看报告（入口：用例列表「报告数」/ 外部链接 ?case_id=）。空串 = 不按用例筛。
+  const [sp] = useSearchParams();
+  const [caseScope, setCaseScope] = useState(sp.get("case_id") ?? "");
   // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
   const [renaming, setRenaming] = useState<{ run: PerfRun; value: string } | null>(null);
 
@@ -334,7 +352,7 @@ function ReportsWorkbench() {
         // 排序轴写死创建时间，用户点表头换不了轴。
         // D602b：筛选同样下推；with_total **只在第一页**要（total 在当前筛选下是
         // 不变量，每页都数就是每页多一条 COUNT 换同一个数字）。
-        const page = await perfApi.runs(pid, undefined, cursor, sort ?? undefined,
+        const page = await perfApi.runs(pid, caseScope || undefined, cursor, sort ?? undefined,
           { ...query, with_total: i === 0 });
         all.push(...page.items);
         if (i === 0 && page.total != null) setTotal(page.total);
@@ -349,7 +367,7 @@ function ReportsWorkbench() {
     } catch {
       setRows([]); setFailed(true);
     } finally { setLoading(false); }
-  }, [pid, sort, query]);
+  }, [pid, sort, query, caseScope]);
   // 筛选变了要重查（原来是客户端 filter，改筛选不重拉）。query 是 useMemo 出来的
   // 稳定引用，所以不会每次渲染都重拉。
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
@@ -376,7 +394,7 @@ function ReportsWorkbench() {
   // 都引它，改名会牵一整片，而它现在恒等于 rows。
   const filtered = rows;
   // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
-  const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until);
+  const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until || caseScope);
   // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
   const creatorName = creator
     ? (members.state === "ready" ? members.names[creator] ?? creator.slice(0, 8) : creator.slice(0, 8))
@@ -433,6 +451,27 @@ function ReportsWorkbench() {
         await perfApi.deleteReport(r.id, { project_id: pid, run_id: r.id });
         message.success("报告已删除");
         await load();
+      },
+    });
+  }
+
+  /** P0-3：批量删除（一次事务删 run + samples；不存在的 id 后端如实回 missing）。 */
+  function batchRemove(): void {
+    const ids = selected.slice();
+    if (!ids.length) return;
+    Modal.confirm({
+      title: `删除选中的 ${ids.length} 份性能报告？`,
+      content: "只删除所选报告的执行汇总与每秒采样，不删除性能用例，也不影响其它报告。此操作不可恢复。",
+      okText: "删除", okButtonProps: { danger: true }, cancelText: "取消",
+      onOk: async () => {
+        try {
+          const out = await perfApi.batchDeleteReports({ project_id: pid, run_ids: ids });
+          message.success(out.missing.length
+            ? `已删除 ${out.deleted} 份；${out.missing.length} 份已不存在（跳过）`
+            : `已删除 ${out.deleted} 份报告`);
+          setSelected([]);
+          await load();
+        } catch { /* client 已 toast */ }
       },
     });
   }
@@ -569,6 +608,13 @@ function ReportsWorkbench() {
                 onClick={() => void load()} /></Tooltip>
             </>
           )}>
+            {caseScope && (
+              <Tag closable data-testid="perf-report-case-scope" onClose={() => setCaseScope("")}
+                color="blue">
+                仅看用例：{filtered.find((r) => r.case_id === caseScope)?.case_name
+                  ?? caseScope.slice(0, 8)}
+              </Tag>
+            )}
             <Input.Search allowClear placeholder="用例名称" value={keyword} style={{ width: 220 }}
               onChange={(e) => setKeyword(e.target.value)} />
             <Select allowClear placeholder="结果" value={status} style={{ width: 120 }}
@@ -614,12 +660,27 @@ function ReportsWorkbench() {
             count: selected.length,
             onClear: () => setSelected([]),
             testId: "perf-reports-batch-bar",
-            actions: [{
-              key: "compare", label: "对比选中的 2 份报告",
-              disabled: selected.length !== 2,
-              testId: "perf-compare",
-              onClick: () => setCompareIds(selected),
-            }],
+            actions: [
+              {
+                key: "compare", label: "对比选中的 2 份报告",
+                disabled: selected.length !== 2,
+                testId: "perf-compare",
+                onClick: () => setCompareIds(selected),
+              },
+              {
+                key: "compare-same", label: "同用例对比（2 份）",
+                disabled: selected.length !== 2
+                  || filtered.find((r) => r.id === selected[0])?.case_id
+                    !== filtered.find((r) => r.id === selected[1])?.case_id,
+                testId: "perf-compare-same-case",
+                onClick: () => setCompareIds(selected),
+              },
+              ...(canDelete ? [{
+                key: "remove", label: "批量删除", danger: true,
+                testId: "perf-report-batch-delete",
+                onClick: () => batchRemove(),
+              }] : []),
+            ],
           }}
           // 定宽列合计 + 勾选列 32 + 柔性列地板 220：推导逐字写在 PERF_NAME_FLOOR 注释里。
           scroll={{ x: columnsScrollX(shownCols, PERF_SELECT_WIDTH, PERF_NAME_FLOOR) }}
@@ -661,7 +722,8 @@ function ReportsWorkbench() {
                       : "还没有性能报告，运行性能用例后自动生成"}
             primary={(!failed && hasFilter)
               ? <Button size="small" data-testid="perf-reports-clear-filters"
-                  onClick={() => { setKeyword(""); setStatus(undefined); setCreator(undefined); setSince(""); setUntil(""); }}>清除筛选</Button>
+                  onClick={() => { setKeyword(""); setStatus(undefined); setCreator(undefined); setTrigger(undefined);
+                    setSince(""); setUntil(""); setCaseScope(""); }}>清除筛选</Button>
               : undefined} /> }} />
       </ListPanel>
       {compareIds && <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />}

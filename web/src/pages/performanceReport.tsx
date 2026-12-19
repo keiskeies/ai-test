@@ -6,7 +6,7 @@
 // 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Modal, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
@@ -19,7 +19,10 @@ import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
 import type { PerfStopMode } from "../api/performance";
 import { perfReportApi } from "../api/perfReport";
-import type { PerfReportDetail, PerfReportPoint, PerfReportSampleLog } from "../api/perfReport";
+import type {
+  PerfReportDetail, PerfReportErrorSample, PerfReportLogResource, PerfReportPoint, PerfReportSampleLog,
+} from "../api/perfReport";
+import TestDetailsCharts from "./performance/TestDetailsCharts";
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
 import { downloadBlob } from "../api/ImportWizard";
@@ -62,6 +65,25 @@ const POLL_INTERVAL_MS = 1500;
 
 function ms(v: number): string {
   return Number(v || 0).toFixed(1) + " ms";
+}
+
+function csvCell(v: unknown): string {
+  const t = String(v ?? "");
+  return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
+}
+
+function downloadText(filename: string, content: string, mime: string): void {
+  const blob = new Blob(["\ufeff" + content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+}
+
+function decodeB64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 /** 纯 SVG 每秒 RPS 柱状图：宽度固定、按最大桶归一；空样本画「暂无采样」不画一条假平线。
@@ -156,8 +178,11 @@ function EnvironmentSection({ report }: { report: PerfReportDetail }) {
 }
 
 /** ① 请求统计：按 label 聚合的统计数组（多采样器看得出哪个接口慢）。存量 run 为 NULL
- *  → 空列表——「这次没产出该维度明细」与「占比 0%」分开说（D10），不画假 0% 柱。 */
+ *  → 空列表——「这次没产出该维度明细」与「占比 0%」分开说（D10），不画假 0% 柱。
+ *  P0-3：补齐 MS RequestStatistics 全列（错误率/最小/最大/P50/P90/P95/P99/请求字节/响应字节）
+ *  + 按接口/地址关键词筛选 + 导出 CSV（Excel 可直接打开，BOM 避免中文乱码）。 */
 function RequestStatsTab({ rows }: { rows: Array<Record<string, unknown>> }) {
+  const [kw, setKw] = useState("");
   if (!rows.length) {
     return (
       <Typography.Text type="secondary" data-testid="perf-tab-reqstats-empty">
@@ -165,30 +190,88 @@ function RequestStatsTab({ rows }: { rows: Array<Record<string, unknown>> }) {
       </Typography.Text>
     );
   }
+  const q = kw.trim().toLowerCase();
+  const shown = q
+    ? rows.filter((r) => [r.label, r.url, r.method].some((x) => String(x ?? "").toLowerCase().includes(q)))
+    : rows;
+  const numF = (v: unknown): string => (v == null ? "—" : Number(v).toFixed(1));
   const cols: ColumnsType<Record<string, unknown>> = [
-    { title: "接口", dataIndex: "label", key: "label", render: (v: unknown) => String(v ?? "") },
-    { title: "方法", dataIndex: "method", key: "method", width: 80, render: (v: unknown) => String(v ?? "") },
-    { title: "地址", dataIndex: "url", key: "url", ellipsis: true, render: (v: unknown) => String(v ?? "") },
+    { title: "接口", dataIndex: "label", key: "label", fixed: "left", width: 140,
+      render: (v: unknown) => String(v ?? "") },
+    { title: "方法", dataIndex: "method", key: "method", width: 70, render: (v: unknown) => String(v ?? "") },
+    { title: "地址", dataIndex: "url", key: "url", width: 220, ellipsis: true, render: (v: unknown) => String(v ?? "") },
     { title: "总数", dataIndex: "total", key: "total", width: 80, render: (v: unknown) => Number(v ?? 0) },
     { title: "成功", dataIndex: "success", key: "success", width: 80, render: (v: unknown) => Number(v ?? 0) },
     { title: "失败", dataIndex: "failed", key: "failed", width: 80, render: (v: unknown) => Number(v ?? 0) },
     { title: "异常", dataIndex: "error", key: "error", width: 80, render: (v: unknown) => Number(v ?? 0) },
+    { title: "错误率%", dataIndex: "error_rate", key: "error_rate", width: 90,
+      render: (v: unknown) => (Number(v ?? 0) * 100).toFixed(2) },
     { title: "均值", dataIndex: "avg_ms", key: "avg_ms", width: 100, render: (v: unknown) => ms(Number(v ?? 0)) },
+    { title: "最小", dataIndex: "min_ms", key: "min_ms", width: 100, render: (v: unknown) => ms(Number(v ?? 0)) },
+    { title: "最大", dataIndex: "max_ms", key: "max_ms", width: 100, render: (v: unknown) => ms(Number(v ?? 0)) },
+    { title: "P50", dataIndex: "p50_ms", key: "p50_ms", width: 90, render: (v: unknown) => numF(v) },
+    { title: "P90", dataIndex: "p90_ms", key: "p90_ms", width: 90, render: (v: unknown) => numF(v) },
+    { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, render: (v: unknown) => numF(v) },
+    { title: "P99", dataIndex: "p99_ms", key: "p99_ms", width: 90, render: (v: unknown) => numF(v) },
     { title: "吞吐/s", dataIndex: "throughput", key: "throughput", width: 100,
       render: (v: unknown) => Number(v ?? 0).toFixed(1) },
+    { title: "请求字节", dataIndex: "req_bytes", key: "req_bytes", width: 110,
+      render: (v: unknown) => Number(v ?? 0) },
     { title: "响应字节", dataIndex: "resp_bytes", key: "resp_bytes", width: 110,
       render: (v: unknown) => Number(v ?? 0) },
   ];
+  function exportCsv(): void {
+    const headers = ["接口", "方法", "地址", "总数", "成功", "失败", "异常", "错误率%",
+      "均值ms", "最小ms", "最大ms", "P50ms", "P90ms", "P95ms", "P99ms", "吞吐/s", "请求字节", "响应字节"];
+    const lines = [headers.join(",")];
+    for (const r of rows) {
+      lines.push([r.label, r.method, r.url, r.total, r.success, r.failed, r.error,
+        (Number(r.error_rate ?? 0) * 100).toFixed(2), Number(r.avg_ms ?? 0).toFixed(2),
+        Number(r.min_ms ?? 0).toFixed(2), Number(r.max_ms ?? 0).toFixed(2),
+        Number(r.p50_ms ?? 0).toFixed(2), Number(r.p90_ms ?? 0).toFixed(2),
+        Number(r.p95_ms ?? 0).toFixed(2), Number(r.p99_ms ?? 0).toFixed(2),
+        Number(r.throughput ?? 0).toFixed(2), r.req_bytes ?? 0, r.resp_bytes ?? 0].map(csvCell).join(","));
+    }
+    downloadText("请求统计.csv", lines.join("\r\n"), "text/csv;charset=utf-8");
+    message.success("请求统计已导出（CSV/Excel 可打开）");
+  }
   return (
-    <Table<Record<string, unknown>> rowKey={(r) => String(r.label ?? "")} size="small"
-      pagination={false} dataSource={rows} columns={cols} data-testid="perf-tab-reqstats" />
+    <div>
+      <Space size={8} style={{ marginBottom: 8 }} wrap>
+        <Input.Search allowClear data-testid="perf-reqstats-search" style={{ width: 240 }}
+          placeholder="按接口名 / 地址筛选" value={kw} onChange={(e) => setKw(e.target.value)} />
+        <Button size="small" data-testid="perf-reqstats-export" onClick={exportCsv}>导出 Excel（CSV）</Button>
+      </Space>
+      {shown.length === 0 ? (
+        <Typography.Text type="secondary" data-testid="perf-reqstats-nofilter">
+          没有匹配「{kw.trim()}」的接口统计
+        </Typography.Text>
+      ) : (
+        <Table<Record<string, unknown>> rowKey={(r) => String(r.label ?? "")} size="small"
+          pagination={false} dataSource={shown} columns={cols} scroll={{ x: 1700 }}
+          data-testid="perf-tab-reqstats" />
+      )}
+    </div>
   );
 }
 
-/** ② 错误日志：失败原因聚合 {groups, top, details}。无失败 → 全空（空结构，不编造的 0%）。 */
-function ErrorLogTab({ log }: { log: Record<string, unknown> }) {
+/** ② 错误日志：失败原因聚合 {groups, top, details, samples}。无失败 → 全空（空结构，不编造的 0%）。
+ *  P0-3：Top 5 失败原因 + 错误样本（请求/响应摘要；存量 run 的 response 段为 null 如实说明）。 */
+function ErrorLogTab({ log, samples }: {
+  log: Record<string, unknown>; samples: PerfReportErrorSample[];
+}) {
   const groups = Array.isArray(log.groups) ? (log.groups as Array<Record<string, unknown>>) : [];
   const details = Array.isArray(log.details) ? (log.details as Array<Record<string, unknown>>) : [];
+  const topRaw = Array.isArray(log.top) ? (log.top as Array<Record<string, unknown>>) : [];
+  const top = topRaw.length ? topRaw : groups.slice(0, 5);
+  const sampleRows: PerfReportErrorSample[] = samples.length
+    ? samples
+    : details.map((d) => ({
+      no: Number(d.no ?? 0), kind: String(d.kind ?? ""), reason: String(d.reason ?? ""),
+      status: d.status == null ? null : Number(d.status), label: String(d.label ?? ""),
+      request: { method: String(d.method ?? ""), url: String(d.url ?? "") },
+      response: null,
+    }));
   if (!groups.length) {
     return (
       <Typography.Text type="secondary" data-testid="perf-tab-errlog-empty">
@@ -196,9 +279,28 @@ function ErrorLogTab({ log }: { log: Record<string, unknown> }) {
       </Typography.Text>
     );
   }
+  const statusText = (v: unknown): string =>
+    v && typeof v === "object"
+      ? `${(v as Record<string, unknown>).status ?? "—"} · ${String((v as Record<string, unknown>).excerpt ?? "")}`
+      : "—（存量报告未记录响应摘要）";
+  const statusOnly = (v: unknown): string =>
+    v && typeof v === "object" && (v as Record<string, unknown>).status != null
+      ? String((v as Record<string, unknown>).status) : "—";
   return (
     <div data-testid="perf-tab-errlog">
-      <Typography.Text strong>失败原因分组</Typography.Text>
+      <Typography.Text strong>失败原因 Top 5</Typography.Text>
+      <div style={{ marginTop: 8 }} data-testid="perf-errlog-top">
+        {top.map((g, i) => (
+          <div key={i} data-testid="perf-errlog-top-row" style={{ marginBottom: 4 }}>
+            <Space>
+              <Tag color={g.kind === "请求异常" ? "red" : "orange"}>{String(g.kind ?? "")}</Tag>
+              <Typography.Text>{String(g.group ?? "")}</Typography.Text>
+              <Typography.Text strong>{Number(g.count ?? 0)} 条</Typography.Text>
+            </Space>
+          </div>
+        ))}
+      </div>
+      <Typography.Text strong style={{ display: "block", marginTop: 12 }}>失败原因分组</Typography.Text>
       <div style={{ marginTop: 8 }}>
         {groups.map((g, i) => (
           <div key={i} data-testid="perf-errlog-group" style={{ marginBottom: 6 }}>
@@ -226,18 +328,54 @@ function ErrorLogTab({ log }: { log: Record<string, unknown> }) {
             ]} />
         </>
       )}
+      <Typography.Text strong style={{ display: "block", marginTop: 12 }}>错误样本</Typography.Text>
+      {sampleRows.length === 0 ? (
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-errlog-samples-empty"
+          style={{ display: "block", marginTop: 6 }}>
+          本次报告没有记录错误样本
+        </Typography.Text>
+      ) : (
+        <Table<PerfReportErrorSample> rowKey={(r) => String(r.no ?? 0)} size="small"
+          style={{ marginTop: 8 }} pagination={false} dataSource={sampleRows}
+          data-testid="perf-errlog-samples"
+          columns={[
+            { title: "#", dataIndex: "no", key: "no", width: 50 },
+            { title: "原因", dataIndex: "reason", key: "reason", ellipsis: true,
+              render: (v: unknown) => String(v ?? "未知错误") },
+            { title: "请求", key: "req", width: 280, ellipsis: true,
+              render: (_: unknown, r: PerfReportErrorSample) => {
+                const q = r.request;
+                return q ? `${q.method ?? ""} ${q.url ?? ""}`.trim() : "—";
+              } },
+            { title: "响应状态", key: "status", width: 90,
+              render: (_: unknown, r: PerfReportErrorSample) =>
+                (r.response ? statusOnly(r.response) : (r.status == null ? "—" : String(r.status))) },
+            { title: "响应摘要", key: "excerpt", ellipsis: true,
+              render: (_: unknown, r: PerfReportErrorSample) => (r.response ? statusText(r.response).split(" · ").slice(1).join(" · ") || "—" : "—（存量报告未记录响应摘要）") },
+          ]} />
+      )}
     </div>
   );
 }
 
-/** ③ 日志详情：perf_run_sample 逐条（逐秒桶）明细。与每秒采样表同源，字段更贴近「日志」语义。 */
-function LogDetailsTab({ rows }: { rows: PerfReportSampleLog[] }) {
-  if (!rows.length) {
-    return (
-      <Typography.Text type="secondary" data-testid="perf-tab-logdetails-empty">
-        本次执行没有逐秒采样日志
-      </Typography.Text>
-    );
+/** ③ 日志详情：perf_run_sample 逐条（逐秒桶）明细 + 资源实例（本仓仅本地执行实例）
+ *  + 日志下载（GET log/download 文本载体，落地 .log）。 */
+function LogDetailsTab({ rows, resources, runId, projectId }: {
+  rows: PerfReportSampleLog[];
+  resources: PerfReportLogResource[];
+  runId: string;
+  projectId: string;
+}) {
+  const [resId, setResId] = useState(resources[0]?.id ?? "");
+  const [downloading, setDownloading] = useState(false);
+  async function downloadLog(): Promise<void> {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      const out = await perfReportApi.logDownload(runId, projectId);
+      downloadBlob(new Blob([out.content], { type: out.media_type }), out.filename);
+      message.success("日志已下载（" + out.filename + "）");
+    } catch { /* client 已 toast */ } finally { setDownloading(false); }
   }
   const cols: ColumnsType<PerfReportSampleLog> = [
     { title: "秒", dataIndex: "second", key: "second", width: 70, render: (v: number) => `第 ${v}s` },
@@ -247,10 +385,39 @@ function LogDetailsTab({ rows }: { rows: PerfReportSampleLog[] }) {
     { title: "异常", dataIndex: "error", key: "error" },
     { title: "RPS", dataIndex: "rps", key: "rps", render: (v: number) => v.toFixed(1) },
     { title: "平均耗时", dataIndex: "avg_ms", key: "avg_ms", render: (v: number) => ms(v) },
+    { title: "P90", dataIndex: "p90_ms", key: "p90_ms", width: 90,
+      render: (v: number | null | undefined) => (v == null ? "—" : ms(v)) },
+    { title: "响应字节", dataIndex: "response_bytes", key: "response_bytes", width: 100,
+      render: (v: number | null | undefined) => (v == null ? "—" : String(v)) },
+    { title: "活跃线程", dataIndex: "active_threads", key: "active_threads", width: 90,
+      render: (v: number | null | undefined) => (v == null ? "—" : String(v)) },
   ];
   return (
-    <Table<PerfReportSampleLog> rowKey={(r) => String(r.second)} size="small"
-      pagination={false} dataSource={rows} columns={cols} data-testid="perf-tab-logdetails" />
+    <div>
+      <Space size={8} style={{ marginBottom: 8 }} wrap>
+        {resources.length > 0 && (
+          <Select data-testid="perf-log-resource" style={{ width: 240 }}
+            value={resId || resources[0].id}
+            onChange={setResId}
+            options={resources.map((r) => ({ value: r.id, label: r.name }))} />
+        )}
+        <Button size="small" data-testid="perf-log-download" loading={downloading}
+          onClick={() => void downloadLog()}>下载日志</Button>
+        {resources.length > 0 && (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-log-resource-note">
+            {resources.find((r) => r.id === (resId || resources[0].id))?.note ?? ""}
+          </Typography.Text>
+        )}
+      </Space>
+      {!rows.length ? (
+        <Typography.Text type="secondary" data-testid="perf-tab-logdetails-empty">
+          本次执行没有逐秒采样日志
+        </Typography.Text>
+      ) : (
+        <Table<PerfReportSampleLog> rowKey={(r) => String(r.second)} size="small"
+          pagination={false} dataSource={rows} columns={cols} data-testid="perf-tab-logdetails" />
+      )}
+    </div>
   );
 }
 
@@ -267,8 +434,29 @@ function ConfigTab({ snapshot }: { snapshot: Record<string, unknown> }) {
   // 一段可读文本（JSON.stringify 兜底，不为每种形态各写一个渲染器）。
   const scalarKeys = Object.keys(snapshot).filter(
     (k) => typeof snapshot[k] !== "object" || snapshot[k] === null);
+  const adv = snapshot.advanced_config && typeof snapshot.advanced_config === "object"
+    ? snapshot.advanced_config as Record<string, unknown> : null;
   return (
     <div data-testid="perf-tab-config">
+      <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-config-readonly-note"
+        style={{ display: "block", marginBottom: 8 }}>
+        只读：以下为本次执行生成时刻的配置快照；cache_script / properties / system_properties
+        只保存与导出，本引擎不执行；monitors 仅回显配置（无采集源）。
+      </Typography.Text>
+      {adv && (
+        <div data-testid="perf-config-advanced" style={{ marginBottom: 8 }}>
+          <Typography.Text strong>高级配置（只读）</Typography.Text>
+          {["connect_timeout_ms", "response_timeout_ms", "granularity", "custom_http_codes"].map((k) => (
+            <div key={k} data-testid={"perf-config-adv-" + k}>
+              <Typography.Text type="secondary">{k}：</Typography.Text>
+              <Typography.Text>{k === "granularity"
+                ? `${Number(adv[k] ?? 1)} 秒`
+                : adv[k] == null || (Array.isArray(adv[k]) && !(adv[k] as unknown[]).length)
+                  ? "—" : JSON.stringify(adv[k])}</Typography.Text>
+            </div>
+          ))}
+        </div>
+      )}
       {scalarKeys.map((k) => (
         <div key={k} data-testid="perf-config-row" style={{ marginBottom: 4 }}>
           <Typography.Text type="secondary">{k}：</Typography.Text>
@@ -313,6 +501,7 @@ function Detail() {
   const [rerunning, setRerunning] = useState(false);
   // D591「导出」：把后端返回的自包含 HTML 快照落地成文件（页面不拼内容、不补数）。
   const [exporting, setExporting] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
   // 页签态（W1 四页签）：概览在前，四个新维度依次排；不持久化（切页签是浏览动作，不是状态）。
   const [activeTab, setActiveTab] = useState("overview");
   // 轮询定时器句柄：异步化后 queued/running 期间反复拉 detail，必须能在收口/卸载时清干净，
@@ -369,6 +558,17 @@ function Detail() {
       onOk: () => void stopRun("stoptest"),
     });
   }
+  /** P0-3 强制停止（stoptestnow）：在途请求跑完但不进报表。与优雅停止分两枚入口。 */
+  function confirmForceStop(): void {
+    Modal.confirm({
+      title: "立即停止正在执行的压测？",
+      content: "立即收场：不再发新请求，已在途的请求跑完但不计入本次报告（与优雅停止不同）。",
+      okText: "立即停止",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: () => void stopRun("stoptestnow"),
+    });
+  }
 
   // D594「再次执行」：用**这份报告所属的用例**再受理一次（后端 perf_case_run 同一端点，
   // 与用例列表的 runOne 同口径：只受理、立即跳新报告详情，那页轮询到终态）。
@@ -393,6 +593,22 @@ function Detail() {
       downloadBlob(new Blob([out.content], { type: out.media_type }), out.filename);
       message.success("已导出（" + out.filename + "，含 " + out.sample_count + " 个逐秒采样桶）");
     } catch { /* client 已 toast */ } finally { setExporting(false); }
+  }
+
+  /** P0-3 zip 导出：JSON 载体里的 content_b64 解成二进制落 .zip。 */
+  async function exportZip(): Promise<void> {
+    if (!report || exportingZip) return;
+    setExportingZip(true);
+    try {
+      const out = await perfReportApi.exportZip(report.id, pid);
+      if (out.content_b64) {
+        downloadBlob(new Blob([decodeB64(out.content_b64) as BlobPart], { type: out.media_type }),
+          out.filename);
+      } else {
+        downloadBlob(new Blob([out.content], { type: out.media_type }), out.filename);
+      }
+      message.success("已导出报告包（" + out.filename + "）");
+    } catch { /* client 已 toast */ } finally { setExportingZip(false); }
   }
 
   if (!canRead || denied) {
@@ -441,8 +657,12 @@ function Detail() {
           {/* 停止（W1 异步化）：只在 queued/running 且有权（performance:case:run）时给入口——
               无权限的按钮不渲染、不是置灰（口径纪律）。终态后这一格自然消失。 */}
           {canStop && isRunning && (
-            <Button danger data-testid="perf-report-stop" loading={stopping}
-              onClick={confirmStop}>停止</Button>
+            <>
+              <Button danger data-testid="perf-report-stop" loading={stopping}
+                onClick={confirmStop}>停止</Button>
+              <Button danger type="primary" data-testid="perf-report-force-stop" loading={stopping}
+                onClick={confirmForceStop}>立即停止</Button>
+            </>
           )}
           {/* D594「再次执行」：终态报告可一键重跑同一用例（跳新报告详情）；运行中不给——
               同一用例再受理一次没有意义，且本页正在轮询。无 run 位不渲染（口径纪律）。 */}
@@ -455,6 +675,13 @@ function Detail() {
           {report && (
             <Button icon={<DownloadOutlined />} data-testid="perf-report-export"
               loading={exporting} onClick={() => void exportReport()}>导出</Button>
+          )}
+          {report && (
+            <Button icon={<DownloadOutlined />} data-testid="perf-report-export-zip"
+              loading={exportingZip} onClick={() => void exportZip()}>导出 ZIP</Button>
+          )}
+          {report && (
+            <Button data-testid="perf-report-print" onClick={() => window.print()}>打印 / PDF</Button>
           )}
           <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
         </Space>
@@ -540,6 +767,45 @@ function Detail() {
             <EnvironmentSection report={report} />
           </Card>
 
+          <Card size="small" title="监控" data-testid="perf-report-monitors-card">
+            {(() => {
+              const monitors = report.monitors ?? [];
+              if (!monitors.length) {
+                return (
+                  <Typography.Text type="secondary" data-testid="perf-report-monitors-empty">
+                    本次执行没有配置监控器（配置了也只回显配置：本仓未接入 Prometheus 等监控数据源）
+                  </Typography.Text>
+                );
+              }
+              return (
+                <div data-testid="perf-report-monitors">
+                  {monitors.map((m, i) => (
+                    <div key={i} data-testid={"perf-report-monitor-" + i} style={{ marginBottom: 8 }}>
+                      <Space wrap>
+                        <Typography.Text strong>{m.name}</Typography.Text>
+                        <Typography.Text type="secondary">{m.ip}:{m.port}</Typography.Text>
+                        <Tag color="default" data-testid={"perf-monitor-state-" + i}>未采集</Tag>
+                        {m.description && <Typography.Text type="secondary">{m.description}</Typography.Text>}
+                      </Space>
+                      {m.metrics.length > 0 && (
+                        <div style={{ marginTop: 4 }}>
+                          {m.metrics.map((mt, j) => (
+                            <Tag key={j} data-testid={"perf-monitor-metric-" + i + "-" + j}>
+                              {String((mt as Record<string, unknown>).label ?? "")}
+                            </Tag>
+                          ))}
+                        </div>
+                      )}
+                      <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+                        {m.note}
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </Card>
+
           <Card size="small" title="每秒 RPS" data-testid="perf-report-chart-card">
             <RpsChart samples={report.time_series} />
           </Card>
@@ -559,12 +825,19 @@ function Detail() {
           </Card>
               </>
             ) },
+            { key: "testdetails", label: "测试详情",
+              children: (
+                <TestDetailsCharts points={report.time_series ?? []}
+                  requestStats={report.request_stats ?? []} />
+              ) },
             { key: "reqstats", label: "请求统计",
               children: <RequestStatsTab rows={report.request_stats ?? []} /> },
             { key: "errlog", label: "错误日志",
-              children: <ErrorLogTab log={report.error_log ?? {}} /> },
+              children: <ErrorLogTab log={report.error_log ?? {}}
+                samples={report.error_samples ?? []} /> },
             { key: "logdetails", label: "日志详情",
-              children: <LogDetailsTab rows={report.sample_logs ?? []} /> },
+              children: <LogDetailsTab rows={report.sample_logs ?? []}
+                resources={report.log_resources ?? []} runId={report.id} projectId={pid} /> },
             { key: "config", label: "配置",
               children: <ConfigTab snapshot={report.config_snapshot ?? {}} /> },
           ]} />

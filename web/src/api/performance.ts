@@ -40,6 +40,8 @@ export type PerfCase = {
   /** 负载形状由谁定义（request | jmx | scenario，schemas.py:176-178）。
    *  != request 时上面的 method/url/headers/body 是**占位快照**，不许当"请求内容"展示。 */
   source: string;
+  /** 0129：source=scenario 时的来源场景 id（同步场景用）。 */
+  source_scenario_id?: string | null;
   /** source != request 时的负载真相（组级 threads/loops/on_sample_error 都在这里面）。 */
   thread_groups: Record<string, unknown>[];
   env_id: string | null;
@@ -72,6 +74,11 @@ export type PerfCase = {
    *  详情两问都有（follower_count 不存冗余列）。 */
   followed?: boolean;
   follower_count?: number | null;
+  /** 0129：负载配置 / 高级配置原样 JSON（null = 存量没配过，编辑弹窗按旧字段推导回填）。 */
+  load_config?: LoadConfig | null;
+  advanced_config?: AdvancedConfig | null;
+  /** 0129：列表拖拽排序位（0 = 未排过）。 */
+  sort?: number;
 };
 
 // ── D601：压测用例关注 + 变更历史 ─────────────────────────────────────────
@@ -106,6 +113,10 @@ export type PerfSample = {
   error: number;
   rps: number;
   avg_ms: number;
+  /** 0129：逐桶新增列（NULL = 存量 run 当时没采该维度，不画 0 冒充测量值）。 */
+  p90_ms?: number | null;
+  response_bytes?: number | null;
+  active_threads?: number | null;
 };
 
 /** 执行记录 = 报告（后端 PerfRunOut 同一形状；列表不带 samples，详情带）。 */
@@ -156,6 +167,97 @@ export type PerfRunSort = { field: string; order: "ascend" | "descend" };
 /** D591：单份性能报告导出的 JSON 载体（content 是自包含 HTML 文本，前端 downloadBlob 落地为 .html）。 */
 export type PerfReportExport = { filename: string; media_type: string; content: string; sample_count: number };
 
+// ── 0129：负载配置 / 高级配置（后端 schemas.py LoadConfigIn / AdvancedConfigIn 镜像）──
+export type LoadMode = "DURATION" | "ITERATION";
+export type ResourceStrategy = "auto" | "specify" | "custom";
+export type CsvShareMode = "all" | "group" | "thread";
+
+export type LoadGroup = {
+  name: string;
+  threads: number;
+  mode: LoadMode;
+  duration_seconds: number;
+  ramp_seconds: number;
+  step_seconds: number;
+  iterations?: number | null;
+  iterate_ramp_up_seconds: number;
+  rps_limit_enable: boolean;
+  rps_limit?: number | null;
+  on_sample_error: OnSampleError;
+};
+
+export type LoadNode = { ip: string; max_concurrency?: number | null; ratio?: number | null };
+
+export type LoadConfig = {
+  serialize_threadgroups: boolean;
+  autostop_threadgroups: boolean;
+  reaches_duration: number;
+  resource_pool_id?: string | null;
+  resource_strategy: ResourceStrategy;
+  nodes: LoadNode[];
+  groups: LoadGroup[];
+};
+
+export type DomainBind = { domain: string; ip: string; enable: boolean };
+export type CsvConfig = {
+  csv_split: boolean; csv_has_header: boolean; recycle: boolean;
+  stop_thread: boolean; share_mode: CsvShareMode;
+};
+export type KeyValue = { name: string; value: string; enable: boolean };
+export type MonitorMetric = { label: string; promql: string };
+export type Monitor = {
+  name: string; ip: string; port: number; description: string; metrics: MonitorMetric[];
+};
+export type AdvancedConfig = {
+  connect_timeout_ms?: number | null;
+  response_timeout_ms?: number | null;
+  granularity?: number | null;
+  custom_http_codes: number[];
+  cache_script: boolean;
+  domain_bind: DomainBind[];
+  csv_configs: Record<string, CsvConfig>;
+  params: KeyValue[];
+  properties: KeyValue[];
+  system_properties: KeyValue[];
+  monitors: Monitor[];
+};
+
+/** 统计粒度 9 档（后端 schemas.GRANULARITIES 镜像；唯一权威在后端，前端只做下拉候选）。 */
+export const PERF_GRANULARITIES = [1, 5, 10, 30, 60, 300, 600, 1800, 3600] as const;
+
+/** 0129 前端输入夹取（逐项注明后端出处，不编数）。 */
+export const PERF_CONFIG_LIMITS = {
+  iterationsMax: 9_999_999,   // schemas.ITERATIONS_MAX
+  rpsLimitMax: 99_999,        // schemas.RPS_LIMIT_MAX
+  autostopDelayMax: 9_999,    // schemas.AUTOSTOP_DELAY_MAX
+  groupsMax: 50,              // schemas.LOAD_GROUPS_MAX
+  timeoutMsMax: 120_000,      // AdvancedConfigIn.connect/response_timeout_ms le=120000
+  codeMin: 100, codeMax: 599, // AdvancedConfigIn._codes
+  monitorPortMax: 65535,
+} as const;
+
+/** 用例版本快照（后端 PerfCaseVersionOut 镜像）。 */
+export type PerfCaseVersion = {
+  id: string;
+  case_id: string;
+  version_no: number;
+  created_at?: string | null;
+  created_by?: string | null;
+  created_by_name?: string | null;
+  snapshot: Record<string, unknown>;
+};
+export type PerfCaseVersionListOut = { items: PerfCaseVersion[]; total: number };
+
+/** 文本/二进制文件导出载体（后端 PerfFileOut 镜像；zip 走 content_b64）。 */
+export type PerfFileOut = {
+  filename: string;
+  media_type: string;
+  content: string;
+  content_b64?: string | null;
+};
+
+export type PerfReportBatchDeleteOut = { deleted: number; missing: string[] };
+
 export type PerfCaseCreateBody = {
   project_id: string;
   name: string;
@@ -177,6 +279,9 @@ export type PerfCaseCreateBody = {
   description?: string | null;
   project_public?: boolean;
   version_id?: string | null;
+  /** 0129：负载/高级配置（缺省不传 = 按旧单线程组默认执行）。 */
+  load_config?: LoadConfig | null;
+  advanced_config?: AdvancedConfig | null;
 };
 
 export type PerfCaseUpdateBody = Omit<Partial<PerfCaseCreateBody>, "project_id"> & {
@@ -186,6 +291,11 @@ export type PerfCaseUpdateBody = Omit<Partial<PerfCaseCreateBody>, "project_id">
   description_set?: boolean;
   version_id?: string | null;
   version_set?: boolean;
+  /** 0129：三态整键替换（与 env_id_set 同法；只传 *_set=true 不传值 = 清空）。 */
+  load_config?: LoadConfig | null;
+  load_config_set?: boolean;
+  advanced_config?: AdvancedConfig | null;
+  advanced_config_set?: boolean;
   // on_sample_error 故意**没有** *_set 声明位：词表里没有 null 这个值，"改回默认"就显式
   // 传 "continue"，与"不改"（不传）天然可分——schemas.py:121-125 同口径。
 };
@@ -334,6 +444,13 @@ export type JmxLoadOverride = {
   duration_seconds?: number;      // 1..durationMaxSeconds
   /** 缺省 = 不覆盖，保持 JMX 原值（不是"改回 continue"——词表里没有 null 这个值）。 */
   on_sample_error?: OnSampleError;
+  /** 0129：模式 / 迭代 / 步进爬坡 / RPS 限额覆盖（缺省不覆盖）。 */
+  mode?: LoadMode;
+  iterations?: number | null;
+  step_seconds?: number;
+  iterate_ramp_up_seconds?: number;
+  rps_limit_enable?: boolean;
+  rps_limit?: number | null;
 };
 
 export type JmxImportCommitIn = {
@@ -506,4 +623,34 @@ export const perfApi = {
                opts: { current?: number; size?: number } = {}) =>
     get<PerfCaseChangeListOut>("/performance-cases/" + enc(caseId) + "/changes?" +
       qs({ project_id: projectId, ...opts })),
+
+  // ── 0129：拖拽排序 / 版本历史 / 同步场景 / 导出 JMX / 报告批量删除 ──
+  /** 列表拖拽排序：ids 的先后即新顺序（后端 reorder_subset 重编号）。 */
+  reorderCases: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/performance-cases/sort", body),
+
+  listVersions: (caseId: string, projectId: string,
+                 opts: { current?: number; size?: number } = {}) =>
+    get<PerfCaseVersionListOut>("/performance-cases/" + enc(caseId) + "/versions?" +
+      qs({ project_id: projectId, ...opts })),
+
+  getVersion: (caseId: string, versionNo: number, projectId: string) =>
+    get<PerfCaseVersion>("/performance-cases/" + enc(caseId) + "/versions/" + versionNo +
+      "?project_id=" + enc(projectId)),
+
+  deleteVersion: (caseId: string, versionNo: number, projectId: string) =>
+    post<{ ok: boolean }>("/performance-cases/" + enc(caseId) + "/versions/" + versionNo +
+      "/delete", { project_id: projectId, case_id: caseId, version_no: versionNo }),
+
+  syncScenario: (caseId: string, body: { project_id: string; case_id: string }) =>
+    post<PerfCaseConvertOut>("/performance-cases/" + enc(caseId) + "/sync-scenario", body),
+
+  /** 导出 JMX（自包含 XML 文本；前端落地为 .jmx）。 */
+  exportJmx: (caseId: string, projectId: string) =>
+    get<PerfFileOut>("/performance-cases/" + enc(caseId) + "/export-jmx?project_id=" +
+      enc(projectId)),
+
+  /** 批量删除性能报告（后端一次事务删 run + samples；不存在的 id 如实回 missing）。 */
+  batchDeleteReports: (body: { project_id: string; run_ids: string[] }) =>
+    post<PerfReportBatchDeleteOut>("/performance-reports/batch-delete", body),
 };

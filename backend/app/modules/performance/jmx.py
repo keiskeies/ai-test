@@ -295,13 +295,20 @@ def _assertion_translate(el: Any) -> tuple[JmxAssertion | None, str]:
         strings = _assertion_strings(el)
         field = _prop(el, "Assertion.test_field")
         pat = _prop(el, "Asserion.test_strings")  # JMeter  historic 拼写（就是少个 t），照它读
+        # 0129：JMeter 5.x 把匹配模式放在 Assertion.test_type（intProp，2=contains）；
+        # 旧代码只读上面那个历史拼写的 Prop，永远读不到 —— 补读 test_type（不删旧路径）。
+        if not pat:
+            pat = _prop(el, "Assertion.test_type")
         if len(strings) != 1:
             return None, f"响应断言含 {len(strings)} 个匹配串（JMeter 是 OR 集合），本引擎单值断言翻不过去，不参与判定"
         s = strings[0]
-        if "ResponseCode" in field:
+        # 0129：JMeter 5.x 写 Assertion.response_code（小写下划线），旧代码只认驼峰
+        # ResponseCode；两边都认（去下划线后小写比较，不改变旧文件的判定）。
+        field_norm = field.lower().replace("_", "")
+        if "responsecode" in field_norm:
             return JmxAssertion(type="status_code", expected=int(_num(s, 200))), "status_code 断言"
         contains = "2" in pat  # test_string 模式位：2=contains（读 MS 源码 JmeterDocumentParser 的口径）
-        if contains and "response_data" in field:
+        if contains and "responsedata" in field_norm:
             return JmxAssertion(type="body_contains", expected=s), "body_contains 断言"
         return None, f"响应断言字段「{field or '未知'}」/模式不在映射词表（状态码相等、响应体包含），不参与判定"
     return None, f"断言类型 {cls} 不在映射词表（状态码/响应体包含/时长），不参与判定"
@@ -334,22 +341,34 @@ def _sampler_url(s: dict[str, str], defaults: dict[str, str]) -> str:
 def _build_sampler(el: Any, kids: list[Pair], headers: list[list[str]], defaults: dict[str, str]) -> JmxSampler:
     props = {c.get("name"): (c.text or "").strip() for c in el if c.tag.endswith("Prop")}
     hdrs: list[list[str]] = [list(h) for h in headers]
+
+    def _header_rows(node: Any) -> None:
+        """递归找 Header.name/Header.value 对（0129：兼容 JMeter 真实的两层 collectionProp 嵌套）。"""
+        for c in list(node):
+            hp = {p.get("name"): (p.text or "").strip()
+                  for p in c if p.tag.endswith("Prop") and p.get("name")}
+            if hp.get("Header.name"):
+                hdrs[:] = [h for h in hdrs if h[0].lower() != hp["Header.name"].lower()]
+                hdrs.append([hp["Header.name"], hp.get("Header.value", "")])
+            _header_rows(c)
+
     for child in el:  # 采样器自带的 header elementProp（优先级高于作用域管理器：同名后者覆盖）
         if child.tag == "elementProp" and child.get("name") == "HTTPSampler.headers":
-            for item in child:
-                hp = {c.get("name"): (c.text or "").strip() for c in item if c.tag.endswith("Prop")}
-                if hp.get("Header.name"):
-                    hdrs = [h for h in hdrs if h[0].lower() != hp["Header.name"].lower()]
-                    hdrs.append([hp["Header.name"], hp.get("Header.value", "")])
+            _header_rows(child)
     body_type, body_content = "none", None
     if props.get("HTTPSampler.postBodyRaw") == "true":
         parts = []
+        def _collect_values(node: Any) -> None:
+            for item in list(node):
+                v = _prop(item, "Argument.value")
+                if v:
+                    parts.append(v)
+                _collect_values(item)
+
         for child in el:
             if child.tag == "elementProp" and child.get("name") == "HTTPSampler.args":
-                for item in child:
-                    v = _prop(item, "Argument.value")
-                    if v:
-                        parts.append(v)
+                # 0129：同样递归读（原一层读法读不到 collectionProp 里的 Argument.value）。
+                _collect_values(child)
         body_content = "".join(parts)
         ctype = next((h[1] for h in hdrs if h[0].lower() == "content-type"), "")
         body_type = "json" if "json" in ctype.lower() else "text"
@@ -357,12 +376,19 @@ def _build_sampler(el: Any, kids: list[Pair], headers: list[list[str]], defaults
         # 非 raw：args 是 name/value 表单参数；GET 时 JMeter 把 args 拼进 URL——
         # 这里显式拼回查询串，执行期拿到的 url 就是 JMeter 会打的 url。
         args: dict[str, str] = {}
+        def _walk_args(node: Any) -> None:
+            for item in list(node):
+                ap = {c.get("name"): (c.text or "").strip()
+                      for c in item if c.tag.endswith("Prop") and c.get("name")}
+                if ap.get("Argument.name"):
+                    args[ap["Argument.name"]] = ap.get("Argument.value", "")
+                _walk_args(item)
+
         for child in el:
             if child.tag == "elementProp" and child.get("name") == "HTTPSampler.args":
-                for item in child:
-                    ap = {c.get("name"): (c.text or "").strip() for c in item if c.tag.endswith("Prop")}
-                    if ap.get("Argument.name"):
-                        args[ap["Argument.name"]] = ap.get("Argument.value", "")
+                # 0129：JMeter 真实结构是 elementProp → collectionProp → elementProp → stringProp，
+                # 原实现只看一层会读空；递归读（单层结构同样命中）。
+                _walk_args(child)
         if args and props.get("HTTPSampler.method", "GET").upper() in ("GET", "HEAD", "DELETE", "OPTIONS"):
             from urllib.parse import urlencode
             sep = "&" if "?" in (props.get("HTTPSampler.path") or "") else "?"
@@ -621,3 +647,234 @@ def parse_jmx(data: bytes, *, source_file: str = "",
     return JmxPreview(
         source_file=source_file, thread_groups=groups, csv_datasets=datasets, nodes=nodes,
         counts=counts, has_rejects=counts["rejected"] > 0)
+
+
+# ── 导出 JMX（0129，对齐 MS get-jmx-content / export/jmx）──────────────────────
+
+def _xml_attr(v: object) -> str:
+    from xml.sax.saxutils import quoteattr
+    return quoteattr("" if v is None else str(v))
+
+
+def _xml_text(v: object) -> str:
+    from xml.sax.saxutils import escape
+    return escape("" if v is None else str(v))
+
+
+def _split_url(url: str) -> tuple[str, str, str, str]:
+    """URL → (protocol, domain, port, path)，供 JMeter HTTPSamplerProxy 的四个字段。"""
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(url or "")
+    except ValueError:
+        return "http", "", "", url or ""
+    return (p.scheme or "http", p.hostname or "", str(p.port or ""),
+            (p.path or "/") + (("?" + p.query) if p.query else ""))
+
+
+def export_jmx(case: dict) -> str:
+    """用例配置 → JMeter .jmx（XML 文本）。纯函数，无 IO/DB。
+
+    覆盖：TestPlan、ThreadGroup（并发/爬坡/调度窗口或迭代次数/失败策略）、
+    HTTPSamplerProxy（method/url/headers/body）、ConstantTimer、ResponseAssertion /
+    DurationAssertion、CSVDataSet（文件名取 file_id 或 basename）。
+    **不覆盖**：MeterSphere 私有的监控器/资源池/JMeter properties/System properties
+    —— JMeter 没有对应标准元素；它们保留在高级配置里（导出文件不为不可表达的东西
+    伪造假节点）。导出产物可被本仓 parse_jmx 回读（DURATION 模式的组带调度器）。
+    """
+    lc = case.get("load_config") or {}
+    adv = case.get("advanced_config") or {}
+    source = (case.get("source") or "request").lower()
+    overrides = {str(g.get("name")): g for g in (lc.get("groups") or []) if isinstance(g, dict)}
+
+    def render_sampler(smp: dict) -> list[str]:
+        proto, domain, port, path = _split_url(str(smp.get("url") or ""))
+        lines = [
+            '<HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" '
+            'testname=' + _xml_attr(smp.get("name") or "HTTP请求") + ' enabled="true">',
+            '<stringProp name="HTTPSampler.domain">' + _xml_text(domain) + '</stringProp>',
+            '<stringProp name="HTTPSampler.port">' + _xml_text(port) + '</stringProp>',
+            '<stringProp name="HTTPSampler.protocol">' + _xml_text(proto) + '</stringProp>',
+            '<stringProp name="HTTPSampler.path">' + _xml_text(path) + '</stringProp>',
+            '<stringProp name="HTTPSampler.method">'
+            + _xml_text((smp.get("method") or "GET").upper()) + '</stringProp>',
+        ]
+        headers = smp.get("headers") or []
+        if headers:
+            lines.append('<elementProp name="HTTPSampler.headers" elementType="HeaderManager">')
+            lines.append('<collectionProp name="HeaderManager.headers">')
+            for h in headers:
+                if not isinstance(h, (list, tuple)) or len(h) < 2:
+                    continue
+                lines.append('<elementProp name="" elementType="Header">')
+                lines.append('<stringProp name="Header.name">' + _xml_text(h[0]) + '</stringProp>')
+                lines.append('<stringProp name="Header.value">' + _xml_text(h[1]) + '</stringProp>')
+                lines.append('</elementProp>')
+            lines.append('</collectionProp></elementProp>')
+        body = smp.get("body") or {}
+        btype, content = body.get("type"), body.get("content")
+        if content and btype != "none":
+            lines += [
+                '<boolProp name="HTTPSampler.postBodyRaw">true</boolProp>',
+                '<elementProp name="HTTPSampler.args" elementType="Arguments">',
+                '<collectionProp name="Arguments.arguments">',
+                '<elementProp name="" elementType="HTTPArgument">',
+                '<stringProp name="Argument.value">' + _xml_text(content) + '</stringProp>',
+                '</elementProp></collectionProp></elementProp>',
+            ]
+        else:
+            lines += ['<boolProp name="HTTPSampler.postBodyRaw">false</boolProp>',
+                      '<elementProp name="HTTPSampler.args" elementType="Arguments" />']
+        lines.append('</HTTPSamplerProxy>')
+        return lines
+
+    def render_assertion(a: dict) -> str:
+        typ = a.get("type")
+        if typ == "response_time_lt":
+            return ('<DurationAssertion guiclass="DurationAssertionGui" '
+                    'testclass="DurationAssertion" testname="时长断言" enabled="true">'
+                    '<stringProp name="Duration.duration">' + _xml_text(a.get("expected"))
+                    + '</stringProp>'
+                    '</DurationAssertion>')
+        if typ == "status_code":
+            return ('<ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" '
+                    'testname="响应码断言" enabled="true">'
+                    '<collectionProp name="Asserion.test_strings">'
+                    '<stringProp name="' + _xml_text(a.get("expected")) + '">'
+                    + _xml_text(a.get("expected")) + '</stringProp></collectionProp>'
+                    '<stringProp name="Assertion.test_field">Assertion.response_code</stringProp>'
+                    '</ResponseAssertion>')
+        if typ == "body_contains":
+            return ('<ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" '
+                    'testname="响应体断言" enabled="true">'
+                    '<collectionProp name="Asserion.test_strings">'
+                    '<stringProp name="' + _xml_text(a.get("expected")) + '">'
+                    + _xml_text(a.get("expected")) + '</stringProp></collectionProp>'
+                    '<stringProp name="Assertion.test_field">Assertion.response_data</stringProp>'
+                    '<intProp name="Assertion.test_type">2</intProp>'
+                    '</ResponseAssertion>')
+        return ''
+
+    def group_block(name: str, g: dict, samplers: list[dict]) -> tuple[str, str]:
+        """返回 (ThreadGroup 标签与属性, hashTree 子内容块)。"""
+        mode = str(g.get("mode") or "DURATION").upper()
+        threads = int(g.get("threads") or 1)
+        ramp = float(g.get("ramp_seconds") or 0)
+        duration = int(g.get("duration_seconds") or 1)
+        iterations = g.get("iterations")
+        ose = str(g.get("on_sample_error") or "continue")
+        if mode == "ITERATION" and iterations:
+            sched, loops, forever = "false", int(iterations), "false"
+        else:
+            sched, loops, forever = "true", -1, "true"
+        head = (
+            '<ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" '
+            'testname=' + _xml_attr(name) + ' enabled="true">'
+            '<stringProp name="ThreadGroup.on_sample_error">' + _xml_text(ose) + '</stringProp>'
+            '<elementProp name="ThreadGroup.main_controller" elementType="LoopController" '
+            'guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller">'
+            '<boolProp name="LoopController.continue_forever">' + forever + '</boolProp>'
+            '<stringProp name="LoopController.loops">' + str(loops) + '</stringProp>'
+            '</elementProp>'
+            '<stringProp name="ThreadGroup.num_threads">' + str(threads) + '</stringProp>'
+            '<stringProp name="ThreadGroup.ramp_time">' + _xml_text(ramp) + '</stringProp>'
+            '<boolProp name="ThreadGroup.scheduler">' + sched + '</boolProp>'
+            '<stringProp name="ThreadGroup.duration">' + str(duration) + '</stringProp>'
+            '<stringProp name="ThreadGroup.delay">0</stringProp>'
+            '</ThreadGroup>'
+        )
+        inner: list[str] = []
+        for smp in samplers:
+            # 采样器子树：ConstantTimer / 断言挂在采样器的 hashTree 里（本仓 parse_jmx 的读取口径，
+            # 也是 JMeter 采样器下挂定时器/断言的形态）。
+            sub: list[str] = []
+            think = int(smp.get("think_ms") or 0)
+            if think > 0:
+                sub.append('<ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" '
+                           'testname="思考时间" enabled="true">'
+                           '<stringProp name="timer.delay">' + str(think) + '</stringProp>'
+                           '</ConstantTimer>')
+            for a in (smp.get("assertions") or []):
+                rendered = render_assertion(a)
+                if rendered:
+                    sub.append(rendered)
+            inner.append(''.join(render_sampler(smp))
+                         + '<hashTree>' + ''.join(x + '<hashTree />' for x in sub) + '</hashTree>')
+        inner_xml = ''.join(el + '<hashTree />' for el in inner)
+        return head, inner_xml
+
+    groups: list[tuple[str, dict, list[dict]]] = []
+    if source == "request":
+        base_sampler = {
+            "name": (case.get("name") or "请求"), "method": case.get("method") or "GET",
+            "url": case.get("url") or "", "headers": case.get("headers") or [],
+            "body": case.get("body") or {"type": "none", "content": None},
+            "think_ms": int(float(case.get("think_time_seconds") or 0) * 1000),
+            "assertions": case.get("assertions") or [],
+        }
+        lc_groups = [g for g in (lc.get("groups") or []) if isinstance(g, dict)]
+        if lc_groups:
+            for g in lc_groups:
+                groups.append((str(g.get("name") or "线程组"), g, [base_sampler]))
+        else:
+            g = {"mode": "DURATION", "threads": case.get("concurrency") or 1,
+                 "ramp_seconds": case.get("ramp_up_seconds") or 0,
+                 "duration_seconds": case.get("duration_seconds") or 1,
+                 "on_sample_error": case.get("on_sample_error") or "continue"}
+            groups.append(("线程组", g, [base_sampler]))
+    else:
+        for raw in (case.get("thread_groups") or []):
+            if not isinstance(raw, dict):
+                continue
+            g = dict(raw)
+            ov = overrides.get(str(g.get("name") or ""), {})
+            for k, v in ov.items():
+                if v is not None and k != "name":
+                    g[k] = v
+            groups.append((str(g.get("name") or "线程组"), g,
+                           [s for s in (g.get("samplers") or []) if isinstance(s, dict)]))
+
+    parts: list[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">',
+        '<hashTree>',
+        '<TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname='
+        + _xml_attr(case.get("name") or "测试计划") + ' enabled="true">',
+        '<elementProp name="TestPlan.user_defined_variables" elementType="Arguments" '
+        'guiclass="ArgumentsPanel" testclass="Arguments" testname="用户定义的变量">',
+        '<collectionProp name="Arguments.arguments">',
+    ]
+    for row in (adv.get("params") or []):
+        if isinstance(row, dict) and row.get("name") and row.get("enable", True) is not False:
+            parts.append('<elementProp name=' + _xml_attr(row["name"]) + ' elementType="Argument">'
+                         '<stringProp name="Argument.name">' + _xml_text(row["name"]) + '</stringProp>'
+                         '<stringProp name="Argument.value">' + _xml_text(row.get("value") or "")
+                         + '</stringProp></elementProp>')
+    parts += ['</collectionProp></elementProp>', '</TestPlan>', '<hashTree>']
+    for name, g, samplers in groups:
+        head, inner_xml = group_block(name, g, samplers)
+        parts += [head, '<hashTree>', inner_xml, '</hashTree>']
+    csv_cfgs = adv.get("csv_configs") or {}
+    for entry in (case.get("csv_files") or []):
+        if not isinstance(entry, dict):
+            continue
+        fname = str(entry.get("basename") or entry.get("name") or "")
+        if not fname:
+            continue
+        cfg = csv_cfgs.get(entry.get("name") or "") or {}
+        has_header = cfg.get("csv_has_header", entry.get("has_header", True))
+        recycle = cfg.get("recycle", entry.get("recycle", True))
+        cols = entry.get("columns") or []
+        parts += [
+            '<CSVDataSet guiclass="TestBeanGUI" testclass="CSVDataSet" testname='
+            + _xml_attr(entry.get("name") or fname) + ' enabled="true">',
+            '<stringProp name="filename">' + _xml_text(fname) + '</stringProp>',
+            '<stringProp name="variableNames">' + _xml_text(",".join(str(c) for c in cols))
+            + '</stringProp>',
+            '<stringProp name="ignoreFirstLine">' + ("true" if has_header else "false")
+            + '</stringProp>',
+            '<stringProp name="recycling">' + ("true" if recycle else "false") + '</stringProp>',
+            '</CSVDataSet>', '<hashTree />',
+        ]
+    parts += ['</hashTree>', '</hashTree>', '</jmeterTestPlan>']
+    return "\n".join(parts)
