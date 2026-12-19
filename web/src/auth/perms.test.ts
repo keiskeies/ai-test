@@ -1,4 +1,4 @@
-// 权限模式串单测。两件东西合在本文件（原来第二半是 `e2e/perms.spec.ts`）：
+﻿// 权限模式串单测。两件东西合在本文件（原来第二半是 `e2e/perms.spec.ts`）：
 //  · `isReadOnlyPatterns`（§11.5.1 只读横幅的唯一信号）；
 //  · `can` / `matchPerm` / `patternsFor*`（与后端 match_perm 同语义：拒绝优先 / 三段通配 / 角色模板）。
 //
@@ -116,5 +116,40 @@ describe("patternsForProject：服务端下发的 my_perms 优先", () => {
     expect(patternsForProject({ my_role: "PROJECT_ADMIN" }, false)).toContain("-system:*");
     expect(can(patternsForProject({ my_role: "PROJECT_ADMIN" }, false), "api:def:delete")).toBe(true);
     expect(patternsForProject(null, false)).toEqual([]);
+  });
+});
+
+// ── 以下为补充分支（matchPerm 通配细分 / patternsForProject 优先级细分），
+//    与上面 e2e 搬迁的四条互补：上面钉「角色模板的实战语义」，这里钉「通配规则本身」。──
+
+describe("matchPerm 通配规则细分", () => {
+  it("前缀通配 x:* 只命中同前缀子位", () => {
+    expect(matchPerm(["api:*"], "api:def:create")).toBe(true);
+    expect(matchPerm(["api:*"], "perf:case:read")).toBe(false);
+  });
+  it("后缀通配 *:read 只命中读位", () => {
+    expect(matchPerm(["*:read"], "api:def:read")).toBe(true);
+    expect(matchPerm(["*:read"], "api:def:create")).toBe(false);
+  });
+  it("精确位相等才命中", () => {
+    expect(matchPerm(["api:def:create"], "api:def:create")).toBe(true);
+    expect(matchPerm(["api:def:create"], "api:def:update")).toBe(false);
+  });
+  it("拒绝只挡它匹配的位，不挡其他", () => {
+    expect(matchPerm(["*", "-*:delete"], "api:def:delete")).toBe(false);
+    expect(matchPerm(["*", "-*:delete"], "api:def:create")).toBe(true);
+  });
+});
+
+describe("patternsForProject 优先级细分", () => {
+  it("服务端 my_perms 优先于内置角色表（自定义模板只给更窄读位）", () => {
+    const proj = { my_role: "READONLY", my_perms: ["api:def:read"] };
+    expect(patternsForProject(proj, false)).toEqual(["api:def:read"]);
+  });
+  it("my_perms 为空数组 = 无情报，回落内置角色表", () => {
+    expect(patternsForProject({ my_role: "MEMBER", my_perms: [] }, false)).toEqual(ROLE_PATTERNS.MEMBER);
+  });
+  it("未知角色 = 空（无情报），不是只读", () => {
+    expect(patternsForRole("GUEST", false)).toEqual([]);
   });
 });
