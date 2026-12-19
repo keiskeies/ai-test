@@ -382,6 +382,8 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
             return {"status": "error"}
         elements, variables, commands, base_url, env_name, problems = await _resolve_parts(
             db, actor_ctx, case)
+        cmd_by_id: dict[str, dict] = {
+            str(s.get("id")): s for s in commands if isinstance(s, dict) and s.get("id") is not None}
         if problems:
             # 跑不了 = error（resolve 的 executable=False 在执行侧的落点：是**数据事实**
             # 进了 run 记录，不是 422——debug 点按钮的人看到的也是这条 error 行）。
@@ -397,7 +399,7 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
                     await _write_step(db, run_id, str(s.get("id") or "?"), status="skip",
                                       kind=str(s.get("type") or "?"), parent_step_key="case",
                                       subject_name=case.name,
-                                      detail={"message": "用例不可执行，未执行"})
+                                      detail={"message": "用例不可执行，未执行", "command": s})
             await _write_step(db, run_id, "case", status="error", kind="ui_case",
                               subject_name=case.name, elapsed_ms=0,
                               detail={"commands": [], "vars": {}, "error": reason,
@@ -460,11 +462,18 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
             st = str(r.get("status") or "error")
             if st in counts:
                 counts[st] += 1
+            rid_key = str(r.get("id") or "?")
+            msg = r.get("message")
             await _write_step(
-                db, run_id, str(r.get("id") or "?"), status=st, kind=str(r.get("type") or "?"),
+                db, run_id, rid_key, status=st, kind=str(r.get("type") or "?"),
                 parent_step_key="case", subject_name=case.name,
                 elapsed_ms=int(r.get("elapsed_ms") or 0),
-                detail={"message": r.get("message"), "assertions": r.get("assertions") or []})
+                detail={"message": msg, "assertions": r.get("assertions") or [],
+                        # 报告闭环：步骤级「请求/动作参数」快照 + 日志（message 原文）。
+                        # command 取自本次执行的命令快照（自包含，资产删了报告仍可读）；
+                        # 老行没有这两个键 → 读面如实回 None（不伪造空对象）。
+                        "command": cmd_by_id.get(rid_key),
+                        "logs": [str(msg)] if msg else []})
         art_refs = []
         for a in result.artifacts or []:
             ref = await save_artifact(db, project_id=rec.project_id, run_id=run_id,
@@ -613,6 +622,66 @@ async def ui_case_debug(payload: UiCaseDebugIn, ctx) -> UiDebugOut:
     fresh = await ctx.db.get(RunRecord, rid)
     assert fresh is not None
     out = await _execute_ui_run(ctx.db, fresh, actor=actor, bus=get_bus())
+    result = out.get("result")
+    return UiDebugOut(
+        run_id=rid, status=out["status"], ok=bool(getattr(result, "ok", False)),
+        passed=bool(getattr(result, "passed", False)),
+        elapsed_ms=int(out.get("elapsed_ms") or 0),
+        error=(out.get("message") if isinstance(out.get("message"), str) else None)
+        or getattr(result, "error", None),
+        env_name=out.get("env_name"),
+        vars=dict(getattr(result, "vars", {}) or {}),
+        commands=list(getattr(result, "commands", []) or []),
+        artifacts=list(out.get("artifacts") or []))
+
+
+class UiScenarioDebugIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+@service(
+    perm="ui:scenario:debug", effect="write", name="ui_scenario_debug",
+    description="调试 UI 场景：进程内真跑 Playwright（不投 worker），落调试 run（subject_type="
+                "ui_scenario）+ 逐命令明细 + 制品；不回写场景「最近结果」；返回 UI 形状调试载荷",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/debug", "tags": ["ui"]},
+)
+async def ui_scenario_debug(payload: UiScenarioDebugIn, ctx) -> UiDebugOut:
+    """与 ui_case_debug 同款：不可执行在调用前 422 说人话（调试是人点按钮），执行链复用
+    _execute_scenario_run，trigger=debug 不计结论。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:debug")
+    assert ctx.db is not None
+    s = (await ctx.db.execute(select(UiScenario).where(
+        UiScenario.id == payload.scenario_id,
+        UiScenario.project_id == payload.project_id))).scalar_one_or_none()
+    if s is None:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_id": payload.scenario_id})
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    _, _, _, _, _, problems = await _resolve_scenario_parts(ctx.db, ctx, s)
+    if problems:
+        raise ApiError("validation_failed", "场景不可执行：" + "；".join(problems), 422,
+                       {"scenario_id": s.id, "problems": problems})
+    from app.core.eventbus import get_bus
+
+    env = await _env_via_registry(ctx, payload.project_id, s.env_id)
+    rec = await new_run(ctx.db, project_id=payload.project_id, subject_type="ui_scenario",
+                        subject_id=s.id, subject_name=s.name, env_id=s.env_id,
+                        env_name=env["env_name"],
+                        trigger="agent" if ctx.entry == "agent" else "debug",
+                        created_by=ctx.user_id,
+                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
+                        report_id=ctx.report_id)
+    rid = rec.id
+    await ctx.db.commit()
+    actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
+             "is_system_admin": bool(ctx.is_system_admin), "perms": set(ctx.perms or set()),
+             "entry": ctx.entry}
+    fresh = await ctx.db.get(RunRecord, rid)
+    assert fresh is not None
+    out = await _execute_scenario_run(ctx.db, fresh, actor=actor, bus=get_bus())
     result = out.get("result")
     return UiDebugOut(
         run_id=rid, status=out["status"], ok=bool(getattr(result, "ok", False)),
@@ -872,6 +941,8 @@ async def _execute_scenario_run(db: Any, rec: RunRecord, *, actor: Mapping | Non
             return {"status": "error"}
         elements, variables, commands, base_url, env_name, problems = await _resolve_scenario_parts(
             db, actor_ctx, scen)
+        sc_cmd_by_id: dict[str, dict] = {
+            str(s.get("id")): s for s in commands if isinstance(s, dict) and s.get("id") is not None}
         rec.env_name = env_name or rec.env_name
         if problems:
             # 跑不了 = error（数据事实进 run 记录，不是 422）；命令一行都不跑，但按 R102
@@ -886,7 +957,7 @@ async def _execute_scenario_run(db: Any, rec: RunRecord, *, actor: Mapping | Non
                     await _write_step(db, run_id, str(st.get("id") or "?"), status="skip",
                                       kind=str(st.get("type") or "?"), parent_step_key="scenario",
                                       subject_name=scen.name,
-                                      detail={"message": "场景不可执行，未执行"})
+                                      detail={"message": "场景不可执行，未执行", "command": st})
             await _write_step(db, run_id, "scenario", status="error", kind="ui_scenario",
                               subject_name=scen.name, elapsed_ms=0,
                               detail={"commands": [], "vars": {}, "error": reason,
@@ -947,11 +1018,15 @@ async def _execute_scenario_run(db: Any, rec: RunRecord, *, actor: Mapping | Non
             st = str(r.get("status") or "error")
             if st in counts:
                 counts[st] += 1
+            rid_key = str(r.get("id") or "?")
+            msg = r.get("message")
             await _write_step(
-                db, run_id, str(r.get("id") or "?"), status=st, kind=str(r.get("type") or "?"),
+                db, run_id, rid_key, status=st, kind=str(r.get("type") or "?"),
                 parent_step_key="scenario", subject_name=scen.name,
                 elapsed_ms=int(r.get("elapsed_ms") or 0),
-                detail={"message": r.get("message"), "assertions": r.get("assertions") or []})
+                detail={"message": msg, "assertions": r.get("assertions") or [],
+                        "command": sc_cmd_by_id.get(rid_key),
+                        "logs": [str(msg)] if msg else []})
         art_refs = []
         for a in result.artifacts or []:
             ref = await save_artifact(db, project_id=rec.project_id, run_id=run_id,

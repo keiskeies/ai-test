@@ -10,8 +10,8 @@
 // 页头各自，是蓝图 mock 的实际形状。
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Alert, Button, Dropdown, Input, Select, Space, Tooltip, Typography, message,
-  type SelectProps,
+  Alert, Button, Checkbox, Dropdown, Input, Select, Space, Switch, Tooltip, Typography,
+  message, type SelectProps,
 } from "antd";
 import { DeleteOutlined, DownOutlined, PlusOutlined, RightOutlined } from "../ui/icons";
 import CommandInsertMenu, { type CommandCategory } from "../ui/CommandInsertMenu";
@@ -48,6 +48,9 @@ export interface StepDescriptor<T extends StepLike> {
   validate: (rows: unknown) => StepIssue[];
   /** 展开行参数面板；testIdPrefix 沿用 cmdp-N（e2e 钉点）。 */
   renderParams: (row: T, ctx: { testIdPrefix: string; onChange: (next: T) => void }) => ReactNode;
+  /** 2026-12：步骤级启停（enabled=false 执行核落 skip 行）+ 批量步骤操作（批量启用/
+   *  禁用/删除所选）。默认 false —— ADB 侧零变化（它的执行核没有 per-step disable 语义）。 */
+  toggleable?: boolean;
 }
 
 export interface StepListEditorProps<T extends StepLike> {
@@ -66,6 +69,32 @@ export default function StepListEditor<T extends StepLike>({
   const [expanded, setExpanded] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [clipboard, setClipboard] = useState<T[]>([]);
+  // 步骤批量操作（2026-12）：按行 id 记勾选（不按索引——重排/删除后索引会漂）。
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const pickOn = descriptor.toggleable === true && canUpdate;
+  const pickedIds = steps.filter((s) => picked.has(s.id)).map((s) => s.id);
+  function togglePick(id: string, on: boolean): void {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    });
+  }
+  function batchSetEnabled(on: boolean): void {
+    const ids = new Set(pickedIds);
+    onChange(steps.map((s) => (ids.has(s.id) ? ({ ...s, enabled: on } as T) : s)));
+    setPicked(new Set());
+  }
+  function batchDelete(): void {
+    const ids = new Set(pickedIds);
+    onChange(steps.filter((s) => !ids.has(s.id)));
+    setPicked(new Set());
+    setExpanded(null);
+  }
+  function toggleRowEnabled(i: number, on: boolean): void {
+    const next = { ...steps[i], enabled: on } as T;
+    onChange(updateRowAt(steps, i, next));
+  }
   // G05 分类面板的开关状态：记「插在第几行之后 + 锚在哪枚行菜单钮上」。
   // 面板只在 descriptor.categories 给了的情况下存在（UI 侧）；ADB 侧永远 null。
   const [insertPanel, setInsertPanel] = useState<{ after: number; anchor: HTMLElement | null } | null>(null);
@@ -199,6 +228,24 @@ export default function StepListEditor<T extends StepLike>({
         </Typography.Text>
       </div>
 
+      {pickOn && pickedIds.length > 0 && (
+        <Space size={6} style={{ marginBottom: 8 }} data-testid="cmd-batch-bar">
+          <Typography.Text className="tp-text-sm" type="secondary">
+            已选 {pickedIds.length} 步
+          </Typography.Text>
+          <Button size="small" data-testid="cmd-batch-enable" onClick={() => batchSetEnabled(true)}>
+            批量启用
+          </Button>
+          <Button size="small" data-testid="cmd-batch-disable" onClick={() => batchSetEnabled(false)}>
+            批量禁用
+          </Button>
+          <Button size="small" danger data-testid="cmd-batch-delete" onClick={batchDelete}>
+            删除所选
+          </Button>
+          <Button size="small" type="text" onClick={() => setPicked(new Set())}>取消选择</Button>
+        </Space>
+      )}
+
       {saveIssues && saveIssues.length > 0 && (
         <Alert type="error" showIcon data-testid="case-save-issues" style={{ marginBottom: 8 }}
           message={"保存被拒绝：共 " + saveIssues.length + " 个命令问题（库里没动）"}
@@ -262,6 +309,11 @@ export default function StepListEditor<T extends StepLike>({
                   ? (open ? <DownOutlined className="tp-text-xs" style={{ color: "var(--tp-text-3)" }} />
                     : <RightOutlined className="tp-text-xs" style={{ color: "var(--tp-text-3)" }} />)
                   : <span style={{ width: 10 }} />}
+                {pickOn && (
+                  <Checkbox data-testid={"cmd-select-" + s.id} checked={picked.has(s.id)}
+                    onClick={(ev) => ev.stopPropagation()}
+                    onChange={(ev) => togglePick(s.id, ev.target.checked)} />
+                )}
                 <span className="tp-text-sm" style={{ width: 28, color: "var(--tp-text-3)",
                   fontVariantNumeric: "tabular-nums" }}>
                   {i + 1}
@@ -273,6 +325,19 @@ export default function StepListEditor<T extends StepLike>({
                   ellipsis={{ tooltip: descriptor.summary(s) }}>
                   {descriptor.summary(s)}
                 </Typography.Text>
+                {descriptor.toggleable && (
+                  canUpdate ? (
+                    <Tooltip title="步骤启停：禁用后执行时落 skip 行、不执行本步（控制命令禁用会连同其后作用域一起跳过）">
+                      <Switch size="small" data-testid={"cmd-enabled-" + s.id}
+                        checked={(s as unknown as { enabled?: boolean }).enabled !== false}
+                        onClick={(_checked, ev) => ev.stopPropagation()}
+                        onChange={(v) => toggleRowEnabled(i, v)} />
+                    </Tooltip>
+                  ) : ((s as unknown as { enabled?: boolean }).enabled === false) ? (
+                    <Typography.Text className="tp-text-xs" type="secondary"
+                      data-testid={"cmd-enabled-off-" + s.id}>已禁用</Typography.Text>
+                  ) : null
+                )}
                 {rowIssue && (
                   <Tooltip title={rowIssue.message}>
                     <Typography.Text type="danger" className="tp-text-sm" data-testid="cmd-row-issue">

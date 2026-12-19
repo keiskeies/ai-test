@@ -83,6 +83,8 @@ const SUBJECT_OPTIONS = [
   { value: "perf_case", label: "性能（perf_case）" },
   // MeterSphere 复刻 W1：UI 用例定时执行（后端 schedule SUBJECT_TYPES 同步加了 ui_case）。
   { value: "ui_case", label: "UI 用例（ui_case）" },
+  // 2026-12：UI 场景定时执行（后端 schedule SUBJECT_TYPES 同步加了 ui_scenario）。
+  { value: "ui_scenario", label: "UI 场景（ui_scenario）" },
   { value: "openapi_sync", label: "OpenAPI同步（openapi_sync）" },
   { value: "retention_cleanup", label: "保留期清理（retention_cleanup）" },
   // G30（W2 dev-report）：企业邮件报告（到点把某报表定义发成邮件；subject_id 即报表定义 id）。
@@ -90,14 +92,14 @@ const SUBJECT_OPTIONS = [
 ];
 const SUBJECT_LABEL: Record<string, string> = {
   scenario: "场景", plan: "测试计划", plan_report: "计划报告", perf_case: "性能",
-  ui_case: "UI 用例", openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
+  ui_case: "UI 用例", ui_scenario: "UI 场景", openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
   report_email: "企业邮件报告",
 };
 // 可绑任务级环境的主体（与后端 schedule/service.py 的 _check_env_binding 同尺）：
 // 后端只拦 plan/plan_report/openapi_sync/retention_cleanup 四类（422），其余主体都可绑。
 // 之前前端写死「只有 scenario」，与后端不同尺——ui_case/perf_case 定时执行其实读 env_id。
 // MeterSphere 复刻 W1：改成显式排除集，前后端同尺。
-const SUBJECT_CAN_BIND_ENV = new Set(["scenario", "perf_case", "ui_case"]);
+const SUBJECT_CAN_BIND_ENV = new Set(["scenario", "perf_case", "ui_case", "ui_scenario"]);
 
 /** 高级搜索的候选值：主体类型复用页面同一份 SUBJECT_OPTIONS（不另抄一份词表）。 */
 export const SCHEDULE_FILTER_OPTIONS: Record<string, Option[]> = {
@@ -305,6 +307,9 @@ export default function ScheduleTaskDrawer({
   const [channels, setChannels] = useState<Cands | null>(null);
   // 锁定主体形态（D598）的自拉候选：仅 lockedSubject 且新建时用（编辑既有任务不换候选）。
   const [selfCands, setSelfCands] = useState<Cands | null>(null);
+  // ui_scenario 候选：页体供候选形态（schedules.tsx）未接这张名单，抽屉按需自拉一份，
+  // 仅当主体类型切到 ui_scenario 且非锁定形态时发起（不影响既有首开请求次数）。
+  const [uiScenarioCands, setUiScenarioCands] = useState<Cands | null>(null);
   const [preview, setPreview] = useState<{ kind: "idle" | "times" | "error" | "hint"; text: string; times: string[] }>
     ({ kind: "idle", text: "", times: [] });
 
@@ -392,6 +397,21 @@ export default function ScheduleTaskDrawer({
     }
   }
 
+  useEffect(() => {
+    if (!open || lockedSubject || subjectType !== "ui_scenario") return;
+    setUiScenarioCands(null);
+    void (async () => {
+      try {
+        const r = await get<Page<{ id: string; name: string }>>(
+          "/ui-scenarios?" + new URLSearchParams({ project_id: projectId, include_recycled: "false" }),
+          { silent: true });
+        setUiScenarioCands({ options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null });
+      } catch (e) {
+        setUiScenarioCands({ options: [], error: e instanceof ApiErr ? e.message : "UI 场景列表加载失败" });
+      }
+    })();
+  }, [open, lockedSubject, subjectType, projectId]);
+
   // D390：retention_cleanup 无任务级对象/环境——subject_id 存项目哨兵（projectId），env 恒空。
   // 用 isRet 特判候选选择器与 submit 哨兵；不碰 cands 三元链（那条链 null=加载中，误用成
   // retention 分支会让对象框永久转圈）。projectId 是抽屉既有作用域值，哨兵永非空。
@@ -445,6 +465,7 @@ export default function ScheduleTaskDrawer({
     : isPlanSubject(subjectType) ? plans
     : subjectType === "perf_case" ? perfCases
     : subjectType === "ui_case" ? uiCases
+    : subjectType === "ui_scenario" ? uiScenarioCands
     : subjectType === "openapi_sync" ? syncSources
     : subjectType === "report_email" ? reportDefs
     : scenarios;
@@ -647,6 +668,12 @@ async function fetchLockedCands(type: string, projectId: string): Promise<Cands>
     if (type === "ui_case") {
       const r = await get<Page<{ id: string; name: string }>>(
         "/ui-cases?" + new URLSearchParams({ project_id: projectId, size: "200" }), { silent: true });
+      return { options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null };
+    }
+    if (type === "ui_scenario") {
+      const r = await get<Page<{ id: string; name: string }>>(
+        "/ui-scenarios?" + new URLSearchParams({ project_id: projectId, include_recycled: "false" }),
+        { silent: true });
       return { options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null };
     }
     if (type === "openapi_sync") {

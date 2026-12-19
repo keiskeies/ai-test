@@ -32,6 +32,12 @@ COMMAND_TYPES: tuple[str, ...] = (
     "get_text", "get_attr", "screenshot", "js",
     "upload", "download", "switch_frame", "switch_window", "dialog_accept",
     "drag", "rightclick", "dialog_dismiss", "if", "loop",
+    # 2026-12：对齐 MeterSphere 常用指令/等待变体/扩展断言/提取/控制流，全部尾部追加
+    # （前 29 种顺序一字不动：历史 steps JSON 与行摘要按老顺序引用）。
+    "wait_for", "wait_url", "set_window_size", "extract",
+    "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+    "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
+    "else", "while", "foreach",
 )
 # R101 曾拦的 5 种（upload/download/switch_frame/switch_window/dialog_accept）在 G05
 # 波次全部开放：执行核 execution/ui_core.py 给出真实实现（set_input_files /
@@ -58,12 +64,26 @@ LOCATOR_REQUIRED = frozenset({
     "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
     "wait_element", "wait_text", "assert_text", "assert_element",
     "get_text", "get_attr", "upload", "download",
+    # 2026-12 扩展断言/等待变体（都要作用在某个元素上）
+    "wait_for", "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+    "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
 })
-# §7.2/T4 点名的「必须有值」6 种 + G05 的 2 种：input 字段为空 = 这一步没有对象可操作。
-# loop 的轮数也走 input，但它的空/非法由 bad_loop_count 一并报（值还要过 1..100 的范围
-# 判定，塞进 missing_input 会把「没填」和「填了但越界」混成一个 code，读 issue 的人分不出来）。
+# wait_for 的等待状态词表（对齐 MS wait_for_ele_* 六种口径；小写下划线入库）。
+WAIT_STATES: tuple[str, ...] = ("visible", "exists", "hidden", "detached", "editable", "not_editable")
+# extract 的提取类型词表（对齐 MS cmdExtractElement/cmdExtractWindow：元素信息 + 窗口信息）。
+EXTRACT_TYPES: tuple[str, ...] = ("text", "value", "attr", "count", "url", "title", "window_count")
+EXTRACT_LOCATOR_TYPES = frozenset({"text", "value", "attr", "count"})
+# set_window_size 的输入格式：宽 x 高（正整数像素；x 不区分大小写）。
+WINDOW_SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
+# §7.2/T4 点名的「必须有值」6 种 + G05 的 2 种 + 2026-12 扩展断言/等待/控制流：
+# input 字段为空 = 这一步没有对象可操作。
+# loop/while/foreach 的 input 语义各由自己的分支校验（轮数/条件/数据源），不塞进
+# missing_input 混成同一个 code；assert_value/文本类断言、set_window_size、wait_url、
+# while/foreach 的 input 是必填串，进本表统一报 missing_input。
 INPUT_REQUIRED = frozenset({"input", "key", "select", "js", "assert_text", "assert_title",
-                            "upload", "if"})
+                            "upload", "if", "assert_value", "assert_in_text",
+                            "assert_not_in_text", "assert_not_text", "set_window_size",
+                            "wait_url", "while", "foreach"})
 
 MAX_ID_LENGTH = 40  # 命令 id 会写进 run_step_result.step_key（R102），长度口径同场景 key 段
 # 循环轮数上限 100 的设计依据：UI 层循环的对象是「同一页面上的重复操作」，量级上限就是
@@ -88,6 +108,13 @@ _LABELS: dict[str, str] = {
     "switch_window": "切窗口", "dialog_accept": "处理弹窗",
     "drag": "拖拽", "rightclick": "右键", "dialog_dismiss": "关闭弹窗",
     "if": "如果", "loop": "循环",
+    "wait_for": "等待状态", "wait_url": "等待地址", "set_window_size": "设置窗口大小",
+    "extract": "数据提取",
+    "assert_value": "断言值", "assert_in_text": "断言包含", "assert_not_in_text": "断言不包含",
+    "assert_not_text": "断言文本不等", "assert_checked": "断言选中",
+    "assert_not_checked": "断言未选中", "assert_editable": "断言可编辑",
+    "assert_not_editable": "断言不可编辑",
+    "else": "否则", "while": "当循环", "foreach": "遍历",
 }
 
 # 指令面板 7 分类，分类名逐字取自业主对齐计划 line 133 的括号原文：
@@ -101,17 +128,20 @@ _LABELS: dict[str, str] = {
 # 而不是让第七分类静默蒸发——分类数与计划对不上时读代码的人无从知道是漏了还是裁了。
 COMMAND_CATEGORIES: tuple[dict[str, Any], ...] = (
     {"key": "browser", "label": "浏览器操作",
-     "types": ("open", "sleep", "js", "screenshot", "switch_frame", "switch_window")},
+     "types": ("open", "sleep", "js", "screenshot", "switch_frame", "switch_window",
+               "set_window_size", "wait_url")},
     {"key": "dialog", "label": "弹窗操作",
      "types": ("dialog_accept", "dialog_dismiss")},
     {"key": "element", "label": "元素操作",
-     "types": ("wait_element", "wait_text", "assert_element", "assert_text", "assert_title",
-               "get_text", "get_attr", "upload", "download")},
+     "types": ("wait_element", "wait_text", "wait_for", "assert_element", "assert_text",
+               "assert_title", "assert_value", "assert_in_text", "assert_not_in_text",
+               "assert_not_text", "assert_checked", "assert_not_checked", "assert_editable",
+               "assert_not_editable", "extract", "get_text", "get_attr", "upload", "download")},
     {"key": "mouse", "label": "鼠标操作",
      "types": ("click", "dblclick", "rightclick", "hover", "scroll", "drag")},
     {"key": "input", "label": "输入操作",
      "types": ("input", "clear", "select", "key")},
-    {"key": "flow", "label": "流程控制", "types": ("if", "loop")},
+    {"key": "flow", "label": "流程控制", "types": ("if", "else", "loop", "while", "foreach")},
     {"key": "list_import", "label": "UI 列表导入", "types": ()},
 )
 
@@ -152,6 +182,14 @@ _MISSING_INPUT_WHY: dict[str, str] = {
     "assert_title": "要断言什么标题",
     "upload": "要知道上传哪个文件（执行机本地路径；远程 worker 模式下文件必须在 worker 机器上存在）",
     "if": "要有条件表达式（如 ${count} == 3；不成立时跳过其后 if_skip 条命令）",
+    "assert_value": "要断言元素值等于什么",
+    "assert_in_text": "要断言元素文本包含什么",
+    "assert_not_in_text": "要断言元素文本不包含什么",
+    "assert_not_text": "要断言元素文本不等于什么",
+    "set_window_size": "要知道窗口大小，格式 宽x高（像素），如 1280x720",
+    "wait_url": "要知道等待 URL 包含的子串",
+    "while": "要有循环条件表达式（成立时重复执行其后 loop_body 条）",
+    "foreach": "要有数据源表达式（变量/JSON 数组/逗号分隔串），每项赋给 save_var 指定变量",
 }
 
 
@@ -182,10 +220,14 @@ def _locator_problem(loc: Any, field: str = "inline_locator") -> str | None:
         return field + " 必须是 {type, value} 对象，实际是 " + type(loc).__name__
     t = loc.get("type")
     if t not in ELEMENT_TYPES:
-        return (field + ".type " + repr(t or "(未填)") + " 不是定位器类型；一期支持（R100/D2，"
-                "§4.4 表 5 种）：" + " / ".join(ELEMENT_TYPES))
+        return (field + ".type " + repr(t or "(未填)") + " 不是定位器类型；支持（§4.4 表 + "
+                "MS 11 种，词表唯一真值 models.LOCATOR_TYPES）：" + " / ".join(ELEMENT_TYPES))
     if not _text(loc.get("value")):
         return field + ".value 不能为空：定位器类型后面得真的写出表达式"
+    if t == "index":
+        raw = loc.get("value")
+        if not (isinstance(raw, str) and raw.strip().isdigit() and int(raw.strip()) >= 1):
+            return field + ".value 为 index 类型时必须是正整数（1 起，文档顺序第 N 个元素）：实际是 " + repr(raw)
     return None
 
 
@@ -206,19 +248,25 @@ def _loop_count(x: Any) -> int | None:
     return n if 1 <= n <= MAX_LOOP_COUNT else None
 
 
-def _control_span(step: dict) -> int | None:
-    """if/loop 命令的作用域长度（区间 = 该命令之后的 N 条）；非控制命令或数值非法返回 None。
+_CONTROL_TYPES: tuple[str, ...] = ("if", "else", "loop", "while", "foreach")
+# 控制命令 → 作用域长度字段名。else 的 else_skip 是它的「否则分支」体长度。
+_CONTROL_FIELD: dict[str, str] = {
+    "if": "if_skip", "else": "else_skip", "loop": "loop_body",
+    "while": "loop_body", "foreach": "loop_body",
+}
 
-    数值非法时保存路径已在该条上报过 bad_if_skip/bad_loop_body，嵌套扫描就不再做区间
-    判定——用坏值扫出来的 nested_control 是在给同一条命令报第二个互相矛盾的错。
+
+def _control_span(step: dict) -> int | None:
+    """控制命令的作用域长度（区间 = 该命令之后的 N 条）；非控制命令或数值非法返回 None。
+
+    数值非法时保存路径已在该条上报过对应的 bad_*，嵌套扫描就不再做区间判定——
+    用坏值扫出来的 nested_control 是在给同一条命令报第二个互相矛盾的错。
     """
     t = step.get("type")
-    if t == "if":
-        k = step.get("if_skip")
-    elif t == "loop":
-        k = step.get("loop_body")
-    else:
+    field = _CONTROL_FIELD.get(t if isinstance(t, str) else "")
+    if field is None:
         return None
+    k = step.get(field)
     return k if _is_int(k) and k >= 1 else None
 
 
@@ -313,6 +361,37 @@ def summarize(step: Any, element_names: dict[str, str]) -> str:
     if t == "loop":
         k = step.get("loop_body")
         return label + " " + _short(step.get("input")) + " 轮" + (" × " + str(k) + " 条" if _is_int(k) else "")
+    # —— 2026-12 对齐 MS：等待变体/扩展断言/提取/控制流 ——
+    if t == "wait_for":
+        st = step.get("wait_state")
+        return label + " " + (obj or "（未指定元素）") \
+            + ("（" + str(st) + "）" if isinstance(st, str) and st != "" else "（未指定状态）")
+    if t in ("wait_url", "set_window_size"):
+        val = step.get("input")
+        return label + (" " + _short(val) if val is not None else " （未填）")
+    if t == "extract":
+        et = step.get("extract_type")
+        sv = step.get("save_var")
+        head = label + " " + (str(et) if isinstance(et, str) and et != "" else "（未选类型）")
+        if et in EXTRACT_LOCATOR_TYPES and obj:
+            head += " ← " + obj
+        return head + (" → $" + sv if isinstance(sv, str) and sv != "" else "")
+    if t in ("assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text"):
+        val = step.get("input")
+        return label + (" " + _short(val) if val is not None else " （未填）")
+    if t == "else":
+        k = step.get("else_skip")
+        return label + ("跳过 " + str(k) + " 条" if _is_int(k) else "")
+    if t == "while":
+        k = step.get("loop_body")
+        return label + " " + _short(step.get("input")) + " 成立时循环" \
+            + (" × " + str(k) + " 条" if _is_int(k) else "")
+    if t == "foreach":
+        k = step.get("loop_body")
+        sv = step.get("save_var")
+        return label + " " + _short(step.get("input")) \
+            + (" → $" + sv if isinstance(sv, str) and sv != "" else "") \
+            + (" × " + str(k) + " 条" if _is_int(k) else "")
     return label + (" " + obj if obj else "")
 
 
@@ -405,6 +484,50 @@ def validate_commands(steps: object) -> list[Issue]:
                 issue(i, "missing_element_ref", "switch_frame 需要定位要进入的 iframe 元素"
                       "（选元素库元素或 inline_locator 就地定位）；想回主文档把 input 填 top")
 
+        # wait_for：等待状态词表 + 定位器（定位器走上面的 LOCATOR_REQUIRED 分支）。
+        if t == "wait_for":
+            ws = step.get("wait_state")
+            if ws not in WAIT_STATES:
+                issue(i, "bad_wait_state", "wait_for 必须有 wait_state（等待状态）："
+                      + " / ".join(WAIT_STATES) + "；实际是 " + repr(ws))
+
+        # extract：提取类型词表；元素类提取要定位器（二选一），属性类要属性名，
+        # 结果必须存进变量（save_var 必填，否则提取结果无处可去 = 假命令）。
+        if t == "extract":
+            et = step.get("extract_type")
+            if et not in EXTRACT_TYPES:
+                issue(i, "bad_extract_type", "extract 必须有 extract_type（提取类型）："
+                      + " / ".join(EXTRACT_TYPES) + "；实际是 " + repr(et))
+            elif et in EXTRACT_LOCATOR_TYPES:
+                eid = step.get("element_id")
+                loc = step.get("inline_locator")
+                if eid is not None and loc is not None:
+                    issue(i, "both_locators", "element_id 与 inline_locator 二选一（extract 同规矩）："
+                          "两个都给了，运行时不知道听谁的")
+                elif eid is None and loc is None:
+                    issue(i, "missing_element_ref", "extract 的 extract_type=" + str(et)
+                          + " 需要定位目标：选一个元素库元素，或用 inline_locator 就地定位")
+                elif eid is None:
+                    prob = _locator_problem(loc)
+                    if prob is not None:
+                        issue(i, "bad_locator", prob)
+                if et == "attr" and not _text(step.get("input")):
+                    issue(i, "missing_input", "extract 的 extract_type=attr 必须在 input 填属性名")
+            sv_extract = step.get("save_var")
+            if not _text(sv_extract):
+                issue(i, "missing_save_var", "extract 必须有 save_var：提取结果要存进的变量名"
+                      "（后续命令用 ${变量名} 引用）")
+            elif not (isinstance(sv_extract, str) and bool(_SAVE_VAR_RE.fullmatch(sv_extract))):
+                issue(i, "bad_save_var", "save_var " + repr(sv_extract) + " 不是合法变量名")
+
+        # set_window_size：宽 x 高（正整数像素）。
+        if t == "set_window_size" and _text(step.get("input")):
+            raw_sz = step.get("input")
+            m_sz = WINDOW_SIZE_RE.match(raw_sz) if isinstance(raw_sz, str) else None
+            if m_sz is None or int(m_sz.group(1)) <= 0 or int(m_sz.group(2)) <= 0:
+                issue(i, "bad_window_size", "set_window_size 的 input 必须是 宽x高（正整数像素，"
+                      "如 1280x720），实际是 " + repr(raw_sz))
+
         tm = step.get("timeout_ms")
         if tm is not None and not (_is_int(tm) and tm > 0):
             issue(i, "bad_timeout", "timeout_ms 给了就必须是正整数毫秒（§7.2 示例 10000），"
@@ -441,6 +564,24 @@ def validate_commands(steps: object) -> list[Issue]:
                 issue(i, "bad_loop_body", "loop 必须有 loop_body（正整数）：其后 loop_body "
                       "条命令构成循环体，每轮顺序执行一遍。循环体内命令失败 = 中断整个循环"
                       "并按 fail_fast 停案（该条 optional=true 可豁免）。实际是 " + repr(k))
+        elif t == "else":
+            k = step.get("else_skip")
+            if not (_is_int(k) and k >= 1):
+                issue(i, "bad_else_skip", "else 必须有 else_skip（正整数）：否则分支的 "
+                      "else_skip 条命令构成 else 体。实际是 " + repr(k))
+        elif t in ("while", "foreach"):
+            k = step.get("loop_body")
+            if not (_is_int(k) and k >= 1):
+                issue(i, "bad_loop_body", t + " 必须有 loop_body（正整数）：其后 loop_body "
+                      "条命令构成循环体，每轮顺序执行一遍。实际是 " + repr(k))
+            if t == "foreach":
+                iv = step.get("save_var")
+                if not _text(iv):
+                    issue(i, "missing_save_var", "foreach 必须有 save_var：当前项要存进的变量名"
+                          "（循环体内用 ${变量名} 引用当前项）")
+                elif not (isinstance(iv, str) and bool(_SAVE_VAR_RE.fullmatch(iv))):
+                    issue(i, "bad_save_var", "foreach 的 save_var " + repr(iv)
+                          + " 不是合法变量名：只能是字母/数字/下划线，且不能以数字开头")
 
         if t in INPUT_REQUIRED and not _text(step.get("input")):
             issue(i, "missing_input", t + " 必须有 input：" + _MISSING_INPUT_WHY[t])
@@ -451,22 +592,37 @@ def validate_commands(steps: object) -> list[Issue]:
 
 def _validate_control_spans(steps: list, dicts: list[tuple[int, dict]],
                             issue) -> None:
-    """if/loop 作用域区间的整体校验：区间不越界、命令不被两条控制流同时罩住、不嵌套。
+    """控制命令作用域区间的整体校验：区间不越界、命令不被两条控制流同时罩住、不嵌套、
+    else 必须紧跟在某个 if 的作用域之后（否则分支没有归属）。
 
-    放在逐条校验之后：单条命令的 if_skip/loop_body 缺失已在逐条报过（bad_if_skip/
-    bad_loop_body），这里只吃**数值合法**的区间，坏值不再二次发明矛盾 issue。
+    放在逐条校验之后：单条命令的 if_skip/loop_body/else_skip 缺失已在逐条报过，这里只吃
+    **数值合法**的区间，坏值不再二次发明矛盾 issue。
     """
     total = len(steps)
+    by_index = {i: s for i, s in dicts}
     covered: dict[int, tuple[int, str]] = {}  # 被罩住的下标 → (控制命令下标, 类型)
     for i, step in dicts:
         t = step.get("type")
-        if t not in ("if", "loop"):
+        if t not in _CONTROL_TYPES:
             continue
         n = _control_span(step)
         if n is None:
-            continue  # 长度非法：逐条路径已报 bad_if_skip/bad_loop_body
+            continue  # 长度非法：逐条路径已报 bad_if_skip / bad_loop_body / bad_else_skip
+        if t == "else":
+            # else 必须紧贴某个 if 分支末尾（if 下标 + 1 + if_skip == else 下标）：
+            # 否则分支挂在最近的 if 上；没有这个几何关系就是没主的分支（错误顺序无法执行）。
+            attached = any(
+                isinstance(o, dict) and o.get("type") == "if"
+                and isinstance(o.get("if_skip"), int) and not isinstance(o.get("if_skip"), bool)
+                and o.get("if_skip") >= 1 and j + 1 + o.get("if_skip") == i
+                for j, o in by_index.items()
+            )
+            if not attached:
+                issue(i, "orphan_else",
+                      "else 必须紧跟在某个 if 的作用域之后（if 下标 + 1 + if_skip == else 下标）："
+                      "没有归属 if 的否则分支执行顺序无法确定")
         if i + n >= total:
-            word = "if_skip" if t == "if" else "loop_body"
+            word = _CONTROL_FIELD[t]
             issue(i, "control_scope_overflow",
                   (t + " 的作用域越过用例末尾：" + word + "=" + str(n) + " 要罩住第 "
                    + str(i + 1) + " 到 " + str(i + n) + " 条，但全用例只有 " + str(total)
@@ -482,9 +638,10 @@ def _validate_control_spans(steps: list, dicts: list[tuple[int, dict]],
                 break
             covered[j] = (i, t)
             target = steps[j]
-            if isinstance(target, dict) and target.get("type") in ("if", "loop"):
+            if isinstance(target, dict) and target.get("type") in _CONTROL_TYPES:
                 issue(i, "nested_control",
                       "第 " + str(j) + " 条是 " + str(target.get("type"))
-                      + "，落在了本条 " + t + " 的作用域内：一期流程控制不嵌套。"
+                      + "，落在了本条 " + t + " 的作用域内：流程控制不嵌套（if/else/loop/"
+                        "while/foreach 之间互不嵌套）。"
                         "理由：「一条命令一行 run_step_result」的记账模型下，嵌套循环的"
                         "轮数无法如实落账（内层每轮都会覆盖外层的行状态），宁可拒也不记糊")

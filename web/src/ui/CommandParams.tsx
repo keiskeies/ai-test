@@ -12,8 +12,8 @@
 import { Input, InputNumber, Segmented, Select, Space, Switch, Tooltip, Typography } from "antd";
 import ElementPicker from "./ElementPicker";
 import {
-  BLOCKED_1C, COMMAND_TYPES, ELEMENT_TYPES, INPUT_REQUIRED, LABELS, LOCATOR_REQUIRED,
-  MAX_LOOP_COUNT,
+  BLOCKED_1C, COMMAND_TYPES, ELEMENT_TYPES, EXTRACT_LOCATOR_TYPES, EXTRACT_TYPES,
+  INPUT_REQUIRED, LABELS, LOCATOR_REQUIRED, MAX_LOOP_COUNT, WAIT_STATES,
   type UiCommand,
 } from "./commands";
 
@@ -46,9 +46,12 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
 }) {
   const t = cmd.type;
   // D541：switch_frame 不在 LOCATOR_REQUIRED，但进 iframe 时要定位器（input=top 回主文档才不要）。
+  // 2026-12：extract 的 text/value/attr/count 需要定位器，url/title/window_count 不需要。
   // 主定位器区块按这个条件渲染，避免「校验要定位器、界面不渲染」的死锁。
   const hasLocatorType = (LOCATOR_REQUIRED as readonly string[]).includes(t)
-    || (t === "switch_frame" && !(cmd.input as string | null)?.trim().toLowerCase().startsWith("top"));
+    || (t === "switch_frame" && !(cmd.input as string | null)?.trim().toLowerCase().startsWith("top"))
+    || (t === "extract" && (EXTRACT_LOCATOR_TYPES as readonly string[])
+      .includes(String(cmd.extract_type ?? "")));
   // 未给定位器时默认落在「元素库」一侧（空选择器比空表达式行更符合使用顺序）；
   // 给了 inline_locator（老数据）则如实显示就地定位态。
   const mode = cmd.inline_locator != null ? "inline" : "lib";
@@ -66,20 +69,26 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
             // 切类型 = 换一套字段：清掉不兼容的定位器/input 占位，绝不带着旧值装新命令
             const needsInput = (INPUT_REQUIRED as readonly string[]).includes(nt);
             // D541：定位器/扩展字段按新类型是否消费来决定清不清（switch_frame 条件消费主定位器）。
-            const keepLoc = (LOCATOR_REQUIRED as readonly string[]).includes(nt) || nt === "switch_frame";
+            const keepLoc = (LOCATOR_REQUIRED as readonly string[]).includes(nt)
+              || nt === "switch_frame" || nt === "extract";
             // 扩展字段只在目标类型消费时才写键（条件展开），不动其它类型的 toEqual 形状。
             const ext: Partial<UiCommand> =
               nt === "if" ? { if_skip: cmd.if_skip ?? null }
                 : nt === "loop" ? { loop_body: cmd.loop_body ?? null }
-                  : nt === "drag" ? { target_element_id: cmd.target_element_id ?? null, target_locator: cmd.target_locator ?? null }
-                    : {};
+                  : nt === "while" ? { loop_body: cmd.loop_body ?? null }
+                    : nt === "foreach" ? { loop_body: cmd.loop_body ?? null, save_var: cmd.save_var ?? null }
+                      : nt === "else" ? { else_skip: cmd.else_skip ?? null }
+                        : nt === "wait_for" ? { wait_state: cmd.wait_state ?? null }
+                          : nt === "extract" ? { extract_type: cmd.extract_type ?? null }
+                            : nt === "drag" ? { target_element_id: cmd.target_element_id ?? null, target_locator: cmd.target_locator ?? null }
+                              : {};
             onChange({
               ...cmd, ...ext, type: nt,
               element_id: keepLoc ? cmd.element_id : null,
               inline_locator: keepLoc ? cmd.inline_locator : null,
               input: needsInput ? (typeof cmd.input === "string" ? cmd.input : "")
                 : (nt === "sleep" || nt === "scroll" || nt === "switch_window" || nt === "switch_frame"
-                  ? cmd.input ?? null : null),
+                  || nt === "extract" ? cmd.input ?? null : null),
             });
           }} />
         {cmd.id && (
@@ -124,11 +133,14 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
           placeholder="URL 或相对路径，支持 ${base_url}，如 ${base_url}/login"
           value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
       )}
-      {(t === "input" || t === "select" || t === "assert_text" || t === "assert_title" || t === "wait_text") && (
+      {(t === "input" || t === "select" || t === "assert_text" || t === "assert_title" || t === "wait_text"
+        || t === "assert_value" || t === "assert_in_text" || t === "assert_not_in_text" || t === "assert_not_text") && (
         <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
           placeholder={{ input: "填入的文本，支持 ${var}", select: "选项 value",
             assert_text: "期望出现的文本", assert_title: "期望的页面标题",
-            wait_text: "等待出现的文本" }[t]}
+            wait_text: "等待出现的文本", assert_value: "期望的元素值（完全相等）",
+            assert_in_text: "期望包含的文本", assert_not_in_text: "期望不包含的文本",
+            assert_not_text: "期望不相等的文本" }[t]}
           value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
       )}
       {t === "key" && (
@@ -224,6 +236,74 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
           </Tooltip>
         </Space>
       )}
+      {t === "wait_for" && (
+        <Select data-testid={testIdPrefix + "-wait-state"} style={{ width: 220 }} disabled={readOnly}
+          placeholder="等待状态" value={cmd.wait_state ?? undefined}
+          options={WAIT_STATES.map((s) => ({ value: s, label: s }))}
+          onChange={(v: string) => patch({ wait_state: v })} />
+      )}
+      {t === "wait_url" && (
+        <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+          placeholder="期望页面 URL 包含的子串，如 /home"
+          value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+      )}
+      {t === "set_window_size" && (
+        <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+          placeholder="窗口大小：宽x高（像素），如 1280x720"
+          value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+      )}
+      {t === "extract" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Select data-testid={testIdPrefix + "-extract-type"} style={{ width: 220 }} disabled={readOnly}
+            placeholder="提取类型" value={cmd.extract_type ?? undefined}
+            options={EXTRACT_TYPES.map((s) => ({ value: s, label: s }))}
+            onChange={(v: string) => patch({ extract_type: v })} />
+          {cmd.extract_type === "attr" && (
+            <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+              placeholder="属性名，如 href / data-id"
+              value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+          )}
+        </Space>
+      )}
+      {t === "else" && (
+        <Tooltip title="否则分支长度：if 条件不成立时执行其后多少条命令（必须紧跟在某个 if 分支之后）">
+          <InputNumber data-testid={testIdPrefix + "-else-skip"} disabled={readOnly} min={1} step={1}
+            addonBefore="否则分支" addonAfter="条" style={{ width: 240 }}
+            value={cmd.else_skip ?? null}
+            onChange={(v) => patch({ else_skip: v == null ? null : Math.trunc(v) })} />
+        </Tooltip>
+      )}
+      {t === "while" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Tooltip title="条件成立时重复执行循环体；每轮开始前重新求值">
+            <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+              placeholder="循环条件表达式，如 {count{'}'} == 3"
+              value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+          </Tooltip>
+          <Tooltip title="其后多少条命令构成循环体，每轮顺序执行一遍（上限 100 轮防死循环）">
+            <InputNumber data-testid={testIdPrefix + "-loop-body"} disabled={readOnly} min={1} step={1}
+              addonBefore="循环体" addonAfter="条" style={{ width: 240 }}
+              value={cmd.loop_body ?? null}
+              onChange={(v) => patch({ loop_body: v == null ? null : Math.trunc(v) })} />
+          </Tooltip>
+        </Space>
+      )}
+      {t === "foreach" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Tooltip title="数据源：${var}、JSON 数组或逗号分隔串（最多 100 项）">
+            <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+              placeholder="数据源，如 {items{'}'} 或 a,b,c"
+              value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+          </Tooltip>
+          <Input data-testid={testIdPrefix + "-item-var"} disabled={readOnly} style={{ width: 220 }}
+            placeholder="当前项变量名（循环体内 ${变量名} 引用）" addonBefore="$"
+            value={cmd.save_var ?? ""} onChange={(e) => patch({ save_var: e.target.value || null })} />
+          <InputNumber data-testid={testIdPrefix + "-loop-body"} disabled={readOnly} min={1} step={1}
+            addonBefore="循环体" addonAfter="条" style={{ width: 240 }}
+            value={cmd.loop_body ?? null}
+            onChange={(v) => patch({ loop_body: v == null ? null : Math.trunc(v) })} />
+        </Space>
+      )}
       {t === "upload" && (
         <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
           placeholder="执行机本地文件路径（远程 worker 须在 worker 机器上存在）"
@@ -266,10 +346,12 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
             value={cmd.timeout_ms ?? null}
             onChange={(v) => patch({ timeout_ms: v == null ? null : Math.trunc(v) })} />
         </Tooltip>
-        {(["get_text", "get_attr", "js", "download"] as const).includes(t as "get_text" | "get_attr" | "js" | "download") && (
-          <Tooltip title={t === "download" ? "把下载到的文件名存进变量，后续命令用 ${var} 引用" : "把结果存进变量，后续命令用 ${var} 引用"}>
+        {(["get_text", "get_attr", "js", "download", "extract"] as const).includes(t as "get_text" | "get_attr" | "js" | "download" | "extract") && (
+          <Tooltip title={t === "download" ? "把下载到的文件名存进变量，后续命令用 ${var} 引用"
+            : t === "extract" ? "提取结果存进变量（必填），后续命令用 ${var} 引用"
+              : "把结果存进变量，后续命令用 ${var} 引用"}>
             <Input data-testid={testIdPrefix + "-save-var"} disabled={readOnly} style={{ width: 200 }}
-              placeholder="结果存变量（变量名）" addonBefore="$"
+              placeholder={t === "extract" ? "提取结果存变量（必填）" : "结果存变量（变量名）"} addonBefore="$"
               value={cmd.save_var ?? ""} onChange={(e) => patch({ save_var: e.target.value || null })} />
           </Tooltip>
         )}

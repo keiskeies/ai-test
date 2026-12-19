@@ -1,6 +1,6 @@
-// UI 场景页（P0-6 / D690）组件测试。手法逐字镜像 uiSuites.test.tsx：fetch 全 mock 到
-// client 的 fetch 层、useAuth.setState 注项目/权限。钉的是这套 API 形状里最容易坏的
-// 三件，另加场景独有的两件：
+// UI 场景页（P0-6 / D690 + 2026-12 场景实体升级）组件测试。手法逐字镜像 uiSuites.test.tsx：
+// fetch 全 mock 到 client 的 fetch 层、useAuth.setState 注项目/权限。钉的是这套 API 形状里
+// 最容易坏的三件，另加场景独有的几件：
 // ① 回收站是**附加数组**：一次 GET 恒带 include_recycled=true，进/出回收站不换接口、
 //    不丢正常行（切回来还是同一摞）；取数失败 ≠ 空（错误条 + error 空态，不画「还没有」）；
 // ② 「没改动不发请求」：编辑弹窗一行没改点保存，PATCH 计数必须为 0；只改名只带 name；
@@ -8,7 +8,9 @@
 // ③ 彻底删除逐字输名才放行；**场景没有陪葬**——回执没有 detached 计数，提示不许编一个数；
 // ④ 步骤列画的是 step_count（命令序列长度），不是变量数；空序列在保存前被 validateCommands 拦；
 // ⑤ 回收站「删除人/删除时间」两列只在回收站出现，删除人渲染 updated_by_name（人名），
-//    查不到落「—」——绝不渲染 updated_by 那个 UUID。
+//    查不到落「—」——绝不渲染 updated_by 那个 UUID；
+// ⑥ 2026-12：步骤不再用 JSON 文本域——共用 StepListEditor（cmd-row 行/启停/批量），
+//    场景级变量/模块/环境、复制、调试、批量移动、停止、导入 JSON 各有真请求可钉。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Modal, message } from "antd";
@@ -26,6 +28,7 @@ Object.defineProperty(window, "matchMedia", {
 import UiScenariosPage from "./uiScenarios";
 import { useAuth } from "../auth/store";
 import type { UiScenarioRow } from "../api/uiScenario";
+import type { UiDebugResult } from "../ui/debugRows";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -33,19 +36,25 @@ const READONLY_PROJECT = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read",
 
 /** 一条命令序列的最小合法形（validateCommands 只校验 id/type 结构：open 是页面级命令，
  *  不要求定位器；id 必须匹配 ID_RE，否则 bad_id）。 */
-const ONE_STEP = [{ id: "s1", type: "open", input: "https://example.com" }];
+const ONE_STEP = [{ id: "u1", type: "open", input: "https://example.com" }];
 
 function scenarioRow(id: string, over: Partial<UiScenarioRow> = {}): UiScenarioRow {
   return { id, project_id: "p1", module_id: null, name: "登录场景" + id, priority: "P2",
     enabled: true, steps: ONE_STEP, variables: null, environment_json: null, env_id: null,
-    owner_id: null, project_public: true, status: "normal", step_count: 1, version: 1,
+    owner_id: null, project_public: true, status: "normal", step_count: 1, version: 3,
     last_run_at: null, last_run_status: null, updated_by: null, updated_by_name: null,
     created_at: null, updated_at: null, issues: [], ...over };
 }
 
+const DEBUG_RESULT: UiDebugResult = {
+  run_id: "dbg-1", status: "passed", ok: true, passed: true, elapsed_ms: 12,
+  error: null, env_name: null, vars: {}, commands: [], artifacts: [],
+};
+
 let posts: { url: string; body: Record<string, unknown> }[] = [];
 let patches: { url: string; body: Record<string, unknown> }[] = [];
 let listUrls: string[] = [];
+let debugResp: UiDebugResult = DEBUG_RESULT;
 
 /** 每次现拷响应体（D127 桩纪律：桩不许比真接口更好说话，共用对象会喂养无限回路）。 */
 const deepResp = (json: unknown, status = 200) =>
@@ -54,12 +63,31 @@ const deepResp = (json: unknown, status = 200) =>
 
 function mockBackend(pages: {
   normal: UiScenarioRow[]; recycled: UiScenarioRow[]; listFail?: boolean;
-  runResp?: unknown; runFail?: boolean;
+  runResp?: unknown; runFail?: boolean; modules?: { value: string; label: string; id: string }[];
 }) {
-  posts = []; patches = []; listUrls = [];
+  posts = []; patches = []; listUrls = []; debugResp = DEBUG_RESULT;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
+    if (url.startsWith("/api/v1/ui-modules?") && method === "GET") {
+      const mods = pages.modules ?? [];
+      return deepResp({
+        tree: mods.map((m) => ({
+          id: m.id, parent_id: null, name: m.label, sort: 1, status: "normal",
+          count: 0, element_count: 0, case_count: 0, children: [],
+        })),
+        recycled: [],
+      });
+    }
+    if (url.startsWith("/api/v1/ui-elements?") && method === "GET") {
+      return deepResp({ items: [], total: 0, next_cursor: null });
+    }
+    if (url.startsWith("/api/v1/envs?") && method === "GET") {
+      return deepResp({ items: [], total: 0, next_cursor: null });
+    }
+    if (url.startsWith("/api/v1/projects/") && url.includes("/members")) {
+      return deepResp({ items: [], total: 0, next_cursor: null });
+    }
     if (url.startsWith("/api/v1/ui-scenarios?") && method === "GET") {
       listUrls.push(url);
       if (pages.listFail) return deepResp({ code: "boom", message: "演示 500" }, 500);
@@ -71,6 +99,11 @@ function mockBackend(pages: {
       const row = [...pages.normal, ...pages.recycled].find((r) => r.id === id);
       return deepResp(row ?? scenarioRow(id));
     }
+    if (method === "POST" && url === "/api/v1/ui-scenarios/batch-move") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { scenario_ids?: string[] };
+      posts.push({ url, body });
+      return deepResp({ moved: body.scenario_ids?.length ?? 0 });
+    }
     if (method === "POST" && url.startsWith("/api/v1/ui-scenarios")) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
       if (url.endsWith("/run")) {
@@ -80,9 +113,15 @@ function mockBackend(pages: {
         }
         return deepResp(pages.runResp);
       }
+      if (url.endsWith("/debug")) return deepResp(debugResp);
+      if (url.endsWith("/copy")) return deepResp(scenarioRow("sc-copy"));
       if (url.endsWith("/purge")) return deepResp({ ok: true });
       if (url === "/api/v1/ui-scenarios") return deepResp(scenarioRow("sc-new"));
       return deepResp({ ok: true }); // delete / restore
+    }
+    if (method === "POST" && url.startsWith("/api/v1/runs/") && url.endsWith("/cancel")) {
+      posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return deepResp({ ok: true, status: "running" });
     }
     if (method === "PATCH" && url.startsWith("/api/v1/ui-scenarios/")) {
       patches.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
@@ -108,12 +147,28 @@ async function openRowMenu(index: number, expectId: string): Promise<void> {
   throw new Error(`第 ${index} 行的 ⋯ 菜单里始终没有 ${expectId}（屏上有 ${seen} 组行操作）`);
 }
 
+/** antd Select 选项：点开下拉后点击匹配文字的 option（与全仓测试同款手法）。 */
+async function pickOption(testId: string, text: string): Promise<void> {
+  const host = screen.getByTestId(testId);
+  const trigger = (host.querySelector(".ant-select-selector") ?? host) as HTMLElement;
+  fireEvent.mouseDown(trigger);
+  await waitFor(() => {
+    const opts = Array.from(document.querySelectorAll<HTMLElement>(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"));
+    expect(opts.some((o) => (o.textContent ?? "").includes(text))).toBe(true);
+  });
+  const opts = Array.from(document.querySelectorAll<HTMLElement>(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"));
+  fireEvent.click(opts.find((o) => (o.textContent ?? "").includes(text)) as HTMLElement);
+}
+
 beforeEach(() => {
   cleanup();
   Modal.destroyAll();
   document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
   document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
   document.querySelectorAll(".ant-message").forEach((n) => n.remove());
+  document.querySelectorAll(".ant-select-dropdown").forEach((n) => n.remove());
   localStorage.clear();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -189,7 +244,17 @@ describe("新建/编辑（口径②：没改动连列表都不重拉，改 steps
     await waitFor(() => expect(screen.getAllByTestId("ui-scenario-edit").length).toBeGreaterThan(index));
     fireEvent.click(screen.getAllByTestId("ui-scenario-edit")[index] as HTMLElement);
     await screen.findByTestId("ui-scenario-form-ok");
+    await screen.findByTestId("cmd-row");
   }
+
+  it("步骤是结构化编辑器（StepListEditor），不再是 JSON 文本域", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await openEdit(0);
+    expect(screen.queryByTestId("ui-scenario-form-steps")).toBeNull();
+    expect(screen.getAllByTestId("cmd-row").length).toBe(1);
+    expect(screen.getByTestId("ui-scenario-form-version").textContent).toContain("v3");
+  });
 
   it("一行没改点保存：PATCH 计数为 0 且列表也不重拉——是根本不发，不是「发了但没改」", async () => {
     mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
@@ -217,45 +282,87 @@ describe("新建/编辑（口径②：没改动连列表都不重拉，改 steps
     mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
     renderPage();
     await openEdit(0);
-    // 默认表单里已是 ONE_STEP 的 JSON；换成两条 goto 触发 diff。
-    const twoSteps = JSON.stringify([
-      { id: "s1", type: "open", input: "https://a.example" },
-      { id: "s2", type: "screenshot" },
-    ], null, 2);
-    fireEvent.change(screen.getByTestId("ui-scenario-form-steps"), { target: { value: twoSteps } });
+    // 切第一行步骤启停（enabled=false）→ steps 数组真变了，触发 diff。
+    fireEvent.click(screen.getByTestId("cmd-enabled-u1"));
     fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
     await waitFor(() => expect(patches.length).toBe(1));
     expect(patches[0].url).toBe("/api/v1/ui-scenarios/sc1");
     expect(patches[0].body.steps_set).toBe(true);
     expect(Array.isArray(patches[0].body.steps)).toBe(true);
-    expect((patches[0].body.steps as unknown[]).length).toBe(2);
+    const list = patches[0].body.steps as Array<Record<string, unknown>>;
+    expect(list.length).toBe(1);
+    expect(list[0].enabled).toBe(false);
   });
 
-  it("空 steps 本地拦下：validateCommands 报 empty_steps，不发 PATCH（后端是最终真相，本地先说人话）", async () => {
-    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+  it("空 steps 本地拦下：validateCommands 报 empty_steps，不发 POST（后端是最终真相，本地先说人话）", async () => {
+    mockBackend({ normal: [], recycled: [] });
     renderPage();
-    await openEdit(0);
-    fireEvent.change(screen.getByTestId("ui-scenario-form-steps"), { target: { value: "[]" } });
+    fireEvent.click(await screen.findByTestId("ui-scenario-new-empty"));
+    await screen.findByTestId("ui-scenario-form-ok");
+    fireEvent.change(screen.getByTestId("ui-scenario-form-name"), { target: { value: "空场景" } });
     const warn = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
     fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
     await waitFor(() => expect(warn.mock.calls.some((c) => String(c[0]).includes("命令序列"))).toBe(true));
-    expect(patches.length).toBe(0);
+    expect(posts.length).toBe(0);
     warn.mockRestore();
   });
 
-  it("新建：POST /ui-scenarios 带 project_id + 一条合法 steps（默认 [] 会被 empty_steps 拦，故先填）", async () => {
+  it("新建：POST /ui-scenarios 带 project_id + 一条结构化添加的合法 steps（默认 [] 会被 empty_steps 拦）", async () => {
     mockBackend({ normal: [], recycled: [] });
     renderPage();
     fireEvent.click(await screen.findByTestId("ui-scenario-new-empty"));
     await screen.findByTestId("ui-scenario-form-ok");
     fireEvent.change(screen.getByTestId("ui-scenario-form-name"), { target: { value: "新场景" } });
-    fireEvent.change(screen.getByTestId("ui-scenario-form-steps"), { target: { value: JSON.stringify(ONE_STEP) } });
+    await pickOption("cmd-add", "打开");
+    await waitFor(() => expect(screen.getAllByTestId("cmd-row").length).toBe(1));
     fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
     await waitFor(() => expect(posts.some((p) => p.url === "/api/v1/ui-scenarios")).toBe(true));
     const body = posts.find((p) => p.url === "/api/v1/ui-scenarios")!.body;
     expect(body.project_id).toBe("p1");
     expect(body.name).toBe("新场景");
     expect(Array.isArray(body.steps)).toBe(true);
+    expect((body.steps as unknown[]).length).toBe(1);
+    expect(body.variables).toBeNull();
+  });
+
+  it("场景变量：新增一行合法键值 → PATCH 带 variables + variables_set=true", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await openEdit(0);
+    fireEvent.click(screen.getByTestId("ui-scenario-var-add"));
+    fireEvent.change(screen.getByTestId("ui-scenario-var-key-0"), { target: { value: "base_url" } });
+    fireEvent.change(screen.getByTestId("ui-scenario-var-val-0"), { target: { value: "https://x.example" } });
+    fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
+    await waitFor(() => expect(patches.length).toBe(1));
+    expect(patches[0].body.variables).toEqual({ base_url: "https://x.example" });
+    expect(patches[0].body.variables_set).toBe(true);
+  });
+
+  it("场景变量键名不合法：本地警告并拦下，不发 PATCH", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await openEdit(0);
+    fireEvent.click(screen.getByTestId("ui-scenario-var-add"));
+    fireEvent.change(screen.getByTestId("ui-scenario-var-key-0"), { target: { value: "1bad" } });
+    fireEvent.change(screen.getByTestId("ui-scenario-var-val-0"), { target: { value: "x" } });
+    const warn = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
+    await waitFor(() => expect(warn.mock.calls.some((c) => String(c[0]).includes("不合法"))).toBe(true));
+    expect(patches.length).toBe(0);
+    warn.mockRestore();
+  });
+
+  it("场景模块：改选模块 → PATCH 带 module_id + module_set=true", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [],
+      modules: [{ id: "m1", value: "m1", label: "登录模块" }] });
+    renderPage();
+    await openEdit(0);
+    await waitFor(() => expect(screen.getByTestId("ui-scenario-form-module")).toBeTruthy());
+    await pickOption("ui-scenario-form-module", "登录模块");
+    fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
+    await waitFor(() => expect(patches.length).toBe(1));
+    expect(patches[0].body.module_id).toBe("m1");
+    expect(patches[0].body.module_set).toBe(true);
   });
 });
 
@@ -387,5 +494,99 @@ describe("执行（单实体一条 run，口径与批量套件不同：没有 fa
     await waitFor(() => expect(posts.some((p) =>
       p.url === "/api/v1/ui-scenarios/sc1/run"
       && p.body.project_id === "p1" && p.body.scenario_id === "sc1")).toBe(true));
+  });
+
+  it("入队后行内出现「停止」：POST /runs/{run_id}/cancel 只带 project_id（run_id 在路径上）", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [], runResp: { run_id: "run-abc123", status: "queued" } });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    await openRowMenu(0, "ui-scenario-row-run-sc1");
+    fireEvent.click(screen.getByTestId("ui-scenario-row-run-sc1"));
+    fireEvent.click((await screen.findByText("入队执行")) as HTMLElement);
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/run"))).toBe(true));
+    await openRowMenu(0, "ui-scenario-row-stop-sc1");
+    fireEvent.click(screen.getByTestId("ui-scenario-row-stop-sc1"));
+    await waitFor(() => expect(posts.some((p) =>
+      p.url === "/api/v1/runs/run-abc123/cancel"
+      && p.body.project_id === "p1" && p.body.run_id === undefined)).toBe(true));
+  });
+});
+
+describe("2026-12 场景实体升级（复制 / 调试 / 批量移动 / 导入 JSON）", () => {
+  it("复制：默认名「源名 - 副本」，POST /ui-scenarios/{id}/copy 带 project_id + name（不带 module_set = 跟随源）", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    await openRowMenu(0, "ui-scenario-row-copy-sc1");
+    fireEvent.click(screen.getByTestId("ui-scenario-row-copy-sc1"));
+    const nameInput = await screen.findByTestId("ui-scenario-copy-name") as HTMLInputElement;
+    expect(nameInput.value).toBe("登录场景sc1 - 副本");
+    fireEvent.click(screen.getByTestId("ui-scenario-copy-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url === "/api/v1/ui-scenarios/sc1/copy")).toBe(true));
+    const body = posts.find((p) => p.url === "/api/v1/ui-scenarios/sc1/copy")!.body;
+    expect(body.project_id).toBe("p1");
+    expect(body.name).toBe("登录场景sc1 - 副本");
+    expect(body.module_set).toBeUndefined();
+  });
+
+  it("调试：POST /ui-scenarios/{id}/debug 带 project_id + scenario_id，结果面板打开", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    await openRowMenu(0, "ui-scenario-row-debug-sc1");
+    fireEvent.click(screen.getByTestId("ui-scenario-row-debug-sc1"));
+    await waitFor(() => expect(posts.some((p) =>
+      p.url === "/api/v1/ui-scenarios/sc1/debug"
+      && p.body.project_id === "p1" && p.body.scenario_id === "sc1")).toBe(true));
+    expect(await screen.findByTestId("ui-debug-panel")).toBeTruthy();
+  });
+
+  it("批量移动到模块：POST /ui-scenarios/batch-move 带 scenario_ids 与 module_id（未分类 = null）", async () => {
+    mockBackend({ normal: [scenarioRow("sc1"), scenarioRow("sc2")], recycled: [] });
+    renderPage();
+    await screen.findAllByTestId("ui-scenario-row-name");
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(
+      '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+    fireEvent.click(boxes[0] as HTMLElement);
+    await waitFor(() => expect(screen.getAllByTestId("batch-menu-trigger").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0] as HTMLElement);
+    await screen.findByTestId("ui-scenario-batch-bar");
+    fireEvent.click(await screen.findByTestId("ui-scenario-batch-move"));
+    await screen.findByTestId("ui-scenario-move-modal");
+    fireEvent.click(screen.getByTestId("ui-scenario-move-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url === "/api/v1/ui-scenarios/batch-move")).toBe(true));
+    const body = posts.find((p) => p.url === "/api/v1/ui-scenarios/batch-move")!.body;
+    expect(body.scenario_ids).toEqual(["sc1"]);
+    expect(body.module_id).toBeNull();
+    expect(body.project_id).toBe("p1");
+  });
+
+  it("导入 JSON：选文件后预填新建表单，保存走既有 POST /ui-scenarios", async () => {
+    mockBackend({ normal: [], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-new");
+    const input = screen.getByTestId("ui-scenario-import-input") as HTMLInputElement;
+    const file = new File([JSON.stringify({
+      name: "导入场景", priority: "P1", enabled: true,
+      steps: [{ id: "u1", type: "open", input: "https://imported.example" }],
+      variables: { host: "imported.example" },
+    })], "scenario.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: async () => JSON.stringify({
+      name: "导入场景", priority: "P1", enabled: true,
+      steps: [{ id: "u1", type: "open", input: "https://imported.example" }],
+      variables: { host: "imported.example" },
+    }) });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    fireEvent.change(input);
+    await screen.findByTestId("ui-scenario-form-ok");
+    expect((screen.getByTestId("ui-scenario-form-name") as HTMLInputElement).value).toBe("导入场景");
+    expect(screen.getAllByTestId("cmd-row").length).toBe(1);
+    expect((screen.getByTestId("ui-scenario-var-key-0") as HTMLInputElement).value).toBe("host");
+    fireEvent.click(screen.getByTestId("ui-scenario-form-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url === "/api/v1/ui-scenarios")).toBe(true));
+    const body = posts.find((p) => p.url === "/api/v1/ui-scenarios")!.body;
+    expect(body.name).toBe("导入场景");
+    expect(body.priority).toBe("P1");
+    expect(body.variables).toEqual({ host: "imported.example" });
   });
 });

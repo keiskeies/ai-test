@@ -20,6 +20,12 @@ from app.modules.execution.services import RUN_STATUS_PATTERN
 # 所以直接引用 execution 的常量而不是再抄一遍字面量（ui_test → execution 正向依赖
 # 是契约 1 允许的既有路线，debug_services.py 同例）。
 TRIGGER_PATTERN = "^(debug|manual|schedule|agent|webhook)$"
+# 报告总结长度上限：60000 字符，逐字对齐 MeterSphere 的 report_summary_length_tips
+# （"报告总结不能超过60000个字符"）；超了 422，不静默截断。
+REPORT_SUMMARY_MAX = 60_000
+# 批量隐藏一次最多处理的报告数：与批量动作的 500 上限（case_services.MAX_SELECT_ALL）同尺，
+# 防调用方塞超长 body；超过 422 而不是静默截断。
+MAX_BATCH_REPORT_IDS = 500
 
 
 class UiReportListIn(BaseModel):
@@ -52,6 +58,9 @@ class UiReportItemOut(BaseModel):
     env_name: str | None = None
     created_by_name: str | None = None
     status: str
+    # 2026-12：报告页同时收 ui_case 与 ui_scenario 两种 UI 资产（subject_type 决定对象链接
+    # 去哪一页）；缺省 ui_case 兼容旧响应形状。
+    subject_type: str = "ui_case"
     stats: dict | None = None
     pass_rate: float | None = None  # pass/(total−skip)；分母 ≤0 或缺 stats → None（画「-」）
     elapsed_ms: int | None = None   # 老数据缺耗时就是 None，不伪造 0（D10）
@@ -76,6 +85,10 @@ class UiReportStepOut(BaseModel):
     elapsed_ms: int | None = None
     message: str | None = None
     assertions: Any = None
+    # 2026-12 报告闭环：步骤级动作参数快照（命令原始 JSON，自包含快照）+ 日志行。
+    # 老行 detail 没存这两个键 → None（「没记」与「记了但为空」不混写，同 message/assertions）。
+    command: Any = None
+    logs: Any = None
 
 
 class UiReportArtifactOut(BaseModel):
@@ -99,6 +112,7 @@ class UiReportGetOut(BaseModel):
     # P1-5 裁定 A：重命名后的报告名（run_record.title）。null = 从未重命名，回落 subject_name。
     title: str | None = None
     trigger: str
+    subject_type: str = "ui_case"
     env_id: str | None = None
     env_name: str | None = None
     created_by_name: str | None = None
@@ -112,5 +126,29 @@ class UiReportGetOut(BaseModel):
     stats: dict | None = None
     pass_rate: float | None = None
     summary_graph: dict | None = None  # 快照自包含（§14）
+    # 2026-12 报告总结（ui_report_meta，迁移 0128）：null = 没写过总结（旧报告不占行）。
+    summary: str | None = None
     steps: list[UiReportStepOut] = Field(default_factory=list)
     artifacts: list[UiReportArtifactOut] = Field(default_factory=list)
+
+
+class UiReportSummaryIn(BaseModel):
+    project_id: str
+    run_id: str
+    summary: str | None = Field(default=None, max_length=REPORT_SUMMARY_MAX)
+
+
+class UiReportSummaryOut(BaseModel):
+    ok: bool = True
+    run_id: str
+    summary: str | None = None
+
+
+class UiReportBatchHideIn(BaseModel):
+    project_id: str
+    run_ids: list[str] = Field(default_factory=list, max_length=MAX_BATCH_REPORT_IDS)
+
+
+class UiReportBatchHideOut(BaseModel):
+    ok: bool = True
+    hidden: int = 0

@@ -46,6 +46,8 @@ let calls: Call[] = [];
 /** P1-5 写面记账：PATCH /reports/<id> 的 url 与解析后的 body（断言恰好哪几个键）。 */
 type PatchCall = { url: string; body: Record<string, unknown> };
 let patchCalls: PatchCall[] = [];
+type PostCall = { url: string; body: Record<string, unknown> };
+let postCalls: PostCall[] = [];
 
 /**
  * 假后端：记录每次 GET /ui-reports 的查询串；带 since 就当「只看这批」返回另一行，
@@ -58,15 +60,35 @@ const deepResp = (json: unknown, status = 200) =>
   ({ ok: status < 400, status,
      json: async () => JSON.parse(JSON.stringify(json)) as unknown }) as unknown as Response;
 
-function mockBackend(opts: { detailSubjectId?: string | null } = {}) {
+function mockBackend(opts: {
+  detailSubjectId?: string | null;
+  detail?: Record<string, unknown>;
+  items?: Array<Record<string, unknown>>;
+} = {}) {
   calls = [];
   patchCalls = [];
+  postCalls = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(input), "http://test");
-    // P1-5 写面：报告中心的重命名/移除走跨域端点 PATCH /reports/<id>（execution 域）。
-    // 这一页只借它，不自己开端点——所以桩在这里认，别的路径仍照旧 throw。
-    if (init?.method === "PATCH") {
-      patchCalls.push({ url: u.pathname, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
+    const method = (init?.method ?? "GET").toUpperCase();
+    const parsed = (): Record<string, unknown> => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    // 2026-12：报告总结（PATCH /ui-reports/{run_id}/summary）与批量移除 / 停止执行。
+    if (method === "PATCH" && /^\/api\/v1\/ui-reports\/[^/]+\/summary$/.test(u.pathname)) {
+      patchCalls.push({ url: u.pathname, body: parsed() });
+      return deepResp({ ok: true, run_id: u.pathname.split("/")[4],
+        summary: (parsed().summary ?? null) });
+    }
+    if (method === "POST" && u.pathname === "/api/v1/ui-reports/batch-hide") {
+      postCalls.push({ url: u.pathname, body: parsed() });
+      const ids = (parsed().run_ids as unknown[] | undefined) ?? [];
+      return deepResp({ ok: true, hidden: ids.length });
+    }
+    if (method === "POST" && /^\/api\/v1\/runs\/[^/]+\/cancel$/.test(u.pathname)) {
+      postCalls.push({ url: u.pathname, body: parsed() });
+      return deepResp({ ok: true, status: "running" });
+    }
+    if (method === "PATCH") {
+      patchCalls.push({ url: u.pathname, body: parsed() });
       return deepResp({ id: u.pathname.split("/").pop(), title: null, hidden: 0 });
     }
     if (u.pathname === "/api/v1/ui-reports") {
@@ -74,7 +96,7 @@ function mockBackend(opts: { detailSubjectId?: string | null } = {}) {
       // 行内容不按 since 分叉：这一层能钉的事实是「水位线有没有原样上线」，
       // 列表换没换是服务端的事（拿 fixture 演一遍「换了」是把断言写在假数据上）。
       return deepResp({
-        items: [{
+        items: opts.items ?? [{
           id: "r-1",
           subject_id: "c-1",
           subject_name: "登录后下单成功",
@@ -88,7 +110,7 @@ function mockBackend(opts: { detailSubjectId?: string | null } = {}) {
           started_at: "2026-12-13T02:00:00",
         }],
         next_cursor: null,
-        total: 1,
+        total: (opts.items ?? [null]).length,
       });
     }
     // 详情：按前缀认（列表只有一行 r-1），写死全路径的话改 fixture 就会静默落进
@@ -114,6 +136,7 @@ function mockBackend(opts: { detailSubjectId?: string | null } = {}) {
         steps: [{ step_key: "s1", kind: "assert_text", status: "failed", elapsed_ms: 12,
           message: "期望「已登录」", assertions: [{ ok: false }] }],
         artifacts: [],
+        ...(opts.detail ?? {}),
       });
     }
     throw new Error(`unmocked request: ${u.pathname}`);
@@ -374,5 +397,143 @@ describe("P1-5 UI 报告重命名 / 移除（写面）", () => {
     expect(screen.queryByTestId("ui-reports-row-actions-more")).toBeNull();
     expect(screen.queryByTestId(/^ui-report-rename-/)).toBeNull();
     expect(screen.queryByTestId(/^ui-report-hide-/)).toBeNull();
+  });
+});
+
+
+// ── 2026-12 报告闭环：步骤级明细 / 报告总结 / 截图下载 / 导出 / 批量移除 / 场景报告 ──
+describe("2026-12 报告闭环", () => {
+  function confirmModal(keyword: string): HTMLElement {
+    const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
+      .find((el) => el.textContent?.includes(keyword));
+    if (!m) throw new Error("没找到确认框：" + keyword);
+    return m as HTMLElement;
+  }
+
+  it("步骤展开：命令参数快照 / 日志 / 断言明细三块都在（R108 断言行按结构渲染）", async () => {
+    mockBackend({
+      detail: {
+        steps: [{
+          step_key: "u1", kind: "assert_text", status: "failed", elapsed_ms: 12,
+          message: "期望「已登录」",
+          command: { id: "u1", type: "assert_text", input: "已登录" },
+          logs: ["等待元素 #login 出现"],
+          assertions: [{ type: "assert_text", passed: false, expected: "已登录", actual: "请登录", error: null, path: null }],
+        }],
+      },
+    });
+    renderPage();
+    const drawer = await openDrawer();
+    const icon = drawer.querySelector(".ant-table-row-expand-icon") as HTMLElement;
+    expect(icon).toBeTruthy();
+    fireEvent.click(icon);
+    const cmd = await screen.findByTestId("ui-report-step-command-u1");
+    expect(cmd.textContent).toContain("assert_text");
+    expect(screen.getByTestId("ui-report-step-logs-u1").textContent).toContain("等待元素 #login 出现");
+    const asrt = screen.getByTestId("ui-report-step-assertions-u1").textContent;
+    expect(asrt).toContain("assert_text");
+    expect(asrt).toContain("未通过");
+    expect(asrt).toContain("已登录");
+    expect(asrt).toContain("请登录");
+  });
+
+  it("报告总结：默认空态；编辑保存走 PATCH /ui-reports/{id}/summary 并回显", async () => {
+    mockBackend();
+    renderPage();
+    await openDrawer();
+    expect(screen.getByTestId("ui-report-summary-empty")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("ui-report-summary-edit"));
+    const input = await screen.findByTestId("ui-report-summary-input");
+    fireEvent.change(input, { target: { value: "这次失败是断言文案变更导致" } });
+    fireEvent.click(screen.getByTestId("ui-report-summary-save"));
+    await waitFor(() => {
+      const c = patchCalls.find((p) => p.url === "/api/v1/ui-reports/r-1/summary");
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", summary: "这次失败是断言文案变更导致" });
+    });
+    await waitFor(() => expect(screen.getByTestId("ui-report-summary").textContent)
+      .toContain("这次失败是断言文案变更导致"));
+  });
+
+  it("截图下载与导出入口：有 api:run:read 才给下载钮；导出按钮常驻抽屉页脚", async () => {
+    mockBackend({
+      detail: {
+        artifacts: [{ step_key: "s1", kind: "SCREENSHOT", ref: "r-1/shot.png", bytes: 10, created_at: null }],
+      },
+    });
+    renderPage();
+    await openDrawer();
+    expect(await screen.findByTestId("ui-report-artifact-download-shot.png")).toBeTruthy();
+    expect(screen.getByTestId("ui-report-export")).toBeTruthy();
+    expect(screen.getByTestId("ui-report-artifact-download-shot.png").textContent).toContain("下载截图");
+  });
+
+  it("无 api:run:read：制品下载钮不渲染（无权限不摆按钮），导出仍可用", async () => {
+    mockBackend({
+      detail: {
+        artifacts: [{ step_key: "s1", kind: "SCREENSHOT", ref: "r-1/shot.png", bytes: 10, created_at: null }],
+      },
+    });
+    renderPage({ perms: ["ui:report:read"] });
+    await openDrawer();
+    expect(screen.queryByTestId("ui-report-artifact-download-shot.png")).toBeNull();
+    expect(screen.getByTestId("ui-report-export")).toBeTruthy();
+  });
+
+  it("批量移除：勾选后走 POST /ui-reports/batch-hide（hidden 投影，不物理删）", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
+    const box = document.querySelector<HTMLInputElement>(
+      '.ant-table-tbody tr.ant-table-row input[type="checkbox"]');
+    expect(box).toBeTruthy();
+    fireEvent.click(box as HTMLElement);
+    await waitFor(() => expect(screen.getAllByTestId("batch-menu-trigger").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0] as HTMLElement);
+    await screen.findByTestId("ui-report-batch-bar");
+    fireEvent.click(await screen.findByTestId("ui-report-batch-hide"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("移除选中的 1 篇报告");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    expect(modal.textContent).toContain("不物理删除");
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = postCalls.find((p) => p.url === "/api/v1/ui-reports/batch-hide");
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", run_ids: ["r-1"] });
+    });
+  });
+
+  it("ui_scenario 报告：详情如实标「场景」且不编用例链接；queued 行给停止入口（按 ui:scenario:run 判权）", async () => {
+    mockBackend({
+      items: [{
+        id: "r-s1", subject_id: "sc-1", subject_name: "登录场景", trigger: "schedule",
+        subject_type: "ui_scenario", env_name: "本地", created_by_name: "张三",
+        status: "queued", stats: null, pass_rate: null, elapsed_ms: null,
+        started_at: "2026-12-13T02:00:00",
+      }],
+      detail: { subject_type: "ui_scenario", status: "queued" },
+    });
+    renderPage({ perms: ["ui:report:read", "ui:scenario:run", "ui:case:read"] });
+    await waitFor(() => expect(screen.getAllByTestId("ui-reports-row-actions-more").length).toBe(1));
+    fireEvent.click(screen.getByTestId("ui-reports-row-actions-more"));
+    fireEvent.click(await screen.findByTestId("ui-report-stop-r-s1"));
+    const modal = await waitFor(() => {
+      const m = confirmModal("停止执行中");
+      expect(m).toBeTruthy();
+      return m;
+    });
+    fireEvent.click(modal.querySelector(".ant-btn-primary") as Element);
+    await waitFor(() => {
+      const c = postCalls.find((p) => p.url === "/api/v1/runs/r-s1/cancel");
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1" });
+    });
+    fireEvent.click(screen.getAllByTestId("ui-report-open")[0] as HTMLElement);
+    const drawer = await screen.findByTestId("ui-report-drawer");
+    await waitFor(() => expect(drawer.textContent).toContain("场景"));
+    expect(screen.queryByTestId("ui-report-case-link")).toBeNull();
   });
 });

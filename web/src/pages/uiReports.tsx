@@ -27,7 +27,9 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { uiReportApi, type UiReportDetail, type UiReportItem } from "../api/uiReport";
+import { uiReportApi, type UiReportDetail, type UiReportItem, type UiReportStep } from "../api/uiReport";
+import { sceneApi } from "../api/scene";
+import { downloadBlob } from "../api/ImportWizard";
 // P1-5 写面走报告中心的跨域端点（PATCH /reports/{run_id}，execution 域）：重命名/移除是
 // **所有** run_record 的统一动作，不是 UI 专属，所以这一页借 reportApi.update 而不是另开一条。
 import { reportApi } from "../api/report";
@@ -156,6 +158,77 @@ function ArtifactShot({ runId, pid, name }: { runId: string; pid: string; name: 
  *  数据只在打开时取一次（destroyOnHidden 每次都是新状态），失败可重试。
  *  `perms` 由调用方传进来而不是在这里现取：只有「对象名要不要画成链接」用得到它
  *  （L-1），单测要换权限位时直接递一份数组即可，不必再包一层 store。 */
+/** 步骤级原始快照（命令参数 / 日志 / 断言明细）：展开行里的只读明细。
+ *  R108 断言行形状 {type,passed,expected,actual,error,path}；老行 assertions 可能是
+ *  任意 JSON（含 [{ok:false}]）——查不到专门字段就 JSON 原样列，不丢信息。 */
+function stepHasDetail(s: UiReportStep): boolean {
+  return (s.command != null) || (Array.isArray(s.logs) && s.logs.length > 0)
+    || (Array.isArray(s.assertions) && s.assertions.length > 0);
+}
+
+function StepDetail({ step, testKey }: { step: UiReportStep; testKey: string }) {
+  const logs = Array.isArray(step.logs) ? step.logs : null;
+  const asserts = Array.isArray(step.assertions) ? step.assertions : null;
+  return (
+    <div data-testid={"ui-report-step-detail-" + testKey}
+      style={{ padding: "4px 8px", display: "flex", flexDirection: "column", gap: 8 }}>
+      <div>
+        <Typography.Text strong className="tp-text-sm">命令参数快照</Typography.Text>
+        {step.command != null ? (
+          <pre data-testid={"ui-report-step-command-" + testKey} className="tp-text-xs"
+            style={{ margin: "4px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+            {JSON.stringify(step.command, null, 2)}
+          </pre>
+        ) : (
+          <div><Typography.Text type="secondary" className="tp-text-sm">
+            该步骤没有留下命令参数快照（老数据或执行中断）
+          </Typography.Text></div>
+        )}
+      </div>
+      <div>
+        <Typography.Text strong className="tp-text-sm">日志</Typography.Text>
+        {logs && logs.length > 0 ? (
+          <ul data-testid={"ui-report-step-logs-" + testKey} className="tp-text-sm"
+            style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {logs.map((line, i) => <li key={i}>{String(line)}</li>)}
+          </ul>
+        ) : step.logs == null ? (
+          <div><Typography.Text type="secondary" className="tp-text-sm">该步骤没有留下日志（老数据）</Typography.Text></div>
+        ) : (
+          <div><Typography.Text type="secondary" className="tp-text-sm">该步骤没有日志</Typography.Text></div>
+        )}
+      </div>
+      <div>
+        <Typography.Text strong className="tp-text-sm">断言明细</Typography.Text>
+        {asserts && asserts.length > 0 ? (
+          <ul data-testid={"ui-report-step-assertions-" + testKey} className="tp-text-sm"
+            style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {asserts.map((a, i) => {
+              if (a && typeof a === "object" && !Array.isArray(a)) {
+                const o = a as Record<string, unknown>;
+                const passed = o.passed ?? (typeof o.ok === "boolean" ? o.ok : null);
+                const label = o.type != null ? String(o.type) : "断言";
+                const bits: string[] = [];
+                if (passed !== null) bits.push(passed ? "通过" : "未通过");
+                if (o.path != null) bits.push("path=" + String(o.path));
+                if (o.expected != null) bits.push("期望=" + JSON.stringify(o.expected));
+                if (o.actual != null) bits.push("实际=" + JSON.stringify(o.actual));
+                if (o.error != null) bits.push("错误=" + String(o.error));
+                return <li key={i}>{label}{bits.length ? "：" + bits.join("，") : ""}</li>;
+              }
+              return <li key={i}>{String(a)}</li>;
+            })}
+          </ul>
+        ) : step.assertions == null ? (
+          <div><Typography.Text type="secondary" className="tp-text-sm">未记录断言明细（老数据）</Typography.Text></div>
+        ) : (
+          <div><Typography.Text type="secondary" className="tp-text-sm">零断言</Typography.Text></div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ReportDrawer({ pid, runId, perms, onClose }: {
   pid: string; runId: string; perms: string[]; onClose: () => void;
 }) {
@@ -164,6 +237,13 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
   const [nonce, setNonce] = useState(0);
   // D688：公开分享门票 = share:link:create（与 reportDetail.tsx:382 同一位）。无权限不渲染钮。
   const canShare = can(perms, "share:link:create");
+  const canWrite = can(perms, "api:run:update");
+  const canGetArtifact = can(perms, "api:run:read");
+  // 报告总结（存入 ui_report_meta，迁移 0128）：独立编辑弹窗，不混在报告快照里。
+  const [sumOpen, setSumOpen] = useState(false);
+  const [sumDraft, setSumDraft] = useState("");
+  const [sumBusy, setSumBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
   useEffect(() => {
     let dead = false;
     setDetail(null); setFailed(false);
@@ -172,6 +252,67 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
       .catch(() => { if (!dead) setFailed(true); });
     return () => { dead = true; };
   }, [pid, runId, nonce]);
+
+  const subjectType = detail?.subject_type ?? UI_CASE;
+  const isScenario = subjectType === "ui_scenario";
+  const stopPerm = isScenario ? "ui:scenario:run" : "ui:case:run";
+  const canStop = detail != null && (detail.status === "queued" || detail.status === "running")
+    && can(perms, stopPerm);
+
+  async function stopRun(): Promise<void> {
+    if (!detail) return;
+    setStopping(true);
+    try {
+      await sceneApi.cancelRun(detail.id, { project_id: pid });
+      message.success("已请求停止（步骤边界生效）");
+      setNonce((n) => n + 1);
+    } catch { /* 已终态 409 等：client 已 toast */ }
+    finally { setStopping(false); }
+  }
+
+  async function saveSummary(): Promise<void> {
+    setSumBusy(true);
+    try {
+      const text = sumDraft.trim() ? sumDraft : null;
+      const out = await uiReportApi.updateSummary(pid, runId, text);
+      setDetail((d) => (d ? { ...d, summary: out.summary ?? null } : d));
+      message.success(text === null ? "报告总结已清空" : "报告总结已保存");
+      setSumOpen(false);
+    } catch { /* 422 超限等 client 已 toast，弹窗留着 */ }
+    finally { setSumBusy(false); }
+  }
+
+  /** 制品下载：走统一鉴权取字节端点（fetchArtifactBlob → objectURL），再触发浏览器下载。 */
+  async function downloadArtifact(name: string): Promise<void> {
+    try {
+      const url = await fetchArtifactBlob(runId, name, { projectId: pid });
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name.split("/").pop() ?? name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (e) {
+      message.error("制品取不到：" + ((e as Error)?.message ?? "未知错误"));
+    }
+  }
+
+  function exportReportJson(): void {
+    if (!detail) return;
+    const data = {
+      id: detail.id, subject_id: detail.subject_id, subject_name: detail.subject_name,
+      title: detail.title ?? null, subject_type: subjectType, trigger: detail.trigger,
+      status: detail.status, error: detail.error, failure_kind: detail.failure_kind,
+      env_name: detail.env_name, created_by_name: detail.created_by_name,
+      started_at: detail.started_at, finished_at: detail.finished_at,
+      elapsed_ms: detail.elapsed_ms, stats: detail.stats, pass_rate: detail.pass_rate,
+      summary: detail.summary ?? null, steps: detail.steps, artifacts: detail.artifacts,
+    };
+    downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+      "ui-report-" + detail.id + ".json");
+    message.success("已导出报告 JSON");
+  }
 
   const stepCols: ColumnsType<UiReportDetail["steps"][number]> = [
     { title: "#", key: "idx", width: 44, render: (_, __, i) => i + 1 },
@@ -202,11 +343,20 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
   return (
     <DrawerShell open destroyOnHidden title={detail?.subject_name ?? "报告详情"}
       onClose={onClose} data-testid="ui-report-drawer"
-      footer={detail && canShare ? (
-        /* D688：UI 报告的公开分享。targetType="ui_report"（后端 share 模块单列这一类，
-           payload 带命令级明细，与本页 ReportDrawer 同口径）。无 share:link:create 不渲染。 */
-        <ShareButton projectId={pid} targetType="ui_report" targetId={detail.id}
-          title={detail.subject_name} />
+      footer={detail ? (
+        <Space size={8}>
+          {canStop && (
+            <Button data-testid="ui-report-stop" danger loading={stopping}
+              onClick={() => void stopRun()}>停止执行</Button>
+          )}
+          <Button data-testid="ui-report-export" onClick={exportReportJson}>导出报告 JSON</Button>
+          {canShare && (
+            /* D688：UI 报告的公开分享。targetType="ui_report"（后端 share 模块单列这一类，
+               payload 带命令级明细，与本页 ReportDrawer 同口径）。无 share:link:create 不渲染。 */
+            <ShareButton projectId={pid} targetType="ui_report" targetId={detail.id}
+              title={detail.subject_name} />
+          )}
+        </Space>
       ) : undefined}>
       {failed && (
         <Alert type="error" showIcon message="报告详情没取到" description="可能是权限或网络问题"
@@ -246,9 +396,12 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
             // 无 ui:case:read 时**整条链不渲染**、退成纯文本（不是置灰：口径是无权限的入口
             // 不渲染）——用例详情页读的是 ui_case_get（perm=ui:case:read，
             // ui_test/case_services.py:522），这一位就是那条请求的门票。
-            { key: "case", label: "用例", children: (() => {
-              const href = subjectHref(UI_CASE, detail.subject_id);
-              return href && can(perms, "ui:case:read")
+            // 2026-12：报告页同时收 ui_case 与 ui_scenario；场景没有独立详情路由（场景页是
+            // 列表+弹窗编辑器），如实退成纯文本，不编一个不存在的深链。
+            { key: "case", label: isScenario ? "场景" : "用例", children: (() => {
+              const href = isScenario ? null : subjectHref(UI_CASE, detail.subject_id);
+              const readPerm = isScenario ? null : "ui:case:read";
+              return href && readPerm && can(perms, readPerm)
                 // "#" 前缀不是可选项：路由是 createHashRouter（app.tsx:4），少了 # 就是让浏览器
                 // 去请求一个服务端根本没有的绝对路径（整页重载 + 404），站内跳转惯例
                 // 全站写成 href={"#/…"}（ApiRelationsTab.tsx:80、uiCaseDetail.tsx:424 同形）。
@@ -265,11 +418,36 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
           <Alert type="error" showIcon style={{ marginBottom: "var(--tp-gap-sm)" }}
             message="执行错误" description={detail.error} />
         )}
+        {/* 报告总结（ui_report_meta）：可编辑（api:run:update），null = 没写过总结。 */}
+        <div data-testid="ui-report-summary-block" style={{ marginBottom: "var(--tp-gap-md)" }}>
+          <Space size={8} align="center" style={{ marginBottom: 4 }}>
+            <Typography.Text strong>报告总结</Typography.Text>
+            {canWrite && (
+              <Button size="small" data-testid="ui-report-summary-edit"
+                onClick={() => { setSumDraft(detail.summary ?? ""); setSumOpen(true); }}>
+                {detail.summary ? "编辑总结" : "添加总结"}
+              </Button>
+            )}
+          </Space>
+          {detail.summary ? (
+            <Typography.Paragraph data-testid="ui-report-summary"
+              style={{ whiteSpace: "pre-wrap", marginBottom: 0 }}>{detail.summary}</Typography.Paragraph>
+          ) : (
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-report-summary-empty">
+              这篇报告还没有总结
+            </Typography.Text>
+          )}
+        </div>
         <Typography.Text strong>命令步骤</Typography.Text>
-        {/* 老行没写步骤就是空列表——空表说明文字不许演成「0 步通过」（D10）。 */}
+        {/* 老行没写步骤就是空列表——空表说明文字不许演成「0 步通过」（D10）。
+            展开行给步骤级动作/日志/断言明细；无任何明细的老行不给展开把手。 */}
         <Table size="small" rowKey={(s) => s.step_key + "|" + s.kind} pagination={false}
           style={{ margin: "var(--tp-gap-xs) 0 var(--tp-gap-md)" }}
           columns={stepCols} dataSource={detail.steps}
+          expandable={{
+            rowExpandable: (s) => stepHasDetail(s),
+            expandedRowRender: (s) => <StepDetail step={s} testKey={s.step_key} />,
+          }}
           locale={{ emptyText: <Typography.Text type="secondary" className="tp-text-sm">
             这一轮没有留下命令级明细（老数据或执行中断）
           </Typography.Text> }} />
@@ -283,12 +461,18 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
             const name = String(a.ref).split("/").pop() ?? a.ref;
             return (
               <div key={a.ref} style={{ marginTop: "var(--tp-gap-sm)" }} data-testid="ui-report-artifact">
-                <Space size={6}>
+                <Space size={6} wrap>
                   <Tag>{a.kind}</Tag>
                   <Typography.Text className="tp-mono tp-text-xs">{a.ref}</Typography.Text>
                   <Typography.Text type="secondary" className="tp-text-xs">
                     {a.bytes == null ? "-" : a.bytes + " B"}
                   </Typography.Text>
+                  {canGetArtifact && (
+                    <Button size="small" data-testid={"ui-report-artifact-download-" + name}
+                      onClick={() => void downloadArtifact(name)}>
+                      {a.kind === "SCREENSHOT" ? "下载截图" : "下载"}
+                    </Button>
+                  )}
                 </Space>
                 {a.kind === "SCREENSHOT" && (
                   <div style={{ marginTop: "var(--tp-gap-xs)" }}>
@@ -300,6 +484,17 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
           })}
         </div>
       </>)}
+      <Modal open={sumOpen} title="编辑报告总结" centered
+        okText="保存" cancelText="取消" confirmLoading={sumBusy}
+        okButtonProps={{ "data-testid": "ui-report-summary-save" } as never}
+        onOk={() => void saveSummary()} onCancel={() => setSumOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          总结存入独立报告元数据（不改执行快照）；最多 60000 字符，留空保存 = 清空总结。
+        </Typography.Paragraph>
+        <Input.TextArea rows={6} maxLength={60000} showCount value={sumDraft}
+          data-testid="ui-report-summary-input"
+          onChange={(e) => setSumDraft(e.target.value)} />
+      </Modal>
     </DrawerShell>
   );
 }
@@ -445,6 +640,50 @@ function UiReportsWorkbench() {
     });
   }
 
+  /** 停止执行中的报告（queued/running）：按 subject_type 选权限位，与后端
+   *  scenario/services._RUN_CANCEL_PERM（ui_case→ui:case:run，ui_scenario→ui:scenario:run）同尺。 */
+  function stopReport(row: UiReportItem): void {
+    Modal.confirm({
+      centered: true,
+      title: `停止执行中的「${row.title ?? row.subject_name}」？`,
+      content: "取消请求在步骤边界生效；已完成步骤的结果保留可读。",
+      okText: "停止执行", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "ui-report-stop-ok" } as never,
+      onOk: async () => {
+        try {
+          await sceneApi.cancelRun(row.id, { project_id: pid });
+          message.success("已请求停止（步骤边界生效）");
+          await reload();
+        } catch {
+          return Promise.reject(new Error("stop failed"));
+        }
+      },
+    });
+  }
+
+  /** 批量从列表移除（POST /ui-reports/batch-hide）：仍是 hidden 投影，不物理删（P1-5 裁定 D）。 */
+  function batchHideReports(): void {
+    const ids = rows.filter((r) => sel.selected.includes(r.id)).map((r) => r.id);
+    if (!ids.length) return;
+    Modal.confirm({
+      centered: true,
+      title: `从报告列表移除选中的 ${ids.length} 篇报告？`,
+      content: "移除是列表隐藏（hidden 投影），执行记录本身仍保留（审计事实，不物理删除）。",
+      okText: "移除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "ui-report-batch-hide-ok" } as never,
+      onOk: async () => {
+        try {
+          const out = await uiReportApi.batchHide(pid, ids);
+          message.success("已从列表移除 " + out.hidden + " 篇报告");
+          sel.clear();
+          await reload();
+        } catch {
+          return Promise.reject(new Error("batch hide failed"));
+        }
+      },
+    });
+  }
+
   function hideReport(row: UiReportItem): void {
     const shown = row.title ?? row.subject_name;
     Modal.confirm({
@@ -482,18 +721,27 @@ function UiReportsWorkbench() {
       // P1-5：重命名/移除收进行内 ⋯（规范 §3：每行最多两个点击目标，危险项置底加分隔线）。
       // 权限位是 api:run:update（与报告中心同一档，不是 ui:report:* 私有位）；缺位时整块 ⋯
       // 不渲染——无权限的按钮不渲染，不是置灰。
-      renderActions: (r) => (
-        <RowActions testId="ui-reports-row-actions"
-          primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }}
-          {...(can(perms, "api:run:update") ? {
-            items: [
-              { key: "rename", label: "重命名", testId: "ui-report-rename-" + r.id,
-                onClick: () => renameReport(r) },
-              { key: "hide", label: "移除", danger: true, separatorBefore: true,
-                testId: "ui-report-hide-" + r.id, onClick: () => hideReport(r) },
-            ],
-          } : {})} />
-      ),
+      renderActions: (r) => {
+        const st = r.subject_type ?? "ui_case";
+        const canStopRow = (r.status === "queued" || r.status === "running")
+          && can(perms, st === "ui_scenario" ? "ui:scenario:run" : "ui:case:run");
+        const writeItems = can(perms, "api:run:update") ? [
+          { key: "rename", label: "重命名", testId: "ui-report-rename-" + r.id,
+            onClick: () => renameReport(r) },
+          { key: "hide", label: "移除", danger: true, separatorBefore: true,
+            testId: "ui-report-hide-" + r.id, onClick: () => hideReport(r) },
+        ] : [];
+        const stopItems = canStopRow ? [{
+          key: "stop", label: "停止执行", testId: "ui-report-stop-" + r.id,
+          onClick: () => stopReport(r),
+        }] : [];
+        const items = [...stopItems, ...writeItems];
+        return (
+          <RowActions testId="ui-reports-row-actions"
+            primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }}
+            {...(items.length > 0 ? { items } : {})} />
+        );
+      },
     }, reportSlot).map((c) => ({
       ...c,
       ...(EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey]
@@ -578,10 +826,16 @@ function UiReportsWorkbench() {
         {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
         <AdminTable<UiReportItem>
           rowKey="id" loading={loading} columns={cols} dataSource={rows}
-          batchMenu={rowSelBatch(sel.bulk, [{
-            key: "export", label: "导出所选", testId: "ui-report-batch-export",
-            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "UI 报告"),
-          }], "ui-report-batch-bar")}
+          batchMenu={rowSelBatch(sel.bulk, [
+            {
+              key: "export", label: "导出所选", testId: "ui-report-batch-export",
+              onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "UI 报告"),
+            },
+            ...(can(perms, "api:run:update") ? [{
+              key: "hide", label: "批量移除", danger: true, testId: "ui-report-batch-hide",
+              onClick: batchHideReports,
+            }] : []),
+          ], "ui-report-batch-bar")}
           rowSelection={sel.rowSelection}
           pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, NAME_FLOOR) }}
           onRow={(r) => ({

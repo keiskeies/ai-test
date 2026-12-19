@@ -20,15 +20,19 @@ import {
   type UiCommand,
 } from "./commands";
 
-// 需要定位器的 16 种 / 不需要的 10 种 / 必须有值的 8 种（与后端测试同名常量，G05）
+// 需要定位器的 25 种 / 不需要的 10 种 / 必须有值的 16 种（与后端测试同名常量）
 const LOCATOR_REQUIRED = [
   "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
   "wait_element", "wait_text", "assert_text", "assert_element",
   "get_text", "get_attr", "upload", "download",
+  "wait_for", "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+  "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
 ];
 const NO_LOCATOR = ["open", "sleep", "screenshot", "js", "assert_title", "key", "scroll",
   "dialog_accept", "dialog_dismiss", "switch_window"];
-const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title", "upload", "if"];
+const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title", "upload", "if",
+  "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+  "set_window_size", "wait_url", "while", "foreach"];
 
 /** 一条最小可保存命令（后端同名 step() 的镜像）。 */
 function step(t: string, extra: Partial<UiCommand> = {}): UiCommand {
@@ -42,12 +46,24 @@ function step(t: string, extra: Partial<UiCommand> = {}): UiCommand {
   if (t === "drag") s.target_element_id = "e2";
   if (t === "if") s.if_skip = 1;
   if (t === "loop") { s.input = "2"; s.loop_body = 1; }
+  if (t === "wait_for") s.wait_state = "visible";
+  if (t === "extract") { s.extract_type = "text"; s.save_var = "txt"; s.element_id = "e1"; }
+  if (t === "set_window_size") s.input = "1280x720";
+  if (t === "while") { s.input = "count > 0"; s.loop_body = 1; }
+  if (t === "foreach") { s.input = "a,b"; s.loop_body = 1; s.save_var = "item"; }
+  if (t === "else") s.else_skip = 1;
   return { ...s, ...extra };
 }
 
 /** if/loop 的合法最小形态是**两条**：作用域必须罩得住至少一条后续命令。 */
 function pair(t: string, extra: Partial<UiCommand> = {}): UiCommand[] {
   return [step(t, extra), step("screenshot", { id: "u2" })];
+}
+
+/** if + 否则分支的合法最小形态：四条（if 体 1 条，else 紧跟 if 作用域之后、else 体 1 条）。 */
+function ifElsePair(): UiCommand[] {
+  return [step("if"), step("screenshot", { id: "u2" }), step("else", { id: "u3" }),
+    step("screenshot", { id: "u4" })];
 }
 
 /** §7.2 示例逐字誊写（与后端 doc_example 同构）。 */
@@ -74,8 +90,12 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
       "get_text", "get_attr", "screenshot", "js",
       "upload", "download", "switch_frame", "switch_window", "dialog_accept",
       "drag", "rightclick", "dialog_dismiss", "if", "loop",
+      "wait_for", "wait_url", "set_window_size", "extract",
+      "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+      "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
+      "else", "while", "foreach",
     ]);
-    expect(COMMAND_TYPES.length).toBe(29);
+    expect(COMMAND_TYPES.length).toBe(44);
     // G05 的 5 种只许尾部追加：前 24 个逐字保持 §7.2 line 393 原序
     expect([...COMMAND_TYPES.slice(0, 24)]).toEqual([
       "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
@@ -103,14 +123,67 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
   });
 
   it("element_types_is_five_per_R100", () => {
-    expect(ELEMENT_TYPES).toEqual(["id", "css", "xpath", "text", "name"]);
+    // 2026-12：定位类型按 MS 对齐扩展为 12 种；前 5 个保持原序（R100 兼容）
+    expect(ELEMENT_TYPES).toEqual([
+      "id", "css", "xpath", "text", "name",
+      "class_name", "tag_name", "link_text", "partial_link_text", "label", "value", "index",
+    ]);
   });
 
   it("every_type_minimal_legal", () => {
     for (const t of COMMAND_TYPES) {
-      const seq = t === "if" || t === "loop" ? pair(t) : [step(t)];
+      const seq = t === "if" || t === "loop" || t === "while" || t === "foreach"
+        ? pair(t)
+        : t === "else" ? ifElsePair() : [step(t)];
       expect(codes(validateCommands(seq)), t).toEqual([]);
     }
+  });
+
+  it("wait_for_requires_known_wait_state", () => {
+    expect(codes(validateCommands([step("wait_for", { wait_state: null })])).length).toBeGreaterThan(0);
+    expect(codes(validateCommands([step("wait_for", { wait_state: "bogus" })]))).toContain("bad_wait_state");
+    for (const st of ["visible", "exists", "hidden", "detached", "editable", "not_editable"]) {
+      expect(codes(validateCommands([step("wait_for", { wait_state: st })])), st).toEqual([]);
+    }
+  });
+
+  it("extract_requires_type_and_save_var", () => {
+    expect(codes(validateCommands([step("extract", { extract_type: null })])).length).toBeGreaterThan(0);
+    expect(codes(validateCommands([step("extract", { extract_type: "bogus" })]))).toContain("bad_extract_type");
+    expect(codes(validateCommands([step("extract", { save_var: null })]))).toContain("missing_save_var");
+    // attr 需要 input 指定属性名
+    expect(codes(validateCommands([step("extract", { extract_type: "attr", input: null })]))).toContain("missing_input");
+    // url/title 不要求定位器也不能给定位器
+    expect(codes(validateCommands([step("extract", { extract_type: "url", save_var: "u",
+      element_id: null, inline_locator: null })]))).toEqual([]);
+    // url/title 不消费定位器：给了也不拦（不做多余拒绝），只是不参与语义
+    expect(codes(validateCommands([step("extract", { extract_type: "url", save_var: "u",
+      element_id: "e1" })]))).toEqual([]);
+  });
+
+  it("set_window_size_requires_WxH", () => {
+    expect(codes(validateCommands([step("set_window_size", { input: "abc" })]))).toContain("bad_window_size");
+    expect(codes(validateCommands([step("set_window_size", { input: "0x720" })]))).toContain("bad_window_size");
+    expect(codes(validateCommands([step("set_window_size", { input: "1280X720" })]))).toEqual([]);
+  });
+
+  it("else_must_attach_to_if_and_cannot_be_orphan", () => {
+    // 孤立的 else：没有归属 if → orphan_else
+    expect(codes(validateCommands([step("else"), step("screenshot", { id: "u2" })]))).toContain("orphan_else");
+    // 合法 if/else：if 体 1 条后紧跟 else → 通过
+    expect(codes(validateCommands(ifElsePair()))).toEqual([]);
+    // else 体内再嵌控制流 → nested_control
+    expect(codes(validateCommands([
+      step("if"), step("screenshot", { id: "u2" }),
+      step("else", { id: "u3", else_skip: 2 }), step("loop", { id: "u4", input: "2", loop_body: 1 }),
+      step("screenshot", { id: "u5" }),
+    ]))).toContain("nested_control");
+  });
+
+  it("while_and_foreach_scopes_are_spans_like_loop", () => {
+    expect(codes(validateCommands([step("while")]))).toContain("control_scope_overflow");
+    expect(codes(validateCommands([step("foreach", { save_var: null }), step("screenshot", { id: "u2" })])))
+      .toContain("missing_save_var");
   });
 
   it("locator_xor_one_is_enough", () => {
@@ -133,7 +206,7 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
   });
 
   it("missing_element_ref_for_locator_types", () => {
-    expect(LOCATOR_REQUIRED.length).toBe(16);
+    expect(LOCATOR_REQUIRED.length).toBe(25);
     for (const t of LOCATOR_REQUIRED) {
       const issues = validateCommands([step(t, { element_id: null })]);
       expect(codes(issues), t).toEqual(["missing_element_ref"]);
@@ -311,12 +384,12 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
   });
 
   it("missing_input_types", () => {
-    expect(INPUT_REQUIRED.length).toBe(8);
+    expect(INPUT_REQUIRED.length).toBe(16);
     for (const t of INPUT_REQUIRED) {
       for (const bad of [null, "", 42]) {
-        // if 要带合法 if_skip，否则 bad_if_skip 混进 issue 集
-        const issues = t === "if"
-          ? validateCommands([step(t, { input: bad as never, if_skip: 1 }), step("screenshot", { id: "u2" })])
+        // if/while/foreach 的作用域要罩得住至少一条后续命令，否则 control_scope_overflow 混进 issue 集
+        const issues = t === "if" || t === "while" || t === "foreach"
+          ? validateCommands([step(t, { input: bad as never }), step("screenshot", { id: "u2" })])
           : validateCommands([step(t, { input: bad as never })]);
         expect(codes(issues), t + String(bad)).toEqual(["missing_input"]);
       }

@@ -68,9 +68,25 @@ _SUPPORTED = frozenset({
     "get_text", "get_attr", "screenshot", "js",
     "upload", "download", "switch_frame", "switch_window", "dialog_accept", "dialog_dismiss",
     "drag", "rightclick", "if", "loop",
+    # 2026-12 对齐 MS：等待变体/扩展断言/提取/窗口大小/等待 URL/else/while/foreach
+    "wait_for", "wait_url", "set_window_size", "extract",
+    "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+    "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
+    "else", "while", "foreach",
 })
-_ASSERT_TYPES = frozenset({"assert_text", "assert_element", "assert_title"})
-_CONTROL_TYPES = frozenset({"if", "loop"})
+_ASSERT_TYPES = frozenset({
+    "assert_text", "assert_element", "assert_title",
+    "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+    "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
+})
+_CONTROL_TYPES = frozenset({"if", "else", "loop", "while", "foreach"})
+_CONTROL_FIELD = {"if": "if_skip", "else": "else_skip", "loop": "loop_body",
+                  "while": "loop_body", "foreach": "loop_body"}
+_WAIT_STATES = ("visible", "exists", "hidden", "detached", "editable", "not_editable")
+_WAIT_STATE_PW = {"visible": "visible", "exists": "attached", "hidden": "hidden",
+                  "detached": "detached"}
+_EXTRACT_TYPES = ("text", "value", "attr", "count", "url", "title", "window_count")
+_WINDOW_SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+)\s*$")
 # 条件表达式：`A == B` / `A != B`，两侧渲染后去引号；无比较符走 truthy。
 _COND_RE = re.compile(r"^(.*?)\s*(==|!=)\s*(.*)$", re.DOTALL)
 _FALSY = ("", "0", "false", "none", "null")
@@ -101,8 +117,18 @@ def _short(text: str, limit: int = 200) -> str:
     return text if len(text) <= limit else text[:limit] + "…(截断)"
 
 
+def _esc(v: str) -> str:
+    """引号串转义（link_text/label/value 等用引号包住值的定位器）。"""
+    return v.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _selector(loc: Mapping) -> str:
-    """locator_type → Playwright selector（R100 一期 5 种，映射表由计划钉死）。"""
+    """locator_type → Playwright selector（词表唯一真值 models.LOCATOR_TYPES，12 种）。
+
+    前 5 种（id/css/xpath/name/text）是 R100 一期映射，语义不变；其余 7 种对齐 MS 的
+    11 种定位类型：class_name/tag_name/link_text/partial_link_text/label/value/index。
+    index 是文档顺序第 N 个元素（1 起，校验期已确保正整数），用 xpath `(//*)[N]` 表达。
+    """
     t, v = loc.get("type"), str(loc.get("value", ""))
     if t == "id":
         return "#" + v
@@ -114,7 +140,32 @@ def _selector(loc: Mapping) -> str:
         return "[name=" + v + "]"
     if t == "text":
         return "text=" + v          # Playwright 文本引擎（前置取证 1 实测可用）
-    raise ValueError("未知定位器类型 " + repr(t) + "，一期支持 id/css/xpath/text/name（R100）")
+    if t == "class_name":
+        cls = v.strip()
+        if cls == "":
+            raise ValueError("class_name 定位器值为空")
+        return "." + ".".join(cls.split())
+    if t == "tag_name":
+        tag = v.strip()
+        if tag == "":
+            raise ValueError("tag_name 定位器值为空")
+        return tag
+    if t == "link_text":
+        return 'a:text-is("' + _esc(v) + '")'
+    if t == "partial_link_text":
+        return 'a:has-text("' + _esc(v) + '")'
+    if t == "label":
+        return 'internal:label="' + _esc(v) + '"'
+    if t == "value":
+        return '[value="' + _esc(v) + '"]'
+    if t == "index":
+        raw = v.strip()
+        if not raw.isdigit() or int(raw) < 1:
+            raise ValueError("index 定位器的值必须是正整数（1 起，文档顺序第 N 个元素），实际是 " + repr(v))
+        return "xpath=(//*)[" + raw + "]"
+    raise ValueError("未知定位器类型 " + repr(t) + "，支持 " + " / ".join(
+        ("id", "css", "xpath", "text", "name", "class_name", "tag_name", "link_text",
+         "partial_link_text", "label", "value", "index")))
 
 
 def _resolve(step: Mapping, elements: Mapping, src_field: str = "element_id",
@@ -199,16 +250,29 @@ def _control_plan(steps: list, i: int, step: Mapping) -> tuple[int | None, str |
     直接调 run_ui），防御不缺席。
     """
     t = step.get("type")
-    k = step.get("if_skip") if t == "if" else step.get("loop_body")
+    field = _CONTROL_FIELD.get(t if isinstance(t, str) else "")
+    if field is None:
+        return None, "未知控制命令 " + repr(t)
+    k = step.get(field)
     if not (_is_int(k) and k >= 1):
-        return None, ("if_skip" if t == "if" else "loop_body") + " 必须是正整数（" \
-            + t + " 的作用域长度），实际是 " + repr(k)
+        return None, field + " 必须是正整数（" + str(t) + " 的作用域长度），实际是 " + repr(k)
     n: int = k
     if t == "loop":
         rounds = step.get("input")
         if isinstance(rounds, bool) or not (_is_int(rounds) and 1 <= rounds <= MAX_LOOP_COUNT):
             return None, "loop 的轮数必须是 1-" + str(MAX_LOOP_COUNT) + " 的整数，实际是 " \
                 + repr(rounds)
+    if t == "else":
+        attached = False
+        for j in range(i - 1, -1, -1):
+            o = steps[j]
+            if isinstance(o, Mapping) and o.get("type") == "if":
+                ok = o.get("if_skip")
+                attached = bool(_is_int(ok) and ok >= 1 and j + 1 + ok == i)
+                break
+        if not attached:
+            return None, "else 必须紧跟在某个 if 的作用域之后（if 下标 + 1 + if_skip == else " \
+                "下标），当前 else 没有归属的 if"
     if i + n >= len(steps):
         return None, t + " 的作用域越过用例末尾（罩住第 " + str(i + 1) + " 到 " + str(i + n) \
             + " 条，但全用例只有 " + str(len(steps)) + " 条命令）"
@@ -218,7 +282,7 @@ def _control_plan(steps: list, i: int, step: Mapping) -> tuple[int | None, str |
             return None, t + " 作用域内的第 " + str(j) + " 条不是 JSON 对象"
         if target.get("type") in _CONTROL_TYPES:
             return None, "第 " + str(j) + " 条是 " + str(target.get("type")) + "，落在本条 " \
-                + t + " 的作用域内：一期流程控制不嵌套（嵌套轮数在一条命令一行的记账模型里无法如实落账）"
+                + t + " 的作用域内：流程控制不嵌套（嵌套轮数在一条命令一行的记账模型里无法如实落账）"
     return n, None
 
 
@@ -505,6 +569,38 @@ async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: d
             continue
 
         t = step.get("type")
+        # 步骤开关（2026-12）：enabled 显式为 False = 该步不执行，落一条 skip 行。
+        # 控制命令被禁用时整个作用域（含其后附着的 else 分支）一并跳过——否则分支体
+        # 会在「条件步骤被禁用」的情况下裸跑，语义无法解释。缺省 key/True 一律启用
+        # （历史 steps JSON 零迁移）。
+        if step.get("enabled") is False:
+            if t in _CONTROL_TYPES:
+                plan_n, _why = _control_plan(commands, i, step)
+                skip_body = plan_n or 0
+                row.update(status="skip", message="步骤已禁用（未执行，含其后 "
+                           + str(skip_body) + " 条）", elapsed_ms=0)
+                result.commands.append(row)
+                for j in range(i + 1, min(total, i + 1 + skip_body)):
+                    result.commands.append(_row_cmd(
+                        commands[j], "skip", "前序控制步骤已禁用，未执行", 0))
+                consumed = 1 + skip_body
+                j_next = i + consumed
+                if (t == "if" and j_next < total and isinstance(commands[j_next], Mapping)
+                        and commands[j_next].get("type") == "else"):
+                    else_step = commands[j_next]
+                    em, _ewhy = _control_plan(commands, j_next, else_step)
+                    result.commands.append(_row_cmd(
+                        else_step, "skip", "前序 if 已禁用，else 分支未执行", 0))
+                    for j in range(j_next + 1, min(total, j_next + 1 + (em or 0))):
+                        result.commands.append(_row_cmd(
+                            commands[j], "skip", "前序控制步骤已禁用，未执行", 0))
+                    consumed += 1 + (em or 0)
+                i += consumed
+            else:
+                row.update(status="skip", message="步骤已禁用（未执行）", elapsed_ms=0)
+                result.commands.append(row)
+                i += 1
+            continue
         if t in _CONTROL_TYPES:
             consumed = await _run_control(b, commands, i, elements, vars_, result,
                                           base_url, default_ms, deadline, cancelled,
@@ -562,6 +658,9 @@ async def _exec_tracked(b: _Browser, step: Mapping, elements: Mapping, vars_: di
     就地折成 error 行——这是「失败语义」与「记账形状」的分界点，两处调用必须同行为。
     """
     t0 = time.perf_counter()
+    if step.get("enabled") is False:
+        row.update(status="skip", message="步骤已禁用（未执行）", elapsed_ms=0)
+        return
     try:
         message = await _exec_one(b, step, elements, vars_, result, base_url,
                                   default_ms, deadline, cancelled, capture, row)
@@ -620,12 +719,267 @@ async def _run_control(b: _Browser, commands: list, i: int, elements: Mapping,
                 + " 成立，其后 " + str(n) + " 条按普通命令执行"
             # 分支执行交回主循环：body 逐条走普通路径（各自的取消/超时/失败语义不另设规则）。
             return {"advance": 1, "has_failure": False}
+        next_idx = i + 1 + n
+        else_step = commands[next_idx] if next_idx < len(commands) else None
+        else_ok = False
+        em = 0
+        if isinstance(else_step, Mapping) and else_step.get("type") == "else":
+            em_raw, ewhy = _control_plan(commands, next_idx, else_step)
+            else_ok = ewhy is None
+            em = em_raw or 0
         row["message"] = "条件 " + repr(_short(str(step.get("input", "")), 60)) \
-            + " 不成立，跳过其后 " + str(n) + " 条"
+            + " 不成立，" + ("改执行 else 分支（其后 " + str(em) + " 条）" if else_ok
+                           else "跳过其后 " + str(n) + " 条")
         for j in body:
             result.commands.append(_row_cmd(j, "skip",
                                             "if 条件不成立，本条被跳过（未执行 ≠ 缺行，R102）", 0))
+        if else_ok and isinstance(else_step, Mapping):
+            if else_step.get("enabled") is False:
+                result.commands.append(_row_cmd(else_step, "skip", "else 步骤已禁用（未执行）", 0))
+                for j in commands[next_idx + 1:next_idx + 1 + em]:
+                    result.commands.append(_row_cmd(j, "skip", "else 步骤已禁用，未执行", 0))
+                return {"advance": 1 + n + 1 + em, "has_failure": False}
+            result.commands.append(_row_cmd(
+                else_step, "pass", "if 条件不成立，执行 else 分支（其后 " + str(em) + " 条）", 0))
+            # advance 停在 else 体第一条：主循环按普通命令逐条执行 else 体
+            return {"advance": 1 + n + 1, "has_failure": False}
         return {"advance": 1 + n, "has_failure": False}
+
+    if t == "else":
+        # 走到这里 = 前面的 if 条件成立、if 体已经跑完：else 命令本身与 else 体都跳过。
+        row.update(status="skip",
+                   message="if 条件成立，else 分支未执行（跳过其后 " + str(n) + " 条）")
+        result.commands.append(row)
+        for j in body:
+            result.commands.append(_row_cmd(j, "skip", "if 条件成立，else 分支未执行", 0))
+        return {"advance": 1 + n, "has_failure": False}
+
+    if t == "while":
+        rows: dict[str, dict] = {}
+        order: list[str] = []
+        interrupted: str | None = None   # None | "fail" | "error" | "cancel" | "timeout" | "loop_timeout" | "cap"
+        hard: Mapping | None = None
+        done_rounds = 0
+        cond_err: str | None = None
+        loop_ms = step.get("timeout_ms")
+        loop_deadline = (time.perf_counter() + loop_ms / 1000.0) \
+            if (_is_int(loop_ms) and loop_ms > 0) else None
+        for r in range(1, MAX_LOOP_COUNT + 1):
+            if stopped.reason is not None or (deadline is not None and time.perf_counter() >= deadline):
+                interrupted = "timeout" if (deadline is not None and time.perf_counter() >= deadline) \
+                    else ("cancel" if stopped.reason == "cancel" else "fail")
+                break
+            if loop_deadline is not None and time.perf_counter() >= loop_deadline:
+                interrupted = "loop_timeout"
+                break
+            if await cancelled():
+                interrupted = "cancel"
+                break
+            cond, cerr = _eval_condition(str(step.get("input", "")), vars_)
+            if cerr is not None:
+                cond_err = cerr
+                break
+            if not cond:
+                break
+            broke_round = False
+            for j in body:
+                bid = str(j.get("id"))
+                brow = rows.get(bid)
+                if brow is None:
+                    brow = _row_cmd(j, "pass", None, 0)
+                    rows[bid] = brow
+                    order.append(bid)
+                try:
+                    await _exec_tracked(b, j, elements, vars_, result, base_url,
+                                        default_ms, deadline, cancelled, capture, brow)
+                    brow["message"] = "第 " + str(r) + " 轮：" + str(brow.get("message") or "")
+                except _Cancelled:
+                    interrupted = "cancel"
+                    broke_round = True
+                    break
+                except _DeadlineHit:
+                    interrupted = "timeout"
+                    broke_round = True
+                    break
+                if brow["status"] in ("fail", "error"):
+                    if auto_capture:
+                        await capture("shot", bid, "命令失败自动截图")
+                        await capture("dom", bid, "命令失败自动 DOM 快照")
+                    if not j.get("optional"):
+                        interrupted = brow["status"]
+                        hard = j
+                        broke_round = True
+                        break
+            done_rounds = r
+            if broke_round:
+                break
+        else:
+            cond_still, cerr2 = _eval_condition(str(step.get("input", "")), vars_)
+            if cerr2 is None and cond_still:
+                interrupted = "cap"
+        for j in body:
+            if str(j.get("id")) not in rows:
+                rows[str(j.get("id"))] = _row_cmd(
+                    j, "skip", "while 未进入循环体或已中止，未执行", 0)
+                order.append(str(j.get("id")))
+        for bid in order:
+            result.commands.append(rows[bid])
+        result.commands.append(row)
+        if cond_err is not None:
+            row.update(status="error", message="while 条件求值失败：" + cond_err)
+            has_failure = True
+        elif interrupted is None:
+            row["message"] = (("条件循环 " + str(done_rounds) + " 轮 × " + str(n)
+                               + " 条，条件不再成立，全部完成") if done_rounds > 0
+                              else "条件不成立，循环体未执行（0 轮）")
+        elif interrupted == "cancel":
+            row["message"] = "第 " + str(done_rounds) + " 轮被取消，while 中断"
+            stopped.reason = "cancel"
+        elif interrupted == "timeout":
+            row["message"] = "第 " + str(done_rounds) + " 轮撞上运行时限，while 中断"
+            row["status"] = "error"
+            result.error = "运行超时：已达 max_runtime_ms 上限，剩余命令已跳过"
+            stopped.reason = "timeout"
+            has_failure = True
+        elif interrupted == "loop_timeout":
+            row.update(status="error", message="while 超出循环超时时间 " + str(loop_ms)
+                       + "ms，第 " + str(done_rounds) + " 轮后中断")
+            stopped.reason = "fail_fast"
+            has_failure = True
+        elif interrupted == "cap":
+            row.update(status="error", message="while 跑满 " + str(MAX_LOOP_COUNT)
+                       + " 轮后条件仍成立，达到最大循环轮数上限，中断循环")
+            stopped.reason = "fail_fast"
+            has_failure = True
+        else:
+            row["status"] = interrupted
+            row["message"] = "第 " + str(done_rounds) + " 轮体内命令失败，中断整个 while" \
+                "（该条 optional=true 可豁免自身）"
+            if hard is not None and not hard.get("optional"):
+                stopped.reason = "fail_fast"
+            has_failure = True
+        row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        return {"advance": 1 + n, "has_failure": has_failure}
+
+    if t == "foreach":
+        raw_items, rerr = _render_maybe(step.get("input"), vars_)
+        parse_err: str | None = rerr
+        items: list[str] = []
+        if parse_err is None:
+            s_raw = str(raw_items).strip()
+            if s_raw == "":
+                items = []
+            elif s_raw.startswith("["):
+                try:
+                    parsed = json.loads(s_raw)
+                except Exception as e:  # noqa: BLE001 数据源坏了 = error 行说人话
+                    parse_err = "foreach 数据源不是合法 JSON 数组：" + type(e).__name__
+                    parsed = None
+                if parse_err is None:
+                    if not isinstance(parsed, list):
+                        parse_err = "foreach 数据源是 JSON 但不是数组：" + type(parsed).__name__
+                    else:
+                        items = [_stringify(x) for x in parsed]
+            else:
+                items = [p.strip() for p in s_raw.split(",") if p.strip() != ""]
+        item_var = str(step.get("save_var") or "")
+        if parse_err is not None or item_var == "":
+            row.update(status="error", message=parse_err or "foreach 缺少 save_var（项变量名）",
+                       elapsed_ms=0)
+            result.commands.append(row)
+            for j in body:
+                result.commands.append(_row_cmd(j, "skip", "foreach 数据源/变量名非法，未执行", 0))
+            return {"advance": 1 + n, "has_failure": True}
+        if len(items) > MAX_LOOP_COUNT:
+            row.update(status="error", message="foreach 数据项 " + str(len(items))
+                       + " 个超过上限 " + str(MAX_LOOP_COUNT) + "，未执行（防爆量上限）", elapsed_ms=0)
+            result.commands.append(row)
+            for j in body:
+                result.commands.append(_row_cmd(j, "skip", "foreach 数据项超上限，未执行", 0))
+            return {"advance": 1 + n, "has_failure": True}
+        if not items:
+            row["message"] = "foreach 数据源为空，循环体未执行（0 项）"
+            result.commands.append(row)
+            for j in body:
+                result.commands.append(_row_cmd(j, "skip", "foreach 数据源为空，未执行", 0))
+            row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+            return {"advance": 1 + n, "has_failure": False}
+        rounds = len(items)
+        rows = {}
+        order = []
+        interrupted = None
+        hard = None
+        done_rounds = 0
+        for r, item in enumerate(items, start=1):
+            if stopped.reason is not None or (deadline is not None and time.perf_counter() >= deadline):
+                interrupted = "timeout" if (deadline is not None and time.perf_counter() >= deadline) \
+                    else ("cancel" if stopped.reason == "cancel" else "fail")
+                break
+            if await cancelled():
+                interrupted = "cancel"
+                break
+            vars_[item_var] = item
+            broke_round = False
+            for j in body:
+                bid = str(j.get("id"))
+                brow = rows.get(bid)
+                if brow is None:
+                    brow = _row_cmd(j, "pass", None, 0)
+                    rows[bid] = brow
+                    order.append(bid)
+                try:
+                    await _exec_tracked(b, j, elements, vars_, result, base_url,
+                                        default_ms, deadline, cancelled, capture, brow)
+                    brow["message"] = "第 " + str(r) + "/" + str(rounds) + " 项（$" + item_var \
+                        + "=" + _short(item, 20) + "）：" + str(brow.get("message") or "")
+                except _Cancelled:
+                    interrupted = "cancel"
+                    broke_round = True
+                    break
+                except _DeadlineHit:
+                    interrupted = "timeout"
+                    broke_round = True
+                    break
+                if brow["status"] in ("fail", "error"):
+                    if auto_capture:
+                        await capture("shot", bid, "命令失败自动截图")
+                        await capture("dom", bid, "命令失败自动 DOM 快照")
+                    if not j.get("optional"):
+                        interrupted = brow["status"]
+                        hard = j
+                        broke_round = True
+                        break
+            done_rounds = r
+            if broke_round:
+                break
+        for j in body:
+            if str(j.get("id")) not in rows:
+                rows[str(j.get("id"))] = _row_cmd(
+                    j, "skip", "foreach 未进入循环体或已中止，未执行", 0)
+                order.append(str(j.get("id")))
+        for bid in order:
+            result.commands.append(rows[bid])
+        result.commands.append(row)
+        if interrupted is None:
+            row["message"] = "foreach 遍历 " + str(rounds) + " 项 × " + str(n) + " 条，全部完成"
+        elif interrupted == "cancel":
+            row["message"] = "第 " + str(done_rounds) + "/" + str(rounds) + " 项被取消，foreach 中断"
+            stopped.reason = "cancel"
+        elif interrupted == "timeout":
+            row["message"] = "第 " + str(done_rounds) + "/" + str(rounds) + " 项撞上运行时限，foreach 中断"
+            row["status"] = "error"
+            result.error = "运行超时：已达 max_runtime_ms 上限，剩余命令已跳过"
+            stopped.reason = "timeout"
+            has_failure = True
+        else:
+            row["status"] = interrupted
+            row["message"] = "第 " + str(done_rounds) + "/" + str(rounds)
+            row["message"] += " 项体内命令失败，中断整个 foreach（该条 optional=true 可豁免自身）"
+            if hard is not None and not hard.get("optional"):
+                stopped.reason = "fail_fast"
+            has_failure = True
+        row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        return {"advance": 1 + n, "has_failure": has_failure}
 
     # —— loop ——
     rounds = int(str(step.get("input")))
@@ -1016,8 +1370,110 @@ async def _exec_one(b: _Browser, step: Mapping, elements: Mapping, vars_: dict[s
             return "处理弹窗失败 " + type(e).__name__ + ": " + _short(str(e), 150)
         return verb + " 弹窗 " + str(d.type) + "（" + _short(str(d.message), 60) + "）"
 
-    if t == "if" or t == "loop":
-        # 不可达：主循环对 if/loop 走 _run_control，永远不会把控制命令派发到 _exec_one。
+    if t == "set_window_size":
+        m_sz = _WINDOW_SIZE_RE.match(text) if isinstance(text, str) else None
+        if m_sz is None or int(m_sz.group(1)) <= 0 or int(m_sz.group(2)) <= 0:
+            row["status"] = "error"
+            return "set_window_size 的 input 必须是 宽x高（正整数像素，如 1280x720），收到 " \
+                + repr(step.get("input"))
+        w_sz, h_sz = int(m_sz.group(1)), int(m_sz.group(2))
+        try:
+            await page.set_viewport_size({"width": w_sz, "height": h_sz})
+        except Exception as e:  # noqa: BLE001
+            row["status"] = "error"
+            return "设置窗口大小失败 " + type(e).__name__ + ": " + _short(str(e), 150)
+        return "窗口大小 " + str(w_sz) + "×" + str(h_sz)
+
+    if t == "wait_url":
+        if not str(text).strip():
+            row["status"] = "error"
+            return "wait_url 需要 input（期望 URL 包含的子串）"
+        try:
+            await page.wait_for_url(re.compile(re.escape(str(text))), timeout=tm)
+        except Exception:  # noqa: BLE001 等不到 = 没跑成 = error
+            try:
+                cur = page.url
+            except Exception:  # noqa: BLE001
+                cur = "?"
+            row["status"] = "error"
+            return ("等待 URL 包含 " + repr(_short(str(text), 80)) + " 超时 "
+                    + str(max(1, round(tm / 1000))) + "s（当前 " + _short(str(cur), 120) + "）")
+        return "等到 URL 包含 " + repr(_short(str(text), 80))
+
+    if t == "wait_for":
+        ws = step.get("wait_state")
+        if ws not in _WAIT_STATES:
+            row["status"] = "error"
+            return "wait_for 的 wait_state 必须是 " + " / ".join(_WAIT_STATES) + "，收到 " + repr(ws)
+        sel, label = _resolve(step, elements)
+        if sel is None:
+            row["status"] = "error"
+            return label
+        if ws in _WAIT_STATE_PW:
+            try:
+                await scope.wait_for_selector(sel, state=_WAIT_STATE_PW[ws], timeout=tm)
+            except Exception as e:  # noqa: BLE001 等不到 = 没跑成 = error
+                raise _locator_error(e, label + "（等待状态 " + str(ws) + "）", tm) from e
+            return "等到 " + label + " " + str(ws)
+        # editable / not_editable：轮询 is_editable，超时说话
+        end_at = time.perf_counter() + tm / 1000.0
+        want = ws == "editable"
+        while True:
+            try:
+                loc_el = scope.locator(sel).first
+                if await loc_el.count() > 0:
+                    now_ed = await loc_el.is_editable()
+                    if now_ed == want:
+                        return "等到 " + label + " " + ("可编辑" if want else "不可编辑")
+            except Exception:  # noqa: BLE001 元素还没出现等，继续等到超时
+                pass
+            if time.perf_counter() >= end_at:
+                row["status"] = "error"
+                return ("定位器 " + label + " 等待状态 " + str(ws) + " 超时 "
+                        + str(max(1, round(tm / 1000))) + "s")
+            await asyncio.sleep(0.1)
+
+    if t == "extract":
+        et = step.get("extract_type")
+        if et not in _EXTRACT_TYPES:
+            row["status"] = "error"
+            return "extract 的 extract_type 必须是 " + " / ".join(_EXTRACT_TYPES) + "，收到 " + repr(et)
+        label = ""
+        value: Any
+        if et == "url":
+            value = page.url
+        elif et == "title":
+            value = await page.title()
+        elif et == "window_count":
+            value = len(b.pages())
+        else:
+            sel, label = _resolve(step, elements)
+            if sel is None:
+                row["status"] = "error"
+                return label
+            try:
+                if et == "text":
+                    value = await scope.inner_text(sel, timeout=tm)
+                elif et == "value":
+                    value = await scope.input_value(sel, timeout=tm)
+                elif et == "attr":
+                    if not str(text).strip():
+                        row["status"] = "error"
+                        return "extract 的 extract_type=attr 需要在 input 填属性名"
+                    value = await scope.get_attribute(sel, text, timeout=tm)
+                else:  # count
+                    value = await scope.locator(sel).count()
+            except Exception as e:  # noqa: BLE001 提取对象够不着 = 没跑成 = error
+                raise _locator_error(e, label, tm) from e
+        sv = step.get("save_var")
+        if not isinstance(sv, str) or not sv:
+            row["status"] = "error"
+            return "extract 必须有 save_var（提取结果要存进的变量名）"
+        vars_[sv] = _stringify(value if value is not None else "")
+        return "提取 " + str(et) + (" ← " + label if label else "") + " → ${" + sv + "}"
+
+    if t in _CONTROL_TYPES:
+        # 不可达：主循环对控制命令走 _run_control，永远不会把控制命令派发到 _exec_one。
         # 留这一行而不是 assert：执行核吸收一切异常不抛穿的口径下，静默错比响亮错更难查。
         row["status"] = "error"
         return "控制命令 " + repr(t) + " 不应进入单命令执行器（主循环缺陷，请报缺陷）"
@@ -1065,12 +1521,52 @@ async def _assert(b: _Browser, step: Mapping, elements: Mapping, t: str, text: s
                                   "可见" if found else "未找到", None, label)]
         row["status"] = "pass" if passed else "fail"
         return "元素 " + label + (" " if found else " 未") + "可见"
+    if t == "assert_value":
+        try:
+            await scope.wait_for_selector(sel, state="attached", timeout=tm)
+            actual_val = await scope.input_value(sel, timeout=tm)
+        except Exception as e:  # noqa: BLE001 判定对象够不着 = error
+            raise _locator_error(e, label, tm) from e
+        passed = actual_val == text
+        row["assertions"] = [_row("assert_value", passed, text, _short(actual_val), None, label)]
+        row["status"] = "pass" if passed else "fail"
+        return "元素 " + label + " 值" + ("等于" if passed else "不等于") + " " + repr(text)
+
+    if t in ("assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable"):
+        want = t in ("assert_checked", "assert_editable")
+        try:
+            await scope.wait_for_selector(sel, state="attached", timeout=tm)
+            if t in ("assert_checked", "assert_not_checked"):
+                actual_flag = bool(await scope.locator(sel).first.is_checked())
+                what = "选中"
+            else:
+                actual_flag = bool(await scope.locator(sel).first.is_editable())
+                what = "可编辑"
+        except Exception as e:  # noqa: BLE001
+            raise _locator_error(e, label, tm) from e
+        passed = actual_flag if want else (not actual_flag)
+        row["assertions"] = [_row(t, passed, want, actual_flag, None, label)]
+        row["status"] = "pass" if passed else "fail"
+        return "元素 " + label + " " + ("是" if actual_flag else "不是") + what
+
     try:
         await scope.wait_for_selector(sel, state="visible", timeout=tm)
         actual_text = await scope.inner_text(sel, timeout=tm)
     except Exception as e:  # noqa: BLE001 判定对象都没有 = error
         raise _locator_error(e, label, tm) from e
+    if t == "assert_not_in_text":
+        passed = text not in actual_text
+        row["assertions"] = [_row(t, passed, text, _short(actual_text), None, label)]
+        row["status"] = "pass" if passed else "fail"
+        return "元素 " + label + " 文本" + ("不含" if passed else "意外包含") + " " + repr(text)
+    if t == "assert_not_text":
+        passed = actual_text.strip() != text.strip()
+        row["assertions"] = [_row(t, passed, text, _short(actual_text), None, label)]
+        row["status"] = "pass" if passed else "fail"
+        return "元素 " + label + " 文本" + ("不等" if passed else "意外等于") + " " + repr(text)
+    # assert_text / assert_in_text：包含语义（assert_text 的历史口径就是含——不改老语义）
     passed = text in actual_text
-    row["assertions"] = [_row("assert_text", passed, text, _short(actual_text), None, label)]
+    a_type = "assert_in_text" if t == "assert_in_text" else "assert_text"
+    row["assertions"] = [_row(a_type, passed, text, _short(actual_text), None, label)]
     row["status"] = "pass" if passed else "fail"
     return "元素 " + label + " 文本" + ("含" if passed else "不含") + " " + repr(text)

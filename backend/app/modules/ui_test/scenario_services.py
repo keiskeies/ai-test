@@ -28,6 +28,7 @@
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from pydantic import BaseModel
@@ -363,3 +364,88 @@ async def ui_scenario_purge(payload: schemas.UiScenarioPurgeIn, ctx) -> schemas.
     await ctx.db.delete(s)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+_MAX_NAME = 200  # 与 models.UiScenario.name 列宽一致（同 case_services._MAX_NAME 口径）
+_COPY_SUFFIX = " - 副本"
+
+
+@service(
+    perm="ui:scenario:create", effect="write", name="ui_scenario_copy",
+    description="复制 UI 场景（步骤/变量/环境整份深拷贝；默认名「源名 - 副本」；"
+                "副本不带走源的执行结果与责任人；回收站里的场景不能复制）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/copy", "tags": ["ui"], "status": 201},
+    tool=False,
+)
+async def ui_scenario_copy(payload: schemas.UiScenarioCopyIn,
+                            ctx) -> schemas.UiScenarioOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui")
+    src = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(src, ctx, what="UI 场景不存在")
+    if src.status != "normal":
+        raise ApiError("not_found", "UI 场景不存在（在回收站）", 404, {"scenario_id": src.id})
+    raw_name = (payload.name or (src.name + _COPY_SUFFIX)).strip()
+    if not raw_name:
+        raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
+    if len(raw_name) > _MAX_NAME:
+        raise ApiError("validation_failed", "副本名称过长（最多 " + str(_MAX_NAME) + " 字符）",
+                       422, {"name": payload.name})
+    if payload.module_set:
+        if payload.module_id is not None:
+            await _ui_module(ctx.db, payload.project_id, payload.module_id)
+        module_id = payload.module_id
+    else:
+        module_id = src.module_id
+    await _name_dup(ctx.db, payload.project_id, raw_name)
+    steps = copy.deepcopy(src.steps) if isinstance(src.steps, list) else []
+    count = await _gate(ctx.db, payload.project_id, steps)
+    s = UiScenario(project_id=payload.project_id, module_id=module_id, name=raw_name,
+                   priority=src.priority, enabled=src.enabled, steps=steps,
+                   variables=copy.deepcopy(src.variables) if isinstance(src.variables, dict) else src.variables,
+                   environment_json=(copy.deepcopy(src.environment_json)
+                                     if isinstance(src.environment_json, dict) else src.environment_json),
+                   env_id=src.env_id, owner_id=ctx.user_id,
+                   project_public=src.project_public, step_count=count, version=1,
+                   updated_by=ctx.user_id)
+    ctx.db.add(s)
+    await ctx.db.commit()
+    return _scenario_out(s, issues=[])
+
+
+@service(
+    perm="ui:scenario:update", effect="write", name="ui_scenario_batch_move",
+    description="批量移动 UI 场景到模块（module_id=null 落未分类；全有或全无：任一不存在/"
+                "已回收/跨项目 → 404 整批不动；逐行可见性拦截同 ui_case_batch_move）",
+    http={"method": "POST", "path": "/ui-scenarios/batch-move", "tags": ["ui"]},
+    tool=False, resident=False,
+)
+async def ui_scenario_batch_move(payload: schemas.UiScenarioBatchMoveIn,
+                                  ctx) -> schemas.UiScenarioBatchMoveOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.scenario_ids))
+    if len(uniq) != len(payload.scenario_ids):
+        raise ApiError("validation_failed", "scenario_ids 不能重复", 422,
+                       {"scenario_ids": payload.scenario_ids})
+    if payload.module_id is not None:
+        await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(UiScenario).where(
+        UiScenario.project_id == payload.project_id,
+        UiScenario.id.in_(uniq),
+    ).order_by(UiScenario.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="UI 场景不存在")
+    for r in rows:
+        r.module_id = payload.module_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.UiScenarioBatchMoveOut(moved=len(rows))

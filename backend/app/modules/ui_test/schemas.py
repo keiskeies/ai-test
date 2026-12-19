@@ -363,6 +363,29 @@ class UiScenarioPurgeIn(BaseModel):
     project_id: str
     scenario_id: str
     confirm_name: str = Field(min_length=1, max_length=200)
+
+
+class UiScenarioCopyIn(BaseModel):
+    """复制 UI 场景（形状对齐 UiCaseCopyIn）：步骤/变量/环境/优先级/启用整份带走；
+    副本名留空 = 「源名 - 副本」；三态落点同 UiCaseCopyIn（module_set 声明位）。"""
+
+    project_id: str
+    scenario_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiScenarioBatchMoveIn(BaseModel):
+    """批量移动场景模块（对齐 UiCaseBatchMoveIn：全有或全无；上限 500 同尺）。"""
+
+    project_id: str
+    scenario_ids: list[str] = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+
+
+class UiScenarioBatchMoveOut(BaseModel):
+    moved: int = 0
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════
 class UiElementCreateIn(BaseModel):
     project_id: str

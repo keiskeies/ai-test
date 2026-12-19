@@ -7,6 +7,7 @@
 // **根本还没有**（零命中），所以整组手写；字段名与后端 schemas.py 逐字一致，
 // 下次整份重画 OpenAPI 时合流不漂移。
 import { get, patch, post } from "./client";
+import type { UiDebugResult } from "../ui/debugRows";
 
 // ── 场景（UiScenarioOut / UiScenarioListOut，schemas.py:254-365）──────────────
 export interface UiScenarioRow {
@@ -138,4 +139,19 @@ export const uiScenarioApi = {
    *  权限是 ui:scenario:run。envId 缺省 = 用场景自己保存的 env_id；传了就是统一覆盖。 */
   run: (scenarioId: string, body: { project_id: string; scenario_id: string; env_id?: string | null }) =>
     post<UiScenarioRunOut>("/ui-scenarios/" + enc(scenarioId) + "/run", body),
+
+  /** 2026-12：调试场景（进程内真跑，trigger=debug 不计结论；返回 UiDebugOut 形状）。 */
+  debug: (projectId: string, scenarioId: string) =>
+    post<UiDebugResult>("/ui-scenarios/" + enc(scenarioId) + "/debug",
+      { project_id: projectId, scenario_id: scenarioId }),
+
+  /** 2026-12：复制场景（步骤/变量/环境整份带走；默认名「源名 - 副本」；三态落点走 module_set）。 */
+  copy: (scenarioId: string, body: {
+    project_id: string; name?: string | null; module_id?: string | null; module_set?: boolean;
+  }) => post<UiScenarioRow>("/ui-scenarios/" + enc(scenarioId) + "/copy", body),
+
+  /** 2026-12：批量移动场景到模块（module_id=null 落未分类；全有或全无）。 */
+  batchMove: (projectId: string, scenarioIds: string[], moduleId: string | null) =>
+    post<{ moved: number }>("/ui-scenarios/batch-move",
+      { project_id: projectId, scenario_ids: scenarioIds, module_id: moduleId }),
 };

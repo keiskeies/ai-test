@@ -29,7 +29,13 @@ from app.modules.execution.models import RunArtifact, RunRecord, RunStepResult
 from app.modules.execution.services import settle_dead_run
 from app.modules.execution.timefmt import APP_USER, iso_dt
 from app.modules.ui_test import report_schemas as schemas
+from app.modules.ui_test.models import UiReportMeta
 from app.shared.daywindow import utc_naive
+
+# 本页收的 UI 资产切片：ui_case（单用例执行）与 ui_scenario（场景执行，2026-12 起
+# 场景也出报告）。两者共用同一套 run_record/step_result/artifact 落库形状，读面共用
+# 一条查询；非这两类的 run 在本页与不存在同 404。
+UI_RUN_SUBJECT_TYPES = ("ui_case", "ui_scenario")
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -97,6 +103,9 @@ def _step_rows_out(rows: list[RunStepResult], order: list[str]) -> list[schemas.
             elapsed_ms=r.elapsed_ms,
             message=detail.get("message"),
             assertions=detail.get("assertions"),
+            # 2026-12：老行 detail 没有 command/logs → 如实 None（与 message 同口径）
+            command=detail.get("command"),
+            logs=detail.get("logs"),
         ))
     return out
 
@@ -115,8 +124,9 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
         select(RunRecord, APP_USER.c.name)
         .outerjoin(APP_USER, RunRecord.created_by == cast(APP_USER.c.id, String(36)))
         .where(RunRecord.project_id == payload.project_id,
-               # 本页只看 UI：报告中心（/reports）混排所有对象类型，这一页是 ui_case 切片
-               RunRecord.subject_type == "ui_case",
+               # 本页只看 UI：报告中心（/reports）混排所有对象类型，这一页是 UI 资产切片
+               # （ui_case 用例执行 + ui_scenario 场景执行，2026-12 起两者都入 UI 报告页）
+               RunRecord.subject_type.in_(UI_RUN_SUBJECT_TYPES),
                # P1-5 裁定 A：删除=隐藏投影（run_record 永不物理删）。报告列表只读 visible，
                # hidden=1 的行不进列表（详情页也不该再reachable——见 ui_report_get 同判据）。
                RunRecord.hidden == 0)
@@ -159,7 +169,8 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
     items = [schemas.UiReportItemOut(
         id=r.id, subject_id=r.subject_id, subject_name=r.subject_name,
         title=r.title,
-        trigger=r.trigger, env_name=r.env_name, created_by_name=n, status=r.status,
+        trigger=r.trigger, subject_type=r.subject_type, env_name=r.env_name,
+        created_by_name=n, status=r.status,
         stats=r.stats, pass_rate=_pass_rate(r.stats),
         elapsed_ms=r.elapsed_ms, started_at=iso_dt(r.started_at),
     ) for r, n in page.items]
@@ -187,7 +198,7 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
         # 详情页不该再 reachable（与列表 hidden=0 同判据，不泄露被隐藏报告的存在性）。
         .where(RunRecord.id == payload.run_id,
                RunRecord.project_id == payload.project_id,
-               RunRecord.subject_type == "ui_case",
+               RunRecord.subject_type.in_(UI_RUN_SUBJECT_TYPES),
                RunRecord.hidden == 0)
     )).first()
     if row is None:
@@ -201,15 +212,20 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
         select(RunStepResult).where(RunStepResult.run_id == payload.run_id)
         .order_by(RunStepResult.step_key, RunStepResult.row_no)
     )).scalars().all()
-    # UI 无数据集展开（row_no 恒 0，debug_services._write_step）；「case」是汇总节点，
-    # 它的 elapsed/error/stats 就是顶层字段，不重复混进步骤列表。
-    case_row = next((s for s in rows if s.step_key == "case"), None)
-    command_rows = [s for s in rows if s.step_key != "case"]
+    # UI 无数据集展开（row_no 恒 0，debug_services._write_step）；汇总节点是 `case`
+    # （ui_case）或 `scenario`（ui_scenario），parent_step_key 为空——它的 elapsed/error/
+    # stats 就是顶层字段，不重复混进步骤列表。
+    summary_row = next((s for s in rows if s.parent_step_key is None
+                        and s.step_key in ("case", "scenario")
+                        and s.kind in ("ui_case", "ui_scenario")), None)
+    command_rows = [s for s in rows if s is not summary_row]
     order: list[str] = []
-    if case_row is not None and isinstance(case_row.detail, dict):
-        commands = case_row.detail.get("commands")
+    if summary_row is not None and isinstance(summary_row.detail, dict):
+        commands = summary_row.detail.get("commands")
         if isinstance(commands, list):
             order = [str(c.get("id")) for c in commands if isinstance(c, dict) and c.get("id")]
+
+    meta = await ctx.db.get(UiReportMeta, payload.run_id)
 
     arts = (await ctx.db.execute(
         select(RunArtifact).where(RunArtifact.run_id == payload.run_id)
@@ -218,11 +234,13 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
     return schemas.UiReportGetOut(
         id=r.id, subject_id=r.subject_id, subject_name=r.subject_name,
         title=r.title,
-        trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
+        trigger=r.trigger, subject_type=r.subject_type,
+        env_id=r.env_id, env_name=r.env_name, created_by_name=n,
         status=r.status, error=r.error, failure_kind=r.failure_kind,
         started_at=iso_dt(r.started_at), finished_at=iso_dt(r.finished_at),
         elapsed_ms=r.elapsed_ms, stats=r.stats, pass_rate=_pass_rate(r.stats),
         summary_graph=r.summary_graph,
+        summary=(meta.summary if meta is not None else None),
         steps=_step_rows_out(command_rows, order),
         # ref 直出：下载走统一端点 GET /api/v1/artifacts/{run_id}/{name}?project_id=
         # （execution/artifacts.py::artifact_download），本读面不复制第二份制品字节。
@@ -231,3 +249,70 @@ async def ui_report_get(payload: schemas.UiReportGetIn, ctx) -> BaseModel:
             created_at=iso_dt(a.created_at),
         ) for a in arts],
     )
+
+
+async def _ui_run_or_404(db, project_id: str, run_id: str) -> RunRecord:
+    """写腿共用的归属校验：跨项目 / 非 UI 资产 / 已隐藏 与不存在同 404（不泄露存在性）。"""
+    r = (await db.execute(select(RunRecord).where(
+        RunRecord.id == run_id, RunRecord.project_id == project_id,
+        RunRecord.subject_type.in_(UI_RUN_SUBJECT_TYPES), RunRecord.hidden == 0))).scalar_one_or_none()
+    if r is None:
+        raise ApiError("not_found", "UI 报告不存在", 404, {"run_id": run_id})
+    return r
+
+
+@service(
+    perm="api:run:update", effect="write", name="ui_report_summary_update",
+    description="保存/清空 UI 报告总结（ui_report_meta upsert；权限位同报告重命名/移除 "
+                "api:run:update；summary=None 清空；上限 60000 字符）",
+    http={"method": "PATCH", "path": "/ui-reports/{run_id}/summary", "tags": ["ui"]},
+    resident=False,
+)
+async def ui_report_summary_update(payload: schemas.UiReportSummaryIn,
+                                    ctx) -> schemas.UiReportSummaryOut:
+    """报告总结写腿：run 必须属于本项目且是 UI 资产且未隐藏（与读面同一把尺）。
+    upsert 到 ui_report_meta（迁移 0128）；summary 全空白也如实存原串（不悄悄 trim）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    await _ui_run_or_404(ctx.db, payload.project_id, payload.run_id)
+    meta = await ctx.db.get(UiReportMeta, payload.run_id)
+    if meta is None:
+        meta = UiReportMeta(run_id=payload.run_id, project_id=payload.project_id,
+                            summary=payload.summary, updated_by=ctx.user_id)
+        ctx.db.add(meta)
+    else:
+        meta.summary = payload.summary
+        meta.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.UiReportSummaryOut(ok=True, run_id=payload.run_id, summary=payload.summary)
+
+
+@service(
+    perm="api:run:update", effect="write", name="ui_report_batch_hide",
+    description="批量从列表移除 UI 报告（hidden 投影，不物理删——P1-5 裁定 D：run_record "
+                "永不物理删；与单条移除同一把尺，只动 hidden=0 的 UI 资产 run）",
+    http={"method": "POST", "path": "/ui-reports/batch-hide", "tags": ["ui"]},
+    resident=False,
+)
+async def ui_report_batch_hide(payload: schemas.UiReportBatchHideIn,
+                                ctx) -> schemas.UiReportBatchHideOut:
+    """批量隐藏投影：只对「本项目 + UI 资产 + 未隐藏」的 run 生效，回执 hidden 是实际
+    置 1 的条数（已隐藏/不存在/非 UI 的 id 不计入——调用方拿着旧列表批量点移除时，
+    已隐藏的行不该让整批 404）。不提供物理删：P1-5 裁定 A/D 把 run_record 定为不可变
+    审计事实，物理删需业主另改裁定，这里不做半套。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    ids = list(dict.fromkeys(payload.run_ids))
+    if not ids:
+        return schemas.UiReportBatchHideOut(ok=True, hidden=0)
+    rows = (await ctx.db.execute(select(RunRecord).where(
+        RunRecord.project_id == payload.project_id,
+        RunRecord.subject_type.in_(UI_RUN_SUBJECT_TYPES),
+        RunRecord.hidden == 0,
+        RunRecord.id.in_(ids)))).scalars().all()
+    for r in rows:
+        r.hidden = 1
+    await ctx.db.commit()
+    return schemas.UiReportBatchHideOut(ok=True, hidden=len(rows))

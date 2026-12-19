@@ -22,11 +22,15 @@ PRIORITIES = ("P0", "P1", "P2", "P3")
 STATUS_NORMAL = "normal"
 STATUS_RECYCLED = "recycled"
 
-# 定位器一期词表（R100 / 业主裁决 D2）。**小写入库**，与全站 status 词表一致；
-# §4.4 表里写的是大写枚举名（ID/CSS/XPATH/TEXT/NAME），映射就是这一行。
-# 蓝图 §4.4 说 5 种、§6.3 说「六类型」——这是蓝图自相矛盾，已在计划 D2 提请裁决；
-# 一期实现表的 5 种，第 6 种（候选 placeholder）等业主点名，不偷偷加。
-LOCATOR_TYPES = ("id", "css", "xpath", "text", "name")
+# 定位器词表：一期 5 种（R100 / D2）为前 5 个，顺序不变以兼容历史数据与下拉顺序；
+# 2026-12 对齐 MeterSphere 的 11 种定位类型（UiElementExcelDataCn.java）：在其基础上
+# 保留本地既有的 text（Playwright 文本引擎），追加 7 种。小写下划线形式入库（与全站
+# 词表一致）；唯一真值在这里，commands.ELEMENT_TYPES 是别名，执行核 _selector 有分支，
+# schema pattern、前端 commands.ts / ElementPicker / CommandParams 全部从这份词表长。
+LOCATOR_TYPES = (
+    "id", "css", "xpath", "text", "name",
+    "class_name", "tag_name", "link_text", "partial_link_text", "label", "value", "index",
+)
 
 
 class UiModule(ProjectScopedMixin, TimestampMixin, Base):
@@ -177,4 +181,21 @@ class UiScenario(ProjectScopedMixin, TimestampMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 内容版本号，保存 +1（非乐观锁）
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_run_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class UiReportMeta(ProjectScopedMixin, TimestampMixin, Base):
+    """UI 报告人工补充信息（2026-12 / 迁移 0128）：目前只有「报告总结」。
+
+    为什么单开一张表而不是给 run_record 加列：run_record 属于 execution 域（不可变执行
+    事实，P1-5 裁定 D 连物理删都不做），报告总结是 UI 报告页的人工作注记，写腿与读腿都
+    在 ui_test 域；分表不碰执行域表结构，也不把「可以改的总结」混进「不可变的执行快照」
+    （§14 自包含口径）。主键 = run_id（一条 run 至多一条总结，upsert）；project_id 留在
+    本表用于跨项目请求隔离，不 join run_record 判断归属之外的用途。
+    """
+
+    __tablename__ = "ui_report_meta"
+
+    run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

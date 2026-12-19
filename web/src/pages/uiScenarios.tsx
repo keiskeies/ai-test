@@ -4,10 +4,20 @@
 //
 // 与套件的三处不同，都有后端依据（scenario_services.py 文件头 + schemas.py:254-265）：
 // ① 没有 description / sort / 拖拽排序——0110 没给这些列，不发明列、不拿相邻列冒充；
-// ② steps 用 JSON 文本域编辑（uiCases 的 StepListEditor 要整份命令描述符，W1 不搬），
-//    保存前用 ui/commands.validateCommands 做本地预检，与后端同一把尺（后端是最终真相）；
+// ② 步骤用共享的 StepListEditor + CommandParams 结构化编辑（与 uiCaseDetail 同一套
+//    descriptor/词表/校验），保存前仍用 ui/commands.validateCommands 本地预检，与后端
+//    同一把尺（后端是最终真相）；「导入 JSON / 导出 JSON」走同一份扁平命令序列形状；
 // ③ 「彻底删除」没有陪葬语义——没有任何表指回场景（PLAN_LINK_SUBJECT_TYPES 缺位），
 //    物理删除就是删这一行，回执也没有 detached 计数可报，文案不许编一个数。
+//
+// 2026-12 补齐（ui 自动化对齐）：
+// - 场景级 模块 / 环境 / 变量（null=从未配过，{}=配过且清空，两态一路可分辨）；
+// - 行内「调试」（POST /ui-scenarios/{id}/debug，进程内真跑、不计结论）、「复制」
+//   （POST /ui-scenarios/{id}/copy，带步骤/变量/环境整份走）、「导出 JSON」；
+// - 「停止」：本页入队过且仍 queued/running 的场景，行内给停止入口
+//   （POST /runs/{run_id}/cancel，步骤边界生效）；
+// - 批量「移动到模块」（POST /ui-scenarios/batch-move，全有或全无）；
+// - 「导入 JSON」：本页客户端解析后走既有 create 接口落库（后端无独立场景导入端点）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Button, Input, Modal, Select, Space, Switch, Tooltip, Typography, message,
@@ -21,16 +31,29 @@ import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
 import ModalShell from "../ui/ModalShell";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
+import EnvSelect from "../api/EnvPanel";
+import CommandParams from "../ui/CommandParams";
+import UiDebugPanel from "../ui/UiDebugPanel";
+import StepListEditor, { type StepDescriptor } from "../shared/StepListEditor";
+import { flatten, toModNode } from "../shared/moduleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
+import { uiApi } from "../api/ui";
 import { uiScenarioApi, type UiScenarioRow } from "../api/uiScenario";
+import { sceneApi } from "../api/scene";
+import { VAR_NAME_RE } from "../api/uiSuite";
+import {
+  COMMAND_CATEGORIES, COMMAND_HINTS, INSERTABLE_UI, LABELS, newCommand,
+  summary as cmdSummary, validateCommands, type UiCommand, type UiIssue,
+} from "../ui/commands";
+import type { UiDebugResult } from "../ui/debugRows";
+import { downloadBlob } from "../api/ImportWizard";
 import { fmtTime } from "../shared/timefmt";
 import { STATUSES } from "../shared/runVocab";
 import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
-import { validateCommands } from "../ui/commands";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { assetPriorityColumn, assetUpdatedColumn } from "../ui/assetColumns";
 import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
@@ -40,6 +63,7 @@ import type { Page } from "../api/api";
 
 type Row = UiScenarioRow;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
+type VarRow = { k: string; v: string };
 
 // 列设置候选（D690 验收修）：键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
 // 负责人/更新时间是 P2 元信息，默认收起 → 首屏 7 列（AGENTS §6 ≤8）。
@@ -54,11 +78,63 @@ const UI_SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "upd", label: "更新时间", defaultHidden: true },
 ];
 
+const COPY_FOLLOW = "__follow__";
+const MOVE_UNFILED = "__unfiled__";
+const PRIO_VALUES = ["P0", "P1", "P2", "P3"];
+
 /** 新建 / 编辑弹窗的两种打开态共用一个 state：new 无初值，edit 带整行。 */
 type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
 
-/** steps JSON 文本域的编辑态：文本 + 本地预检问题（与后端 validateCommands 同源规则）。 */
-type StepsDraft = { text: string; issues: ReturnType<typeof validateCommands> };
+/** 编辑基线：打开弹窗那一刻库里的字段快照，PATCH 只带真改过的键。 */
+type BaseSnap = {
+  name: string;
+  priority: string;
+  enabled: boolean;
+  stepsJson: string;
+  moduleId: string | null;
+  envId: string | null;
+  variablesJson: string;
+};
+
+function rowsFromVars(v: Record<string, string> | null): VarRow[] {
+  return v && typeof v === "object" ? Object.entries(v).map(([k, val]) => ({ k, v: String(val) })) : [];
+}
+
+/** 变量行 → 对象（全空行忽略；键值只取有效行）。 */
+function varsFromRows(rows: VarRow[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of rows) {
+    const k = r.k.trim();
+    if (!k) continue;
+    out[k] = r.v;
+  }
+  return out;
+}
+
+/** 变量行本地预检：键名必须匹配 VAR_NAME_RE（与后端同尺），不许重名。 */
+function varsProblem(rows: VarRow[]): string | null {
+  const seen = new Set<string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const k = rows[i].k.trim();
+    const v = rows[i].v;
+    if (!k && !v) continue;
+    if (!k) return "第 " + (i + 1) + " 行变量名不能为空";
+    if (!VAR_NAME_RE.test(k)) {
+      return "第 " + (i + 1) + " 行变量名「" + k + "」不合法（字母/下划线开头，仅字母数字下划线）";
+    }
+    if (seen.has(k)) return "变量名「" + k + "」重复";
+    seen.add(k);
+  }
+  return null;
+}
+
+function safeFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "scenario";
+}
+
+function asCommands(steps: unknown): UiCommand[] {
+  return Array.isArray(steps) ? (steps as UiCommand[]) : [];
+}
 
 function ScenariosWorkbench() {
   const { project, user } = useAuth();
@@ -69,6 +145,9 @@ function ScenariosWorkbench() {
   const canDelete = can(perms, "ui:scenario:delete");
   // 执行位与后端 ui_scenario_run 的 ctx.require 同位（suite_services.py:384/404）。
   const canRun = can(perms, "ui:scenario:run");
+  const canDebug = can(perms, "ui:scenario:debug");
+  const canEnvManage = can(perms, "env:config:update");
+  const canEnvCreate = can(perms, "env:config:create");
 
   const [items, setItems] = useState<Row[]>([]);
   const [recycled, setRecycled] = useState<Row[]>([]);
@@ -88,6 +167,13 @@ function ScenariosWorkbench() {
   // 列偏好（D690 验收修）：defaultHidden 声明了就要接 applyColumnPrefs 才生效，
   // 否则负责人/更新时间照画、首屏 9 列超 ≤8。与 uiCases/scenes 同一套 useColumnPrefs。
   const [colPref, setColPref] = useColumnPrefs("ui_scenario", UI_SCENARIO_COL_CHOICES.map((c) => c.key));
+
+  // 模块候选（正常树摊平；失败只剩「未分类」，不阻塞编辑/复制/移动）。
+  const [moduleOpts, setModuleOpts] = useState<{ value: string; label: string }[]>([]);
+  // 元素名表（步骤摘要里显示元素名，而非 uuid）——与 uiCaseDetail 同口径。
+  const [names, setNames] = useState<Record<string, string>>({});
+  // 本页入队过、尚未停止/未知终态的场景执行号：行内「停止」据此给出。
+  const [runningRuns, setRunningRuns] = useState<Record<string, string>>({});
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -114,6 +200,26 @@ function ScenariosWorkbench() {
         for (const x of m.items) map[x.user_id] = x.name ?? x.account ?? x.user_id;
         setMembers(membersReady(map));
       } catch { setMembers(MEMBERS_FAILED); }
+    })();
+  }, [pid]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const t = await uiApi.moduleTree(pid, false);
+        setModuleOpts(flatten(t.tree.map(toModNode)));
+      } catch { /* 选项为空：下拉仍可清成未分类 */ }
+    })();
+  }, [pid]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const r = await uiApi.listElements({ project_id: pid, size: 200 });
+        const m: Record<string, string> = {};
+        for (const e of r.items) m[e.id] = e.name;
+        setNames(m);
+      } catch { /* 名字回落成「元素 <id>」，summary 已处理 */ }
     })();
   }, [pid]);
 
@@ -145,90 +251,214 @@ function ScenariosWorkbench() {
     { title: "步骤数", dataIndex: "step_count" },
     { title: "更新时间", dataIndex: "updated_at" },
   ];
+  function batchExportCsv(): void {
+    exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景");
+  }
 
   // —— 新建 / 编辑（一个弹窗两种用途；PATCH 只带改过的字段）——
   const [form, setForm] = useState<FormOpen>(null);
   const [fName, setFName] = useState("");
   const [fPriority, setFPriority] = useState("P2");
   const [fEnabled, setFEnabled] = useState(true);
-  const [steps, setSteps] = useState<StepsDraft>({ text: "[]", issues: [] });
+  const [fModuleId, setFModuleId] = useState<string | null>(null);
+  const [fEnvId, setFEnvId] = useState<string | null>(null);
+  const [steps, setSteps] = useState<UiCommand[]>([]);
+  const [varsRows, setVarsRows] = useState<VarRow[]>([]);
+  const [varsTouched, setVarsTouched] = useState(false);
+  const [base, setBase] = useState<BaseSnap | null>(null);
+  const [saveIssues, setSaveIssues] = useState<UiIssue[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const openSeq = useRef(0);
 
-  /** steps 文本 → 预检。解析失败也算一条 issue（后端 422 的前置，本地先说人话）。 */
-  function revalidate(text: string): StepsDraft {
-    try {
-      const parsed = JSON.parse(text);
-      return { text, issues: validateCommands(parsed) };
-    } catch (e) {
-      return { text, issues: [{ index: -1, code: "bad_json",
-        message: "命令序列必须是合法 JSON 数组（§7.2）：" + (e instanceof Error ? e.message : String(e)) }] };
-    }
+  const descriptor = useMemo<StepDescriptor<UiCommand>>(() => ({
+    labels: LABELS,
+    insertable: INSERTABLE_UI,
+    categories: COMMAND_CATEGORIES,
+    descriptions: COMMAND_HINTS,
+    defaultAppendType: "open",
+    makeRow: newCommand,
+    idPrefix: "u",
+    summary: (s) => cmdSummary(s, names),
+    validate: validateCommands,
+    toggleable: true,
+    renderParams: (s, { testIdPrefix, onChange }) => (
+      <CommandParams cmd={s} testIdPrefix={testIdPrefix}
+        onChange={onChange}
+        onElementNames={(n, id) => setNames((m) => ({ ...m, [id]: n }))} />
+    ),
+  }), [names]);
+
+  function applyBaseFromRow(r: Row): void {
+    setBase({
+      name: r.name,
+      priority: r.priority,
+      enabled: r.enabled,
+      stepsJson: JSON.stringify(asCommands(r.steps)),
+      moduleId: r.module_id ?? null,
+      envId: r.env_id ?? null,
+      variablesJson: JSON.stringify(r.variables ?? null),
+    });
   }
 
-  function openNew(): void {
-    setFName(""); setFPriority("P2"); setFEnabled(true);
-    setSteps({ text: "[]", issues: [] });
+  function openNew(pre?: { name?: string; priority?: string; enabled?: boolean; steps?: UiCommand[]; vars?: VarRow[] }): void {
+    openSeq.current += 1;
+    setFName(pre?.name ?? ""); setFPriority(pre?.priority ?? "P2");
+    setFEnabled(pre?.enabled ?? true);
+    setFModuleId(null); setFEnvId(null);
+    setSteps(pre?.steps ?? []);
+    setVarsRows(pre?.vars ?? []);
+    setVarsTouched(pre?.vars !== undefined);
+    setBase(null);
+    setSaveIssues(null);
     setForm({ mode: "new" });
   }
   function openEdit(r: Row): void {
+    const seq = openSeq.current + 1;
+    openSeq.current = seq;
     setFName(r.name); setFPriority(r.priority); setFEnabled(r.enabled);
+    setFModuleId(r.module_id ?? null); setFEnvId(r.env_id ?? null);
+    setSteps(asCommands(r.steps));
+    setVarsRows(rowsFromVars(r.variables));
+    setVarsTouched(false);
+    applyBaseFromRow(r);
+    setSaveIssues(null);
+    setForm({ mode: "edit", row: r });
     // 列表侧 steps 可能为空数组（列表省逐行校验），但编辑要真值——打开时现拉一次详情。
     void (async () => {
       try {
         const full = await uiScenarioApi.get(pid, r.id);
-        setSteps(revalidate(JSON.stringify(full.steps ?? [], null, 2)));
+        if (openSeq.current !== seq) return;
+        setFName(full.name); setFPriority(full.priority); setFEnabled(full.enabled);
+        setFModuleId(full.module_id ?? null); setFEnvId(full.env_id ?? null);
+        setSteps(asCommands(full.steps));
+        setVarsRows(rowsFromVars(full.variables));
+        setVarsTouched(false);
+        applyBaseFromRow(full);
       } catch {
-        // 详情拉不到就退回行内 steps（可能不准，但弹窗不该因一次取数失败打不开）。
-        setSteps(revalidate(JSON.stringify(r.steps ?? [], null, 2)));
+        // 详情拉不到就保留行内数据（可能不准，但弹窗不该因一次取数失败打不开）。
       }
     })();
-    setForm({ mode: "edit", row: r });
+  }
+
+  function closeForm(): void {
+    openSeq.current += 1;
+    setForm(null);
+    setSaveIssues(null);
+  }
+
+  const stepsIssues = useMemo(() => validateCommands(steps), [steps]);
+  const stepsJson = useMemo(() => JSON.stringify(steps), [steps]);
+  const stepsDirty = base !== null && stepsJson !== base.stepsJson;
+
+  function changeVars(next: VarRow[]): void {
+    setVarsRows(next);
+    setVarsTouched(true);
   }
 
   async function submitForm(): Promise<void> {
     if (!form) return;
     const v = fName.trim();
     if (!v) { message.warning("场景名必填"); return; }
-    let parsedSteps: Array<Record<string, unknown>>;
-    try {
-      parsedSteps = JSON.parse(steps.text);
-    } catch { message.warning("命令序列不是合法 JSON，先修好再保存"); return; }
+    const vp = varsProblem(varsRows);
+    if (vp) { message.warning(vp); return; }
     // 本地预检：与后端同一把尺。有 issue 就拦下来（后端是最终真相，但本地先说人话）。
-    const issues = validateCommands(parsedSteps);
-    if (issues.length > 0) {
-      message.warning("命令序列有问题：" + (issues[0]?.message ?? "见预检提示"));
-      setSteps((s) => ({ ...s, issues }));
+    if (stepsIssues.length > 0) {
+      message.warning("命令序列有问题：" + (stepsIssues[0]?.message ?? "见预检提示"));
       return;
     }
+    const varsObj = varsFromRows(varsRows);
+    const varsJson = JSON.stringify(varsRows.some((r) => r.k.trim() || r.v) ? varsObj : null);
     setBusy(true);
+    setSaveIssues(null);
     try {
       if (form.mode === "new") {
-        await uiScenarioApi.create({
+        const body: Parameters<typeof uiScenarioApi.create>[0] = {
           project_id: pid, name: v, priority: fPriority, enabled: fEnabled,
-          steps: parsedSteps,
-        });
+          steps: steps as unknown as Array<Record<string, unknown>>,
+          module_id: fModuleId, env_id: fEnvId,
+          variables: varsTouched ? varsObj : null,
+        };
+        await uiScenarioApi.create(body);
         message.success("场景已创建");
       } else {
         const r = form.row;
         // PATCH 缺省 = 不改：只带真改过的键。清空 steps 必须走 steps_set=true（声明位语义）。
-        const body: Parameters<typeof uiScenarioApi.update>[1] = { project_id: pid };
-        if (v !== r.name) body.name = v;
-        if (fPriority !== r.priority) body.priority = fPriority;
-        if (fEnabled !== r.enabled) body.enabled = fEnabled;
-        const newSteps = JSON.stringify(parsedSteps);
-        if (newSteps !== JSON.stringify(r.steps ?? [])) {
-          body.steps = parsedSteps;
-          body.steps_set = true;
-        }
+        const build = (b: BaseSnap): Parameters<typeof uiScenarioApi.update>[1] => {
+          const body: Parameters<typeof uiScenarioApi.update>[1] = { project_id: pid };
+          if (v !== b.name) body.name = v;
+          if (fPriority !== b.priority) body.priority = fPriority;
+          if (fEnabled !== b.enabled) body.enabled = fEnabled;
+          if (fModuleId !== b.moduleId) { body.module_id = fModuleId; body.module_set = true; }
+          if (fEnvId !== b.envId) { body.env_id = fEnvId; body.env_set = true; }
+          if (stepsJson !== b.stepsJson) {
+            body.steps = steps as unknown as Array<Record<string, unknown>>;
+            body.steps_set = true;
+          }
+          if (varsTouched && varsJson !== b.variablesJson) {
+            body.variables = varsJson === "null" ? null : varsObj;
+            body.variables_set = true;
+          }
+          return body;
+        };
+        const snap: BaseSnap = base ?? {
+          name: r.name, priority: r.priority, enabled: r.enabled,
+          stepsJson: JSON.stringify(asCommands(r.steps)), moduleId: r.module_id ?? null,
+          envId: r.env_id ?? null, variablesJson: JSON.stringify(r.variables ?? null),
+        };
+        const body = build(snap);
         // 一个字段都没改就不发这个 PATCH：空 body 的请求「收了、什么都没做」。
-        if (Object.keys(body).length === 1) { setForm(null); return; }
+        if (Object.keys(body).length === 1) { closeForm(); return; }
         await uiScenarioApi.update(r.id, body);
         message.success("场景已保存");
       }
-      setForm(null);
+      closeForm();
       await load();
-    } catch { /* 409 重名（含回收站墓碑）/422 命令序列：client 已 toast，弹窗留着改名重试 */ }
-    finally { setBusy(false); }
+    } catch (e) {
+      if (e instanceof ApiErr && Array.isArray((e.details as { issues?: unknown })?.issues)) {
+        setSaveIssues((e.details as { issues: UiIssue[] }).issues);
+      }
+      /* 409 重名（含回收站墓碑）/422 命令序列：client 已 toast，弹窗留着改名重试 */
+    } finally { setBusy(false); }
+  }
+
+  // 场景 JSON 导出（单条，浏览器下载；形状就是导入端认的那份 {name,priority,enabled,steps,variables}）。
+  async function exportOne(r: Row): Promise<void> {
+    try {
+      const full = await uiScenarioApi.get(pid, r.id);
+      const data = {
+        name: full.name, priority: full.priority, enabled: full.enabled,
+        steps: full.steps ?? [], variables: full.variables ?? null,
+      };
+      downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+        safeFileName(full.name) + ".json");
+      message.success("已导出场景 JSON");
+    } catch { /* 取详情失败：client 已 toast */ }
+  }
+
+  // 场景 JSON 导入：客户端解析后预填「新建场景」表单（落库仍走既有 create 接口）。
+  function importScenario(text: string): void {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch (e) {
+      message.warning("导入文件不是合法 JSON：" + (e instanceof Error ? e.message : String(e)));
+      return;
+    }
+    const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown> : null;
+    const rawSteps = obj ? obj.steps : parsed;
+    if (!Array.isArray(rawSteps)) {
+      message.warning("导入文件里没有 steps 命令数组（应为场景 JSON 或命令数组）");
+      return;
+    }
+    const stepsIn = rawSteps as UiCommand[];
+    const name = obj && typeof obj.name === "string" ? obj.name.slice(0, 200) : "";
+    const priority = obj && typeof obj.priority === "string" && PRIO_VALUES.includes(obj.priority)
+      ? obj.priority : "P2";
+    const enabled = obj && typeof obj.enabled === "boolean" ? obj.enabled : true;
+    const vars = obj && obj.variables && typeof obj.variables === "object" && !Array.isArray(obj.variables)
+      ? Object.entries(obj.variables as Record<string, unknown>).map(([k, val]) => ({ k, v: String(val) }))
+      : [];
+    openNew({ name, priority, enabled, steps: stepsIn, vars });
+    message.success("已读入导入文件，核对后点「保存」创建场景");
   }
 
   // D308：列表直切启用/停用（与 uiCases 同口径）。乐观改那一格 + 失败整页重拉——
@@ -301,11 +531,88 @@ function ScenariosWorkbench() {
     });
   }
 
+  // —— 批量移动到模块（POST /ui-scenarios/batch-move，全有或全无）——
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string>(MOVE_UNFILED);
+  const [moving, setMoving] = useState(false);
+  const moveOptions = [{ value: MOVE_UNFILED, label: "未分类" }, ...moduleOpts];
+  const moveCount = rows.filter((r) => sel.selected.includes(r.id) && r.status === "normal").length;
+
+  async function submitMove(): Promise<void> {
+    const ids = rows.filter((r) => sel.selected.includes(r.id) && r.status === "normal").map((r) => r.id);
+    if (!ids.length) return;
+    setMoving(true);
+    try {
+      const out = await uiScenarioApi.batchMove(pid, ids, moveTarget === MOVE_UNFILED ? null : moveTarget);
+      message.success("已移动 " + out.moved + " 个场景");
+      setMoveOpen(false);
+      sel.clear();
+      await load();
+    } catch { /* 404 整批不动等由 client 弹原话 */ }
+    finally { setMoving(false); }
+  }
+
+  // —— 复制场景（POST /ui-scenarios/{id}/copy）：默认「源名 - 副本」，落点默认跟随源 ——
+  const [copySrc, setCopySrc] = useState<Row | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copyModule, setCopyModule] = useState<string>(COPY_FOLLOW);
+  const [copying, setCopying] = useState(false);
+  const copyModuleOptions = [{ value: COPY_FOLLOW, label: "跟随源所在模块" },
+    { value: MOVE_UNFILED, label: "未分类" }, ...moduleOpts];
+
+  function openCopy(r: Row): void {
+    setCopySrc(r);
+    setCopyName(r.name + " - 副本");
+    setCopyModule(COPY_FOLLOW);
+  }
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    setCopying(true);
+    try {
+      const body: Parameters<typeof uiScenarioApi.copy>[1] = {
+        project_id: pid,
+        name: copyName.trim() ? copyName.trim() : null,
+      };
+      if (copyModule !== COPY_FOLLOW) {
+        body.module_id = copyModule === MOVE_UNFILED ? null : copyModule;
+        body.module_set = true;
+      }
+      const out = await uiScenarioApi.copy(copySrc.id, body);
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null);
+      await load();
+    } catch { /* 409 重名等：client 已 toast，弹窗留着改名重试 */ }
+    finally { setCopying(false); }
+  }
+
+  // —— 调试（POST /ui-scenarios/{id}/debug）：进程内真跑、不计结论 ——
+  const [dbgOpen, setDbgOpen] = useState(false);
+  const [dbgRunning, setDbgRunning] = useState(false);
+  const [dbgResult, setDbgResult] = useState<UiDebugResult | null>(null);
+  const [dbgError, setDbgError] = useState<string | null>(null);
+  const [dbgNote, setDbgNote] = useState<string | null>(null);
+
+  async function debugScenario(r: Row): Promise<void> {
+    setDbgOpen(true); setDbgRunning(true); setDbgResult(null); setDbgError(null);
+    setDbgNote("调试用真浏览器跑库里已保存的序列（不产生正式结论）。");
+    try {
+      const res = await uiScenarioApi.debug(pid, r.id);
+      setDbgResult(res);
+    } catch (e) {
+      setDbgError(e instanceof ApiErr ? e.message : "调试发起失败");
+    } finally {
+      setDbgRunning(false);
+    }
+  }
+
   // —— 执行：一个场景一条 run（执行入口住在 suite_services，G08 批）。
   // 这里不做环境覆盖：缺省 env_id = 场景自己保存的环境；要覆盖去执行编排页。
   async function runScenario(r: Row): Promise<void> {
     try {
       const out = await uiScenarioApi.run(r.id, { project_id: pid, scenario_id: r.id });
+      if (out.status === "queued" || out.status === "running" || out.run_id) {
+        setRunningRuns((m) => ({ ...m, [r.id]: out.run_id }));
+      }
       message.success(`「${r.name}」已入队执行（执行号 ${out.run_id.slice(0, 8)}…），逐条结果到 UI 报告页按时间看`);
     } catch { /* 整批没跑成（场景被回收 409 / 执行器不可用 503 等），client 已 toast */ }
   }
@@ -324,6 +631,29 @@ function ScenariosWorkbench() {
     });
   }
 
+  /** 停止：对本页入队过的 run 发取消（步骤边界生效；已终态 409 原话回显）。 */
+  async function stopScenario(r: Row): Promise<void> {
+    const rid = runningRuns[r.id];
+    if (!rid) return;
+    try {
+      await sceneApi.cancelRun(rid, { project_id: pid });
+      message.success("已请求停止（步骤边界生效）");
+      setRunningRuns((m) => {
+        const next = { ...m };
+        delete next[r.id];
+        return next;
+      });
+    } catch { /* 已终态 409 等：client 已 toast；下方仍清掉本地跟踪，避免僵尸按钮 */ }
+    finally {
+      setRunningRuns((m) => {
+        if (!m[r.id]) return m;
+        const next = { ...m };
+        delete next[r.id];
+        return next;
+      });
+    }
+  }
+
   // —— 彻底删除：逐字输名（同套件/元素库口径）；没有陪葬动作，回执也没有 detached 计数。——
   const [purge, setPurge] = useState<Row | null>(null);
   const [purgeName, setPurgeName] = useState("");
@@ -339,6 +669,18 @@ function ScenariosWorkbench() {
       await load();
     } catch { /* name_mismatch 等保持弹窗打开，改名重试或取消 */ }
     finally { setPurging(false); }
+  }
+
+  // 导入文件选择（原生 input，仅本页 JSON 预填）。
+  const importRef = useRef<HTMLInputElement>(null);
+  async function pickImportFile(f: File): Promise<void> {
+    if (f.type.startsWith("image/") || f.type === "application/pdf") {
+      message.warning("「" + f.name + "」不是文本文件，读不了"); return;
+    }
+    const text = await f.text();
+    if (text.includes("\u0000")) { message.warning("「" + f.name + "」看着是二进制，读不了"); return; }
+    if (text.trim() === "") { message.warning("「" + f.name + "」是空文件，没读进来"); return; }
+    importScenario(text);
   }
 
   // 列定义（D690 验收修：提取为 allCols 供 applyColumnPrefs 消费，首屏默认收起负责人/更新时间）。
@@ -397,7 +739,7 @@ function ScenariosWorkbench() {
                       separatorBefore: canUpdate, testId: "ui-scenario-purge",
                       onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
                 ) : null)
-                : (canUpdate || canDelete || canRun ? (
+                : (canUpdate || canDelete || canRun || canDebug || canCreate || runningRuns[r.id] ? (
                   <RowActions testId="ui-scenario-row-actions"
                     primary={canUpdate ? { label: "编辑", testId: "ui-scenario-edit",
                       onClick: () => openEdit(r) } : undefined}
@@ -405,8 +747,19 @@ function ScenariosWorkbench() {
                       ...(canRun ? [{ key: "run", label: "执行",
                         testId: "ui-scenario-row-run-" + r.id,
                         onClick: () => confirmRun(r) }] : []),
+                      ...(runningRuns[r.id] && canRun ? [{ key: "stop", label: "停止",
+                        testId: "ui-scenario-row-stop-" + r.id,
+                        onClick: () => void stopScenario(r) }] : []),
+                      ...(canDebug ? [{ key: "debug", label: "调试",
+                        testId: "ui-scenario-row-debug-" + r.id,
+                        onClick: () => void debugScenario(r) }] : []),
+                      ...(canCreate ? [{ key: "copy", label: "复制",
+                        testId: "ui-scenario-row-copy-" + r.id,
+                        onClick: () => openCopy(r) }] : []),
+                      { key: "export", label: "导出 JSON", testId: "ui-scenario-row-export-" + r.id,
+                        onClick: () => void exportOne(r) },
                       ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                        separatorBefore: canUpdate || canRun, testId: "ui-scenario-delete",
+                        separatorBefore: canUpdate || canRun || canDebug || canCreate, testId: "ui-scenario-delete",
                         onClick: () => void removeOne(r) }] : []),
                     ]} />
                 ) : null)
@@ -428,8 +781,20 @@ function ScenariosWorkbench() {
               {inRecycled ? "退出回收站" : "♻ 回收站"}
             </Button>
             {canCreate && !inRecycled && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new"
-                onClick={openNew}>新建场景</Button>
+              <>
+                <Button data-testid="ui-scenario-import" onClick={() => importRef.current?.click()}>
+                  导入 JSON
+                </Button>
+                <input ref={importRef} type="file" accept=".json,application/json" style={{ display: "none" }}
+                  data-testid="ui-scenario-import-input"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void pickImportFile(f);
+                    e.target.value = "";
+                  }} />
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new"
+                  onClick={() => openNew()}>新建场景</Button>
+              </>
             )}
           </>)}>
           <Input.Search data-testid="ui-scenario-search" allowClear style={{ width: 220 }}
@@ -445,18 +810,28 @@ function ScenariosWorkbench() {
         {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           batchMenu={rowSelBatch(sel.bulk, shownRecycled
-            ? (canUpdate
-              ? [{ key: "restore", label: "批量恢复", testId: "ui-scenario-batch-restore", onClick: batchRestore }]
-              : [{
+            ? [
+              ...(canUpdate
+                ? [{ key: "restore", label: "批量恢复", testId: "ui-scenario-batch-restore", onClick: batchRestore }]
+                : []),
+              {
                 key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
-                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
-              }])
-            : (canDelete
-              ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-scenario-batch-recycle", onClick: batchRecycle }]
-              : [{
+                onClick: batchExportCsv,
+              },
+            ]
+            : [
+              ...(canUpdate
+                ? [{ key: "move", label: "批量移动到模块", testId: "ui-scenario-batch-move",
+                  onClick: () => { setMoveTarget(MOVE_UNFILED); setMoveOpen(true); } }]
+                : []),
+              {
                 key: "export", label: "导出所选", testId: "ui-scenario-batch-export",
-                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 场景"),
-              }]), "ui-scenario-batch-bar", batchBusy)}
+                onClick: batchExportCsv,
+              },
+              ...(canDelete
+                ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-scenario-batch-recycle", onClick: batchRecycle }]
+                : []),
+            ], "ui-scenario-batch-bar", batchBusy)}
           rowSelection={sel.rowSelection}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="场景列表没取到，以上方的加载失败提示为准"
@@ -475,7 +850,7 @@ function ScenariosWorkbench() {
                 <Button size="small" data-testid="ui-scenario-empty-clear" onClick={() => setKw("")}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new-empty"
-                  onClick={openNew}>新建场景</Button>
+                  onClick={() => openNew()}>新建场景</Button>
               ) : undefined} />
           ) }}
           columns={applyColumnPrefs(allCols, colPref)}
@@ -492,43 +867,116 @@ function ScenariosWorkbench() {
       </ListPanel>
 
       {/* 新建 / 编辑场景共用一扇窗：字段一样，只是初值与提交的请求不同。
-          同名撞 409（含回收站墓碑）由 client toast 说人话，弹窗留在原地改名重试。 */}
-      <ModalShell centered open={form !== null} size="sm"
+          同名撞 409（含回收站墓碑）由 client toast 说人话，弹窗留在原地改名重试。
+          步骤区改为共享 StepListEditor（与 uiCaseDetail 同款参数面板/校验），不再是 JSON 文本域。 */}
+      <ModalShell centered open={form !== null} size="xl"
         title={form?.mode === "edit" ? "编辑场景" : "新建场景"}
         data-testid="ui-scenario-form-modal"
         okText="保存" cancelText="取消" confirmLoading={busy}
         okButtonProps={{ "data-testid": "ui-scenario-form-ok" }}
-        onOk={() => void submitForm()} onCancel={() => setForm(null)}>
-        <Space direction="vertical" style={{ width: "100%" }}>
-          <Input data-testid="ui-scenario-form-name" maxLength={200} value={fName} autoFocus
-            placeholder="场景名，如「登录冒烟场景」（项目内唯一）" onChange={(e) => setFName(e.target.value)} />
-          <Space size={6}>
-            <Typography.Text type="secondary" className="tp-text-sm">优先级</Typography.Text>
-            <Select data-testid="ui-scenario-form-priority" style={{ width: 90 }} value={fPriority}
-              onChange={setFPriority}
-              options={[{ value: "P0" }, { value: "P1" }, { value: "P2" }, { value: "P3" }]} />
-            <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
-            <Switch size="small" checked={fEnabled} data-testid="ui-scenario-form-enabled"
-              onChange={setFEnabled} />
+        onOk={() => void submitForm()} onCancel={closeForm}>
+        <Space direction="vertical" style={{ width: "100%" }} size={10}>
+          <Space wrap size={8}>
+            <Input data-testid="ui-scenario-form-name" maxLength={200} value={fName} autoFocus
+              style={{ width: 260 }}
+              placeholder="场景名，如「登录冒烟场景」（项目内唯一）" onChange={(e) => setFName(e.target.value)} />
+            <Space size={6}>
+              <Typography.Text type="secondary" className="tp-text-sm">优先级</Typography.Text>
+              <Select data-testid="ui-scenario-form-priority" style={{ width: 84 }} value={fPriority}
+                onChange={setFPriority}
+                options={PRIO_VALUES.map((p) => ({ value: p }))} />
+            </Space>
+            <Space size={6}>
+              <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+              <Switch size="small" checked={fEnabled} data-testid="ui-scenario-form-enabled"
+                onChange={setFEnabled} />
+            </Space>
+            {form?.mode === "edit" && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-scenario-form-version">
+                版本 v{form.row.version}
+              </Typography.Text>
+            )}
           </Space>
-          <div>
-            <Typography.Text type="secondary" className="tp-text-sm">
-              {"命令序列（§7.2 JSON 数组，逐条 {cmd, target/locator, value…}）"}
-            </Typography.Text>
-            <Input.TextArea data-testid="ui-scenario-form-steps" rows={8} value={steps.text}
-              spellCheck={false} className="tp-text-sm"
-              placeholder={"[\n  { \"cmd\": \"goto\", \"target\": { \"type\": \"url\", \"value\": \"https://…\" } }\n]"}
-              onChange={(e) => setSteps(revalidate(e.target.value))} />
-            {steps.issues.length > 0 && (
-              <Alert type="warning" showIcon style={{ marginTop: 6 }} data-testid="ui-scenario-form-issues"
-                message={"命令序列有 " + steps.issues.length + " 处问题（保存前会被后端再拦一次）"}
-                description={<ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {steps.issues.slice(0, 5).map((it, i) => (
-                    <li key={i} className="tp-text-sm">第 {it.index < 0 ? "整体" : it.index + 1} 条：{it.message}</li>
-                  ))}
-                  {steps.issues.length > 5 && <li className="tp-text-sm">…还有 {steps.issues.length - 5} 处</li>}</ul>} />
+          <Space wrap size={8}>
+            <Space size={6}>
+              <Typography.Text type="secondary" className="tp-text-sm">模块</Typography.Text>
+              <Select data-testid="ui-scenario-form-module" style={{ width: 180 }} allowClear
+                placeholder="未分类" value={fModuleId ?? undefined} options={moduleOpts}
+                onChange={(v) => setFModuleId((v as string | undefined) ?? null)} />
+            </Space>
+            <Space size={6}>
+              <Typography.Text type="secondary" className="tp-text-sm">环境</Typography.Text>
+              <EnvSelect projectId={pid} value={fEnvId} onChange={(v) => setFEnvId(v ?? null)}
+                canManage={canEnvManage} canCreate={canEnvCreate} headersApply={false}
+                testId="ui-scenario-form-env" manageTestId="ui-scenario-form-env-manage" />
+            </Space>
+          </Space>
+          <div data-testid="ui-scenario-form-vars">
+            <Space size={8} align="center" style={{ marginBottom: 4 }}>
+              <Typography.Text type="secondary" className="tp-text-sm">场景变量</Typography.Text>
+              <Button size="small" data-testid="ui-scenario-var-add"
+                onClick={() => changeVars([...varsRows, { k: "", v: "" }])}>添加变量</Button>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                同名变量执行时覆盖环境变量；键名须为字母/下划线开头
+              </Typography.Text>
+            </Space>
+            {varsRows.length === 0 ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-scenario-var-empty">
+                未配置场景变量
+              </Typography.Text>
+            ) : (
+              <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                {varsRows.map((row, i) => (
+                  <Space key={i} size={6}>
+                    <Input size="small" style={{ width: 180 }} data-testid={"ui-scenario-var-key-" + i}
+                      placeholder="变量名" value={row.k}
+                      onChange={(e) => changeVars(varsRows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))} />
+                    <Input size="small" style={{ width: 240 }} data-testid={"ui-scenario-var-val-" + i}
+                      placeholder="值" value={row.v}
+                      onChange={(e) => changeVars(varsRows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))} />
+                    <Button size="small" data-testid={"ui-scenario-var-del-" + i}
+                      onClick={() => changeVars(varsRows.filter((_, j) => j !== i))}>删除</Button>
+                  </Space>
+                ))}
+              </Space>
             )}
           </div>
+          <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
+            canUpdate saveIssues={saveIssues} dirty={stepsDirty} />
+        </Space>
+      </ModalShell>
+
+      {/* 复制场景：默认「源名 - 副本」，落点默认跟随源，可选其他模块/未分类。 */}
+      <ModalShell centered open={copySrc !== null} size="sm" title="复制场景"
+        data-testid="ui-scenario-copy-modal"
+        okText="复制" cancelText="取消" confirmLoading={copying}
+        okButtonProps={{ "data-testid": "ui-scenario-copy-ok" }}
+        onOk={() => void submitCopy()} onCancel={() => setCopySrc(null)}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            步骤、变量、环境整份带走；副本从 v1 起算，负责人记为当前用户。
+          </Typography.Text>
+          <Input data-testid="ui-scenario-copy-name" maxLength={200} value={copyName}
+            placeholder="副本名称（留空 = 源名 + 「 - 副本」）"
+            onChange={(e) => setCopyName(e.target.value)} />
+          <Select data-testid="ui-scenario-copy-module" style={{ width: "100%" }}
+            value={copyModule} options={copyModuleOptions}
+            onChange={(v) => setCopyModule(String(v))} />
+        </Space>
+      </ModalShell>
+
+      {/* 批量移动到模块（全有或全无；未分类 = module_id 置空）。 */}
+      <ModalShell centered open={moveOpen} size="sm" title={"移动 " + moveCount + " 个场景到哪个模块？"}
+        data-testid="ui-scenario-move-modal"
+        okText="移动" cancelText="取消" confirmLoading={moving}
+        okButtonProps={{ "data-testid": "ui-scenario-move-ok", disabled: moveCount === 0 }}
+        onOk={() => void submitMove()} onCancel={() => setMoveOpen(false)}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 0 }}>
+            全有或全无：只要有一条已被回收或不存在，整批都不会移动。
+          </Typography.Paragraph>
+          <Select data-testid="ui-scenario-move-target" style={{ width: "100%" }}
+            value={moveTarget} options={moveOptions} onChange={(v) => setMoveTarget(String(v))} />
         </Space>
       </ModalShell>
 
@@ -551,6 +999,11 @@ function ScenariosWorkbench() {
             onPressEnter={() => { if (purgeName === (purge?.name ?? "\u0000")) void submitPurge(); }} />
         </Space>
       </ModalShell>
+
+      {dbgOpen && (
+        <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
+          error={dbgError} note={dbgNote} onClose={() => setDbgOpen(false)} />
+      )}
     </>
   );
 }

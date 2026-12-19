@@ -8,8 +8,8 @@
 // 本窗口不碰）。前端把这个语义如实兑现：调试时若有未保存修改，先保存再跑，
 // 并在面板与 toast 写明「本次发起前已代为保存」。绝不静默代存，也不演「跑了没存的东西」。
 // 复制/粘贴是**页内命令剪贴板**（§11.4.12 的「剪贴板: [粘贴(2)]」），不是 navigator.clipboard。
-// 行「启用勾选」不做：执行核没有 per-command disable 语义（ui_core 不读这类字段），
-// 画一个勾了不生效的勾选框就是假控件（§13 纪律 1），差异记录上报。
+// 行「启用勾选」：2026-12 起执行核支持 per-command disable（enabled=false → skip 行），
+// 共用件 descriptor.toggleable=true 打开步骤启停与批量步骤操作（批量启用/禁用/删除）。
 // 只读成员（无 ui:case:update）：保存/调试/新建/行操作**一个都不渲染**（隐藏不是禁用）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -183,6 +183,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     idPrefix: "u",
     summary: (s) => summary(s, names),
     validate: validateCommands,
+    toggleable: true,
     renderParams: (s, { testIdPrefix, onChange }) => (
       <CommandParams cmd={s} testIdPrefix={testIdPrefix}
         onChange={onChange}

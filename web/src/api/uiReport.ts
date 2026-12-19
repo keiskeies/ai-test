@@ -3,7 +3,7 @@
 // OpenAPI 里 200 响应是 unknown（schema.d.ts 提不出行类型），照 perfReport.ts 的手写镜像约定，
 // 字段与后端 report_schemas.py 逐字段一致（UiReportListIn / UiReportItemOut / UiReportGetIn /
 // UiReportGetOut / UiReportStepOut / UiReportArtifactOut）。
-import { get } from "./client";
+import { get, patch, post } from "./client";
 import type { Page } from "./api";
 
 /** 列表行（UiReportItemOut）。subject_name 是执行时快照——用例删了报告名还在（§14 自包含）。 */
@@ -16,6 +16,8 @@ export interface UiReportItem {
    *  落好前后端才出这个键；缺省时前端按 null 处理，不编造。 */
   title?: string | null;
   trigger: string;
+  /** 2026-12：报告页同时收 ui_case 与 ui_scenario；缺省按 ui_case 兼容旧响应形状。 */
+  subject_type?: string;
   env_name: string | null;
   created_by_name: string | null;
   status: string;
@@ -37,6 +39,10 @@ export interface UiReportStep {
   message: string | null;
   /** null = 没存；[] = 真·零断言。两态不许混写。 */
   assertions: unknown;
+  /** 2026-12：步骤级动作参数快照（命令原始 JSON）；老行缺键 = null。 */
+  command?: Record<string, unknown> | null;
+  /** 2026-12：步骤日志行（message 原文数组）；老行缺键 = null。 */
+  logs?: string[] | null;
 }
 
 /** 制品引用（UiReportArtifactOut）：ref 是 artifacts 根下相对路径。
@@ -55,7 +61,10 @@ export interface UiReportDetail {
   id: string;
   subject_id: string;
   subject_name: string;
+  title?: string | null;
   trigger: string;
+  /** 2026-12：ui_case | ui_scenario（对象链接按它去对应页面）。 */
+  subject_type?: string;
   env_id: string | null;
   env_name: string | null;
   created_by_name: string | null;
@@ -69,6 +78,8 @@ export interface UiReportDetail {
   stats: Record<string, unknown> | null;
   pass_rate: number | null;
   summary_graph: Record<string, unknown> | null;
+  /** 2026-12：报告总结（ui_report_meta，迁移 0128）；null = 没写过。 */
+  summary?: string | null;
   steps: UiReportStep[];
   artifacts: UiReportArtifact[];
 }
@@ -107,7 +118,18 @@ export const uiReportApi = {
   list: (f: UiReportListQuery) =>
     get<Page<UiReportItem>>("/ui-reports?" + qs(f), { silent: true }),
 
-  /** 详情：概要 + 命令步明细 + 制品引用；跨项目/非 ui_case 的 run_id 一律 404（不泄露存在性）。 */
+  /** 详情：概要 + 命令步明细 + 制品引用；跨项目/非 UI 资产的 run_id 一律 404（不泄露存在性）。 */
   get: (projectId: string, runId: string) =>
     get<UiReportDetail>("/ui-reports/" + enc(runId) + "?project_id=" + enc(projectId)),
+
+  /** 2026-12：保存/清空报告总结（PATCH /ui-reports/{run_id}/summary，权限 api:run:update；
+   *  上限 60000 字符，后端 422 超限）。summary=null 清空。 */
+  updateSummary: (projectId: string, runId: string, summary: string | null) =>
+    patch<{ ok: boolean; run_id: string; summary: string | null }>(
+      "/ui-reports/" + enc(runId) + "/summary", { project_id: projectId, summary }),
+
+  /** 2026-12：批量从列表移除（hidden 投影，不物理删——P1-5 裁定 D）。返回实际被隐藏的条数。 */
+  batchHide: (projectId: string, runIds: string[]) =>
+    post<{ ok: boolean; hidden: number }>("/ui-reports/batch-hide",
+      { project_id: projectId, run_ids: runIds }),
 };

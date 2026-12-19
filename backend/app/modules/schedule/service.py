@@ -85,10 +85,11 @@ register(SCHEDULE_LIST_FILTER)
 # D345 增 openapi_sync（OpenAPI 在线同步源到点拉取：走 api_test 的 openapi_sync_run 引擎，
 # 经 REGISTRY 按名调，schedule 不反向 import api_test——契约 1，见 §145）。
 # 表列是复数语义，服务面收窄。
-SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "ui_case", "openapi_sync", "retention_cleanup", "report_email")
+SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "ui_case", "ui_scenario", "openapi_sync", "retention_cleanup", "report_email")
 # 主体类型 → 展示名（422 文案与回执共用；与 SUBJECT_TYPES 同步由下面的 assert 钉住）。
 SUBJECT_LABELS = {"scenario": "场景", "plan": "测试计划", "plan_report": "计划报告",
-                  "perf_case": "性能", "ui_case": "UI 用例", "openapi_sync": "OpenAPI同步", "retention_cleanup": "保留期清理",
+                  "perf_case": "性能", "ui_case": "UI 用例", "ui_scenario": "UI 场景",
+                  "openapi_sync": "OpenAPI同步", "retention_cleanup": "保留期清理",
                   "report_email": "企业邮件报告"}
 assert frozenset(SUBJECT_LABELS) == frozenset(SUBJECT_TYPES)
 
@@ -370,6 +371,9 @@ SCENARIO_RUN_TASK_NAME = "scenario.run"
 PERF_CASE_RUN_TASK_NAME = "perf_case.run"
 # MeterSphere 复刻 W1：UI 用例定时执行（worker 侧 ui_case.run 任务，见 app/worker.py）。
 UI_CASE_RUN_TASK_NAME = "ui_case.run"
+# UI 场景定时执行：worker 侧同名任务 ui_scenario.run（与 debug_services.
+# UI_SCENARIO_RUN_TASK_NAME 逐字相等，跨模块键）。
+UI_SCENARIO_RUN_TASK_NAME = "ui_scenario.run"
 
 
 def _celery_client():
@@ -461,6 +465,15 @@ async def _ui_case_brief(db: AsyncSession, project_id: str,
     row = (await db.execute(
         text("SELECT name, status FROM ui_case WHERE id=:c AND project_id=:p"),
         {"c": case_id, "p": project_id})).first()
+    return (str(row[0]), str(row[1])) if row is not None else None
+
+
+async def _ui_scenario_brief(db: AsyncSession, project_id: str,
+                             scenario_id: str) -> tuple[str, str] | None:
+    """UI 场景名 + status（表名 SQL，不 import ui_test；口径同 _ui_case_brief）。"""
+    row = (await db.execute(
+        text("SELECT name, status FROM ui_scenario WHERE id=:s AND project_id=:p"),
+        {"s": scenario_id, "p": project_id})).first()
     return (str(row[0]), str(row[1])) if row is not None else None
 
 
@@ -956,6 +969,64 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                 await db.commit()
                 try:
                     _celery_client().send_task(UI_CASE_RUN_TASK_NAME, args=[rid, actor],
+                                               queue=get_settings().task_queue)
+                except Exception as e:
+                    orphan = await db.get(type(rec), rid)
+                    if orphan is not None:
+                        await db.delete(orphan)
+                    receipt = {"ok": False, "reason": "投递失败：" + str(e)[:180],
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                receipt = {"ok": True, "run_id": rid,
+                           "fired_at": datetime.now(UTC).isoformat()}
+                fresh = await db.get(ScheduleTask, task_id)
+                await update_last_run(db, fresh, receipt)
+                await write_audit(db, user_id=None, action="schedule_task.run",
+                                  target=project_id, ok=True,
+                                  diff={"task_id": task_id, "run_id": rid, "cron": cron},
+                                  entry="schedule")
+                await db.commit()
+                return receipt
+            if row.subject_type == "ui_scenario":
+                # 2026-12：UI 场景定时执行。与 ui_case 腿逐字同款——预建 run 行
+                # （subject_type="ui_scenario"，trigger="schedule"）→ 投 ui_scenario.run →
+                # 回执带 run_id。场景 status 同样只有 normal/recycled 两态，分开口径。
+                brief = await _ui_scenario_brief(db, project_id, row.subject_id)
+                if brief is None or brief[1] != "normal":
+                    reason = ("UI 场景不存在，未投递" if brief is None
+                              else "UI 场景在回收站，未投递——恢复场景或改绑别的场景")
+                    receipt = {"ok": False, "reason": reason,
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                env_name = None
+                if row.env_id:
+                    env_name = await _env_name(db, project_id, row.env_id)
+                actor = await _creator_actor(db, row.created_by)
+                rec = await new_run(db, project_id=project_id, subject_type="ui_scenario",
+                                    subject_id=row.subject_id, subject_name=brief[0],
+                                    env_id=row.env_id, env_name=env_name,
+                                    trigger="schedule", created_by=row.created_by,
+                                    request_snapshot={"schedule_task_id": task_id},
+                                    request_snapshot_grade="metadata",
+                                    report_id=None)
+                rid = rec.id
+                await db.commit()
+                try:
+                    _celery_client().send_task(UI_SCENARIO_RUN_TASK_NAME, args=[rid, actor],
                                                queue=get_settings().task_queue)
                 except Exception as e:
                     orphan = await db.get(type(rec), rid)
