@@ -532,7 +532,7 @@ function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
           <Space direction="vertical" size={10} style={{ width: "100%", marginTop: 12 }}>
             {diff.fields.map((f) => (
               <div key={f.field} data-testid={"fcd-diff-" + f.field}
-                style={f.changed ? { background: "#fffbe6", padding: 6, borderRadius: 4 } : undefined}>
+                style={f.changed ? { background: "#fffbe6", padding: 6, borderRadius: "var(--tp-radius-sm)" } : undefined}>
                 <Typography.Text strong className="tp-text-sm">{f.label}</Typography.Text>
                 <div style={{ display: "flex", gap: 16, marginTop: 4 }}>
                   {(["left", "right"] as const).map((side) => (
