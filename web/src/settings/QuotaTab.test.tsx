@@ -39,7 +39,7 @@ function qrow(over: Record<string, unknown> = {}) {
   };
 }
 const EMPTY_LIMITS = { member: null, project: null, api: null, performance: null, resource_pool: null };
-const ALL_MODULES = { api: true, performance: true, ui: true, functional: true, defect: true };
+const ALL_MODULES = { workstation: true, track: true, api: true, ui: true, performance: true, report: true };
 
 let qRows: ReturnType<typeof qrow>[] = [qrow()];
 let listErr = false;
@@ -194,9 +194,10 @@ describe("配额 Tab：编辑抽屉（QuotaEditDrawer）", () => {
     expect(exceeded.textContent).toContain("已超限");
     expect(exceeded.textContent).toContain("接口数");
     expect(exceeded.textContent).toContain("只告警不阻断");
-    // 模块开关：五枚
+    // 模块开关：0130 对齐 MS 六个模块（workstation/track/api/ui/performance/report）
     expect(screen.getByTestId("quota-module-api")).toBeTruthy();
-    expect(screen.getByTestId("quota-module-defect")).toBeTruthy();
+    expect(screen.getByTestId("quota-module-track")).toBeTruthy();
+    expect(screen.getByTestId("quota-module-report")).toBeTruthy();
     expect(screen.getByTestId("quota-hard")).toBeTruthy();
   });
 

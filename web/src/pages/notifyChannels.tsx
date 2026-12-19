@@ -272,6 +272,11 @@ function ChannelDrawer({ open, editing, onClose, onSaved }: {
                   placeholder={f.placeholder} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} />}
           </div>
         ))}
+        {type === "EMAIL" && (
+          <Alert type="info" showIcon data-testid="notify-email-global-note"
+            message="本渠道使用自己的 SMTP 配置；与「系统参数 / 全局邮件」相互独立"
+            description="全局邮件（系统参数页）是平台级配置，当前只用于该页的测试连接/测试发信，不会覆盖这里的邮箱渠道；本渠道的发送与测试发送只读本表单。" />
+        )}
         {editing && (
           <Alert type="info" showIcon
             message="配置里显示的是后端给的打码回显（前5位•••• / [已配置]），不是明文。"

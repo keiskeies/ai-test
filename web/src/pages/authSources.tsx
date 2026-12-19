@@ -15,6 +15,7 @@ import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, del, get, patch, post } from "../api/client";
+import { authProviderApi } from "../api/authSources";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 
@@ -43,6 +44,10 @@ const CONFIG_FIELDS: Record<string, { key: string; label: string; secret?: boole
     { key: "manager_password", label: "管理员密码", secret: true },
     { key: "user_base", label: "用户 Base DN" },
     { key: "user_filter", label: "用户过滤模板" },
+    // 0130：用户字段映射（对齐 MS LdapSetting 的 mapping）。后端 config 是自由 dict
+    // （auth_provider_services.encrypt_config 不白名单键），用 user_* 前缀与既有
+    // user_base / user_filter 同族；一期适配器不读它，页面已明示占位实现。
+    { key: "user_mapping", label: "用户字段映射（mapping）" },
   ],
   cas: [
     { key: "server_url", label: "CAS 服务地址" },
@@ -78,6 +83,11 @@ function Workbench() {
   const [editing, setEditing] = useState<AuthProviderRow | null>(null);
   const [creating, setCreating] = useState(false);
   const [form] = Form.useForm();
+  // 0130：测试连接 / 测试登录（可不落库地携带当前表单 config；结果只上屏不写回）。
+  const [testing, setTesting] = useState<"connect" | "login" | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; detail: string } | null>(null);
+  const [testAccount, setTestAccount] = useState("");
+  const [testPassword, setTestPassword] = useState("");
   // Form.useWatch 必须在任何提前 return 之前调用（react-hooks/rules-of-hooks）。
   // 它只在编辑表单渲染时被消费（editorFields），但 hook 本身要无条件调用。
   const editorType = String(Form.useWatch("provider_type", form) ?? "");
@@ -93,8 +103,13 @@ function Workbench() {
   }, []);
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
 
+  function resetTest(): void {
+    setTesting(null); setTestResult(null); setTestAccount(""); setTestPassword("");
+  }
+
   function openCreate(): void {
     setCreating(true); setEditing(null);
+    resetTest();
     form.resetFields();
     form.setFieldsValue({
       provider_type: registeredTypes[0] ?? "ldap", name: "",
@@ -103,6 +118,7 @@ function Workbench() {
   }
   function openEdit(row: AuthProviderRow): void {
     setCreating(false); setEditing(row);
+    resetTest();
     form.resetFields();
     form.setFieldsValue({
       provider_type: row.provider_type, name: row.name,
@@ -110,14 +126,19 @@ function Workbench() {
       ...(row.config as Record<string, string>),
     });
   }
-  function closeEditor(): void { setEditing(null); setCreating(false); form.resetFields(); }
+  function closeEditor(): void { setEditing(null); setCreating(false); resetTest(); form.resetFields(); }
+
+  /** 当前表单 → 提交给后端的 config（保存与测试连接/登录共用同一份，避免两处字段漂移）。 */
+  function collectConfig(ptype: string, v: Record<string, unknown>): Record<string, string> {
+    const config: Record<string, string> = {};
+    for (const f of CONFIG_FIELDS[ptype] ?? []) config[f.key] = String(v[f.key] ?? "");
+    return config;
+  }
 
   async function save(): Promise<void> {
     const v = form.getFieldsValue() as Record<string, unknown>;
     const ptype = String(v.provider_type ?? "");
-    const fields = CONFIG_FIELDS[ptype] ?? [];
-    const config: Record<string, string> = {};
-    for (const f of fields) config[f.key] = String(v[f.key] ?? "");
+    const config = collectConfig(ptype, v);
     try {
       if (creating) {
         await post("/system/auth-providers", {
@@ -137,6 +158,47 @@ function Workbench() {
       closeEditor();
       void load();
     } catch { /* client 已 toast */ }
+  }
+
+  /** 0130 测试连接：携带当前未保存表单的 config；结果不落库，只上屏。 */
+  async function testConnect(): Promise<void> {
+    const v = form.getFieldsValue() as Record<string, unknown>;
+    const ptype = String(v.provider_type ?? "");
+    setTesting("connect"); setTestResult(null);
+    try {
+      const out = await authProviderApi.testConnect(ptype, collectConfig(ptype, v));
+      setTestResult({
+        ok: out.ok, message: out.message,
+        detail: out.target ? "探测目标：" + out.target : "",
+      });
+    } catch (e) {
+      setTestResult({
+        ok: false, message: e instanceof ApiErr ? e.message : "测试连接请求失败", detail: "",
+      });
+    } finally { setTesting(null); }
+  }
+
+  /** 0130 测试登录：走适配器 authenticate（一期占位适配器如实返回未通过）。 */
+  async function testLogin(): Promise<void> {
+    const acc = testAccount.trim();
+    if (!acc || !testPassword) { message.warning("先填测试账号和密码"); return; }
+    const v = form.getFieldsValue() as Record<string, unknown>;
+    const ptype = String(v.provider_type ?? "");
+    setTesting("login"); setTestResult(null);
+    try {
+      const out = await authProviderApi.testLogin(
+        ptype, acc, testPassword, collectConfig(ptype, v));
+      setTestResult({
+        ok: out.ok, message: out.message,
+        detail: out.user
+          ? "认证用户：" + out.user.name + (out.user.email ? "（" + out.user.email + "）" : "")
+          : "",
+      });
+    } catch (e) {
+      setTestResult({
+        ok: false, message: e instanceof ApiErr ? e.message : "测试登录请求失败", detail: "",
+      });
+    } finally { setTesting(null); }
   }
 
   async function remove(row: AuthProviderRow): Promise<void> {
@@ -242,7 +304,9 @@ function Workbench() {
             </Form.Item>
             {editorFields.map((f) => (
               <Form.Item key={f.key} label={f.label} name={f.key}
-                extra={f.secret ? "敏感值：保存后只打码回显，不再原样返回" : undefined}>
+                extra={f.key === "user_mapping"
+                  ? "如 {\"username\":\"uid\",\"name\":\"sn\",\"email\":\"mail\"}；随配置保存，当前一期适配器为占位实现，暂不参与登录"
+                  : f.secret ? "敏感值：保存后只打码回显，不再原样返回" : undefined}>
                 <Input data-testid={"authsources-field-" + f.key} placeholder={f.key} maxLength={500} />
               </Form.Item>
             ))}
@@ -256,6 +320,32 @@ function Workbench() {
             <Form.Item label="排序" name="sort_order">
               <InputNumber data-testid="authsources-sort" min={0} style={{ width: 120 }} />
             </Form.Item>
+            {canUpdate && (
+              <div style={{ marginBottom: 12 }}>
+                <Space wrap style={{ marginBottom: 8 }}>
+                  <Button data-testid="authsources-test-connect" loading={testing === "connect"}
+                    onClick={() => void testConnect()}>测试连接</Button>
+                  <Input style={{ width: 160 }} placeholder="测试账号" value={testAccount}
+                    data-testid="authsources-test-account"
+                    onChange={(e) => setTestAccount(e.target.value)} />
+                  <Input.Password style={{ width: 160 }} placeholder="测试密码" value={testPassword}
+                    data-testid="authsources-test-password"
+                    onChange={(e) => setTestPassword(e.target.value)} />
+                  <Button data-testid="authsources-test-login" loading={testing === "login"}
+                    onClick={() => void testLogin()}>测试登录</Button>
+                </Space>
+                <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
+                  测试只携带当前表单里的未保存配置（不落库）：测试连接只探测目标可达性；
+                  测试登录走认证适配器，一期占位适配器会如实返回未通过。
+                </Typography.Paragraph>
+                {testResult && (
+                  <Alert showIcon style={{ marginBottom: 8 }} data-testid="authsources-test-result"
+                    type={testResult.ok ? "success" : "error"}
+                    message={testResult.message}
+                    description={testResult.detail || undefined} />
+                )}
+              </div>
+            )}
             <Space>
               <Button type="primary" data-testid="authsources-save" onClick={() => void save()}>保存</Button>
               <Button onClick={closeEditor}>取消</Button>

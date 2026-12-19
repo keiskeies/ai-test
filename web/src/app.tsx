@@ -63,7 +63,7 @@ import IntegrationsPage from "./pages/integrations";
 import ResourcePoolsPage from "./pages/resourcePools";
 import PluginsPage from "./pages/plugins";
 import PlatformUsersPage from "./pages/platformUsers";
-import AuditLogsPage from "./pages/auditLogs";
+import AuditLogsPage, { SystemOperatingLogsPage, WorkspaceOperatingLogsPage } from "./pages/auditLogs";
 // G24（W2 dev-auth）：认证源配置页（LDAP/CAS/OIDC/OAuth2 登录源 + 登录入口开关）。
 // 平台级系统管理员页，挂 /system/ 前缀与 system/users、system/audit-logs 同段（读门 system:auth:read）。
 import AuthSourcesPage from "./pages/authSources";
@@ -79,6 +79,8 @@ import WorkspacesPage from "./pages/workspaces";
 import UserGroupsPage from "./pages/userGroups";
 import SystemDashboardPage from "./pages/systemDashboard";
 import PlatformGovernancePage from "./pages/platformGovernance";
+import LicensePage from "./pages/license";
+import ProjectQuotaPage from "./pages/projectQuota";
 // G10：项目本体独立成页（列表 + 按 :id 看的项目首页）。与 workspaces 同为跨项目页，
 // 不挂 /system/ 前缀、也不套 ProjectGate——理由见 pages/projects.tsx 头注。
 import ProjectsPage from "./pages/projects";
@@ -314,6 +316,12 @@ export const shellRoutes: RouteObject[] = [
       { path: "plugins", element: <PluginsPage /> },
       { path: "system/users", element: <PlatformUsersPage /> },
       { path: "system/audit-logs", element: <AuditLogsPage /> },
+      // 0130：系统级 / 工作空间级操作日志独立页（项目级入口在「项目设置 → 操作日志」Tab）。
+      { path: "system/operating-logs", element: <SystemOperatingLogsPage /> },
+      { path: "workspace/operating-logs", element: <WorkspaceOperatingLogsPage /> },
+      // 0130：授权管理（/system/license* 系统管理员门）与项目配额（/system/projects/quota*）。
+      { path: "license", element: <LicensePage /> },
+      { path: "project-quota", element: <ProjectQuotaPage /> },
       // G24（W2 dev-auth）：认证源配置（平台级，仅系统管理员，读门 system:auth:read）。
       { path: "system/auth-sources", element: <AuthSourcesPage /> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。

@@ -1,17 +1,20 @@
-﻿// 配额管理（计划 6.2 / G1，决策 D9「先软后硬」）。
+﻿// 配额管理（计划 6.2 / G1，决策 D9「先软后硬」；0130 对齐 MS Quota.java）。
 // 一页两层：
-//   概览列表 = 每个空间的硬拦截开关、成员/项目用量与偏离值（系统管理员全见，空间管理员只见自己）；
-//   编辑抽屉（QuotaEditDrawer，WorkspaceTab 的行菜单也进同一个抽屉）= 五格限额 +
-//   模块开关 + 硬拦截开关 + 超限红字。
+//   概览列表 = 每个空间的硬拦截开关、成员/项目用量、偏离值与 0130 扩展字段（并发/时长/VUM/资源池）；
+//   编辑抽屉（QuotaEditDrawer，WorkspaceTab 的行菜单也进同一个抽屉）= 五格限额 + 模块开关
+//   （workstation/track/api/ui/performance/report）+ use_default + 并发/时长/VUM/资源池
+//   + 硬拦截开关 + 超限红字；支持恢复默认与删除配额引用（危险项收进 ⋯ 菜单）。
 // 诚实口径：限额留空 = 不限；平台默认出厂就是全不限（本仓没有权威数字，业主在页面设定）。
+// VUM 总量上限 99999999 来自 MS QuotaManagementService 校验原文（后端 VUM_TOTAL_MAX 同值）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, InputNumber, Modal, Space, Switch, Tag,
+  Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Tag,
   Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import RowActions from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
@@ -19,7 +22,7 @@ import { useRowSelect } from "../ui/useRowSelect";
 import { exportRowsCsv } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import {
-  MODULE_LABELS, QUOTA_KEYS, QUOTA_LABELS, QUOTA_MODULES, quotaApi,
+  MODULE_LABELS, QUOTA_KEYS, QUOTA_LABELS, QUOTA_MODULES, VUM_TOTAL_MAX, quotaApi,
   type QuotaDefaults, type QuotaDetail, type QuotaKey, type QuotaRow,
 } from "../api/workspaces";
 
@@ -35,6 +38,9 @@ const canEditRow = (r: QuotaRow) =>
 const exceededText = (exceeded: string[]) =>
   exceeded.map((k) => QUOTA_LABELS[k] ?? k).join("、");
 
+/** 扩展字段空值口径：后端 update 对 null = 不改（不会清除已存值），清回默认要走「恢复默认」。 */
+const EXTRA_HINT = "扩展项留空不会清除已存值；要回到平台默认请用「恢复默认」。";
+
 export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
   workspace: QuotaTarget | null;
   onClose: () => void;
@@ -45,6 +51,12 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
     () => Object.fromEntries(QUOTA_KEYS.map((k) => [k, null])) as Record<QuotaKey, number | null>);
   const [modules, setModules] = useState<Record<string, boolean>>({});
   const [hard, setHard] = useState(false);
+  const [useDefault, setUseDefault] = useState(false);
+  const [maxThreads, setMaxThreads] = useState<number | null>(null);
+  const [duration, setDuration] = useState<number | null>(null);
+  const [vumTotal, setVumTotal] = useState<number | null>(null);
+  const [vumUsed, setVumUsed] = useState<number | null>(null);
+  const [pools, setPools] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -56,6 +68,12 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
       setLimits(Object.fromEntries(QUOTA_KEYS.map((k) => [k, d.limits[k] ?? null])) as Record<QuotaKey, number | null>);
       setModules(Object.fromEntries(QUOTA_MODULES.map((m) => [m, d.enabled_modules[m] !== false])));
       setHard(d.hard_enforce);
+      setUseDefault(Boolean(d.use_default));
+      setMaxThreads(d.max_threads ?? null);
+      setDuration(d.duration ?? null);
+      setVumTotal(d.vum_total ?? null);
+      setVumUsed(d.vum_used ?? null);
+      setPools(d.resource_pool ?? []);
     }).catch(() => undefined);
     return () => { alive = false; };
   }, [workspace]);
@@ -64,7 +82,14 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
     if (!workspace) return;
     setSaving(true);
     try {
-      const d = await quotaApi.update(workspace.id, { limits, enabled_modules: modules, hard_enforce: hard });
+      const body = useDefault
+        ? { use_default: true, hard_enforce: hard }
+        : {
+          limits, enabled_modules: modules, hard_enforce: hard, use_default: false,
+          max_threads: maxThreads, duration, vum_total: vumTotal, vum_used: vumUsed,
+          resource_pool: pools,
+        };
+      const d = await quotaApi.update(workspace.id, body);
       setDetail(d);
       message.success("配额已保存");
       onSaved?.();
@@ -85,6 +110,11 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
                 ? `已超限：${exceededText(detail.exceeded)}（硬拦截开启，超限的新增会被拒绝）`
                 : `已超限：${exceededText(detail.exceeded)}（未开硬拦截，只告警不阻断）`} />
           )}
+          <Space style={{ marginBottom: 12 }}>
+            <Switch data-testid="quota-use-default" checked={useDefault}
+              onChange={setUseDefault} />
+            <span>使用平台默认配额（开启后本空间的偏离值与扩展项清空，保留 VUM 已用与硬拦截开关）</span>
+          </Space>
           <Typography.Title level={5}>计数限额（留空 = 不限）</Typography.Title>
           <div data-testid="quota-limits">
             {QUOTA_KEYS.map((k) => (
@@ -98,6 +128,7 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
                   )}
                 </span>
                 <InputNumber min={0} precision={0} style={{ width: 120 }}
+                  disabled={useDefault}
                   data-testid={"quota-limit-" + k} placeholder="不限"
                   value={limits[k]}
                   onChange={(v) => setLimits((s) => ({ ...s, [k]: v ?? null }))} />
@@ -114,12 +145,59 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
           <div data-testid="quota-modules">
             {QUOTA_MODULES.map((m) => (
               <div key={m} className="tp-quota-row" style={{ marginBottom: 8 }}>
-                <Switch size="small" data-testid={"quota-module-" + m}
+                <Switch size="small" disabled={useDefault} data-testid={"quota-module-" + m}
                   checked={modules[m] !== false}
                   onChange={(v) => setModules((s) => ({ ...s, [m]: v }))} />
                 <span style={{ marginLeft: 8 }}>{MODULE_LABELS[m]}</span>
               </div>
             ))}
+          </div>
+          <Typography.Title level={5} style={{ marginTop: 16 }}>并发 / 时长 / VUM / 资源池</Typography.Title>
+          <Typography.Paragraph type="secondary" className="tp-text-sm">
+            {EXTRA_HINT}
+          </Typography.Paragraph>
+          <div data-testid="quota-extra">
+            <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+              <span style={{ display: "inline-block", width: 110 }}>最大线程数</span>
+              <InputNumber min={0} precision={0} style={{ width: 120 }} disabled={useDefault}
+                data-testid="quota-max-threads" placeholder="不限"
+                value={maxThreads} onChange={(v) => setMaxThreads(v ?? null)} />
+              {detail?.defaults_extra?.max_threads != null && (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {" "}平台默认 {detail.defaults_extra.max_threads}
+                </Typography.Text>
+              )}
+            </div>
+            <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+              <span style={{ display: "inline-block", width: 110 }}>压测时长</span>
+              <InputNumber min={0} precision={0} style={{ width: 120 }} disabled={useDefault}
+                data-testid="quota-duration" placeholder="不限"
+                value={duration} onChange={(v) => setDuration(v ?? null)} />
+              {detail?.defaults_extra?.duration != null && (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {" "}平台默认 {detail.defaults_extra.duration}
+                </Typography.Text>
+              )}
+            </div>
+            <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+              <span style={{ display: "inline-block", width: 110 }}>VUM 总量</span>
+              <InputNumber min={0} max={VUM_TOTAL_MAX} style={{ width: 140 }} disabled={useDefault}
+                data-testid="quota-vum-total" placeholder="不限"
+                value={vumTotal} onChange={(v) => setVumTotal(v ?? null)} />
+            </div>
+            <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+              <span style={{ display: "inline-block", width: 110 }}>VUM 已用</span>
+              <InputNumber min={0} max={VUM_TOTAL_MAX} style={{ width: 140 }} disabled={useDefault}
+                data-testid="quota-vum-used" placeholder="—"
+                value={vumUsed} onChange={(v) => setVumUsed(v ?? null)} />
+            </div>
+            <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+              <span style={{ display: "inline-block", width: 110 }}>资源池绑定</span>
+              <Select mode="tags" style={{ minWidth: 240 }} disabled={useDefault}
+                data-testid="quota-resource-pool" value={pools}
+                placeholder="输入资源池标识后回车添加"
+                onChange={(v) => setPools(v as string[])} />
+            </div>
           </div>
           <Space style={{ marginTop: 16 }}>
             <Switch data-testid="quota-hard" checked={hard} onChange={setHard} />
@@ -155,13 +233,44 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   useEffect(() => { void load(); }, [load]);
 
   // 勾选列全站统一（2026-12-11）：搜索一变就清空勾选，批量条条数必须与眼前这张表对得上。
-  // 配额没有删除语义：批量动作只有「导出所选」。
   const sel = useRowSelect<QuotaRow>({
     rows, getId: (r) => r.workspace_id, testIdPrefix: "quota", resetKey: q,
   });
 
   const editingTarget: QuotaTarget | null = editing
     ? { id: editing.workspace_id, name: editing.workspace_name } : null;
+
+  const confirmReset = (r: QuotaRow): void => {
+    Modal.confirm({
+      centered: true,
+      title: "恢复为平台默认配额？",
+      content: "将清空本空间的自定义限额、模块偏离与扩展项（保留 VUM 已用与硬拦截开关）。",
+      okText: "恢复默认", cancelText: "取消",
+      onOk: async () => {
+        try {
+          await quotaApi.reset(r.workspace_id);
+          message.success("已恢复平台默认配额");
+          await load();
+        } catch { /* client 已 toast */ }
+      },
+    });
+  };
+
+  const confirmDelete = (r: QuotaRow): void => {
+    Modal.confirm({
+      centered: true,
+      title: "删除该空间的配额配置？",
+      content: "删除后按 MS 语义回落使用平台默认并保留 VUM 已用；空间本身与项目数据不受影响。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await quotaApi.remove(r.workspace_id);
+          message.success("配额配置已删除");
+          await load();
+        } catch { /* client 已 toast */ }
+      },
+    });
+  };
 
   const cols: ColumnsType<QuotaRow> = [
     {
@@ -178,8 +287,21 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       title: "自定义限额", key: "limits", width: 220,
       render: (_: unknown, r: QuotaRow) => {
         const ks = Object.keys(r.limits ?? {});
-        if (!ks.length) return <Typography.Text type="secondary" className="tp-text-sm">全部跟随平台默认</Typography.Text>;
-        return <span className="tp-text-sm">{ks.map((k) => `${QUOTA_LABELS[k] ?? k}=${r.limits[k] ?? "不限"}`).join("，")}</span>;
+        const extra = [
+          r.max_threads != null ? `并发=${r.max_threads}` : "",
+          r.duration != null ? `时长=${r.duration}` : "",
+          r.vum_total != null ? `VUM=${r.vum_total}` : "",
+          (r.resource_pool ?? []).length ? `资源池=${(r.resource_pool ?? []).join("/")}` : "",
+        ].filter(Boolean);
+        if (!ks.length && !extra.length) {
+          return <Typography.Text type="secondary" className="tp-text-sm">
+            {r.use_default ? "使用平台默认" : "全部跟随平台默认"}
+          </Typography.Text>;
+        }
+        const text = [
+          ...ks.map((k) => `${QUOTA_LABELS[k] ?? k}=${r.limits[k] ?? "不限"}`), ...extra,
+        ].join("，");
+        return <span className="tp-text-sm">{text}</span>;
       },
     },
     {
@@ -189,12 +311,21 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         : <Tag data-testid="quota-hard-off">关（只告警）</Tag>),
     },
     {
-      title: "", key: "ops", width: 96, fixed: "right",
+      title: "", key: "ops", width: 110, fixed: "right",
       render: (_: unknown, r: QuotaRow) => (
         // 门按逐行 my_role（后端投影）：普通成员没有管理口，给钮 = 假门，直接不画。
         canEditRow(r) ? (
-          <Button size="small" data-testid={"quota-edit-" + r.workspace_id}
-            onClick={() => setEditing(r)}>编辑配额</Button>
+          <RowActions
+            testId={"quota-row-actions-" + r.workspace_id}
+            primary={{ label: "编辑配额", testId: "quota-edit-" + r.workspace_id,
+              onClick: () => setEditing(r) }}
+            items={[
+              { key: "reset", label: "恢复默认", testId: "quota-reset-" + r.workspace_id,
+                onClick: () => confirmReset(r) },
+              { key: "delete", label: "删除配额", danger: true,
+                testId: "quota-delete-" + r.workspace_id, separatorBefore: true,
+                onClick: () => confirmDelete(r) },
+            ]} />
         ) : <span className="tp-text-sm">—</span>
       ),
     },
@@ -211,7 +342,7 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="quota-error">{loadErr}</Typography.Text> : null}
       </>)}>
-      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：配额没有删除语义，只有「导出所选」。 */}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：整批只做导出；行内危险动作走行首 ⋯。 */}
       <AdminTable<QuotaRow> rowKey="workspace_id" dataSource={rows}
         batchMenu={rowSelBatch(sel.bulk, [{
           key: "export", label: "导出所选", testId: "quota-batch-export",
@@ -245,6 +376,10 @@ function QuotaDefaultsModal({ open, onClose }: { open: boolean; onClose: () => v
   const [limits, setLimits] = useState<Record<QuotaKey, number | null>>(
     () => Object.fromEntries(QUOTA_KEYS.map((k) => [k, null])) as Record<QuotaKey, number | null>);
   const [modules, setModules] = useState<Record<string, boolean>>({});
+  const [maxThreads, setMaxThreads] = useState<number | null>(null);
+  const [duration, setDuration] = useState<number | null>(null);
+  const [vumTotal, setVumTotal] = useState<number | null>(null);
+  const [pools, setPools] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -253,13 +388,20 @@ function QuotaDefaultsModal({ open, onClose }: { open: boolean; onClose: () => v
       setDefaults(d);
       setLimits(Object.fromEntries(QUOTA_KEYS.map((k) => [k, d.limits[k] ?? null])) as Record<QuotaKey, number | null>);
       setModules(Object.fromEntries(QUOTA_MODULES.map((m) => [m, d.enabled_modules[m] !== false])));
+      setMaxThreads(d.max_threads ?? null);
+      setDuration(d.duration ?? null);
+      setVumTotal(d.vum_total ?? null);
+      setPools(d.resource_pool ?? []);
     }).catch(() => undefined);
   }, [open]);
 
   const save = async () => {
     setSaving(true);
     try {
-      const d = await quotaApi.defaultsUpdate({ limits, enabled_modules: modules });
+      const d = await quotaApi.defaultsUpdate({
+        limits, enabled_modules: modules, max_threads: maxThreads, duration,
+        vum_total: vumTotal, resource_pool: pools,
+      });
       setDefaults(d);
       message.success("平台默认配额已保存");
       onClose();
@@ -285,6 +427,27 @@ function QuotaDefaultsModal({ open, onClose }: { open: boolean; onClose: () => v
               onChange={(v) => setLimits((s) => ({ ...s, [k]: v ?? null }))} />
           </div>
         ))}
+        <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+          <span style={{ display: "inline-block", width: 110 }}>最大线程数</span>
+          <InputNumber min={0} precision={0} style={{ width: 120 }} data-testid="quota-default-max-threads"
+            placeholder="不限" value={maxThreads} onChange={(v) => setMaxThreads(v ?? null)} />
+        </div>
+        <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+          <span style={{ display: "inline-block", width: 110 }}>压测时长</span>
+          <InputNumber min={0} precision={0} style={{ width: 120 }} data-testid="quota-default-duration"
+            placeholder="不限" value={duration} onChange={(v) => setDuration(v ?? null)} />
+        </div>
+        <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+          <span style={{ display: "inline-block", width: 110 }}>VUM 总量</span>
+          <InputNumber min={0} max={VUM_TOTAL_MAX} style={{ width: 140 }} data-testid="quota-default-vum-total"
+            placeholder="不限" value={vumTotal} onChange={(v) => setVumTotal(v ?? null)} />
+        </div>
+        <div className="tp-quota-row" style={{ marginBottom: 8 }}>
+          <span style={{ display: "inline-block", width: 110 }}>资源池绑定</span>
+          <Select mode="tags" style={{ minWidth: 220 }} data-testid="quota-default-resource-pool"
+            value={pools} placeholder="输入资源池标识后回车添加"
+            onChange={(v) => setPools(v as string[])} />
+        </div>
         <Typography.Title level={5} style={{ marginTop: 12 }}>模块默认开关</Typography.Title>
         {QUOTA_MODULES.map((m) => (
           <div key={m} className="tp-quota-row" style={{ marginBottom: 8 }}>
@@ -298,5 +461,3 @@ function QuotaDefaultsModal({ open, onClose }: { open: boolean; onClose: () => v
     </Modal>
   );
 }
-
-

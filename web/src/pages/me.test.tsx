@@ -24,13 +24,22 @@ import { useAuth } from "../auth/store";
 import { useTheme } from "../ui/themeMode";
 
 const PROFILE = {
-  id: "u1", account: "admin", name: "系统管理员", email: "a@b.c", is_system_admin: true,
-  prefs: { theme: "system", language: "zh-CN" }, created_at: "2026-11-14T16:27:58Z",
+  id: "u1", account: "admin", name: "系统管理员", email: "a@b.c", phone: "13800000000",
+  is_system_admin: true, prefs: { theme: "system", language: "zh-CN" },
+  created_at: "2026-11-14T16:27:58Z",
 };
-const KEY = {
+const KEY: {
+  id: string; name: string; prefix: string; created_at: string;
+  last_used_at: string | null; expires_at: string | null; revoked_at: string | null;
+  key_display?: string;
+} = {
   id: "k1", name: "CI", prefix: "tp_abcdefghi", created_at: "2026-11-23T10:00:00+08:00",
   last_used_at: null, expires_at: null, revoked_at: null,
 };
+type KeyRow = typeof KEY & {
+  status?: string; active?: boolean; disabled_at?: string | null; key_display?: string;
+};
+let keysItems: KeyRow[] = [KEY];
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 
@@ -46,6 +55,7 @@ beforeEach(() => {
   calls.length = 0;
   localStorage.clear();
   assetsResp = () => resp(200, { counts: { defects: 2, functional_cases: 3 } });
+  keysItems = [KEY];
   // 主题状态源是模块级 zustand 单例，且它在 import 时就定型（早于本文件 mock matchMedia）。
   // 每条用例从「没选过 + DOM 干净」起步，生效模式统一记为 light，免得跨用例串味。
   useTheme.setState({ pref: "system", mode: "light" });
@@ -62,9 +72,22 @@ beforeEach(() => {
     if (url.endsWith("/personal/recent-projects")) {
       return resp(200, { items: [{ id: "p1", name: "履约", role_code: "PROJECT_ADMIN", updated_at: null }] });
     }
-    if (url.endsWith("/personal/api-keys") && method === "GET") return resp(200, { items: [KEY] });
+    if (url.endsWith("/personal/api-keys") && method === "GET") return resp(200, { items: keysItems });
     if (url.endsWith("/personal/api-keys") && method === "POST") {
       return resp(201, { ...KEY, id: "k9", name: body.name, key: "tp_plain_once" });
+    }
+    const sm = /\/personal\/api-keys\/([^/]+)\/status$/.exec(url);
+    if (sm && method === "POST") {
+      const id = decodeURIComponent(sm[1]);
+      const enabled = Boolean(body.enabled);
+      const prev = keysItems.find((k) => k.id === id) ?? KEY;
+      const updated: KeyRow = {
+        ...prev, id, status: enabled ? "active" : "disabled", active: enabled,
+        disabled_at: enabled ? null : "2026-12-20T00:00:00Z",
+        key_display: prev.key_display ?? (prev.prefix + "..."),
+      };
+      keysItems = keysItems.map((k) => (k.id === id ? updated : k));
+      return resp(200, updated);
     }
     if (/\/personal\/api-keys\/k1\/revoke$/.test(url) && method === "POST") return resp(200, { ok: true });
     if (url.endsWith("/auth/password") && method === "POST") return resp(200, { ok: true });
@@ -231,5 +254,89 @@ describe("C1 死控源码门", () => {
   it("主题只经 themeMode 的 setPref 落地", () => {
     expect(src).toMatch(/from "\.\.\/ui\/themeMode"/);
     expect(src).toMatch(/setPref: setTheme/);
+  });
+});
+
+// ── 0130：资料手机号/ID、API Key 状态开关与访问/密钥分开展示、UI 设置 Selenium 口径 ──
+
+describe("个人中心 0130", () => {
+  it("资料：展示用户 ID 与手机号；手机号改动才进 PATCH，清空传空串", async () => {
+    renderPage();
+    await waitFor(() => expect((screen.getByTestId("me-id") as HTMLInputElement).value).toBe("u1"));
+    expect((screen.getByTestId("me-phone") as HTMLInputElement).value).toBe("13800000000");
+
+    fireEvent.change(screen.getByTestId("me-phone"), { target: { value: "13900000000" } });
+    fireEvent.click(screen.getByText("保存资料"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PATCH" && x.url.endsWith("/personal/profile"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ name: "系统管理员", email: "a@b.c", phone: "13900000000" });
+    });
+
+    fireEvent.change(screen.getByTestId("me-phone"), { target: { value: "" } });
+    fireEvent.click(screen.getByText("保存资料"));
+    await waitFor(() => {
+      const patches = calls.filter((x) => x.method === "PATCH" && x.url.endsWith("/personal/profile"));
+      expect(patches.length).toBe(2);
+      expect(patches[1]!.body).toEqual({ name: "系统管理员", email: "a@b.c", phone: "" });
+    });
+  });
+
+  it("API Key：状态四档上屏；启停开关只给 active/disabled，POST /status 带 key_id/enabled 并更新行", async () => {
+    keysItems = [
+      { ...KEY, status: "active", active: true, key_display: "tp_abcdefghi..." },
+      { ...KEY, id: "k2", name: "停用Key", prefix: "tp_disabled", status: "disabled", active: false,
+        disabled_at: "2026-12-01T00:00:00Z", key_display: "tp_disabled..." },
+      { ...KEY, id: "k3", name: "吊销Key", prefix: "tp_rev", revoked_at: "2026-12-01T00:00:00Z",
+        status: "revoked", active: false, key_display: "tp_rev..." },
+      { ...KEY, id: "k4", name: "过期Key", prefix: "tp_exp", expires_at: "2020-01-01T00:00:00Z",
+        status: "expired", active: false, key_display: "tp_exp..." },
+    ];
+    renderPage();
+    await openTab("API Keys");
+    await waitFor(() => expect(screen.getByTestId("me-key-status-tag-k1")).toBeTruthy());
+    expect(screen.getByTestId("me-key-status-tag-k1").textContent).toBe("有效");
+    expect(screen.getByTestId("me-key-status-tag-k2").textContent).toBe("已停用");
+    expect(screen.getByTestId("me-key-status-tag-k3").textContent).toBe("已吊销");
+    expect(screen.getByTestId("me-key-status-tag-k4").textContent).toBe("已过期");
+    expect(screen.getByTestId("me-key-display-k1").textContent).toBe("tp_abcdefghi...");
+    expect(screen.getByTestId("me-key-enable-k1")).toBeTruthy();
+    expect(screen.getByTestId("me-key-enable-k2")).toBeTruthy();
+    // 吊销/过期不给启停开关（吊销后端 409；过期开关也救不回有效期）——无权限/不适用不渲染
+    expect(screen.queryByTestId("me-key-enable-k3")).toBeNull();
+    expect(screen.queryByTestId("me-key-enable-k4")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("me-key-enable-k1"));
+    await waitFor(() => expect(calls.some(
+      (c) => c.method === "POST" && c.url.endsWith("/personal/api-keys/k1/status"))).toBe(true));
+    const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/personal/api-keys/k1/status"))!;
+    expect(c.body).toEqual({ key_id: "k1", enabled: false });
+    await waitFor(() => expect(screen.getByTestId("me-key-status-tag-k1").textContent).toBe("已停用"));
+  });
+
+  it("签发回执：访问 Key 前缀与 Secret Key 明文分开展示、各有复制按钮", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderPage();
+    await openTab("API Keys");
+    await screen.findByTestId("me-key-new");
+    fireEvent.click(screen.getByTestId("me-key-new"));
+    fireEvent.change(screen.getByPlaceholderText("名称（如 CI）"), { target: { value: "CI2" } });
+    fireEvent.click(screen.getByTestId("me-key-ok"));
+    await waitFor(() => expect(screen.getByTestId("me-key-access").textContent).toContain("tp_abcdefghi…"));
+    expect(screen.getByTestId("me-key-plain").textContent).toContain("tp_plain_once");
+    fireEvent.click(screen.getByTestId("me-key-copy-access-created"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("tp_abcdefghi…"));
+    fireEvent.click(screen.getByTestId("me-key-copy-secret"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("tp_plain_once"));
+  });
+
+  it("UI 设置：Selenium 只指向平台级系统参数说明，不画只存不用的死控件", async () => {
+    renderPage();
+    await openTab("UI 设置");
+    const note = await screen.findByTestId("me-ui-selenium-note");
+    expect(note.textContent).toContain("系统参数");
+    expect(note.textContent).toContain("尚未接入");
+    expect(screen.queryByTestId("me-selenium")).toBeNull();
   });
 });

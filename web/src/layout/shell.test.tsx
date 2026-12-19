@@ -316,13 +316,14 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
  *  （口径同 settings.tsx:9-10），所以下面每条断言都比全等而不是比集合。 */
 const PLATFORM_TAB_KEYS = [
   "models", "integrations", "resource-pools", "plugins", "mcp", "skills",
-  "notify-channels", "auth-sources", "system-parameters", "audit-logs", "system-dashboard", "version-view",
+  "notify-channels", "auth-sources", "system-parameters", "license", "project-quota",
+  "audit-logs", "system-dashboard", "version-view",
 ];
 /** I-3 的四段标题与段内成员（依据是 settings/platformEntries.tsx 头部那份既有顺序理由）。 */
 const PLATFORM_GROUPS: Array<[string, string[]]> = [
   ["模型与能力", ["models", "integrations", "resource-pools", "plugins"]],
   ["扩展", ["mcp", "skills"]],
-  ["平台基础", ["notify-channels", "auth-sources", "system-parameters"]],
+  ["平台基础", ["notify-channels", "auth-sources", "system-parameters", "license", "project-quota"]],
   ["回看", ["audit-logs", "system-dashboard", "version-view"]],
 ];
 const PLATFORM_PATHS = [

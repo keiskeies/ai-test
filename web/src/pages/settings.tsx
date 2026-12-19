@@ -19,7 +19,7 @@
 import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Bell, Bug, LayoutTemplate, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
+import { Bell, Bug, FileText, LayoutTemplate, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import SideTabs, { type SideTabEntry } from "../ui/SideTabs";
@@ -33,6 +33,8 @@ import ProjectMetaTab from "../settings/ProjectMetaTab";
 import DefectFlowTab from "../settings/DefectFlowTab";
 import NotifySubscriptionTab from "../settings/NotifySubscriptionTab";
 import ProjectSettingsTab from "../settings/ProjectSettingsTab";
+import ProjectUserGroupsTab from "../settings/ProjectUserGroupsTab";
+import AuditTab from "../settings/AuditTab";
 import StateView from "../ui/StateView";
 
 /** 一枚分区：key 是稳定标识（也是 testid 后缀），scope 是排序的唯一依据。 */
@@ -68,6 +70,10 @@ function SettingsWorkbench() {
   const canCreateSubscriptions = can(perms, "notify:subscription:create");
   const canUpdateSubscriptions = can(perms, "notify:subscription:update");
   const canDeleteSubscriptions = can(perms, "notify:subscription:delete");
+  // 0130：项目用户组与项目级操作日志（项目作用域位；无读位不渲染入口）。
+  const canReadProjectGroups = can(perms, "project:user_group:read");
+  const canManageProjectGroups = can(perms, "project:user_group:manage");
+  const canReadProjectAudit = can(perms, "project:audit:read");
   // 2026-12-02：服务集成 / 资源池 / 插件登记已各自独立成页（/integrations、/resource-pools、
   // /plugins），本页不再有「集成与资源」Tab——一个功能只留一个入口。
   const [reload, setReload] = useState(0);
@@ -115,6 +121,16 @@ function SettingsWorkbench() {
       <NotifySubscriptionTab key={"ns" + reload} projectId={pid}
         canCreate={canCreateSubscriptions} canUpdate={canUpdateSubscriptions}
         canDelete={canDeleteSubscriptions} />
+    ) },
+    // 0130：项目用户组（项目成员可读；管理位单独控制写入口）与项目级操作日志（项目成员可读）。
+    // 追加在既有 6 项之后——权限只剔除、不重排（顶部那条顺序硬规则不变）。
+    { scope: "project", key: "project-user-groups", label: "用户组与权限", desc: "项目用户组与组权限位", icon: ShieldCheck, show: canReadProjectGroups, node: (
+      <ProjectUserGroupsTab key={"pg" + reload} projectId={pid} canManage={canManageProjectGroups} />
+    ) },
+    { scope: "project", key: "audit", label: "操作日志", desc: "本项目操作留痕", icon: FileText, show: canReadProjectAudit, node: (
+      <AuditTab key={"au" + reload} scope="project" projectId={pid}
+        canSaveView={can(perms, "search:view:create")}
+        canDeleteView={can(perms, "search:view:delete")} />
     ) },
     // 2026-12-10 业主：「这些东西还是好好分配一下吧，入口乱七八糟的」。
     // 这一页只留**项目级**配置。原来挂在这里的「配置导航」是项目管理/系统设置两个模块
@@ -187,7 +203,7 @@ export default function SettingsPage() {
   return (
     <div data-testid="page-settings" className="tp-fill-stack">
       <PageHead title="项目设置"
-        desc="当前项目自己的配置：成员、角色、执行配置、模板与字段、缺陷状态、消息订阅；平台级配置已各自独立成页。" />
+        desc="当前项目自己的配置：成员、角色、执行配置、模板与字段、缺陷状态、消息订阅、用户组与权限、操作日志；平台级配置已各自独立成页。" />
       <ProjectGate>
         <SettingsWorkbench />
       </ProjectGate>

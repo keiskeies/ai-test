@@ -7,7 +7,7 @@
 //   改名/管成员/管项目归属/管配额 → 该空间 WORKSPACE_ADMIN（系统管理员天然全量）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
+  Alert, Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import DrawerShell from "../ui/DrawerShell";
@@ -23,13 +23,41 @@ import { get } from "../api/client";
 import { orgApi, type OrgItem } from "../api/org";
 import {
   WORKSPACE_ROLE_OPTIONS, WS_ROLE_LABEL, quotaApi, workspaceApi,
-  type WorkspaceItem, type WorkspaceMemberRow, type WorkspaceProjectRow, type WorkspaceRole,
+  type WorkspaceGroupItem, type WorkspaceItem, type WorkspaceMemberRow, type WorkspaceProjectRow,
+  type WorkspaceRole,
 } from "../api/workspaces";
 import { QuotaEditDrawer } from "./QuotaTab";
 
 interface ProjectLite {
   id: string;
   name: string;
+}
+
+/**
+ * 成员抽屉前端分页每页条数。依据：antd Table 的默认 pageSize 是 10，且 70% 抽屉里
+ * 10 行是"一屏可读完、翻页不丢上下文"的档位（成员列已增加到 7 列，行高按 middle 40px 计）。
+ * 后端 /system/workspaces/members/query 一次返回全空间成员（无 total/分页参数），
+ * 所以这里的分页与搜索都是**前端对全量结果**做——不是服务端分页，文案不许说"共 N 条"。
+ */
+const MEMBER_PAGE_SIZE = 10;
+
+/** 行内用户组标签：有 groups 用组名；只有 group_ids（老响应/列表未带组详情）原样出 id；都没有画 —。 */
+function renderMemberGroups(m: WorkspaceMemberRow) {
+  const groups = m.groups ?? [];
+  if (groups.length) {
+    return (
+      <Space size={4} wrap>
+        {groups.map((g) => (
+          <Tag key={g.id} data-testid={"ws-member-group-" + m.user_id + "-" + g.id}>{g.name}</Tag>
+        ))}
+      </Space>
+    );
+  }
+  const ids = m.group_ids ?? [];
+  if (ids.length) {
+    return <Typography.Text type="secondary" className="tp-text-sm">{ids.join("、")}</Typography.Text>;
+  }
+  return <span className="tp-text-sm">—</span>;
 }
 
 /** 该行是否有空间管理权（改成员/归属/配额/改名）。列表逐行投影的 my_role 是唯一依据。 */
@@ -51,6 +79,25 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [members, setMembers] = useState<WorkspaceMemberRow[]>([]);
   const [account, setAccount] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("WORKSPACE_MEMBER");
+  /** 本空间 WORKSPACE 用户组候选（0130）：成员面板里多选归属，读取失败按空候选降级。 */
+  const [memberGroups, setMemberGroups] = useState<WorkspaceGroupItem[]>([]);
+  /** 新增/调整时选中的组：undefined = 未触碰（不带 group_ids，后端不改组归属）；[] = 显式清空。 */
+  const [memberGroupIds, setMemberGroupIds] = useState<string[] | undefined>(undefined);
+  const [memberQ, setMemberQ] = useState("");
+  const [memberPage, setMemberPage] = useState(1);
+  // 勾选键是 Table rowKey=id（成员行 id）；批量移出接口要的是 user_id，提交前按 members 映射。
+  const [selectedMemberRowIds, setSelectedMemberRowIds] = useState<string[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchAccounts, setBatchAccounts] = useState("");
+  const [batchRole, setBatchRole] = useState<WorkspaceRole>("WORKSPACE_MEMBER");
+  const [batchGroupIds, setBatchGroupIds] = useState<string[] | undefined>(undefined);
+  const [memberBusy, setMemberBusy] = useState(false);
+  // 批量成员操作的回执提示（未知账号逐条失败要如实列出，不静默吞）。
+  const [memberNotice, setMemberNotice] = useState<{
+    failures: { account?: string | null; user_id?: string | null; reason: string }[];
+    notMember: string[];
+    quotaWarning: string | null;
+  } | null>(null);
 
   const [projectWs, setProjectWs] = useState<WorkspaceItem | null>(null);
   const [wsProjects, setWsProjects] = useState<WorkspaceProjectRow[]>([]);
@@ -131,10 +178,28 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const openMembers = async (ws: WorkspaceItem) => {
     setMemberWs(ws);
     setMembers([]);
+    setMemberGroups([]);
     setAccount("");
     setRole("WORKSPACE_MEMBER");
+    setMemberGroupIds(undefined);
+    setMemberQ("");
+    setMemberPage(1);
+    setSelectedMemberRowIds([]);
+    setMemberNotice(null);
+    // 用户组是成员归属的可选项：非管理员/无权限时后端 403，按"没有可选组"降级，不挡成员面板。
+    void workspaceApi.workspaceGroups(ws.id)
+      .then((r) => setMemberGroups(r.items ?? []))
+      .catch(() => setMemberGroups([]));
     try {
       setMembers((await workspaceApi.members(ws.id)).items);
+    } catch {
+      // 403/404 已由 client 提示
+    }
+  };
+
+  const reloadMembers = async (wsId: string) => {
+    try {
+      setMembers((await workspaceApi.members(wsId)).items);
     } catch {
       // 403/404 已由 client 提示
     }
@@ -148,12 +213,13 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       return;
     }
     try {
-      const r = await workspaceApi.setMember(memberWs.id, acc, role);
+      const r = await workspaceApi.setMember(memberWs.id, acc, role, memberGroupIds);
       // 6.2 软告警：超限不阻断，但要把后端那句可读提示原样递到用户眼前。
       if (r.quota_warning) message.warning(r.quota_warning);
       else message.success("成员已保存");
       setAccount("");
-      setMembers((await workspaceApi.members(memberWs.id)).items);
+      setMemberGroupIds(undefined);
+      await reloadMembers(memberWs.id);
       await load();
     } catch {
       // 404 账号不存在 / 409 最后一名管理员 / 409 硬拦截超限：client 统一提示
@@ -165,11 +231,78 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     try {
       await workspaceApi.removeMember(memberWs.id, m.user_id);
       message.success("已移出工作空间");
-      setMembers((await workspaceApi.members(memberWs.id)).items);
+      setSelectedMemberRowIds((prev) => prev.filter((id) => id !== m.id));
+      await reloadMembers(memberWs.id);
       await load();
     } catch {
       // 409 最后一名管理员
     }
+  };
+
+  const openBatchAdd = () => {
+    setBatchAccounts("");
+    setBatchRole("WORKSPACE_MEMBER");
+    setBatchGroupIds(undefined);
+    setBatchOpen(true);
+  };
+
+  const submitBatchAdd = async () => {
+    if (!memberWs) return;
+    const accounts = Array.from(new Set(
+      batchAccounts.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean),
+    ));
+    if (!accounts.length) {
+      message.warning("先填账号（多个账号用换行、逗号或空格分隔）");
+      return;
+    }
+    setMemberBusy(true);
+    try {
+      const r = await workspaceApi.batchSetMembers(memberWs.id, accounts, batchRole, batchGroupIds);
+      setMemberNotice({
+        failures: r.failures ?? [], notMember: [], quotaWarning: r.quota_warning ?? null,
+      });
+      if (r.quota_warning) message.warning(r.quota_warning);
+      else if ((r.failures ?? []).length) {
+        message.warning("已处理 " + (r.created + r.updated) + " 条，" + r.failures.length + " 条失败（见抽屉内提示）");
+      } else message.success("成员已保存");
+      setBatchOpen(false);
+      await reloadMembers(memberWs.id);
+      await load();
+    } catch {
+      // 409 最后一名管理员 / 配额硬拦截 / 参数错误：client 统一提示
+    } finally { setMemberBusy(false); }
+  };
+
+  const removeSelectedMembers = () => {
+    if (!memberWs || selectedMemberRowIds.length === 0) return;
+    const wsId = memberWs.id;
+    const ids = members
+      .filter((m) => selectedMemberRowIds.includes(m.id))
+      .map((m) => m.user_id);
+    if (ids.length === 0) return;
+    Modal.confirm({
+      centered: true,
+      title: "移出选中的 " + ids.length + " 名成员？",
+      content: "移出后这些账号不再是本空间成员，其在本空间用户组里的归属会一并清除。",
+      okText: "移出", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setMemberBusy(true);
+        try {
+          const r = await workspaceApi.batchRemoveMembers(wsId, ids);
+          const notMember = r.not_member ?? [];
+          setMemberNotice({ failures: [], notMember, quotaWarning: null });
+          if (notMember.length) {
+            message.warning("已移出 " + (r.removed ?? []).length + " 名，另有 "
+              + notMember.length + " 名已不在本空间");
+          } else message.success("已移出 " + (r.removed ?? []).length + " 名成员");
+          setSelectedMemberRowIds([]);
+          await reloadMembers(wsId);
+          await load();
+        } catch {
+          // 409 最后一名管理员：client 统一提示
+        } finally { setMemberBusy(false); }
+      },
+    });
   };
 
   const openProjects = async (ws: WorkspaceItem) => {
@@ -221,6 +354,23 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     () => allProjects.map((p) => ({ value: p.id, label: p.name })),
     [allProjects],
   );
+
+  // 成员搜索：后端 members/query 没有 q 参数（一次返回全空间成员），这里在**已取回的全量**里筛。
+  // 匹配账号/姓名/邮箱/手机号四列，空关键词 = 全量；切搜索回第 1 页（避免停在不存在的页上）。
+  const filteredMembers = useMemo(() => {
+    const ql = memberQ.trim().toLowerCase();
+    if (!ql) return members;
+    return members.filter((m) => [m.account, m.name, m.email, m.phone]
+      .some((v) => (v ?? "").toLowerCase().includes(ql)));
+  }, [members, memberQ]);
+
+  const memberGroupOptions = useMemo(
+    () => memberGroups.map((g) => ({ value: g.id, label: g.name })),
+    [memberGroups],
+  );
+
+  const memberPageCount = Math.max(1, Math.ceil(filteredMembers.length / MEMBER_PAGE_SIZE));
+  const safeMemberPage = Math.min(memberPage, memberPageCount);
 
   /** 批量删除：后端只有单行 /system/workspaces/delete，逐条串行发并逐条记账。 */
   const batchRemove = (): void => {
@@ -340,26 +490,95 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       </Modal>
 
       <DrawerShell title={memberWs ? `空间成员 · ${memberWs.name}` : "空间成员"}
-        open={Boolean(memberWs)} onClose={() => setMemberWs(null)} destroyOnHidden>
+        open={Boolean(memberWs)}
+        onClose={() => { setMemberWs(null); setSelectedMemberRowIds([]); setMemberNotice(null); }}
+        destroyOnHidden>
         <div data-testid="ws-member-drawer">
           {memberWs && canManage(memberWs) && (
             <Space style={{ marginBottom: 12 }} wrap>
-              <Input placeholder="账号" style={{ width: 180 }} value={account}
+              <Input placeholder="账号" style={{ width: 160 }} value={account}
                 data-testid="ws-member-account" onChange={(e) => setAccount(e.target.value)} />
-              <Select style={{ width: 150 }} value={role} data-testid="ws-member-role"
+              <Select style={{ width: 140 }} value={role} data-testid="ws-member-role"
                 onChange={(v) => setRole(v)} options={WORKSPACE_ROLE_OPTIONS} />
+              {memberGroupOptions.length > 0 && (
+                <Select mode="multiple" allowClear style={{ minWidth: 180, maxWidth: 320 }}
+                  placeholder="用户组（可选，多选）" value={memberGroupIds ?? []}
+                  data-testid="ws-member-groups" optionFilterProp="label"
+                  options={memberGroupOptions} onChange={(v) => setMemberGroupIds(v)} />
+              )}
               <Button type="primary" data-testid="ws-member-add"
                 onClick={() => void addMember()}>添加/调整</Button>
+              <Button data-testid="ws-member-batch-add-open" onClick={openBatchAdd}>批量添加</Button>
+              {selectedMemberRowIds.length > 0 && (
+                <Button danger data-testid="ws-member-batch-remove"
+                  onClick={removeSelectedMembers}>移出所选（{selectedMemberRowIds.length}）</Button>
+              )}
             </Space>
           )}
-          <Table<WorkspaceMemberRow> size="small" rowKey="id" dataSource={members} pagination={false}
+          <div style={{ marginBottom: 8 }}>
+            <Space wrap>
+              <Input.Search allowClear placeholder="按账号/姓名/邮箱/手机号筛选" style={{ width: 280 }}
+                data-testid="ws-member-search" value={memberQ}
+                onChange={(e) => { setMemberQ(e.target.value); setMemberPage(1); }} />
+              {memberWs && (
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="ws-member-count">
+                  已取回 {members.length} 名成员（后端一次返回全量；搜索与分页在本页完成）
+                </Typography.Text>
+              )}
+            </Space>
+          </div>
+          {memberNotice && (
+            <Alert type={memberNotice.failures.length || memberNotice.notMember.length ? "warning" : "info"}
+              showIcon closable style={{ marginBottom: 8 }} data-testid="ws-member-notice"
+              onClose={() => setMemberNotice(null)}
+              message={memberNotice.quotaWarning
+                ?? (memberNotice.failures.length
+                  ? "部分账号未处理成功（未知账号已跳过）"
+                  : memberNotice.notMember.length
+                    ? "部分成员已不在本空间（按未找到处理）"
+                    : "成员列表已更新")}
+              description={(
+                <div>
+                  {memberNotice.failures.map((f, i) => (
+                    <div key={i} data-testid="ws-member-failure">
+                      {(f.account ?? f.user_id ?? "未知账号") + "：" + f.reason}
+                    </div>
+                  ))}
+                  {memberNotice.notMember.map((id) => (
+                    <div key={id} data-testid="ws-member-not-member">未找到成员：{id}</div>
+                  ))}
+                </div>
+              )} />
+          )}
+          <Table<WorkspaceMemberRow> size="small" rowKey="id"
+            dataSource={filteredMembers}
+            rowSelection={memberWs && canManage(memberWs) ? {
+              selectedRowKeys: selectedMemberRowIds,
+              onChange: (keys) => setSelectedMemberRowIds(keys.map(String)),
+            } : undefined}
+            pagination={{
+              current: safeMemberPage,
+              pageSize: MEMBER_PAGE_SIZE,
+              total: filteredMembers.length,
+              showSizeChanger: false,
+              onChange: (p) => setMemberPage(p),
+              // 前端筛选后的匹配数（不是服务端 total）：措辞用「匹配」而不是「共 N 条」。
+              showTotal: (t) => "匹配 " + t + " 名成员",
+            }}
             columns={[
-              { title: "账号", dataIndex: "account", key: "account" },
-              { title: "姓名", dataIndex: "name", key: "name" },
+              { title: "账号", dataIndex: "account", key: "account",
+                render: (v: string | null) => v || "—" },
+              { title: "姓名", dataIndex: "name", key: "name",
+                render: (v: string | null) => v || "—" },
+              { title: "邮箱", dataIndex: "email", key: "email",
+                render: (v: string | null) => v || "—" },
+              { title: "手机号", dataIndex: "phone", key: "phone", width: 130,
+                render: (v: string | null) => v || "—" },
               {
-                title: "角色", dataIndex: "role_code", key: "role", width: 140,
+                title: "角色", dataIndex: "role_code", key: "role", width: 120,
                 render: (v: string) => <Tag>{WS_ROLE_LABEL[v] ?? v}</Tag>,
               },
+              { title: "用户组", key: "groups", render: (_: unknown, m: WorkspaceMemberRow) => renderMemberGroups(m) },
               {
                 title: "操作", key: "ops", width: 100,
                 render: (_: unknown, m: WorkspaceMemberRow) => (
@@ -373,13 +592,40 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
               },
             ]}
             // D417 账上正当无把手（与 OrgTab 同形，但理由**不同**，别抄那边那句）：
-            // 这边的「添加/调整」（ws-member-add，上方 :311）由 canManage 门控，不像 OrgTab
-            // 那样无条件渲染。两种角色都指向同一个结论——可管理时动作住在同抽屉的账号输入
-            // 行里（先填账号才谈得上添加），空态再递一枚是把同一动作画两遍；不可管理时压根
-            // 没有添加权，递一枚按下去只会 403 的钮是假把手。
-            locale={{ emptyText: <EmptyState compact variant="first" title="还没有成员" /> }} />
+            // 这边的「添加/调整」（ws-member-add）由 canManage 门控，不像 OrgTab 那样无条件渲染。
+            // 两种角色都指向同一个结论——可管理时动作住在同抽屉的账号输入行里（先填账号才谈得上
+            // 添加），空态再递一枚是把同一动作画两遍；不可管理时压根没有添加权，递一枚按下去
+            // 只会 403 的钮是假把手。被搜索筛空是另一态（filtered + 清除筛选把手，不混用）。
+            locale={{ emptyText: members.length === 0
+              ? <EmptyState compact variant="first" title="还没有成员" />
+              : <EmptyState compact variant="filtered" title="当前筛选下没有匹配的成员"
+                  primary={<Button size="small" data-testid="ws-member-search-clear"
+                    onClick={() => { setMemberQ(""); setMemberPage(1); }}>清除筛选</Button>} /> }} />
         </div>
       </DrawerShell>
+
+      <Modal open={batchOpen} title="批量添加/调整成员" okText="保存" cancelText="取消"
+        confirmLoading={memberBusy} onOk={() => void submitBatchAdd()}
+        onCancel={() => setBatchOpen(false)} destroyOnHidden width={560}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            每行一个账号（也可用逗号或空格分隔）；已存在的成员按所选角色/用户组调整。
+          </Typography.Text>
+          <Input.TextArea rows={4} data-testid="ws-member-batch-accounts"
+            placeholder={"账号列表，例如：\nzhangsan\nlisi"}
+            value={batchAccounts} onChange={(e) => setBatchAccounts(e.target.value)} />
+          <Space wrap>
+            <Select style={{ width: 150 }} value={batchRole} data-testid="ws-member-batch-role"
+              onChange={(v) => setBatchRole(v)} options={WORKSPACE_ROLE_OPTIONS} />
+            {memberGroupOptions.length > 0 && (
+              <Select mode="multiple" allowClear style={{ minWidth: 200, maxWidth: 320 }}
+                placeholder="用户组（可选，多选）" value={batchGroupIds ?? []}
+                data-testid="ws-member-batch-groups" optionFilterProp="label"
+                options={memberGroupOptions} onChange={(v) => setBatchGroupIds(v)} />
+            )}
+          </Space>
+        </Space>
+      </Modal>
 
       <DrawerShell title={projectWs ? `空间项目 · ${projectWs.name}` : "空间项目"}
         open={Boolean(projectWs)} onClose={() => setProjectWs(null)} destroyOnHidden>

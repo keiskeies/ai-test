@@ -314,6 +314,22 @@ describe("渠道列表", () => {
     expect(screen.getByTestId("notify-field-password")).not.toBeNull();
     expect(screen.queryByTestId("notify-field-url")).toBeNull(); // 切类型后不残留别的类型的键
   });
+
+  it("邮箱渠道：明示与「系统参数 / 全局邮件」相互独立（全局 SMTP 不覆盖渠道配置，不造假开关）", async () => {
+    mockBackend([]);
+    render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("notify-channel-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("notify-channel-create"));
+    const selector = document.querySelector(".ant-drawer .ant-select-selector")!;
+    fireEvent.mouseDown(selector);
+    fireEvent.click(await screen.findByText("邮箱（EMAIL）"));
+    const note = await screen.findByTestId("notify-email-global-note");
+    expect(note.textContent).toContain("自己的 SMTP");
+    expect(note.textContent).toContain("相互独立");
+    // 不因全局邮件新增就造 use_ssl/use_tls 假开关（后端 senders 按端口推导）
+    expect(screen.queryByTestId("notify-field-use_ssl")).toBeNull();
+    expect(screen.queryByTestId("notify-field-use_tls")).toBeNull();
+  });
 });
 
 // ── Ctrl+K ?q=<id> 直达高亮（落点从「只到页」升级成「标出那一条」）──────────────

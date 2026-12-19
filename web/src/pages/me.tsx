@@ -11,13 +11,13 @@
 // 一律不放进来（me.test.tsx 的 C1 源码门会把它们钉红）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Select, Space, Table, Tabs, Tag, Typography, message,
+  Alert, Button, Input, Select, Space, Switch, Table, Tabs, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
 import {
-  ASSET_LABELS, ROLE_LABELS, personalApi,
+  API_KEY_STATUS_LABEL, ASSET_LABELS, ROLE_LABELS, deriveKeyStatus, personalApi,
   type ApiKey, type Profile, type RecentProject,
 } from "../api/personal";
 import PageHead from "../ui/PageHead";
@@ -37,6 +37,9 @@ export default function MePage() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  // 手机号是 0130 新增的可选字段：只有真的改动过才进 PATCH（未动时不发，避免误清空存量值）。
+  const [origPhone, setOrigPhone] = useState("");
   const [assets, setAssets] = useState<Record<string, number>>({});
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -54,7 +57,8 @@ export default function MePage() {
   const [keyOpen, setKeyOpen] = useState(false);
   const [keyName, setKeyName] = useState("");
   const [keyExpires, setKeyExpires] = useState("");
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  // 签发回执：后端只存哈希，访问 Key 只回前缀、完整明文（Secret Key）仅此一次。
+  const [createdKey, setCreatedKey] = useState<{ key: string; prefix: string } | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
 
   // D-3：my-assets 单独一条腿。它失败只归因到资产块，不再连坐资料/项目/Key
@@ -77,6 +81,7 @@ export default function MePage() {
         personalApi.recentProjects(), personalApi.keys(),
       ]);
       setProfile(p); setName(p.name); setEmail(p.email ?? "");
+      setPhone(p.phone ?? ""); setOrigPhone(p.phone ?? "");
       setProjects(r.items); setKeys(k.items);
       setErr(null); setLoadFailed(false);
     } catch (e) {
@@ -89,10 +94,13 @@ export default function MePage() {
   async function saveProfile(): Promise<void> {
     setBusy(true); setErr(null);
     try {
-      const p = await personalApi.updateProfile({
+      const body: Parameters<typeof personalApi.updateProfile>[0] = {
         name: name.trim() || undefined, email: email.trim(),
-      });
-      setProfile(p);
+      };
+      // 0130：手机号仅在改动时提交（空串 = 清除；未改动不带键 = 后端保持原值）。
+      if (phone.trim() !== origPhone) body.phone = phone.trim();
+      const p = await personalApi.updateProfile(body);
+      setProfile(p); setPhone(p.phone ?? ""); setOrigPhone(p.phone ?? "");
       message.success("资料已保存");
       void refreshProject();
     } catch (e) {
@@ -108,12 +116,26 @@ export default function MePage() {
         name: keyName.trim(),
         expires_at: keyExpires ? new Date(keyExpires).toISOString() : null,
       });
-      setCreatedKey(out.key);
+      setCreatedKey({ key: out.key, prefix: out.prefix });
       setKeyOpen(false); setKeyName(""); setKeyExpires("");
       await load();
     } catch (e) {
       message.error(e instanceof ApiErr ? e.message : "签发失败");
     } finally { setKeyBusy(false); }
+  }
+
+  /** 0130：启用/停用 API Key（已吊销的不可再启停；Switch 只对 active/disabled 渲染）。 */
+  async function toggleKey(k: ApiKey, enabled: boolean): Promise<void> {
+    try {
+      const out = await personalApi.setKeyStatus(k.id, enabled);
+      setKeys((prev) => prev.map((x) => (x.id === k.id ? { ...x, ...out } : x)));
+      message.success(enabled ? "已启用" : "已停用");
+    } catch { /* 409 已吊销等：client 已 toast */ }
+  }
+
+  function copyText(text: string, okMsg: string): void {
+    void navigator.clipboard?.writeText(text);
+    message.success(okMsg);
   }
 
   return (
@@ -128,6 +150,10 @@ export default function MePage() {
               <SectionCard title="资料">
                 <Space direction="vertical" size={10} style={{ width: "100%", maxWidth: 520 }}>
                   <div>
+                    <Typography.Text strong>用户 ID</Typography.Text>
+                    <Input data-testid="me-id" value={profile?.id ?? user?.id ?? ""} disabled />
+                  </div>
+                  <div>
                     <Typography.Text strong>账号</Typography.Text>
                     <Input value={profile?.account ?? user?.account ?? ""} disabled />
                   </div>
@@ -138,6 +164,11 @@ export default function MePage() {
                   <div>
                     <Typography.Text strong>邮箱</Typography.Text>
                     <Input data-testid="me-email" maxLength={255} value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                  <div>
+                    <Typography.Text strong>手机号</Typography.Text>
+                    <Input data-testid="me-phone" maxLength={32} value={phone}
+                      placeholder="可留空" onChange={(e) => setPhone(e.target.value)} />
                   </div>
                   <Button type="primary" loading={busy} onClick={() => void saveProfile()}>保存资料</Button>
                 </Space>
@@ -190,21 +221,48 @@ export default function MePage() {
                 actions={<Button size="small" icon={<PlusOutlined />} data-testid="me-key-new"
                   onClick={() => setKeyOpen(true)}>签发 Key</Button>}>
                 <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ padding: "12px 16px 0" }}>
-                  明文只在签发成功的那一次显示；列表里只有前缀，丢了只能吊销重签。
+                  服务端只保存密钥哈希：列表只回「访问 Key」前缀，完整明文（Secret Key）只在签发成功的那一次显示，
+                  丢了只能吊销重签。停用与吊销不同——停用可再启用，吊销不可逆。
                 </Typography.Paragraph>
                 <Table rowKey="id" size="small" pagination={false} dataSource={keys}
                   locale={{ emptyText: <EmptyState variant={loadFailed ? "error" : "first"}
                     title={loadFailed ? "API Key 没取到，以上方的错误提示为准" : "还没有 API Key"} /> }}
                   columns={[
                     { title: "名称", dataIndex: "name" },
-                    { title: "前缀", dataIndex: "prefix", width: 150, render: (v: string) => <Typography.Text code>{v}…</Typography.Text> },
+                    { title: "访问 Key（前缀）", key: "access", width: 220,
+                      render: (_, k) => {
+                        const display = k.key_display || ((k.prefix ?? "") + "…").replace("……", "…");
+                        return (
+                          <Space size={4}>
+                            <Typography.Text code data-testid={"me-key-display-" + k.id}>{display}</Typography.Text>
+                            <Button size="small" type="link" data-testid={"me-key-copy-access-" + k.id}
+                              onClick={() => copyText(display, "访问 Key 前缀已复制")}>复制</Button>
+                          </Space>
+                        );
+                      } },
                     { title: "创建时间", key: "c", width: 150, render: (_, k) => fmtTime(k.created_at) ?? "—" },
                     { title: "最近使用", key: "u", width: 150, render: (_, k) => fmtTime(k.last_used_at) ?? "—" },
                     { title: "过期", key: "e", width: 150, render: (_, k) => fmtTime(k.expires_at) ?? "永不过期" },
-                    { title: "状态", key: "s", width: 90, render: (_, k) => k.revoked_at
-                      ? <Tag>已吊销</Tag> : <Tag color="green">有效</Tag> },
+                    { title: "状态", key: "s", width: 100, render: (_, k) => {
+                      const st = deriveKeyStatus(k);
+                      const color = st === "active" ? "green" : st === "disabled" ? "orange"
+                        : st === "expired" ? "red" : "default";
+                      return <Tag color={color} data-testid={"me-key-status-tag-" + k.id}>
+                        {API_KEY_STATUS_LABEL[st] ?? st}
+                      </Tag>;
+                    } },
+                    { title: "启用", key: "enable", width: 80, render: (_, k) => {
+                      const st = deriveKeyStatus(k);
+                      // 已吊销不可再启停（后端 409）；已过期开关启用也不会恢复有效期，不给假把手。
+                      if (st !== "active" && st !== "disabled") return <span className="tp-text-sm">—</span>;
+                      return (
+                        <Switch size="small" checked={st === "active"}
+                          data-testid={"me-key-enable-" + k.id}
+                          onChange={(checked) => void toggleKey(k, checked)} />
+                      );
+                    } },
                     { title: "", key: "ops", width: 90, render: (_, k) => (
-                      !k.revoked_at && (
+                      !k.revoked_at && deriveKeyStatus(k) !== "revoked" && (
                         <Button size="small" danger data-testid="me-key-revoke" onClick={async () => {
                           await personalApi.revokeKey(k.id); message.success("已吊销");
                           await load();
@@ -246,6 +304,11 @@ export default function MePage() {
                   <Typography.Text type="secondary" className="tp-text-sm">
                     主题只存本机浏览器，换设备不跟随；与顶栏的日/夜开关是同一个设置。
                   </Typography.Text>
+                  {/* 0130 personal 接口没有 Selenium URL 字段；平台级地址住在系统参数
+                      （selenium_grid_url，且已明示执行器未接入）。个人页不重复造死控件。 */}
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="me-ui-selenium-note">
+                    Selenium 远程节点地址是平台级配置，在「系统设置 / 系统参数」维护；当前执行器尚未接入远程节点，个人中心不单独提供该项。
+                  </Typography.Text>
                 </Space>
               </SectionCard>
             ),
@@ -264,14 +327,28 @@ export default function MePage() {
 
       <ModalShell open={createdKey !== null} onCancel={() => setCreatedKey(null)} centered size="md"
         title="API Key 已签发（只显示这一次）" footer={(
-          <Button onClick={() => { void navigator.clipboard?.writeText(createdKey ?? ""); message.success("已复制"); }}>
-            复制
+          <Button data-testid="me-key-copy-secret" onClick={() =>
+            copyText(createdKey?.key ?? "", "Secret Key 已复制")}>
+            复制 Secret Key
           </Button>
         )}>
-        <Typography.Paragraph type="warning">关闭后无法再次查看明文；丢失请吊销重签。</Typography.Paragraph>
-        <Typography.Paragraph code copyable={{ text: createdKey ?? "" }} data-testid="me-key-plain">
-          {createdKey}
-        </Typography.Paragraph>
+        <Typography.Paragraph type="warning">关闭后无法再次查看完整明文；丢失请吊销重签。</Typography.Paragraph>
+        <div style={{ marginBottom: 12 }}>
+          <Typography.Text strong>访问 Key（前缀，用于识别）</Typography.Text>
+          <Space size={8} style={{ display: "flex", marginTop: 4 }}>
+            <Typography.Text code data-testid="me-key-access">{createdKey?.prefix}…</Typography.Text>
+            <Button size="small" data-testid="me-key-copy-access-created" onClick={() =>
+              copyText((createdKey?.prefix ?? "") + "…", "访问 Key 前缀已复制")}>
+              复制
+            </Button>
+          </Space>
+        </div>
+        <div>
+          <Typography.Text strong>Secret Key（完整明文，仅本次显示）</Typography.Text>
+          <Typography.Paragraph code copyable={{ text: createdKey?.key ?? "" }} data-testid="me-key-plain">
+            {createdKey?.key}
+          </Typography.Paragraph>
+        </div>
       </ModalShell>
 
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />

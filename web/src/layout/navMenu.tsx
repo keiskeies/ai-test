@@ -210,6 +210,12 @@ export const MENU: Group[] = [
       { key: "auth-sources", label: "认证源", testid: "nav-auth-sources", to: "/system/auth-sources", icon: <SafetyOutlined />, hidden: true },
       // G3：系统仪表盘（读位 system:info:read，仅系统管理员）——与审计日志同类，收进索引页。
       { key: "system-dashboard", label: "系统仪表盘", testid: "nav-system-dashboard", to: "/system/dashboard", icon: <DashboardOutlined />, hidden: true },
+      // 0130：授权管理 / 项目配额 / 三级作用域操作日志（系统级与工作空间级；项目级在项目设置 Tab）。
+      // 全部 hidden：平台级入口统一从「平台治理」进入，路由与深链保留（口径同上方几条）。
+      { key: "license", label: "授权管理", testid: "nav-license", to: "/license", icon: <SafetyOutlined />, hidden: true },
+      { key: "project-quota", label: "项目配额", testid: "nav-project-quota", to: "/project-quota", icon: <LayersOutlined />, hidden: true },
+      { key: "system-operating-logs", label: "系统操作日志", testid: "nav-system-operating-logs", to: "/system/operating-logs", icon: <FileTextOutlined />, hidden: true },
+      { key: "workspace-operating-logs", label: "工作空间操作日志", testid: "nav-workspace-operating-logs", to: "/workspace/operating-logs", icon: <FileTextOutlined />, hidden: true },
     ],
   },
 ];

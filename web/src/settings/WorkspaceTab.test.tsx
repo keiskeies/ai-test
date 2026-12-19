@@ -43,6 +43,10 @@ const PROJ_ROW = { id: "p1", name: "订单中心", description: null, status: "n
 
 let wsRows: ReturnType<typeof ws>[] = [ws()];
 let listErr = false;
+let memberRows: Record<string, unknown>[] = [MEMBER_ROW];
+let memberGroupOptions: Record<string, unknown>[] = [];
+let batchFailures: { account?: string; reason: string }[] = [];
+let batchRemoveNotMember: string[] = [];
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -52,6 +56,10 @@ beforeEach(() => {
   calls.length = 0;
   wsRows = [ws()];
   listErr = false;
+  memberRows = [MEMBER_ROW];
+  memberGroupOptions = [];
+  batchFailures = [];
+  batchRemoveNotMember = [];
   // Modal.confirm 静态弹窗挂 body 独立 root，cleanup 管不到；上一用例残留的确认框
   // 会让 .ant-modal-confirm 抓到旧的那个（按钮文案对不上）。每个用例前同步摘净。
   Modal.destroyAll();
@@ -67,7 +75,14 @@ beforeEach(() => {
       if (q === "无此空间") return resp(200, { items: [] });
       return resp(200, { items: wsRows });
     }
-    if (url.endsWith("/system/workspaces/members/query")) return resp(200, { items: [MEMBER_ROW] });
+    if (url.endsWith("/system/workspaces/members/query")) return resp(200, { items: memberRows });
+    if (url.includes("/system/user-groups?")) return resp(200, { items: memberGroupOptions });
+    if (url.endsWith("/system/workspaces/members/batch-set")) {
+      return resp(200, { items: [], created: 2, updated: 0, failures: batchFailures, quota_warning: null });
+    }
+    if (url.endsWith("/system/workspaces/members/batch-remove")) {
+      return resp(200, { ok: true, removed: ["u1"], not_member: batchRemoveNotMember });
+    }
     if (url.endsWith("/system/workspaces/members/set")) {
       return resp(200, { ...MEMBER_ROW, id: "wm9", account: body.account, role_code: body.role_code });
     }
@@ -410,5 +425,142 @@ describe("工作空间 Tab：配额抽屉（QuotaEditDrawer 复用）", () => {
       (c) => c.url.endsWith("/system/workspaces/quota/get")
         && (c.body as { workspace_id?: string }).workspace_id === "w1",
     )).toBe(true));
+  });
+});
+
+// ── 0130：成员字段 / 用户组 / 搜索分页 / 批量（workspace_services 0130 端点）──────
+
+describe("工作空间 Tab：0130 成员字段与搜索", () => {
+  const ROW_A = {
+    ...MEMBER_ROW, id: "wm1", user_id: "u1", account: "zhangsan", name: "张三",
+    email: "zs@example.com", phone: "13800000001",
+    group_ids: ["g1"], groups: [{ id: "g1", name: "测试一组", type: "WORKSPACE", scope_id: "w1" }],
+  };
+  const ROW_B = {
+    ...MEMBER_ROW, id: "wm2", user_id: "u2", account: "lisi", name: "李四",
+    email: "ls@example.com", phone: "13900000002", group_ids: [], groups: [],
+  };
+
+  it("成员列展示邮箱/手机号/用户组标签；按手机号筛选只留匹配行并显示匹配数", async () => {
+    memberRows = [ROW_A, ROW_B];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("zs@example.com");
+    expect(screen.getByText("13800000001")).toBeTruthy();
+    expect(screen.getByTestId("ws-member-group-u1-g1").textContent).toBe("测试一组");
+    expect(screen.getByTestId("ws-member-count").textContent).toContain("已取回 2 名成员");
+
+    fireEvent.change(screen.getByTestId("ws-member-search"), { target: { value: "139000" } });
+    await waitFor(() => expect(screen.queryByText("张三")).toBeNull());
+    expect(screen.getByText("李四")).toBeTruthy();
+    expect(await screen.findByText(/匹配 1 名成员/)).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("ws-member-search"), { target: { value: "查无此人" } });
+    // 被筛选筛空是 filtered 态（不混成「还没有成员」），且有清除筛选把手
+    await waitFor(() => expect(screen.getByText("当前筛选下没有匹配的成员")).toBeTruthy());
+    expect(screen.queryByText("还没有成员")).toBeNull();
+    fireEvent.click(screen.getByTestId("ws-member-search-clear"));
+    await waitFor(() => expect(screen.getByText("张三")).toBeTruthy());
+  });
+
+  it("成员分页：前端按每页 10 行分页（服务端一次返回全量，不发分页参数）", async () => {
+    memberRows = Array.from({ length: 11 }, (_, i) => ({
+      ...MEMBER_ROW, id: "wm" + i, user_id: "u" + i,
+      account: "user" + String(i).padStart(2, "0"), name: "成员" + i,
+    }));
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("成员0");
+    expect(screen.queryByText("成员10")).toBeNull(); // 第 11 行在第 2 页
+    fireEvent.click(document.querySelector(".ant-pagination-item-2")!);
+    expect(await screen.findByText("成员10")).toBeTruthy();
+    // memo：分页/搜索没有发任何额外 members/query（仍是打开时的 1 次）
+    expect(calls.filter((c) => c.url.endsWith("/system/workspaces/members/query"))).toHaveLength(1);
+  });
+});
+
+describe("工作空间 Tab：0130 用户组与批量成员", () => {
+  it("用户组：读取本空间 WORKSPACE 用户组；选中后添加成员把 group_ids 带进 body", async () => {
+    memberGroupOptions = [{ id: "g1", name: "测试一组", type: "WORKSPACE", scope_id: "w1" }];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    const groupSel = await screen.findByTestId("ws-member-groups");
+    expect(calls.some((c) => c.url.includes("/system/user-groups?")
+      && c.url.includes("group_type=WORKSPACE") && c.url.includes("scope_id=w1"))).toBe(true);
+    openDropdown(groupSel);
+    await clickOption("测试一组");
+    fireEvent.change(screen.getByTestId("ws-member-account"), { target: { value: "newuser" } });
+    fireEvent.click(screen.getByTestId("ws-member-add"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces/members/set")
+        && (x.body as Record<string, unknown>).account === "newuser");
+      expect(c).toBeTruthy();
+      expect((c!.body as Record<string, unknown>).group_ids).toEqual(["g1"]);
+    });
+  });
+
+  it("用户组：未触碰组下拉时不带 group_ids 键（后端按 None = 不改组归属）", async () => {
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("张三");
+    fireEvent.change(screen.getByTestId("ws-member-account"), { target: { value: "lisi" } });
+    fireEvent.click(screen.getByTestId("ws-member-add"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/system/workspaces/members/set"))).toBe(true));
+    const c = calls.find((x) => x.url.endsWith("/system/workspaces/members/set"))!;
+    expect(Object.prototype.hasOwnProperty.call(c.body, "group_ids")).toBe(false);
+  });
+
+  it("批量添加：账号按换行/逗号拆分去重进 body；未知账号失败逐条如实上屏", async () => {
+    batchFailures = [{ account: "ghost", reason: "用户不存在，已跳过" }];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("张三");
+    fireEvent.click(screen.getByTestId("ws-member-batch-add-open"));
+    fireEvent.change(await screen.findByTestId("ws-member-batch-accounts"), {
+      target: { value: "zhangsan, lisi\nzhangsan" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces/members/batch-set"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({
+        workspace_id: "w1", accounts: ["zhangsan", "lisi"], role_code: "WORKSPACE_MEMBER",
+      });
+      expect((c!.body as Record<string, unknown>).group_ids).toBeUndefined();
+    });
+    expect((await screen.findByTestId("ws-member-notice")).textContent).toContain("用户不存在，已跳过");
+    expect(screen.getByTestId("ws-member-failure").textContent).toContain("ghost");
+  });
+
+  it("批量移出：勾选成员 → Modal 确认 → batch-remove 带 user_ids；not_member 如实提示", async () => {
+    batchRemoveNotMember = ["u9"];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("张三");
+    const box = document.querySelector(
+      '[data-testid="ws-member-drawer"] .ant-table-tbody tr.ant-table-row input[type="checkbox"]') as HTMLInputElement;
+    expect(box).toBeTruthy();
+    fireEvent.click(box);
+    fireEvent.click(await screen.findByTestId("ws-member-batch-remove"));
+    expect(await confirmTitle("移出选中的 1 名成员？")).toBeTruthy();
+    await clickConfirmButton(/^移\s*出$/);
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces/members/batch-remove"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ workspace_id: "w1", user_ids: ["u1"] });
+    });
+    expect((await screen.findByTestId("ws-member-notice")).textContent).toContain("未找到成员：u9");
   });
 });

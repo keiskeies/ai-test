@@ -11,7 +11,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   Activity, Bell, Boxes, Cpu, FileClock, GitBranch, KeyRound, Plug, ScrollText, Server,
-  SlidersHorizontal, Sparkles,
+  ShieldCheck, SlidersHorizontal, Sparkles,
 } from "lucide-react";
 import { can } from "../auth/perms";
 import ModelConfig from "../pages/modelConfig";
@@ -26,6 +26,8 @@ import AuditLogsPage from "../pages/auditLogs";
 import SystemDashboardPage from "../pages/systemDashboard";
 import VersionViewPage from "../pages/versionView";
 import AuthSourcesPage from "../pages/authSources";
+import LicensePage from "../pages/license";
+import ProjectQuotaPage from "../pages/projectQuota";
 
 /** 判定「这一项在当前登录态下读得到吗」所需的输入。
  *  perms 由调用方用 `patternsForProject(project, is_system_admin)` 算好（auth/perms.ts:43）——
@@ -124,6 +126,18 @@ export const PLATFORM_ENTRIES: PlatformEntry[] = [
     // 补了就和那页不一致（页面放行、入口拦人 = 反向不一致）。这条分歧已记进 D-5 报告，
     // 修它属于另一条车道（要同时动 systemParameters.tsx 与钉它的测试）。
     read: ({ perms }) => can(perms, "system:info:read"), group: GROUP_BASE,
+  },
+  {
+    key: "license", title: "授权管理", desc: "授权状态、校验、保存与恢复社区版", icon: ShieldCheck,
+    node: <LicensePage />,
+    // 门 = pages/license.tsx 同一谓词（isSysAdmin && can(perms, "system:license:read")）。
+    read: ({ perms, isSysAdmin }) => isSysAdmin && can(perms, "system:license:read"), group: GROUP_BASE,
+  },
+  {
+    key: "project-quota", title: "项目配额", desc: "工作空间项目默认配额与各项目配额", icon: Boxes,
+    node: <ProjectQuotaPage />,
+    // 门 = settings/ProjectQuotaTab.tsx 同一谓词（isSysAdmin && system:workspace:quota:manage）。
+    read: ({ perms, isSysAdmin }) => isSysAdmin && can(perms, "system:workspace:quota:manage"), group: GROUP_BASE,
   },
   {
     key: "audit-logs", title: "审计日志", desc: "平台级操作留痕", icon: ScrollText, node: <AuditLogsPage />,

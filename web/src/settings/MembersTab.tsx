@@ -19,12 +19,27 @@ import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import { projectGroupsApi, type ProjectGroup } from "../api/projectGroups";
+
+// 0130：MemberOut 新增邮箱/电话/项目用户组归属（api.ts 的 MemberRow 是旧读模型，本地扩展）。
+type MemberRowOut = MemberRow & {
+  email?: string | null;
+  phone?: string | null;
+  group_ids?: string[];
+  groups?: Array<{ id: string; name: string; type: string; scope_id?: string | null; is_global?: boolean }>;
+};
 
 // D245：列设置面板要露的列（key 与下方 cols 的 key 逐字一致；ops 是操作钮，不可隐藏）。
 const MEMBER_COL_CHOICES: ColumnChoice[] = [
   { key: "account", label: "账号" },
   { key: "name", label: "姓名" },
   { key: "role", label: "角色" },
+  // 0130：对齐 MS Member.vue 列（ID/邮箱/电话/项目用户组）。
+  // ID 与电话是 P2 元信息，默认收起（首屏可见列含勾选/操作 ≤8 纪律）。
+  { key: "id", label: "ID", defaultHidden: true },
+  { key: "email", label: "邮箱" },
+  { key: "phone", label: "电话", defaultHidden: true },
+  { key: "groups", label: "用户组" },
 ];
 
 export default function MembersTab({ projectId, canManage, canSaveView, canDeleteView, selfId, onChanged }: {
@@ -36,7 +51,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
   /** 成员或角色变了就通知外层重取项目 my_perms（改的是自己时按钮必须立刻跟着变） */
   onChanged?: () => void;
 }) {
-  const [rows, setRows] = useState<MemberRow[]>([]);
+  const [rows, setRows] = useState<MemberRowOut[]>([]);
   const [roles, setRoles] = useState<RoleRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -49,12 +64,15 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
   const [searchFailed, setSearchFailed] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [role, setRole] = useState<string>("MEMBER");
+  // 0130：项目用户组多选（可选；不选 = 不改动组归属，与后端 group_ids=None 语义一致）。
+  const [pickedGroups, setPickedGroups] = useState<string[]>([]);
+  const [groupOpts, setGroupOpts] = useState<ProjectGroup[]>([]);
   const [saving, setSaving] = useState(false);
   // D245：高级搜索条件组 + 列设置偏好（视图按项目存；成员表本身在项目作用域内）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("member", MEMBER_COL_CHOICES.map((c) => c.key));
   // 勾选列全站统一（2026-12-11）：筛选一变就清空勾选，避免批量条上的条数与本表对不上。
-  const sel = useRowSelect<MemberRow>({
+  const sel = useRowSelect<MemberRowOut>({
     rows, getId: (r) => r.id, testIdPrefix: "member",
     resetKey: projectId + JSON.stringify(advFilter),
   });
@@ -67,7 +85,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
     try {
       // D245：空条件不拼参数（URL 里不出现骗人的 filter=），非空才交给后端编 WHERE。
       const fq = isFilterEmpty(advFilter) ? "" : "?filter=" + encodeURIComponent(JSON.stringify(advFilter));
-      const m = await get<{ items: MemberRow[] }>("/projects/" + projectId + "/members" + fq, { silent: true });
+      const m = await get<{ items: MemberRowOut[] }>("/projects/" + projectId + "/members" + fq, { silent: true });
       setRows(m.items);
       const r = await get<{ items: RoleRow[] }>("/roles", { silent: true });
       // D37：自定义角色并进下拉数据源（内置在前）；读失败不拦成员页——
@@ -90,6 +108,17 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
 
   useEffect(() => { void load(); }, [load]);
 
+  // 打开添加弹窗时取项目用户组选项（无 project:user_group:read 或失败时不拦成员页，
+  // 只是这次下拉里没有组可选）。
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    projectGroupsApi.list(projectId).then((r) => {
+      if (alive) setGroupOpts(r.items);
+    }).catch(() => { if (alive) setGroupOpts([]); });
+    return () => { alive = false; };
+  }, [open, projectId]);
+
   async function search(q: string): Promise<void> {
     setSearching(true);
     setSearchFailed(false);
@@ -109,9 +138,11 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
     // 所以「已添加」只在真的建行时成立——对已在项目的人喊「已添加成员」是把覆盖说成新增。
     const already = cands.find((c) => c.id === picked)?.is_member ?? false;
     try {
-      await put("/projects/" + projectId + "/members/" + picked, { role_code: role });
+      // group_ids 仅在选择组时携带：不选 = 不传 = 后端 None 分支不改组归属。
+      await put("/projects/" + projectId + "/members/" + picked,
+        pickedGroups.length ? { role_code: role, group_ids: pickedGroups } : { role_code: role });
       message.success(already ? "该成员的角色已覆盖为「" + roleName(role) + "」" : "已添加成员");
-      setOpen(false); setPicked(null);
+      setOpen(false); setPicked(null); setPickedGroups([]);
       await load();
       onChanged?.();
     } catch { /* client 已 toast */ }
@@ -131,14 +162,28 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
 
   // D245：key 与 MEMBER_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉。
-  const cols: ColumnsType<MemberRow> = [
-    { title: "账号", key: "account", dataIndex: "account", render: (v: string | null, r: MemberRow) => (
+  const cols: Array<ColumnsType<MemberRowOut>[number] & { defaultHidden?: boolean }> = [
+    { title: "账号", key: "account", dataIndex: "account", render: (v: string | null, r: MemberRowOut) => (
       <Space size={6}>
         <Typography.Text data-testid="member-account">{v ?? r.user_id.slice(0, 8)}</Typography.Text>
         {r.user_id === selfId && <Tag color="blue">我</Tag>}
       </Space>) },
     { title: "姓名", key: "name", dataIndex: "name", render: (v: string | null) => v ?? "—" },
-    { title: "角色", key: "role", dataIndex: "role_code", width: 210, render: (v: string, r: MemberRow) => (
+    // 0130：ID / 邮箱 / 电话 / 项目用户组标签（对齐 MS Member.vue 列）。
+    { title: "ID", key: "id", dataIndex: "user_id", width: 150, defaultHidden: true, render: (v: string) => (
+      <Typography.Text className="tp-mono tp-text-sm" ellipsis={{ tooltip: v }}
+        data-testid="member-id">{v}</Typography.Text>) },
+    { title: "邮箱", key: "email", dataIndex: "email", width: 190, render: (v: string | null | undefined) => (
+      <span data-testid="member-email" className="tp-text-sm">{v || "—"}</span>) },
+    { title: "电话", key: "phone", dataIndex: "phone", width: 140, defaultHidden: true, render: (v: string | null | undefined) => (
+      <span data-testid="member-phone" className="tp-text-sm">{v || "—"}</span>) },
+    { title: "用户组", key: "groups", dataIndex: "groups", width: 180, render: (_: unknown, r: MemberRowOut) => (
+      (r.groups ?? []).length === 0
+        ? <span data-testid="member-groups" className="tp-text-sm">—</span>
+        : <Space size={4} wrap data-testid="member-groups">
+          {(r.groups ?? []).map((g) => <Tag key={g.id}>{g.name}</Tag>)}
+        </Space>) },
+    { title: "角色", key: "role", dataIndex: "role_code", width: 210, render: (v: string, r: MemberRowOut) => (
       canManage ? (
         <Select size="small" style={{ width: 180 }} value={v} data-testid="member-role"
           onChange={(c) => void changeRole(r.user_id, c)}
@@ -146,7 +191,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
       ) : (
         <Tag data-testid="member-role-static">{roleName(v)}</Tag>
       )) },
-    { title: "", key: "ops", width: 80, render: (_: unknown, r: MemberRow) => (
+    { title: "", key: "ops", width: 80, render: (_: unknown, r: MemberRowOut) => (
       canManage && (
         <Popconfirm title="把该成员移出项目？" okText="移出" cancelText="取消"
           onConfirm={() => void remove(r.user_id)}
@@ -214,7 +259,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
             // 组件级 state、只初始化一次——上一个人在这里被设成 READONLY 后，第二次打开
             // 仍停在 READONLY，文案却在说默认 MEMBER。destroyOnHidden 清不掉父组件的 state。
             <Button type="primary" icon={<PlusOutlined />} data-testid="member-add"
-              onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); void search(""); }}>添加成员</Button>
+              onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); setPickedGroups([]); void search(""); }}>添加成员</Button>
           )}
         </>)} />
       {failed && (
@@ -226,7 +271,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           给他们一个真能用的动作（导出所选），而不是一个点了就 403 的假「移出」。 */}
       {/* 外壳只有 AdminTable 自己那一层 tp-tablecard：此前外面又包了一层 tp-card tp-tablecard，
           双白卡双描边 + 4px 手抄 padding（2026-11-22 审计定罪）。 */}
-      <AdminTable<MemberRow> rowKey="id" loading={loading}
+      <AdminTable<MemberRowOut> rowKey="id" loading={loading}
         batchMenu={rowSelBatch(sel.bulk, canManage
           ? [{ key: "remove", label: "批量移出", danger: true, testId: "member-batch-remove", onClick: batchRemove }]
           : [{
@@ -250,7 +295,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
                 primary={canManage && (
                   <Button size="small" type="primary" icon={<PlusOutlined />}
                     data-testid="member-add-empty"
-                    onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); void search(""); }}>添加成员</Button>
+                    onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); setPickedGroups([]); void search(""); }}>添加成员</Button>
                 )} /> }} />
       <Modal centered open={open} title="添加成员" data-testid="member-modal" okText="加入项目" cancelText="取消"
         okButtonProps={{ loading: saving, "data-testid": "member-add-ok" } as never}
@@ -270,6 +315,14 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           <Select style={{ width: "100%" }} value={role} data-testid="member-new-role"
             onChange={setRole} options={roles.map((x) => ({ value: x.code,
               label: <Tooltip title={(x.perms ?? []).join(" ")}>{x.name}</Tooltip> }))} />
+        </div>
+        <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+          <Typography.Text type="secondary">项目用户组（可选；不选 = 不改动该成员现有组归属）</Typography.Text>
+          <Select mode="multiple" allowClear style={{ width: "100%" }} value={pickedGroups}
+            data-testid="member-new-groups" placeholder="选择项目用户组"
+            onChange={(v) => setPickedGroups(v as string[])}
+            options={groupOpts.map((g) => ({ value: g.id, label: g.name }))}
+            notFoundContent={groupOpts.length ? "没有匹配的用户组" : "没有可选的项目用户组"} />
         </div>
       </Modal>
     </div>

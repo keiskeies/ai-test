@@ -219,7 +219,7 @@ describe("① 列表请求口径 + 渲染规则", () => {
     // M_ANON.account=null → user_id.slice(0,8)（:86 的 ?? 回落）
     expect(accounts).toEqual(["admin", "lisi", ANON_HEAD]);
     expect(screen.getByText("李四")).not.toBeNull();
-    expect(screen.getByText("—")).not.toBeNull(); // M_ANON 的 null 姓名
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0); // M_ANON 的 null 姓名/邮箱/电话/用户组
 
     // 「我」只出现在 user_id===selfId("u1") 那行（:87）
     const me = screen.getAllByText("我");
@@ -665,7 +665,7 @@ describe("D245 高级搜索 + 列设置（三件套铺到项目成员）", () =>
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["账号", "姓名", "角色"]);
+    expect(labels).toEqual(["账号", "姓名", "角色", "ID", "邮箱", "电话", "用户组"]);
     fireEvent.click(boxes[labels.indexOf("姓名")]);
     await waitFor(() => expect(thead()).not.toContain("姓名"));
     expect(thead()).toContain("角色");

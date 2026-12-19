@@ -31,24 +31,91 @@ const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
 type Call = { url: string; method: string; body?: Record<string, unknown> };
 let calls: Call[] = [];
 
-function mockBackend(initial: Partial<SystemParameterValues> = {}) {
+function defaultModules(): Record<string, boolean> {
+  return { workstation: true, track: true, api: true, ui: true, performance: true, report: true };
+}
+function defaultDisplay(): Record<string, unknown> {
+  return { logo: "", sys_title: "", login_image: "", login_logo: "", login_title: "",
+    page_title: "", theme_style: "theme-default", theme_color: "", css: "", updated_at: null };
+}
+function defaultSmtp(): Record<string, unknown> {
+  return { host: "", port: null, account: "", has_password: false, password_hint: null,
+    from_addr: "", recipient: "", ssl: false, tls: false, updated_at: null };
+}
+
+/** 0130 四个页签的统一后端桩；无参调用时行为与旧桩逐字相同（只回 /system-parameters）。 */
+function mockBackend(
+  initial: Partial<SystemParameterValues> = {},
+  opts: {
+    modules?: Record<string, boolean>;
+    display?: Record<string, unknown>;
+    smtp?: Record<string, unknown>;
+  } = {},
+) {
   calls = [];
   let stored: SystemParameterValues = {
     site_name: "", site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "", ...initial,
   };
+  let modules = { ...defaultModules(), ...(opts.modules ?? {}) };
+  let display: Record<string, unknown> = { ...defaultDisplay(), ...(opts.display ?? {}) };
+  let smtp: Record<string, unknown> = { ...defaultSmtp(), ...(opts.smtp ?? {}) };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
-    const body = init?.body ? JSON.parse(String(init.body)) as { values: SystemParameterValues } : undefined;
-    calls.push({ url, method, body: body as unknown as Record<string, unknown> });
+    const rawBody = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body: rawBody });
     const resp = (json: unknown, status = 200) =>
       ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
     if (url.endsWith("/system-parameters") && method === "GET") {
       return resp({ values: stored, updated_at: "2026-11-25T10:00:00+00:00" });
     }
     if (url.endsWith("/system-parameters") && method === "PUT") {
-      stored = body!.values;
+      stored = (rawBody as unknown as { values: SystemParameterValues }).values;
       return resp({ values: stored, updated_at: "2026-11-25T11:00:00+00:00" });
+    }
+    if (url.endsWith("/system/modules") && method === "GET") {
+      return resp({ modules, updated_at: "2026-11-25T10:00:00+00:00" });
+    }
+    if (url.endsWith("/system/modules") && method === "PUT") {
+      modules = { ...modules, ...((rawBody?.modules as Record<string, boolean>) ?? {}) };
+      return resp({ modules, updated_at: "2026-11-25T11:00:00+00:00" });
+    }
+    if (url.endsWith("/system/display") && method === "GET") {
+      return resp({ ...display, updated_at: "2026-11-25T10:00:00+00:00" });
+    }
+    if (url.endsWith("/system/display") && method === "PUT") {
+      display = { ...display, ...(rawBody ?? {}) };
+      return resp({ ...display, updated_at: "2026-11-25T11:00:00+00:00" });
+    }
+    if (url.endsWith("/system/smtp-config") && method === "GET") {
+      return resp({ ...smtp, updated_at: "2026-11-25T10:00:00+00:00" });
+    }
+    if (url.endsWith("/system/smtp-config") && method === "PUT") {
+      const b = rawBody ?? {};
+      const next: Record<string, unknown> = { ...smtp };
+      for (const k of ["host", "account", "from_addr", "recipient"]) {
+        if (typeof b[k] === "string") next[k] = b[k];
+      }
+      if (typeof b.port === "number") next.port = b.port;
+      if (typeof b.ssl === "boolean") next.ssl = b.ssl;
+      if (typeof b.tls === "boolean") next.tls = b.tls;
+      if (typeof b.password === "string") {
+        if (b.password === "") {
+          next.has_password = false; next.password_hint = null;
+        } else {
+          next.has_password = true; next.password_hint = "****" + b.password.slice(-4);
+        }
+      }
+      smtp = next;
+      return resp({ ...smtp, updated_at: "2026-11-25T11:00:00+00:00" });
+    }
+    if (url.endsWith("/system/smtp-test") && method === "POST") {
+      const b = rawBody ?? {};
+      if (b.send_test) {
+        return resp({ ok: true, message: "测试邮件已发送至 " + String(b.recipient ?? ""),
+          sent_to: String(b.recipient ?? "") });
+      }
+      return resp({ ok: true, message: "SMTP 连接与登录成功", sent_to: null });
     }
     return resp({ code: "not_found", message: "x" }, 404);
   }) as unknown as typeof fetch;
@@ -228,5 +295,152 @@ describe("系统参数页", () => {
     await waitFor(() => expect(screen.getByTestId("page-system-parameters")).not.toBeNull());
     expect(screen.queryByTestId("sysparam-site_url")).toBeNull();
     expect(calls.some((c) => c.url.endsWith("/system-parameters"))).toBe(false);
+  });
+});
+
+// ── 0130：模块开关 / 显示与品牌 / 全局邮件（platform_ops 0130 端点）─────────────
+
+function renderPage() {
+  render(<ConfigProvider><MemoryRouter><SystemParametersPage /></MemoryRouter></ConfigProvider>);
+}
+async function openTab(name: string): Promise<void> {
+  fireEvent.click(await screen.findByRole("tab", { name }));
+}
+
+describe("系统参数页：模块开关（0130）", () => {
+  it("回填六档开关；明示当前不改变界面；改动后保存 PUT {modules}", async () => {
+    mockBackend({}, { modules: { api: false } });
+    renderPage();
+    await screen.findByTestId("sysparam-site_url");
+    await openTab("模块开关");
+    const apiSw = await screen.findByTestId("sysmodule-api");
+    expect(apiSw.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("sysmodule-ui").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("sysmodule-hint").textContent).toContain("不会改变现有菜单与页面显示");
+    expect(screen.getByTestId("sysmodule-hint").textContent).toContain("尚未读取");
+
+    const uiSw = screen.getByTestId("sysmodule-ui");
+    fireEvent.click(uiSw);
+    await waitFor(() => expect(
+      (screen.getByTestId("sysmodule-save") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("sysmodule-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/system/modules"))).toBe(true));
+    const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/system/modules"));
+    expect(put?.body).toEqual({
+      modules: { workstation: true, track: true, api: false, ui: false, performance: true, report: true },
+    });
+    await waitFor(() => expect(
+      (screen.getByTestId("sysmodule-save") as HTMLButtonElement).disabled).toBe(true));
+  });
+});
+
+describe("系统参数页：显示与品牌（0130）", () => {
+  it("回填配置；明说当前前端未读取；非法主题色前端拦下不发 PUT，合法后整字段保存", async () => {
+    mockBackend({}, { display: { sys_title: "旧标题", theme_style: "theme-light" } });
+    renderPage();
+    await screen.findByTestId("sysparam-site_url");
+    await openTab("显示与品牌");
+    const title = await screen.findByTestId("sysdisplay-sys_title") as HTMLInputElement;
+    await waitFor(() => expect(title.value).toBe("旧标题"));
+    expect(screen.getByTestId("sysdisplay-hint").textContent).toContain("暂不会随之变化");
+    expect(screen.getByTestId("sysdisplay-hint").textContent).toContain("尚未读取");
+
+    fireEvent.change(screen.getByTestId("sysdisplay-theme_color"), { target: { value: "red" } });
+    fireEvent.click(screen.getByTestId("sysdisplay-save"));
+    expect(await screen.findByText(/主题颜色必须是/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/system/display"))).toBe(false);
+
+    fireEvent.change(screen.getByTestId("sysdisplay-theme_color"), { target: { value: "#1f6feb" } });
+    fireEvent.change(screen.getByTestId("sysdisplay-logo"), { target: { value: "https://cdn.example.com/logo.png" } });
+    fireEvent.click(screen.getByTestId("sysdisplay-save"));
+    await waitFor(() => expect(calls.some(
+      (c) => c.method === "PUT" && c.url.endsWith("/system/display"))).toBe(true));
+    const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/system/display"));
+    expect(put?.body).toMatchObject({
+      logo: "https://cdn.example.com/logo.png", sys_title: "旧标题",
+      theme_style: "theme-light", theme_color: "#1f6feb", css: "",
+    });
+    await waitFor(() => expect(
+      (screen.getByTestId("sysdisplay-save") as HTMLButtonElement).disabled).toBe(true));
+  });
+});
+
+describe("系统参数页：全局邮件（0130）", () => {
+  const SMTP_INITIAL = {
+    host: "smtp.example.com", port: 587, account: "bot@example.com",
+    has_password: true, password_hint: "****cret", from_addr: "bot@example.com",
+    recipient: "test@example.com", ssl: false, tls: true,
+  };
+
+  it("回填但不回显明文口令；保存的口令三态（未填不带 / 新值覆盖 / 勾清除传空串）", async () => {
+    mockBackend({}, { smtp: SMTP_INITIAL });
+    renderPage();
+    await screen.findByTestId("sysparam-site_url");
+    await openTab("全局邮件");
+    const host = await screen.findByTestId("smtp-host") as HTMLInputElement;
+    await waitFor(() => expect(host.value).toBe("smtp.example.com"));
+    const pwd = screen.getByTestId("smtp-password") as HTMLInputElement;
+    expect(pwd.value).toBe("");
+    expect(pwd.placeholder).toContain("已保存");
+    expect(pwd.placeholder).toContain("****cret");
+    expect(screen.getByTestId("smtp-semantic-hint").textContent).toContain("互不覆盖");
+
+    // ① 改 host 但不碰口令 → PUT 不带 password 键（后端按 None 保留原密文）
+    fireEvent.change(screen.getByTestId("smtp-host"), { target: { value: "smtp2.example.com" } });
+    await waitFor(() => expect((screen.getByTestId("smtp-save") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("smtp-save"));
+    await waitFor(() => expect(calls.some(
+      (c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config"))).toBe(true));
+    const put1 = calls.find((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config"))!;
+    expect(put1.body).toMatchObject({
+      host: "smtp2.example.com", port: 587, account: "bot@example.com", ssl: false, tls: true,
+    });
+    expect(Object.prototype.hasOwnProperty.call(put1.body, "password")).toBe(false);
+
+    // ② 填新口令 → PUT 带 password 新值
+    fireEvent.change(screen.getByTestId("smtp-password"), { target: { value: "newpw" } });
+    fireEvent.click(screen.getByTestId("smtp-save"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config")).length).toBe(2));
+    const put2 = calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config"))[1]!;
+    expect(put2.body).toMatchObject({ password: "newpw" });
+
+    // ③ 打开「清除已存口令」→ PUT 传 password: ""（后端清除）
+    fireEvent.click(await screen.findByTestId("smtp-clear-password"));
+    fireEvent.click(screen.getByTestId("smtp-save"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config")).length).toBe(3));
+    const put3 = calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config"))[2]!;
+    expect(put3.body).toMatchObject({ password: "" });
+  });
+
+  it("测试连接 / 发送测试邮件：send_test 布尔如实区分，结果原话上屏；SSL/TLS 互斥前端拦截", async () => {
+    mockBackend({}, { smtp: SMTP_INITIAL });
+    renderPage();
+    await screen.findByTestId("sysparam-site_url");
+    await openTab("全局邮件");
+    await waitFor(() => expect((screen.getByTestId("smtp-host") as HTMLInputElement).value).toBe("smtp.example.com"));
+
+    fireEvent.click(screen.getByTestId("smtp-test-connect"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/system/smtp-test"))).toBe(true));
+    const c1 = calls.find((c) => c.url.endsWith("/system/smtp-test"))!;
+    expect(c1.body).toMatchObject({ host: "smtp.example.com", port: 587, send_test: false });
+    expect(Object.prototype.hasOwnProperty.call(c1.body, "password")).toBe(false);
+    expect((await screen.findByTestId("smtp-test-result")).textContent).toContain("SMTP 连接与登录成功");
+
+    fireEvent.click(screen.getByTestId("smtp-test-send"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.url.endsWith("/system/smtp-test")).length).toBe(2));
+    const c2 = calls.filter((c) => c.url.endsWith("/system/smtp-test"))[1]!;
+    expect(c2.body).toMatchObject({ recipient: "test@example.com", send_test: true });
+    await waitFor(() => expect(screen.getByTestId("smtp-test-result").textContent)
+      .toContain("测试邮件已发送至 test@example.com"));
+
+    // SSL 与 STARTTLS 同开：前端拦下（后端同样 422），不发 PUT
+    const putBefore = calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config")).length;
+    fireEvent.click(screen.getByTestId("smtp-ssl"));
+    fireEvent.click(screen.getByTestId("smtp-save"));
+    expect(await screen.findByText(/SSL 与 STARTTLS 不能同时开启/)).toBeTruthy();
+    expect(calls.filter((c) => c.method === "PUT" && c.url.endsWith("/system/smtp-config")).length).toBe(putBefore);
   });
 });

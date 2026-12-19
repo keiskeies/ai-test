@@ -74,6 +74,18 @@ function mockBackend(initial: Row[] = []) {
       stored = stored.filter((r) => r.provider_type !== pt);
       return resp({ deleted: true });
     }
+    // 0130：测试连接 / 测试登录（不落库；只回结果）
+    const tc = /^\/api\/v1\/system\/auth-providers\/([^/]+)\/test-connect$/.exec(url);
+    if (tc && method === "POST") {
+      return resp({ ok: true, provider_type: decodeURIComponent(tc[1]),
+        target: "ldap.example.com:389",
+        message: "TCP 连接成功（仅验证主机端口可达，未执行 LDAP 绑定校验）" });
+    }
+    const tl = /^\/api\/v1\/system\/auth-providers\/([^/]+)\/test-login$/.exec(url);
+    if (tl && method === "POST") {
+      return resp({ ok: false, provider_type: decodeURIComponent(tl[1]), user: null,
+        message: "认证未通过（当前认证源适配器为占位实现或凭据不正确，未接真实认证服务器）" });
+    }
     return resp({ code: "not_found", message: "x" }, 404);
   }) as unknown as typeof fetch;
 }
@@ -187,5 +199,55 @@ describe("认证源页", () => {
     await waitFor(() => expect(screen.getByTestId("perm-empty")).not.toBeNull());
     expect(screen.queryByTestId("authsources-workbench")).toBeNull();
     expect(calls.some((c) => c.url.includes("auth-providers"))).toBe(false);
+  });
+});
+
+describe("认证源页：0130 测试连接 / 测试登录 / 字段映射", () => {
+  it("字段映射字段在场；测试连接携带未保存 config（含映射）发 test-connect，不落库，结果上屏", async () => {
+    mockBackend([]);
+    renderPage();
+    await screen.findByTestId("authsources-create");
+    fireEvent.click(screen.getByTestId("authsources-create"));
+    await screen.findByTestId("authsources-name");
+    // LDAP 字段映射（user_mapping）随 LDAP 表单出现
+    const mapping = screen.getByTestId("authsources-field-user_mapping");
+    expect(mapping).not.toBeNull();
+    fireEvent.change(screen.getByTestId("authsources-field-url"), { target: { value: "ldap://ldap.example.com" } });
+    fireEvent.change(mapping, { target: { value: "{\"username\":\"uid\"}" } });
+    fireEvent.click(screen.getByTestId("authsources-test-connect"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/test-connect"))).toBe(true));
+    const c = calls.find((x) => x.url.endsWith("/test-connect"))!;
+    expect(c.url).toContain("/system/auth-providers/ldap/test-connect");
+    expect(c.body).toMatchObject({ provider_type: "ldap" });
+    expect((c.body?.config as Record<string, string>).url).toBe("ldap://ldap.example.com");
+    expect((c.body?.config as Record<string, string>).user_mapping).toBe("{\"username\":\"uid\"}");
+    // 测试连接不保存：没有 POST /system/auth-providers（仅创建源的那个端点）
+    expect(calls.some((x) => x.method === "POST" && /\/system\/auth-providers$/.test(x.url))).toBe(false);
+    const box = await screen.findByTestId("authsources-test-result");
+    expect(box.textContent).toContain("TCP 连接成功");
+    expect(box.textContent).toContain("ldap.example.com:389");
+  });
+
+  it("测试登录：缺账号密码前端先拦（不发请求）；填写后 POST test-login 带 account/password/config，占位适配器未通过如实上屏", async () => {
+    mockBackend([LDAP_ROW]);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("authsources-edit-ldap"));
+    await screen.findByTestId("authsources-name");
+    fireEvent.click(screen.getByTestId("authsources-test-login"));
+    // 账号/密码为空：只警告，不发请求
+    expect(calls.some((x) => x.url.endsWith("/test-login"))).toBe(false);
+
+    fireEvent.change(screen.getByTestId("authsources-test-account"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByTestId("authsources-test-password"), { target: { value: "pw-123456" } });
+    fireEvent.click(screen.getByTestId("authsources-test-login"));
+    await waitFor(() => expect(calls.some((x) => x.url.endsWith("/test-login"))).toBe(true));
+    const c = calls.find((x) => x.url.endsWith("/test-login"))!;
+    expect(c.url).toContain("/system/auth-providers/ldap/test-login");
+    expect(c.body).toMatchObject({ provider_type: "ldap", account: "alice", password: "pw-123456" });
+    // 配置随请求携带：已存行的打码密码原样送回（等于未改），url 为已存值
+    expect((c.body?.config as Record<string, string>).url).toBe("ldap://x");
+    expect((c.body?.config as Record<string, string>).manager_password).toBe("********");
+    const box = await screen.findByTestId("authsources-test-result");
+    expect(box.textContent).toContain("认证未通过");
   });
 });
