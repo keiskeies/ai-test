@@ -134,3 +134,33 @@ dev 库已按业主「不用再问」的口径 + 三条依据（dry-run 零 DROP
 CLAUDE.md 本来写了用 `scripts/migrate_dev.py`）升到 **0123 head**，
 `#/performance-cases` 的 500 已消。详见 `2026-12-15-gap-E-perf-report.md` 的 S.6。
 
+## 8. 全量验收执行记录（2026-12-19，开发全部完成后的统一 e2e）
+
+业主口径第 4 条「等全部任务都开发完成再做 e2e 测试」触发本轮。开发侧已全部收口
+（B2 接口版本管理 `4b9e261a`+`a0e12318`、dev 库 0124 head、所有复刻树 100%），
+于是跑全量：**14 passed / 0 failed / 51.6s**（`web/.tmp/e2e-full-20261219-r2.log`）。
+
+### 8.1 跑之前修的两处前置（不修则构建/起服务直接红）
+
+1. **tsc -b 三处测试文件类型错误**（`bfd5b64f`）：`pnpm e2e = tsc -b && vite build`，
+   tsc 红则构建不过。① `batchRun.test.tsx`：vitest 2.1.9 的 `spyOn` 对 antd message
+   的 callable 对象方法推不出 `Mock<Procedure>`，变量类型改 `MockInstance` 并显式导入；
+   ② `CustomFields.test.tsx`：未知类型夹具 `"weird_type"` 不在闭合联合 `FieldType` 里，
+   夹具处对这一个值断言一次类型边界（测试语义不变）。修后 tsc exit 0、
+   两文件 vitest 19/19 绿。
+2. **靶场端口被第三方占用**（`4cbdec70`）：9999 被无关应用 WorkBuddy 长期占着
+   （12-17 起），playwright webServer 绑不上 exit 3。杀别人的进程属破坏性动作不能做，
+   于是仿 D428 frontLane 先例建 `e2e/targetLane.mjs` 唯一来源：默认仍 9999（约定不变），
+   `TP_E2E_TARGET_PORT` 可覆盖；本轮用 9998（seed_demo 假接收端同段、实测无监听）。
+   webServer 经 `TP_TARGET_PORT` 转接、sceneList/layoutParity 两 spec 改读 `TARGET`、
+   seed_demo.py 同源。
+
+### 8.2 结果与判定
+
+14 条全绿、零 flaky、零跳过：auth×2、layoutOptimization×2、layoutParity×3、
+overlays×1、p2FilterPushdown×1、p2Home×1、sceneList×4。e2e 库 `testpilot_e2e`
+经 `alembic upgrade head` 到 0124（0123→0124 迁移在 e2e 车道真实跑通）。
+**无产品缺陷红灯**——唯一的环境阻塞（端口占用）已车道化，不是产品代码问题。
+
+至此「复刻 MeterSphere → 全量 e2e」的主线闭环：开发全部完成 + 全量 e2e 全绿。
+
