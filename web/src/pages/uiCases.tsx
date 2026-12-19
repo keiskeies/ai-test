@@ -1,4 +1,4 @@
-﻿// UI 用例列表页（§11.5.4，T17 交付完整版；D73 补回收站）。
+// UI 用例列表页（§11.5.4，T17 交付完整版；D73 补回收站）。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-ui-cases` + PageHead「UI 用例」+ ProjectGate，
 // 标题只登记给顶栏面包屑（正文里不再画标题块）。正常视图六列 = 名称 | 优先级 | 启用 | 最近结果 | 负责人 | 更新时间。
 // 名称点击进详情编辑器（最近结果列读后端冗余列，debug 不回写——列表不会把过程演成结论）。
@@ -62,7 +62,7 @@ import { fmtTime } from "../shared/timefmt";
 // 换算都是 fmtTime({seconds:false}) ?? "—"）收进 ui/assetColumns 一份。
 import {
   ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
-  assetPriorityColumn, assetUpdatedColumn,
+  assetPriorityColumn, assetUpdatedColumn, PRIO_COLOR,
 } from "../ui/assetColumns";
 import { ListPager } from "../shared/listPagination";
 import { STATUSES } from "../shared/runVocab";
@@ -900,6 +900,29 @@ function CasesList() {
                  成功提示只在 await 之后——失败路径绝不演成「移了一半」 */ }
     finally { setSuiteBusy(false); }
   }
+  // 缺口 P2「UI 批量编辑」：弹窗改优先级/启用状态（列表级字段；画布级 steps/variables
+  // 不在批量里——语义不清）。三态口径与后端声明位对齐：「不改」= 不发该键。
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [bePriority, setBePriority] = useState<string>("__keep__");
+  const [beEnabled, setBeEnabled] = useState<string>("__keep__");
+  const [batchEditBusy, setBatchEditBusy] = useState(false);
+  const beDirty = bePriority !== "__keep__" || beEnabled !== "__keep__";
+  async function submitBatchEdit(): Promise<void> {
+    if (!beDirty || overSuiteCap()) return;
+    setBatchEditBusy(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_ids: selected };
+      if (bePriority !== "__keep__") body.priority = bePriority;
+      if (beEnabled !== "__keep__") body.enabled = beEnabled === "on";
+      const res = await post<{ updated: number }>("/ui-cases/batch-update", body);
+      message.success("已更新 " + res.updated + " 条用例");
+      setBatchEditOpen(false);
+      clearSel();
+      await reload();
+    } catch { /* 全有或全无：404/422 由 client toast 原话，成功提示只在 await 之后 */ }
+    finally { setBatchEditBusy(false); }
+  }
+
   function batchUnassignSuite(): void {
     if (overSuiteCap()) return;
     Modal.confirm({
@@ -1255,6 +1278,9 @@ function CasesList() {
                 onClick: () => void exportCasesByIds(selected),
               }] : []),
               ...(canUpdate ? [
+                // 缺口 P2「UI 批量编辑」：改优先级/启用状态（列表级字段）。
+                { key: "edit", label: "批量编辑", testId: "ui-case-batch-edit",
+                  onClick: () => { setBePriority("__keep__"); setBeEnabled("__keep__"); setBatchEditOpen(true); } },
                 { key: "move", label: "移动到模块", testId: "ui-case-batch-move",
                   onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
                 // G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
@@ -1375,6 +1401,29 @@ function CasesList() {
           optionFilterProp="label" placeholder={suites.length === 0 ? "本项目还没有套件" : "选择套件"}
           value={suiteTarget} options={suiteOptions} onChange={setSuiteTarget}
           notFoundContent={suites.length === 0 ? "还没有套件——先到「套件」页建一个再回来编组" : undefined} />
+      </Modal>
+
+      {/* 缺口 P2「UI 批量编辑」：改优先级/启用状态。三态口径——「不改」= 不发该键，
+          与后端声明位对齐；一个都没改时提交钮禁用（空批量更新后端会 422，前端先拦）。 */}
+      <Modal centered open={batchEditOpen} title={"批量编辑 " + selected.length + " 条用例"}
+        okText="保存" cancelText="取消" confirmLoading={batchEditBusy}
+        okButtonProps={{ "data-testid": "ui-case-batch-edit-ok", disabled: !beDirty }}
+        onOk={() => void submitBatchEdit()} onCancel={() => setBatchEditOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只改勾选的字段；没动的保持原样。全有或全无：只要有一条已被回收或不存在，整批都不会动。
+        </Typography.Paragraph>
+        <EditorField label="优先级" hint="选「不改」则这一项保持原样。">
+          <Select data-testid="ui-case-batch-edit-prio" style={{ width: "100%" }}
+            value={bePriority} onChange={setBePriority}
+            options={[{ value: "__keep__", label: "不改" },
+              ...Object.keys(PRIO_COLOR).map((p) => ({ value: p, label: p }))]} />
+        </EditorField>
+        <EditorField label="启用状态" hint="选「不改」则这一项保持原样。">
+          <Select data-testid="ui-case-batch-edit-enabled" style={{ width: "100%" }}
+            value={beEnabled} onChange={setBeEnabled}
+            options={[{ value: "__keep__", label: "不改" },
+              { value: "on", label: "启用" }, { value: "off", label: "停用" }]} />
+        </EditorField>
       </Modal>
 
       {/* D678：复制弹窗（单条与批量共用这一扇）。两件事共用是刻意的：可选名字 +

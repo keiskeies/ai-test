@@ -548,3 +548,66 @@ async def test_cross_project_case_is_404(client: AsyncClient, make_user) -> None
     for r in rs:
         assert r.status_code == 404, r.text
         assert r.json()["code"] == "not_found"
+
+
+# ═══════ 批量编辑（缺口 P2「UI 批量编辑」）═══════
+async def test_batch_update_priority_and_enabled(client: AsyncClient, make_user) -> None:
+    """批量改优先级+启用：全有或全无，回执 updated=真实条数。"""
+    _, h, pid = await _setup(client, make_user, "BU1")
+    a = await _mk(client, h, pid, "批量A")
+    b = await _mk(client, h, pid, "批量B")
+    r = await client.post("/api/v1/ui-cases/batch-update",
+                          json={"project_id": pid, "case_ids": [a["id"], b["id"]],
+                                "priority": "P0", "enabled": False}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["updated"] == 2
+    for cid in (a["id"], b["id"]):
+        got = (await _get(client, h, pid, cid)).json()
+        assert got["priority"] == "P0" and got["enabled"] is False
+
+
+async def test_batch_update_all_or_nothing(client: AsyncClient, make_user) -> None:
+    """含回收站/不存在 id → 404 整批不动（同 batch-delete 纪律）。"""
+    _, h, pid = await _setup(client, make_user, "BU2")
+    a = await _mk(client, h, pid, "批量保A")
+    b = await _mk(client, h, pid, "批量保B")
+    # 把 b 回收，再拿 [a, b, 不存在id] 去批量改 → 404，a 不被改
+    assert (await client.post("/api/v1/ui-cases/" + b["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+    # 用一个非默认值验证「未被改」：用例默认优先级是 P2（models.py），改成 P0 后
+    # 若整批未动，a 仍应读回 P2；若服务漏了全有或全无，a 会变成 P0。
+    r = await client.post("/api/v1/ui-cases/batch-update",
+                          json={"project_id": pid, "case_ids": [a["id"], b["id"], "nope"],
+                                "priority": "P0"}, headers=h)
+    assert r.status_code == 404, r.text
+    assert (await _get(client, h, pid, a["id"])).json()["priority"] == "P2"
+
+
+async def test_batch_update_requires_a_field(client: AsyncClient, make_user) -> None:
+    """一个字段都不传 → 422（空批量更新无意义）。"""
+    _, h, pid = await _setup(client, make_user, "BU3")
+    a = await _mk(client, h, pid, "批量空")
+    r = await client.post("/api/v1/ui-cases/batch-update",
+                          json={"project_id": pid, "case_ids": [a["id"]]}, headers=h)
+    assert r.status_code == 422, r.text
+
+
+async def test_batch_update_rejects_duplicate_ids(client: AsyncClient, make_user) -> None:
+    """重复 id → 422（与 batch-delete 同口径）。"""
+    _, h, pid = await _setup(client, make_user, "BU4")
+    a = await _mk(client, h, pid, "批量重")
+    r = await client.post("/api/v1/ui-cases/batch-update",
+                          json={"project_id": pid, "case_ids": [a["id"], a["id"]],
+                                "priority": "P1"}, headers=h)
+    assert r.status_code == 422, r.text
+
+
+async def test_batch_update_permission(client: AsyncClient, make_user) -> None:
+    """非成员 403。"""
+    _, h, pid = await _setup(client, make_user, "BU5")
+    a = await _mk(client, h, pid, "批量权")
+    outsider, ho = await make_user("uicout" + pid[:6])
+    r = await client.post("/api/v1/ui-cases/batch-update",
+                          json={"project_id": pid, "case_ids": [a["id"]],
+                                "priority": "P1"}, headers=ho)
+    assert r.status_code == 403, r.text

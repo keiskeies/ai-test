@@ -831,6 +831,62 @@ async def ui_case_batch_delete(payload: schemas.UiCaseBatchDeleteIn, ctx) -> Bas
 
 
 @service(
+    perm="ui:case:update", effect="write", name="ui_case_batch_update",
+    description="批量编辑 UI 用例的列表级字段（缺口 P2「UI 批量编辑」）：优先级/启用/套件/环境。"
+                "全有或全无：任一 id 不在本项目正常集合 → 404 整批不动；至少传一个字段。"
+                "不含 steps/variables（画布级）也不含 module（移动有 batch-move 专口）。",
+    http={"method": "POST", "path": "/ui-cases/batch-update", "tags": ["ui"]},
+    tool=False,
+    resident=False,
+)
+async def ui_case_batch_update(payload: schemas.UiCaseBatchUpdateIn, ctx) -> schemas.UiCaseBatchUpdateOut:
+    """批量编辑列表级字段（缺口 P2「UI 批量编辑」）。
+
+    纪律与 batch-delete/batch-restore 对齐：全有或全无、可见性逐条把关、重复 id 去重保序。
+    字段子集只放列表上能批量改的轴；画布级（steps/variables）与模块移动（batch-move）不进这里。
+    至少传一个字段——空批量更新是无效请求，422 说清而不是静默 no-op。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:update")
+    assert ctx.db is not None
+    if (payload.priority is None and payload.enabled is None and not payload.suite_set
+            and not payload.env_set):
+        raise ApiError("validation_failed", "至少要改一个字段（优先级/启用/套件/环境）", 422)
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    rows = (await ctx.db.execute(select(UiCase).where(
+        UiCase.project_id == payload.project_id,
+        UiCase.id.in_(uniq),
+    ).order_by(UiCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="UI 用例不存在")
+    # 套件/环境落点先验存在与项目归属（与单条 PATCH 同口径），任一坏 → 整批不动。
+    if payload.suite_set and payload.suite_id is not None:
+        await _ui_suite(ctx.db, payload.project_id, payload.suite_id)
+    if payload.env_set and payload.env_id is not None:
+        # 环境不在保存期校验内容（同单条：跑的时候才解析），只验声明位语义。
+        pass
+    for r in rows:
+        if payload.priority is not None:
+            r.priority = payload.priority
+        if payload.enabled is not None:
+            r.enabled = 1 if payload.enabled else 0
+        if payload.suite_set:
+            r.suite_id = payload.suite_id
+        if payload.env_set:
+            r.env_id = payload.env_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.UiCaseBatchUpdateOut(updated=len(rows))
+
+
+@service(
     perm="ui:case:update", effect="write", name="ui_case_batch_restore",
     description="批量从回收站恢复 UI 用例（全有或全无：任一不在回收站 → 404；"
                 "任一名被占用 → 409 整批不动，不静默改名）",

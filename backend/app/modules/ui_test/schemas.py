@@ -626,6 +626,33 @@ class UiCaseBatchMoveOut(BaseModel):
     moved: int
 
 
+class UiCaseBatchUpdateIn(BaseModel):
+    """批量编辑 UI 用例的列表级字段（缺口 P2「UI 批量编辑」）。
+
+    字段子集 = 列表上能批量改的轴：优先级 / 启用 / 所属套件 / 环境。**不含** steps/variables
+    （画布级，批量改语义不清）也不含 module（移动已有 batch-move 专口）。
+    全有或全无：任一 id 不在本项目的正常集合里 → 404 整批不动（同 batch-delete 纪律）。
+    至少传一个字段，否则 422（空批量更新无意义）。声明位 suite_set/env_set 区分
+    「不改」与「清空」（None=不改，声明位+null=清空），与单条 ui_case_update 同口径。
+    上限 500 与「选择所有数据」同尺（D396）。
+    """
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+    priority: str | None = Field(default=None, pattern=_PRIORITY_PATTERN)
+    enabled: bool | None = None
+    suite_id: str | None = None
+    suite_set: bool = False
+    env_id: str | None = None
+    env_set: bool = False
+
+
+class UiCaseBatchUpdateOut(BaseModel):
+    """批量编辑回执（真实更新条数，便于前端把提示说准）。"""
+
+    updated: int
+
+
 class UiCaseBatchSuiteIn(BaseModel):
     """批量移入/移出套件（计划 3.1，照 UiCaseBatchMoveIn 的纪律）。
     `suite_id=None` = 移出套件（回到未编组）——端点语义就是移动，不需要声明位。

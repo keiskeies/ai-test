@@ -97,6 +97,13 @@ function mockBackend(pages: {
       }
       return resp({ moved: Array.isArray(body.case_ids) ? body.case_ids.length : 0 });
     }
+    // 缺口 P2「UI 批量编辑」：batch-update 回执 {updated}——放在通用 POST 分支之前，
+    // 否则 {ok:true} 吞掉 updated，提示句把「已更新 undefined 条」演成结论。
+    if (method === "POST" && url.includes("/ui-cases/batch-update")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { case_ids?: unknown[] };
+      posts.push({ url, body });
+      return resp({ updated: Array.isArray(body.case_ids) ? body.case_ids.length : 0 });
+    }
     if (method === "POST" && url.includes("/ui-cases/")) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
       return resp({ ok: true });
@@ -1644,5 +1651,67 @@ describe("G04 ①-b/①-c ?suite= 接手与未编组翻译", () => {
     expect(replaceSpy.mock.calls.some((c) => String(c[2] ?? "").includes("/ui/cases"))).toBe(true);
     pushSpy.mockRestore();
     replaceSpy.mockRestore();
+  });
+});
+
+// ── 缺口 P2「UI 批量编辑」：勾行 → 批量编辑 → 选优先级/启用 → POST batch-update ──
+describe("uiCases 批量编辑（缺口 P2）", () => {
+  function boxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("ui-case-batch-bar");
+  }
+  /** antd Select 认 mouseDown（click 打外层不展开浮层）；浮层取最后一个未隐藏的。 */
+  async function pickOption(testId: string, label: string): Promise<void> {
+    const sel = screen.getByTestId(testId).querySelector(".ant-select-selector") as HTMLElement;
+    fireEvent.mouseDown(sel);
+    await waitFor(() => {
+      if (!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")) {
+        throw new Error("浮层里一个候选都没有");
+      }
+    });
+    const dds = Array.from(document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    const dd = dds[dds.length - 1] as HTMLElement;
+    fireEvent.click(Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
+      .find((n) => n.textContent === label) as HTMLElement);
+  }
+
+  it("勾 2 行 → 批量编辑选优先级 P0 → POST batch-update 带 case_ids+priority", async () => {
+    mockBackend({ normal: [uiCase("c1"), uiCase("c2")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findAllByTestId("ui-case-row-name");
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    await openBatch();
+    fireEvent.click(screen.getByTestId("ui-case-batch-edit"));
+    // 默认「不改」，提交钮禁用（一个都没改）
+    expect((screen.getByTestId("ui-case-batch-edit-ok") as HTMLButtonElement).disabled).toBe(true);
+    await pickOption("ui-case-batch-edit-prio", "P0");
+    // 选了字段后提交钮解禁
+    await waitFor(() => expect((screen.getByTestId("ui-case-batch-edit-ok") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ui-case-batch-edit-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-update"))).toBe(true));
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-update"))!;
+    expect(call.body.project_id).toBe("p1");
+    expect([...(call.body.case_ids as string[])].sort()).toEqual(["c1", "c2"]);
+    expect(call.body.priority).toBe("P0");
+    expect(call.body.enabled).toBeUndefined();
+  });
+
+  it("批量编辑选启用=停用 → POST batch-update 带 enabled:false", async () => {
+    mockBackend({ normal: [uiCase("c1")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findAllByTestId("ui-case-row-name");
+    fireEvent.click(boxes()[0]);
+    await openBatch();
+    fireEvent.click(screen.getByTestId("ui-case-batch-edit"));
+    await pickOption("ui-case-batch-edit-enabled", "停用");
+    fireEvent.click(screen.getByTestId("ui-case-batch-edit-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-update"))).toBe(true));
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-update"))!;
+    expect(call.body.enabled).toBe(false);
+    expect(call.body.priority).toBeUndefined();
   });
 });

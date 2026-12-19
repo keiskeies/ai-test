@@ -364,6 +364,16 @@ export const uiApi = {
     post<{ copied: number; case_ids: string[] }>("/ui-cases/batch-copy", body),
 
   /**
+   * 缺口 P2「UI 批量编辑」：批量改列表级字段（优先级/启用/套件/环境）。
+   * 全有或全无（任一条不存在/已回收 → 404 整批不动，同 batch-copy 纪律）。
+   * 字段按需发：不传的键 = 不改；suite_set/env_set 声明位区分「不改」与「清空」。
+   * 至少传一个字段，否则后端 422。回执 updated = 真实更新条数。
+   * 权限位 ui:case:update。
+   */
+  batchUpdateCases: (body: Record<string, unknown>) =>
+    post<{ updated: number }>("/ui-cases/batch-update", body),
+
+  /**
    * D679 导出 UI 用例为快照 JSON（读类动作，后端函数体零写库）。
    * `caseIds` 省略 = 项目内全部非回收**且对调用者可见**的用例（后端 UiCaseExportIn 的
    * case_ids 缺省语义），所以这一腿**整键不发**而不是发空数组——空数组会被读成
