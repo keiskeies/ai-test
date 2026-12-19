@@ -178,6 +178,10 @@ modules = [
   # object_change + core，零横向 import（写腿由 defect/env 各调一次 shared.record_change，
   # 反向不 import 领域模块）。漏登记 = 契约 1 对它零扫描而清单照样「kept」（R64 假绿坑）。
   "app.modules.objectchange",
+  # D699：platform_ops（资源池/插件/系统参数/仪表盘）是领域模块——零横向 import 领域
+  # 模块（resource_pool/plugin/system 服务只读自己的表 + core）。漏登记 = 契约 1 对它零
+  # 扫描而清单照样「kept」（R64 假绿坑）。scenario/testplan/iam 反向 import 它不违反契约。
+  "app.modules.platform_ops",
 ]
 
 [[tool.importlinter.contracts]]
