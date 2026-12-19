@@ -98,3 +98,36 @@ class ReportEmailSendOut(BaseModel):
     reason: str = ""
     error: str | None = None
     fired_at: str = ""
+
+
+# ── D693（缺口 A7）：按报告配置收件人/抄送 ──────────────────────────────────
+# 存储：kv_setting（key=report_email_recipients:<definition_id>），与 defect 平台配置
+# 同款口径——不建表、不迁移。发送时 to_addrs 覆盖渠道 config 的 to_addr（D320 已支持）。
+
+_EMAIL_MAX = 50  # 单份报表收件人/抄送上限：防误粘整份通讯录把 SMTP 打爆（设计依据见 services）
+
+
+class ReportEmailRecipientsGetIn(BaseModel):
+    """GET 收件人配置：只 project_id+definition_id（core 的 GET 投影只把标量查询参数
+    映射进 query，recipients/cc 是 list 不进——与 report_def_schemas 的口径同）。"""
+
+    project_id: str
+    definition_id: str
+
+
+class ReportEmailRecipientsIn(BaseModel):
+    """配置某报表定义的收件人/抄送。空列表 = 清除（回落渠道 config 的 to_addr）。"""
+
+    project_id: str
+    definition_id: str
+    recipients: list[str] = Field(default_factory=list, max_length=_EMAIL_MAX)
+    cc: list[str] = Field(default_factory=list, max_length=_EMAIL_MAX)
+
+
+class ReportEmailRecipientsOut(BaseModel):
+    """某报表定义当前配置的收件人/抄送（未配置 = 空列表，发送回落渠道 to_addr）。"""
+
+    project_id: str
+    definition_id: str
+    recipients: list[str] = []
+    cc: list[str] = []

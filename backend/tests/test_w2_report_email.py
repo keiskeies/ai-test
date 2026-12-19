@@ -524,3 +524,111 @@ def test_fmt_rate_and_count_honesty() -> None:
     assert svc._fmt_count(2.0) == "2"      # 浮点去尾
     assert svc._fmt_count(2.5) == "2.5"
     assert svc._fmt_count(None) == ""      # 缺值不显
+
+
+# ── ⑤ D693（缺口 A7）：按报告配置收件人/抄送 ────────────────────────────────────
+
+
+async def test_recipients_set_then_get_roundtrip(client, make_user) -> None:
+    """配置收件人/抄送 → 读回逐字一致；空列表 = 清除（回落渠道 to_addr）。"""
+    _, h = await make_user("w2-rcpt", admin=True)
+    pid = await _proj(client, h, "W2收件人")
+    did = await _mk_def(client, h, pid, name="收件人报表")
+    body = {"project_id": pid, "definition_id": did,
+            "recipients": ["a@example.com", "b@example.com"], "cc": ["c@example.com"]}
+    r = await client.put(
+        _BASE + f"/analysis/report-definitions/{did}/email-recipients",
+        json=body, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["recipients"] == ["a@example.com", "b@example.com"]
+    assert r.json()["cc"] == ["c@example.com"]
+    g = await client.get(
+        _BASE + f"/analysis/report-definitions/{did}/email-recipients",
+        params={"project_id": pid}, headers=h)
+    assert g.status_code == 200, g.text
+    assert g.json()["recipients"] == ["a@example.com", "b@example.com"]
+    assert g.json()["cc"] == ["c@example.com"]
+    # 空列表 = 清除
+    r2 = await client.put(
+        _BASE + f"/analysis/report-definitions/{did}/email-recipients",
+        json={"project_id": pid, "definition_id": did, "recipients": [], "cc": []},
+        headers=h)
+    assert r2.json()["recipients"] == [] and r2.json()["cc"] == []
+
+
+async def test_recipients_bad_email_422(client, make_user) -> None:
+    """坏邮箱在写入口 422 拦下（不等 SMTP 打开后才报错）。"""
+    _, h = await make_user("w2-rcpt-bad", admin=True)
+    pid = await _proj(client, h, "W2收件人坏")
+    did = await _mk_def(client, h, pid, name="坏邮箱报表")
+    r = await client.put(
+        _BASE + f"/analysis/report-definitions/{did}/email-recipients",
+        json={"project_id": pid, "definition_id": did,
+              "recipients": ["not-an-email"], "cc": []},
+        headers=h)
+    assert r.status_code == 422, r.text
+
+
+async def test_recipients_dedupe_and_trim(client, make_user) -> None:
+    """收件人去重（保序）+ 裁空白。"""
+    _, h = await make_user("w2-rcpt-dedupe", admin=True)
+    pid = await _proj(client, h, "W2收件人去重")
+    did = await _mk_def(client, h, pid, name="去重报表")
+    r = await client.put(
+        _BASE + f"/analysis/report-definitions/{did}/email-recipients",
+        json={"project_id": pid, "definition_id": did,
+              "recipients": [" a@example.com ", "a@example.com", "b@example.com"], "cc": []},
+        headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["recipients"] == ["a@example.com", "b@example.com"]
+
+
+async def test_fire_injects_recipients_to_addrs(session, monkeypatch) -> None:
+    """定时发送把按报告配置的收件人注入 senders.send 的 to_addrs（覆盖渠道 to_addr）。"""
+    from app.core.registry import REGISTRY
+    from app.modules.analysis import report_email_schemas as re_schemas
+    from app.modules.notify.models import NotifyChannel
+
+    did = "def-fire-rcpt"
+    definition = ReportDefinition(
+        id=did, project_id="p1", scope="project", name="收件人定时报表",
+        dataset="cases", dimensions=[{"field": "module"}],
+        measures=["case_count"], chart_type="bar",
+        filters=[{"field": "time", "op": "days", "value": 30}])
+    chan = NotifyChannel(id="ch-rcpt", name="邮箱渠道", type="EMAIL",
+                         config={"to_addr": "default@example.com"})
+    session.add_all([definition, chan])
+    # 预置收件人配置（kv_setting）——Insert 走 execute 不是 session.add
+    from datetime import UTC, datetime
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await session.execute(svc.KV_SETTING.insert().values(
+        id="kv-rcpt", key=svc._recipients_key(did),
+        value={"recipients": ["to1@example.com"], "cc": ["cc1@example.com"]},
+        created_at=now, updated_at=now))
+    await session.commit()
+
+    captured: dict = {}
+
+    async def fake_send(channel, markdown, to_addrs=None):
+        captured["to_addrs"] = to_addrs
+        return SendResult(ok=True)
+
+    monkeypatch.setenv("TP_REPORT_EMAIL_STUB", "0")  # 走真发腿才调 send
+    monkeypatch.setattr(senders, "send", fake_send)
+
+    async def fake_get_def(db, project_id, definition_id):
+        return definition
+
+    monkey2 = __import__("pytest").MonkeyPatch()
+    monkey2.setattr(svc, "_get_def", fake_get_def)
+    try:
+        spec = REGISTRY.get("analysis_report_email_send")
+        assert spec is not None
+        out = await spec.handler(
+            re_schemas.ReportEmailSendIn(
+                project_id="p1", definition_id=did, channel_ids=["ch-rcpt"]),
+            _admin_ctx(session))
+    finally:
+        monkey2.undo()
+    assert captured["to_addrs"] == ["to1@example.com", "cc1@example.com"], captured
+    assert out.ok is True

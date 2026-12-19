@@ -28,7 +28,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import JSON, column, insert, select, table, update
 
 from app.core.errors import ApiError
 from app.core.permissions import match_perm
@@ -47,6 +47,41 @@ from app.shared.utcnow import utc_now_iso
 # 读在 fire 时（_is_stub），不在 import 时固化——测试要能 monkeypatch.setenv 翻它。
 STUB_ENV = "TP_REPORT_EMAIL_STUB"
 STUB_RECEIPT = "stub 模式未真实发送"
+
+# D693（缺口 A7）：按报告收件人/抄送的存储。kv_setting 是 schedule 的表（契约 1：
+# analysis 不 import schedule 的 ORM），这里用表名反射，与 defect/services.py:1708 同款。
+KV_SETTING = table(
+    "kv_setting", column("key"), column("value", JSON),
+    column("id"), column("created_at"), column("updated_at"),
+)
+
+
+def _recipients_key(definition_id: str) -> str:
+    return "report_email_recipients:" + definition_id
+
+
+async def _load_recipients(db, definition_id: str) -> dict:
+    """读某定义配置的收件人/抄送（缺行 = 没配过，返回空 dict）。"""
+    return (await db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == _recipients_key(definition_id))
+    )).scalar_one_or_none() or {}
+
+
+async def _save_recipients(db, definition_id: str, recipients: list[str], cc: list[str]) -> None:
+    """upsert 收件人配置（kv_setting 无项目列，作用域编在 key 里，D389/defect 同款）。"""
+    from app.core.db import new_id  # 局部 import：与 defect 同款，避免动文件头 import 区
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    key = _recipients_key(definition_id)
+    value = {"recipients": recipients, "cc": cc}
+    existing = (await db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == key))).scalar()
+    if existing is not None:
+        await db.execute(update(KV_SETTING).where(KV_SETTING.c.key == key)
+                         .values(value=value, updated_at=now))
+    else:
+        await db.execute(insert(KV_SETTING).values(id=new_id(), key=key, value=value,
+                                                    created_at=now, updated_at=now))
 
 
 def _is_stub() -> bool:
@@ -73,6 +108,30 @@ async def _get_def(db, project_id: str, definition_id: str) -> ReportDefinition:
     if row is None:
         raise ApiError("not_found", "报表定义不存在", 404, {"definition_id": definition_id})
     return row
+
+
+import re as _re
+
+# D693（缺口 A7）：邮箱形状校验。设计依据：收件人是对外 SMTP 的 to/cc，格式坏的值
+# 会让 send_message 在打开 SMTP 后才报错（senders.py:224 的「打开 SMTP 之前」防线），
+# 所以在写入口先拦。用宽松形状（本地部分@域名.顶级域），不 RFC 全严格——够用且不拒合法值。
+_EMAIL_RE = _re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _clean_emails(items: list[str], field: str) -> list[str]:
+    """裁空白、去重（保序）、校验形状。坏值 422（带字段名与坏值，便于用户定位）。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        v = str(raw or "").strip()
+        if not v:
+            continue
+        if not _EMAIL_RE.match(v):
+            raise _bad_request(field + " 含非法邮箱：" + v)
+        if v not in seen:
+            seen.add(v)
+            out.append(v)
+    return out
 
 
 def _split_days(filters: list) -> tuple[int, list]:
@@ -288,18 +347,23 @@ async def analysis_report_email_preview(
     return out
 
 
-async def _send_one(ctx, chan, markdown: str, stub: bool) -> re_schemas.ChannelSendResult:
+async def _send_one(ctx, chan, markdown: str, stub: bool,
+                    to_addrs: list[str] | None = None) -> re_schemas.ChannelSendResult:
     """单渠道发送 + D28 落账（last_send）。stub 下不真发，回执 sent=False 如实说。
 
     senders.send 的契约是永不抛（一切失败回 SendResult.ok=False）；真抛 = 实现坏了，
     这里兜住成一条 ok=False 的回执，绝不把异常冒进 schedule 的 fire 路径（worker 不许炸红）。
+
+    D693（缺口 A7）：to_addrs 非空时覆盖渠道 config 的 to_addr（D320 已支持）——
+    按报告配置的收件人优先；空/没配回落渠道 config（既有行为不变）。
     """
     assert ctx.db is not None
     if stub:
         res = senders.SendResult(ok=False, error=STUB_RECEIPT)
     else:
         try:
-            res = await senders.send({"type": chan.type, "config": dict(chan.config or {})}, markdown)
+            res = await senders.send({"type": chan.type, "config": dict(chan.config or {})}, markdown,
+                                     to_addrs=to_addrs)
         except Exception as e:  # noqa: BLE001  send 契约不抛；真抛兜成回执，不上抛炸 worker
             res = senders.SendResult(ok=False, error=type(e).__name__ + ": " + str(e)[:180])
     # last_send 落账（与 notify/hooks._send_one 同形）：渠道行的健康状态是这份回执的落账处。
@@ -342,6 +406,9 @@ async def analysis_report_email_test_send(
     # 外发是生成类动作：缺内容位直接 403（同本目录导出/快照），不发「空得像没数据」的报表。
     await _require_content_perm(ctx, definition.dataset)
     md = TEST_BANNER + (await _prepare_digest(ctx, definition))[0]
+    # D693（缺口 A7）：按报告配置的收件人优先（收件人+抄送），没配回落渠道 config 的 to_addr。
+    rcpt = await _load_recipients(ctx.db, payload.definition_id)
+    to_addrs = list(rcpt.get("recipients") or []) + list(rcpt.get("cc") or [])
     found = await _load_channels(ctx, payload.channel_ids)
     found_ids = {c.id for c in found}
     for cid in payload.channel_ids:
@@ -350,7 +417,7 @@ async def analysis_report_email_test_send(
                 channel_id=cid, sent=False, error="渠道不存在"))
             continue
         chan = next(c for c in found if c.id == cid)
-        out.results.append(await _send_one(ctx, chan, md, stub))
+        out.results.append(await _send_one(ctx, chan, md, stub, to_addrs=to_addrs or None))
     # last_send 落账要 commit（与 notify 订阅测试发送同法）；失败不回抛——回执已逐渠道如实。
     await ctx.db.commit()
     return out
@@ -392,6 +459,9 @@ async def analysis_report_email_send(
     if not payload.channel_ids:
         out.reason = "未绑定通知渠道"
         return out
+    # D693（缺口 A7）：按报告配置的收件人优先（收件人+抄送），没配回落渠道 config 的 to_addr。
+    rcpt = await _load_recipients(ctx.db, payload.definition_id)
+    to_addrs = list(rcpt.get("recipients") or []) + list(rcpt.get("cc") or [])
     found = await _load_channels(ctx, payload.channel_ids)
     found_ids = {c.id for c in found}
     for cid in payload.channel_ids:
@@ -400,7 +470,7 @@ async def analysis_report_email_send(
                 channel_id=cid, sent=False, error="渠道不存在"))
             continue
         chan = next(c for c in found if c.id == cid)
-        out.results.append(await _send_one(ctx, chan, md, stub))
+        out.results.append(await _send_one(ctx, chan, md, stub, to_addrs=to_addrs or None))
     # 渠道健康状态落账（last_send）要 commit；发送失败不回抛——回执已逐渠道如实。
     await ctx.db.commit()
     if stub:
@@ -413,3 +483,49 @@ async def analysis_report_email_send(
         if not out.ok and not out.reason:
             out.reason = "无渠道发送成功"
     return out
+
+
+# ── D693（缺口 A7）：按报告配置收件人/抄送 ──────────────────────────────────
+
+
+@service(
+    perm="analysis:read", effect="read", name="analysis_report_email_recipients_get",
+    description="读某报表定义配置的收件人/抄送（未配置返回空列表，发送回落渠道 to_addr）",
+    http={"method": "GET", "path": "/analysis/report-definitions/{definition_id}/email-recipients",
+          "tags": ["analysis"]},
+    tool=False, resident=False,
+)
+async def analysis_report_email_recipients_get(
+        payload: re_schemas.ReportEmailRecipientsGetIn, ctx) -> re_schemas.ReportEmailRecipientsOut:
+    """读收件人配置。只读，缺内容位也返回（配置本身不是外发，不 403）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("analysis:read")
+    assert ctx.db is not None
+    await _get_def(ctx.db, payload.project_id, payload.definition_id)
+    cfg = await _load_recipients(ctx.db, payload.definition_id)
+    return re_schemas.ReportEmailRecipientsOut(
+        project_id=payload.project_id, definition_id=payload.definition_id,
+        recipients=list(cfg.get("recipients") or []), cc=list(cfg.get("cc") or []))
+
+
+@service(
+    perm="analysis:update", effect="write", name="analysis_report_email_recipients_set",
+    description="配置某报表定义的收件人/抄送（空列表 = 清除，发送回落渠道 to_addr）",
+    http={"method": "PUT", "path": "/analysis/report-definitions/{definition_id}/email-recipients",
+          "tags": ["analysis"]},
+    tool=False, resident=False,
+)
+async def analysis_report_email_recipients_set(
+        payload: re_schemas.ReportEmailRecipientsIn, ctx) -> re_schemas.ReportEmailRecipientsOut:
+    """写收件人配置。写位 = analysis:update（与测试发送/定时发送同口径）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("analysis:update")
+    assert ctx.db is not None
+    await _get_def(ctx.db, payload.project_id, payload.definition_id)
+    recipients = _clean_emails(payload.recipients, "收件人")
+    cc = _clean_emails(payload.cc, "抄送")
+    await _save_recipients(ctx.db, payload.definition_id, recipients, cc)
+    await ctx.db.commit()
+    return re_schemas.ReportEmailRecipientsOut(
+        project_id=payload.project_id, definition_id=payload.definition_id,
+        recipients=recipients, cc=cc)

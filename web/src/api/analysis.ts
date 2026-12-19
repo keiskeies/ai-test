@@ -6,7 +6,7 @@
 //
 // G09 报表构建器（report-definitions / report-history）：目录驱动，口径元数据随
 // /data 出参（分子/分母/空值语义/cancelled 注必须上屏，不藏 tooltip）。
-import { del, get, patch, post } from "./client";
+import { del, get, patch, post, put } from "./client";
 
 export interface CaseTrendPoint {
   date: string;      // YYYY-MM-DD（Asia/Shanghai 日历日，后端已分桶）
@@ -352,6 +352,14 @@ export interface ReportEmailTestSendOut {
   results: ChannelSendResult[];
 }
 
+/** D693（缺口 A7）：某报表定义配置的收件人/抄送（未配置 = 空列表，发送回落渠道 to_addr）。 */
+export interface ReportEmailRecipientsOut {
+  project_id: string;
+  definition_id: string;
+  recipients: string[];
+  cc: string[];
+}
+
 export const analysisApi = {
   caseTrend: (projectId: string, days = 30) =>
     get<CaseTrendOut>("/analysis/case-trend" + qs({ project_id: projectId, days }), { silent: true }),
@@ -413,4 +421,14 @@ export const analysisApi = {
     post<ReportEmailTestSendOut>("/analysis/report-definitions/" + enc(definitionId)
       + "/email-test-send", { project_id: projectId, definition_id: definitionId,
         channel_ids: channelIds }),
+  /** D693（缺口 A7）：读某报表定义的收件人/抄送配置。 */
+  reportEmailRecipients: (projectId: string, definitionId: string) =>
+    get<ReportEmailRecipientsOut>("/analysis/report-definitions/" + enc(definitionId)
+      + "/email-recipients" + qs({ project_id: projectId }), { silent: true }),
+  /** D693（缺口 A7）：配置某报表定义的收件人/抄送（空列表 = 清除）。 */
+  reportEmailRecipientsSet: (projectId: string, definitionId: string,
+    recipients: string[], cc: string[]) =>
+    put<ReportEmailRecipientsOut>("/analysis/report-definitions/" + enc(definitionId)
+      + "/email-recipients", { project_id: projectId, definition_id: definitionId,
+        recipients, cc }),
 };

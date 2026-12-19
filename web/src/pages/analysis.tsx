@@ -103,6 +103,11 @@ function AnalysisWorkbench() {
   } | null>(null);
   // 渠道候选（平台级配置，不带 project_id，notifyChannels.tsx 同款口径）：抽屉打开才拉。
   const [channels, setChannels] = useState<{ options: { value: string; label: string }[]; error: string | null } | null>(null);
+  // D693（缺口 A7）：按报告配置收件人/抄送弹窗。未配置 = 空列表，发送回落渠道 config 的 to_addr。
+  const [recipients, setRecipients] = useState<{
+    def: ReportDefinitionItem; recipients: string[]; cc: string[];
+    busy: boolean; err: ApiErr | null;
+  } | null>(null);
 
   // 抽屉入口：initial=null 新建；给定义 = 编辑（后端再按 owner 把关，is_mine 只是少画按钮）。
   const openCreate = () => { setDrawerInitial(null); setDrawerOpen(true); };
@@ -283,6 +288,29 @@ function AnalysisWorkbench() {
       // 缺内容位是 403（外发腿不降级）：PermEmpty 落原话；其余失败画重试。
       setTestSend((s) => (s ? { ...s, busy: false, err: e instanceof ApiErr ? e : null,
         errKind: e instanceof ApiErr && e.status === 403 ? "forbidden" : "other" } : s));
+    }
+  }
+
+  // D693（缺口 A7）：打开收件人配置弹窗——先拉已存配置（没配过 = 空列表）。
+  async function openRecipients(d: ReportDefinitionItem) {
+    setRecipients({ def: d, recipients: [], cc: [], busy: true, err: null });
+    try {
+      const out = await analysisApi.reportEmailRecipients(pid, d.id);
+      setRecipients({ def: d, recipients: out.recipients, cc: out.cc, busy: false, err: null });
+    } catch (e) {
+      setRecipients((s) => (s ? { ...s, busy: false, err: e instanceof ApiErr ? e : null } : s));
+    }
+  }
+
+  async function doSaveRecipients() {
+    if (!recipients || recipients.busy) return;
+    setRecipients({ ...recipients, busy: true, err: null });
+    try {
+      await analysisApi.reportEmailRecipientsSet(pid, recipients.def.id,
+        recipients.recipients, recipients.cc);
+      setRecipients(null);
+    } catch (e) {
+      setRecipients((s) => (s ? { ...s, busy: false, err: e instanceof ApiErr ? e : null } : s));
     }
   }
 
@@ -471,6 +499,9 @@ function AnalysisWorkbench() {
                           onClick: () => void openPreview(r) }] : []),
                         ...(canSave ? [{ key: "email-test", label: "测试发送", testId: "report-email-test-" + r.id,
                           onClick: () => void openTestSend(r) }] : []),
+                        // D693（缺口 A7）：按报告配置收件人/抄送（写位 analysis:update，与测试发送同口径）。
+                        ...(canSave ? [{ key: "email-recipients", label: "收件人配置", testId: "report-email-recipients-" + r.id,
+                          onClick: () => void openRecipients(r) }] : []),
                         ...(r.is_mine && canSave ? [{ key: "del", label: "删除", danger: true,
                           separatorBefore: true, testId: "an-defs-del-" + r.id,
                           onClick: () => confirmDelDef(r) }] : []),
@@ -699,6 +730,45 @@ function AnalysisWorkbench() {
               </div>
             ) : null}
           </Space>
+        ) : null}
+      </ModalShell>
+      {/* D693（缺口 A7）：按报告配置收件人/抄送。未配置 = 空列表，发送回落渠道 config 的 to_addr。
+          邮箱用 Select mode=tags 自由输入（后端 _clean_emails 校验形状，坏值 422 画出来）。 */}
+      <ModalShell size="md" open={recipients != null}
+        title={recipients ? "收件人配置 · " + recipients.def.name : ""}
+        desc="为这份报表单独配置收件人/抄送；留空则回落到所选渠道默认收件人。"
+        onCancel={() => setRecipients(null)}
+        footer={(<Space>
+          <Button onClick={() => setRecipients(null)}>取消</Button>
+          <Button type="primary" loading={recipients?.busy}
+            data-testid="report-email-recipients-save" onClick={() => void doSaveRecipients()}>保存</Button>
+        </Space>)}>
+        {recipients ? (
+          recipients.err ? (
+            <EmptyState variant="error" testId="report-email-recipients-error"
+              title="收件人配置加载/保存失败"
+              primary={<Button icon={<ReloadOutlined />} onClick={() => void openRecipients(recipients.def)}>重试</Button>} />
+          ) : (
+            <Space direction="vertical" size={12} style={{ width: "100%" }}>
+              <div>
+                <Typography.Text strong>收件人</Typography.Text>
+                <Select mode="tags" style={{ width: "100%", marginTop: 6 }}
+                  placeholder="输入邮箱后回车，可多个" value={recipients.recipients}
+                  data-testid="report-email-recipients-input"
+                  onChange={(v) => setRecipients((s) => (s ? { ...s, recipients: v } : s))} />
+              </div>
+              <div>
+                <Typography.Text strong>抄送</Typography.Text>
+                <Select mode="tags" style={{ width: "100%", marginTop: 6 }}
+                  placeholder="输入邮箱后回车，可多个" value={recipients.cc}
+                  data-testid="report-email-cc-input"
+                  onChange={(v) => setRecipients((s) => (s ? { ...s, cc: v } : s))} />
+              </div>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                留空 = 不单独配置，发送时回落到所选渠道默认收件人。
+              </Typography.Text>
+            </Space>
+          )
         ) : null}
       </ModalShell>
     </div>
