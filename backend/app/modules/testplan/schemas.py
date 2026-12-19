@@ -18,6 +18,12 @@ def iso(dt: datetime | None) -> str | None:
     return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
 
 
+# 0126：计划执行配置词表（与 models.PLAN_EXECUTION_MODES 等同一份；前端按此展示）
+PLAN_EXECUTION_MODES: tuple[str, ...] = ("serial", "parallel")
+PLAN_ENVIRONMENT_TYPES: tuple[str, ...] = ("JSON", "GROUP")
+PLAN_MANUAL_STATUSES: tuple[str, ...] = ("prepare", "underway", "finished", "completed")
+
+
 class PlanCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
@@ -45,6 +51,12 @@ class PlanCreateIn(BaseModel):
     # 词表校验在服务层（_check_notify_event）：pydantic 的 Literal 会把枚外值报成
     # 「字段校验失败」而不是「这个词不行、可选这三个」，而 422 的 details.allowed 是契约字段。
     notify_event: str = "none"
+    # 0126：执行配置（对齐 MS 计划执行配置：环境类型 / 环境组 / 执行模式）。缺省 = 老行为。
+    execution_mode: str = "serial"
+    environment_type: str = "JSON"
+    environment_group_id: str | None = None
+    # 0126：手动状态（MS 计划状态列）；None = 未设置，前端按实时现算状态展示。
+    manual_status: str | None = None
 
 
 class PlanListIn(BaseModel):
@@ -136,6 +148,14 @@ class PlanUpdateIn(BaseModel):
     # 那一列没有「清空」这个动作，最低档是 "none" 这个真值，None 只代表「这次没带」。
     resource_pool_set: bool = False
     resource_pool_id: str | None = None
+    # 0126：执行配置三格（None = 本次不改；environment_group_set 显式哨兵允许清空环境组）。
+    execution_mode: str | None = None
+    environment_type: str | None = None
+    environment_group_set: bool = False
+    environment_group_id: str | None = None
+    # 0126：手动状态（None = 本次不改；带 manual_status_set=true + null = 清空；词表外 422）。
+    manual_status: str | None = None
+    manual_status_set: bool = False
 
     @field_validator("archived")
     @classmethod
@@ -253,7 +273,18 @@ class PlanOut(BaseModel):
     # R-6（0109）：计划记住的资源池（投递级默认值）。写回显同 notify_event——缺这一位
     # 执行配置弹窗重开永远显示「没选池」，用户以为没保存上；可空 = 没选过 / 已清空。
     resource_pool_id: str | None = None
+    # 0126：执行配置扩展（缺行 = 默认值）。
+    execution_mode: str = "serial"
+    environment_type: str = "JSON"
+    environment_group_id: str | None = None
+    environment_group_name: str | None = None
+    manual_status: str | None = None
+    # 0126：计划定时任务摘要（来自 schedule_task，subject_type=plan；无定时 = None/false）。
+    schedule_task_id: str | None = None
+    schedule_cron: str | None = None
+    schedule_enabled: bool | None = None
     created_by: str | None = None
+    created_by_name: str | None = None
     updated_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -590,11 +621,35 @@ class PlanFunctionalListIn(BaseModel):
     result: str | None = None
 
 
+class PlanFunctionalStepResultIn(BaseModel):
+    """步骤级执行结果（MS TestPlanCaseStepResultsItem.vue：四态 + 实际结果 ≤500 字）。"""
+
+    index: int = Field(ge=0)
+    result: str
+    actual_result: str | None = Field(default=None, max_length=500)
+
+
+class PlanFunctionalStepResultOut(BaseModel):
+    index: int
+    result: str = "none"
+    actual_result: str | None = None
+
+
+class PlanFunctionalCaseStepOut(BaseModel):
+    """用例步骤（functional_case.steps 的只读投影，不含执行结果）。"""
+
+    index: int
+    desc: str = ""
+    expected: str = ""
+
+
 class PlanFunctionalExecuteIn(BaseModel):
     """给一批关联写执行结论（单条 = 列表里传一个 link_id）。
 
     结论词表由 services 对 models.PLAN_FUNCTIONAL_RESULTS 校验（一处定义，不在这里
     再抄一份字面量——两份词表会各自漂移）。comment 是给人看的备注，Text 不限长。
+    0126：`actual_result`（整体实际结果，≤500 字）与 `steps`（步骤级四态结果）可选；
+    不传 = 只改结论（老调用方 / 批量记录结论），不动已存的步骤现场。
     """
 
     project_id: str
@@ -602,6 +657,8 @@ class PlanFunctionalExecuteIn(BaseModel):
     link_ids: list[str] = Field(min_length=1, max_length=200)
     result: str
     comment: str | None = None
+    actual_result: str | None = Field(default=None, max_length=500)
+    steps: list[PlanFunctionalStepResultIn] | None = Field(default=None, max_length=200)
 
 
 class PlanFunctionalHistoryIn(BaseModel):
@@ -635,10 +692,21 @@ class PlanFunctionalCaseOut(BaseModel):
 
 
 class PlanFunctionalDetailOut(PlanFunctionalCaseOut):
-    """详情 = 列表行 + 用例描述/自定义字段（人工执行前要看到的东西）。"""
+    """详情 = 列表行 + 用例描述/自定义字段 + 0126 步骤级执行现场。"""
 
     description: str | None = None
     custom_fields: dict[str, str] = {}
+    # 0126：MS 用例详情字段（0125 迁移加在 functional_case 上，全可空）
+    precondition: str | None = None
+    steps: list[PlanFunctionalCaseStepOut] = Field(default_factory=list)
+    remark: str | None = None
+    step_model: str | None = None
+    step_description: str | None = None
+    expected_result: str | None = None
+    case_type: str | None = None
+    # 0126：步骤级执行现场（plan_functional_detail_exec；未保存过 = None/空）
+    actual_result: str | None = None
+    step_results: list[PlanFunctionalStepResultOut] = Field(default_factory=list)
 
 
 # ══════════ D342：计划脑图（作用域树，只读投影 + 结论字段） ══════════

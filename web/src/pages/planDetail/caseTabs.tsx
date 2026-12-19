@@ -31,6 +31,7 @@ import EmptyState from "../../ui/EmptyState";
 import { EchoBlock, ENV_INHERIT, FuncResultCell, LinkResultCell, shortId,
   type PlanLinkStatusOut } from "./cells";
 import { FuncExecModal } from "./execModal";
+import { FunctionalExecDrawer } from "./functionalExecDrawer";
 import { FunctionalHistoryDrawer } from "./historyDrawer";
 
 /** 后端 PLAN_CASE_TYPE_TABS（schemas.py）的前端镜像：type = MS 页签词表（URL 参数），
@@ -92,6 +93,8 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
   const [busyLinkId, setBusyLinkId] = useState<string | null>(null);
   const [funcMap, setFuncMap] = useState<Map<string, PlanFunctionalCaseRow>>(new Map());
   const [execTarget, setExecTarget] = useState<PlanLinkRow | null>(null);
+  // 0126：步骤级执行抽屉目标（与快捷「记录结论」弹窗并存）
+  const [stepTarget, setStepTarget] = useState<{ link_id: string; name: string } | null>(null);
   const [histTarget, setHistTarget] = useState<PlanLinkRow | null>(null);
   // 缺口①（2026-12-17）：功能页签的**只读模块过滤**。计划详情只消费模块树做过滤轴，
   // 不碰模块管理（增删改属功能用例域职责）——所以这里是 TreeSelect 只读树，不搬 ModuleTree
@@ -240,6 +243,8 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
               ? { label: "记录结论", testId: "plan-func-exec-" + row.id, onClick: () => setExecTarget(row) }
               : { label: "历史", testId: "plan-func-history-" + row.id, onClick: () => setHistTarget(row) }}
             items={[
+              ...(canExec ? [{ key: "step", label: "步骤执行", testId: "plan-func-step-" + row.id,
+                onClick: () => setStepTarget({ link_id: row.id, name: row.subject_name }) }] : []),
               ...(canExec ? [{ key: "history", label: "历史", testId: "plan-func-history-" + row.id,
                 onClick: () => setHistTarget(row) }] : []),
               ...(canLinkDelete ? [{
@@ -351,6 +356,16 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
           setExecTarget(null);
           void load(); // 结论列重取
           onStatusChanged(); // 两率重取：同源不同出口
+        }} />
+      <FunctionalExecDrawer
+        target={stepTarget}
+        list={rows.filter((r) => funcMap.has(r.id) || r.id === stepTarget?.link_id)
+          .map((r) => ({ link_id: r.id, name: r.subject_name }))}
+        planId={planId} projectId={projectId} perms={perms} archived={archived}
+        onClose={() => setStepTarget(null)}
+        onSaved={() => {
+          void load();
+          onStatusChanged();
         }} />
       {/* 本页签没拉成员名单（那是「关联用例」节的事）：历史里的执行人画短 id——生码不编名。 */}
       <FunctionalHistoryDrawer target={histTarget} planId={planId} projectId={projectId}

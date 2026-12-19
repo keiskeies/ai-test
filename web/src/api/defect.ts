@@ -46,6 +46,10 @@ export type DefectRow = {
   source_run_id: string | null;
   source_step_key: string | null;
   source_row_no: number | null;
+  /** 0126：第三方平台身份（后端 Defect.platform/external_key/platform_status；空 = 本地缺陷） */
+  platform?: string | null;
+  external_key?: string | null;
+  platform_status?: string | null;
 };
 
 export type DefectPage = { items: DefectRow[]; total: number | null };
@@ -291,6 +295,10 @@ export type DefectPlatformSyncOut = {
   platform: string;
   synced: number;
   stub: boolean;
+  scanned?: number;
+  created?: number;
+  updated?: number;
+  skipped?: number;
 };
 
 export type DefectListQuery = {
@@ -305,6 +313,10 @@ export type DefectListQuery = {
   tag?: string;
   followed_by_me?: boolean;
   template_id?: string;
+  /** 0126：平台 / 平台状态 / 创建人筛选 */
+  platform?: string;
+  platform_status?: string;
+  created_by?: string;
   // D216：高级搜索条件组（JSON 串）。与上面各快捷筛选并行 AND，空串=没筛选。
   filter?: string;
 };
@@ -441,8 +453,11 @@ export const defectApi = {
     post<{ following: boolean; follower_count: number }>("/defects/" + encodeURIComponent(id) + "/unfollow",
       { project_id: projectId, defect_id: id }),
 
-  exportCsv: (projectId: string, ids?: string[]) =>
-    post<DefectExport>("/defects/export", { project_id: projectId, defect_ids: ids ?? null }),
+  exportCsv: (projectId: string, ids?: string[], columns?: string[]) =>
+    post<DefectExport>("/defects/export", {
+      project_id: projectId, defect_ids: ids ?? null,
+      ...(columns && columns.length ? { columns } : {}),
+    }),
   exportColumns: (projectId: string) =>
     get<{ columns: { key: string; label: string }[] }>("/defect-export-columns" + qs({ project_id: projectId })),
 
@@ -454,9 +469,10 @@ export const defectApi = {
   /** xlsx 导出：列头 = 模板列头，改完能直接导回。与 exportCsv（CSV 那套列）并存不替换。 */
   exportXlsx: (projectId: string, opts?: { template_id?: string; ids?: string }) =>
     getBlob("/defects/export-xlsx" + qs({ project_id: projectId, ...opts })),
-  /** 导入（multipart，全有或全无；失败 details.errors 带 Excel 行号）。 */
+  /** 导入（multipart，全有或全无；失败 details.errors 带 Excel 行号）。
+   *  FormData 可带 `mode=create|update`（update 按「编号」覆盖既有缺陷）。 */
   importDefects: (form: FormData) =>
-    postForm<{ created: number; rows: number }>("/defects/import", form),
+    postForm<{ created: number; updated?: number; rows: number }>("/defects/import", form),
 
   // ── 缺口⑧：第三方缺陷平台集成（后端 app/modules/defect/services.py 三服务）──────
   /** 平台目录：注册表全量 + 本项目是否已配置（configured）。GET /defects/platforms。 */
@@ -465,7 +481,7 @@ export const defectApi = {
   /** 配置平台连接（token 写入后不回显，响应只有 configured 布尔）。POST /defects/platforms/config。 */
   platformConfig: (body: DefectPlatformConfigBody) =>
     post<DefectPlatformConfigOut>("/defects/platforms/config", body),
-  /** 触发同步（一期 stub：接口完整、不发真 HTTP、synced 恒 0）。POST /defects/platforms/sync。 */
-  platformSync: (body: { project_id: string; platform: string }) =>
+  /** 触发同步（POST /defects/platforms/sync）。适配器未接入真实平台时返回空清单与 0 计数。 */
+  platformSync: (body: { project_id: string; platform: string; since?: string }) =>
     post<DefectPlatformSyncOut>("/defects/platforms/sync", body),
 };

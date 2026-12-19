@@ -611,7 +611,8 @@ describe("D212 计划列表高级搜索 / 列设置", () => {
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["名称", "描述", "标签", "状态", "进度", "通过率", "用例数", "测试阶段",
-      "责任人", "计划开始", "计划结束", "实际开始", "实际结束", "归档", "创建时间", "更新时间"]);
+      "责任人", "计划开始", "计划结束", "实际开始", "实际结束", "归档", "创建时间", "更新时间",
+      "创建人", "定时", "手动状态"]);
     // 面板与表头必须同步动两次（勾上→出现、再勾掉→消失）：只改一边就是「面板能勾、
     // 表头不动」的假把手，而 defaultHidden 的清单与列定义正是最容易漂移的一对。
     fireEvent.click(boxes[labels.indexOf("描述")]);

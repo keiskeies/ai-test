@@ -25,6 +25,7 @@ import { Alert, Button, Select, Space, Spin, Tooltip, Typography, message } from
 import { ApiErr } from "../../api/client";
 import { planApi, type PlanDetail } from "../../api/plan";
 import { platformOpsApi, type Pool } from "../../api/platformOps";
+import { projectAssetsApi, type EnvGroup } from "../../api/projectAssets";
 import { can } from "../../auth/perms";
 import { POOL_KIND_LABEL } from "../../shared/poolVocab";
 import EmptyState from "../../ui/EmptyState";
@@ -69,6 +70,12 @@ export function RunConfigModal(props: {
    *  紧跟一次真投递，用户取消了就不许替他投；这里之后只是把本地那一格改成库里已有的真值，
    *  没有任何动作被替他做，窗关着也要通知，否则谎留到刷新为止。 */
   onPoolStored?: (poolId: string | null) => void;
+  /** 0126：执行模式/环境类型/环境组也写进库时通知父级更新本地计划（避免重开弹窗回显旧值）。 */
+  onConfigStored?: (patch: {
+    execution_mode: "serial" | "parallel";
+    environment_type: "JSON" | "GROUP";
+    environment_group_id: string | null;
+  }) => void;
 }): JSX.Element {
   const navigate = useNavigate();
   const canReadPool = can(props.perms, "resource:pool:read");
@@ -90,6 +97,16 @@ export function RunConfigModal(props: {
   // 必须是**初值比较**，不能用 dirty 标志：antd Select 把值选回原值也会触发 onChange，
   // dirty 会把「打开又没改」误判成改过。
   const [initialPool, setInitialPool] = useState<string | null>(null);
+  // 0126：执行模式 / 环境类型 / 环境组（与初值比较，未改动不发对应键，保持旧窄 PATCH 形状）
+  const [mode, setMode] = useState<"serial" | "parallel">("serial");
+  const [initialMode, setInitialMode] = useState<"serial" | "parallel">("serial");
+  const [envType, setEnvType] = useState<"JSON" | "GROUP">("JSON");
+  const [initialEnvType, setInitialEnvType] = useState<"JSON" | "GROUP">("JSON");
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const [initialGroupId, setInitialGroupId] = useState<string | null>(null);
+  const [envGroups, setEnvGroups] = useState<EnvGroup[]>([]);
+  const [envGroupsLoading, setEnvGroupsLoading] = useState(false);
+  const [envGroupsError, setEnvGroupsError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
@@ -108,9 +125,35 @@ export function RunConfigModal(props: {
     const target = openPlanRef.current?.resource_pool_id ?? null;
     setSelected(target);
     setInitialPool(target);
+    const m = (openPlanRef.current?.execution_mode as "serial" | "parallel" | undefined) ?? "serial";
+    setMode(m); setInitialMode(m);
+    const et = (openPlanRef.current?.environment_type as "JSON" | "GROUP" | undefined) ?? "JSON";
+    setEnvType(et); setInitialEnvType(et);
+    const gid = openPlanRef.current?.environment_group_id ?? null;
+    setGroupId(gid); setInitialGroupId(gid);
+    setEnvGroupsError(false);
     setSaveErr(null);
     setPoolsError(false);
   }, [props.open]);
+
+  // 0126：环境组列表只在需要选组（envType=GROUP）时取；默认 JSON 不发请求（旧测试桩零影响）。
+  useEffect(() => {
+    if (!props.open || envType !== "GROUP") return;
+    let dead = false;
+    setEnvGroupsLoading(true); setEnvGroupsError(false);
+    void (async () => {
+      try {
+        const r = await projectAssetsApi.envGroups(props.projectId);
+        if (dead) return;
+        setEnvGroups(r.items);
+        setEnvGroupsLoading(false);
+      } catch {
+        if (dead) return;
+        setEnvGroups([]); setEnvGroupsError(true); setEnvGroupsLoading(false);
+      }
+    })();
+    return () => { dead = true; };
+  }, [props.open, props.projectId, envType]);
 
   // C-2：`aliveRef` 记「弹窗还开着吗」。submit() 在 props.open 时只查一次、await 之后
   // 无条件 onRun ⇒ 改绑 → 点保存 → PATCH 未回时点取消 → 窗关了父级仍被回调，而 Task 6
@@ -224,22 +267,41 @@ export function RunConfigModal(props: {
     // `!props.plan` 半截留着：弹窗**开着**而父级传 null plan 时 footer 就在、submit 调得到，
     // 且下面要解引用 `props.plan.id` —— 那半截是类型收窄，不是死码。
     if (!props.plan) return;
+    const modeChanged = mode !== initialMode;
+    const envTypeChanged = envType !== initialEnvType;
+    const groupChanged = groupId !== initialGroupId;
+    if (envType === "GROUP" && !groupId) {
+      setSaveErr("环境类型为 GROUP 时必须选择环境组");
+      return;
+    }
     setBusy(true); setSaveErr(null);
-    // F-1：`stored` 记「这一趟 PATCH 真把这一格写进库了」。它必须是个局部量而不是在
+    // F-1：`stored` 记「这一趟 PATCH 真把配置写进库了」。它必须是个局部量而不是在
     //  try 之后再比一次 `selected !== initialPool` —— 清除那条路会把 initialPool 一起
     //  重置成 null（见 clearBinding），之后再比就恒等于 false 了。
     let stored = false;
+    let configStored = false;
     try {
-      if (selected !== initialPool) {
-        // body 只带 project_id + 池这一格：哨兵 resource_pool_set 必须显式为
-        // true（后端区别「改」与「不改」的判据，同 module_set）；清空时带上
-        // null（清空得出去）。
+      if (selected !== initialPool || modeChanged || envTypeChanged || groupChanged) {
+        // 只带真改动的格：池哨兵 resource_pool_set 必须显式为 true；环境配置三格
+        // 各自只在改动时带键；清空环境组用 environment_group_set 哨兵。
         await planApi.update(props.plan.id, {
           project_id: props.projectId,
-          resource_pool_set: true,
-          resource_pool_id: selected,
+          ...(selected !== initialPool
+            ? { resource_pool_set: true, resource_pool_id: selected } : {}),
+          ...(modeChanged ? { execution_mode: mode } : {}),
+          ...(envTypeChanged ? { environment_type: envType } : {}),
+          ...(groupChanged
+            ? { environment_group_set: true, environment_group_id: groupId } : {}),
+          // 切回 JSON 时顺带清掉环境组（避免残留 group id 影响后续 GROUP 回填）
+          ...(envTypeChanged && envType === "JSON" && groupId !== null
+            ? { environment_group_set: true, environment_group_id: null } : {}),
         });
-        stored = true;
+        stored = selected !== initialPool;
+        configStored = modeChanged || envTypeChanged || groupChanged;
+        if (configStored) {
+          setInitialMode(mode); setInitialEnvType(envType);
+          setInitialGroupId(envType === "JSON" ? null : groupId);
+        }
       }
     } catch (e: unknown) {
       setSaveErr(e instanceof ApiErr ? e.message : "执行配置没保存成功");
@@ -264,6 +326,12 @@ export function RunConfigModal(props: {
     // 只在真发过 PATCH 的分支里通知：池没改时（`selected === initialPool`）库里一字未动，
     // 通知一次纯属多余，也会让「5b 池没动就保存 ⇒ 零请求」那条腿的形状变浑。
     if (stored) props.onPoolStored?.(selected);
+    if (configStored) {
+      props.onConfigStored?.({
+        execution_mode: mode, environment_type: envType,
+        environment_group_id: envType === "JSON" ? null : groupId,
+      });
+    }
     if (aliveRef.current) props.onRun(selected);
   }
 
@@ -393,7 +461,7 @@ export function RunConfigModal(props: {
                     + (boundPoolMissing
                         ? "计划还绑着一个不可用的池，不重新绑定就执行会被拦下；等池可用之后回到这里重新绑定。"
                         : "")
-                    + "执行模式固定为串行（一次只跑一条）。"
+                    + "执行模式默认串行（按队列有序投递）。"
                   )}
                   primary={canCreatePool ? (
                     <Button data-testid="plan-run-config-pool-create"
@@ -447,16 +515,52 @@ export function RunConfigModal(props: {
             </Typography.Text>
           )}
         </div>
-        {/* 执行模式：只读文本 + 依据 tooltip。锁串行是实现事实，这一格不是「可以选」的
-            控件，是「就是如此」的陈述。tooltip 保留（design §5.6 要带依据 tooltip），但
-            `--pool=solo` / `worker` 属「只泄漏、不交流」的内部实现名（pageCopyVocab 表头
-            判据），移进注释当依据，界面只说人话。实现事实：worker 是 `--pool=solo`
-            （Windows 不支持 prefork，app/worker.py:3），单进程一次一条。 */}
+        {/* 0126：执行模式（串/并行）+ 环境类型（JSON 逐对象 / GROUP 环境组）+ 环境组选择。
+            模式与组写进计划执行配置（plan_exec_config）；未改动时 PATCH 不带这些键，
+            旧「只改资源池」的窄 body 逐字不变。 */}
         <div data-testid="plan-run-config-mode">
           <Typography.Text strong>执行模式：</Typography.Text>
-          <Tooltip title="当前执行器单进程运行，一次只跑一条，串行排队；并行能力尚未落地，所以这里不提供选择。">
-            <Typography.Text data-testid="plan-run-config-mode-value">串行</Typography.Text>
+          <Tooltip title="串行：按顺序逐条投递执行；并行：以并行模式记录本次投递与队列，实际并发度取决于执行器当前能力（单进程部署下仍按队列顺序消费）。">
+            <span data-testid="plan-run-config-mode-value" style={{ marginRight: 8 }}>
+              {mode === "parallel" ? "并行" : "串行"}
+            </span>
           </Tooltip>
+          <Select<"serial" | "parallel"> size="small" style={{ width: 130 }}
+            data-testid="plan-run-config-mode-select"
+            value={mode}
+            options={[
+              { value: "serial", label: "串行" },
+              { value: "parallel", label: "并行" },
+            ]}
+            onChange={(v) => setMode(v)} />
+        </div>
+        <div data-testid="plan-run-config-env">
+          <Typography.Text strong>环境类型：</Typography.Text>
+          <Select<"JSON" | "GROUP"> size="small" style={{ width: 190 }}
+            data-testid="plan-run-config-env-type"
+            value={envType}
+            options={[
+              { value: "JSON", label: "逐对象默认环境" },
+              { value: "GROUP", label: "环境组" },
+            ]}
+            onChange={(v) => setEnvType(v)} />
+          {envType === "GROUP" && (
+            <div style={{ marginTop: 8 }}>
+              {envGroupsLoading ? (
+                <Spin size="small" data-testid="plan-run-config-env-group-loading" />
+              ) : envGroupsError ? (
+                <Alert type="error" showIcon data-testid="plan-run-config-env-group-error"
+                  message="环境组清单没取到，请稍后再试" />
+              ) : (
+                <Select<string> allowClear style={{ width: "100%" }}
+                  data-testid="plan-run-config-env-group"
+                  value={groupId ?? undefined}
+                  placeholder="选择环境组"
+                  options={envGroups.map((g) => ({ value: g.id, label: g.name }))}
+                  onChange={(v) => setGroupId(v ?? null)} />
+              )}
+            </div>
+          )}
         </div>
         {saveErr && (
           <Alert type="error" showIcon data-testid="plan-run-config-save-error"

@@ -338,20 +338,17 @@ describe("R-6 执行配置弹窗", () => {
     await pickPoolOption("压测池");
   });
 
-  it("⑧ 执行模式是只读文本「串行」：DOM 里没有 mode 的 radio/select 把手", async () => {
+  it("⑧ 执行模式默认「串行」，可在弹窗内选择串行/并行（0126 对齐 MS 执行配置）", async () => {
     pools.mockResolvedValue({ items: [] });
     renderModal();
     await waitForSelector("plan-run-config-mode-value");
     expect(textOf("plan-run-config-mode").includes("串行")).toBe(true);
-    // 模式单元里没有任何下拉/单选把手（antd Select 渲染 .ant-select，不是原生 <select>）
     const modeNode = screen.getByTestId("plan-run-config-mode");
-    expect(modeNode.querySelector(".ant-select")).toBeNull();
-    expect(modeNode.querySelector('input[type="radio"]')).toBeNull();
-    // 整个弹窗里唯一的下拉就是资源池那一个（空池态连它都没有——加一个 mode 选择器就会在这红）
-    expect(document.querySelectorAll('[data-testid="plan-run-config-modal"] .ant-select').length).toBe(0);
+    expect(modeNode.querySelector(".ant-select")).not.toBeNull();
+    expect(screen.getByTestId("plan-run-config-mode-select")).toBeTruthy();
   });
 
-  it("⑧b 执行模式 tooltip 上屏的是人话（单进程、一次只跑一条、并行未落地），worker/--pool=solo 不上屏", async () => {
+  it("⑧b 执行模式 tooltip 上屏的是人话（串行说明与并行说明），worker/--pool=solo 不上屏", async () => {
     // M-7：tooltip 不许删（design §5.6 要带依据 tooltip），但界面文案得是人话——
     // `worker` 与 `--pool=solo` 属「只泄漏、不交流」的内部实现名（pageCopyVocab 表头判据），
     // 只留在紧邻注释里当依据。pageCopyVocab 扫不到 tooltip title（不在五个 desc 槽），
@@ -366,7 +363,7 @@ describe("R-6 执行配置弹窗", () => {
     const visibleTips = () => Array.from(
       document.querySelectorAll(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner"),
     ).map((n) => n.textContent ?? "").join("|");
-    await waitForCondition(() => visibleTips().includes("当前执行器单进程运行"), "执行模式 tooltip 上屏");
+    await waitForCondition(() => visibleTips().includes("串行：按顺序逐条投递执行"), "执行模式 tooltip 上屏");
     // 把「为什么只能全局查」这件事钉成事实，而不是留在表头当一句没人验过的规矩：
     // antd 的 Tooltip 默认门户挂在 document.body 上（ConfigProvider 没给 getPopupContainer，
     // ModalShell 也没给），**不在**弹窗那棵 DOM 里 ⇒ 想「只在本弹窗范围内查」物理上查不到东西。
@@ -374,8 +371,7 @@ describe("R-6 执行配置弹窗", () => {
     // hover 过的只有模式那一格，可见的 tooltip 就这一枚（下面两条 not.toContain 顺带兜住串味）。
     const tipNode = document.querySelector(".ant-tooltip:not(.ant-tooltip-hidden)") as HTMLElement;
     expect(tipNode.closest('[data-testid="plan-run-config-modal"]')).toBeNull();
-    expect(visibleTips()).toContain("并行能力尚未落地");
-    expect(visibleTips()).toContain("一次只跑一条");
+    expect(visibleTips()).toContain("并行：以并行模式记录本次投递与队列");
     expect(visibleTips()).not.toContain("worker");
     expect(visibleTips()).not.toContain("--pool=solo");
   });

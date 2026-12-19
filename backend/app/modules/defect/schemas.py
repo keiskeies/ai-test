@@ -71,6 +71,10 @@ class DefectListIn(BaseModel):
     keyword: str | None = Field(default=None, max_length=255)
     tag: str | None = Field(default=None, max_length=MAX_TAG_LEN)
     template_id: str | None = None
+    # 0126：对齐 MS 缺陷列表筛选（平台 / 平台状态 / 创建人）
+    platform: str | None = Field(default=None, max_length=32)
+    platform_status: str | None = Field(default=None, max_length=64)
+    created_by: str | None = None
     recycled: bool = False
     followed_by_me: bool = False
     # D216：高级搜索条件组（JSON 串，形状见 shared/filters.py）。与上面各快捷筛选
@@ -453,6 +457,8 @@ class DefectFollowOut(BaseModel):
 class DefectExportIn(BaseModel):
     project_id: str
     defect_ids: list[str] | None = Field(default=None, max_length=500)
+    # 0126：导出字段选择（MS IssueExportFieldSelect）；None/空 = 全部固定列，按请求顺序输出。
+    columns: list[str] | None = Field(default=None, max_length=50)
 
 
 class DefectExportColumnsIn(BaseModel):
@@ -640,15 +646,22 @@ class DefectPlatformConfigOut(BaseModel):
 
 
 class DefectPlatformSyncIn(BaseModel):
-    """触发一次同步（defect_platform_sync）。project_id + platform 必填。"""
+    """触发一次同步（defect_platform_sync）。project_id + platform 必填。
+    0126：可选 since（增量起点，ISO 时间串），透传给适配器 sync_issues(since=...)。"""
     project_id: str
     platform: str = Field(min_length=1, max_length=32)
+    since: str | None = Field(default=None, max_length=64)
 
 
 class DefectPlatformSyncOut(BaseModel):
-    """一次同步的结果摘要。一期 stub：synced 恒 0（没有真实平台可拉）。"""
+    """一次同步的结果摘要。适配器尚未接入真实平台时 scanned/created/updated/skipped 为 0。"""
     platform: str
     synced: int
-    # 一期 stub 恒 True（没有真实平台可连）；二期接真平台后才有意义。
+    # 平台适配器仍是占位（当前 jira/tapd/zentao/azure_devops 均未发真 HTTP）。
     stub: bool = True
+    # 0126：同步结果分解（真实计数；stub 适配器返回空清单时全 0，不伪报）
+    scanned: int = 0
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
 

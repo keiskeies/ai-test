@@ -110,7 +110,7 @@ def _help_sheet(wb, fields: list, status_labels: Mapping[str, str],
     for cell in ws[1]:
         cell.font = _HEADER_FONT
         cell.fill = _HEADER_FILL
-    ws.append(["编号", "只读", "否", "导入时忽略，缺陷重新取号"])
+    ws.append(["编号", "只读", "否", "update 模式按编号匹配既有缺陷；create 模式忽略并重新取号"])
     ws.append([TITLE_HEADER, "单行文本", "是", "最长 255 字"])
     ws.append(["描述", "多行文本", "否", "最长 5000 字"])
     ws.append(["优先级", "下拉", "否", "/".join(PRIORITIES) + "，留空按 " + DEFAULT_PRIORITY])
@@ -278,6 +278,17 @@ def parse_workbook(
         pri = str(row[cols["优先级"]] or "").strip() if "优先级" in cols else ""
         if pri and pri not in PRIORITIES:
             raise ImportError_(idx, "「优先级」只支持 P0/P1/P2/P3，收到：" + pri)
+        # 0126：解析「编号」列供 update 模式按编号匹配既有缺陷（create 模式仍忽略并重新取号）。
+        raw_num = row[cols["编号"]] if "编号" in cols else None
+        num: int | None = None
+        if isinstance(raw_num, bool):
+            num = None
+        elif isinstance(raw_num, int):
+            num = raw_num if raw_num > 0 else None
+        elif isinstance(raw_num, float) and raw_num.is_integer() and raw_num > 0:
+            num = int(raw_num)
+        elif isinstance(raw_num, str) and raw_num.strip().isdigit():
+            num = int(raw_num.strip()) or None
         desc = str(row[cols["描述"]] or "").strip() if "描述" in cols else ""
         if len(desc) > 5000:
             raise ImportError_(idx, "「描述」超过 5000 字")
@@ -304,6 +315,8 @@ def parse_workbook(
                     custom[f.field_id] = v
         out.append({
             "row": idx,
+            "num": num,
+            "priority_given": bool(pri),
             "title": title,
             "description": desc or None,
             "priority": pri or DEFAULT_PRIORITY,

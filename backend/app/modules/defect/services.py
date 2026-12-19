@@ -455,6 +455,13 @@ async def defect_list(payload: schemas.DefectListIn, ctx) -> ServiceResult:
         stmt = stmt.where(Defect.handle_user_id == payload.handle_user_id)
     if payload.template_id:
         stmt = stmt.where(Defect.template_id == payload.template_id)
+    # 0126：平台 / 平台状态 / 创建人筛选（与上面快捷筛选并行 AND）。
+    if payload.platform:
+        stmt = stmt.where(Defect.platform == payload.platform)
+    if payload.platform_status:
+        stmt = stmt.where(Defect.platform_status == payload.platform_status)
+    if payload.created_by:
+        stmt = stmt.where(Defect.created_by == payload.created_by)
     if payload.tag:
         # 逗号分隔存储 → find_in_set 做精确标签匹配（like '%tag%' 会把 bug1 命中 bug10）
         stmt = stmt.where(func.find_in_set(payload.tag, Defect.tags) > 0)
@@ -1365,7 +1372,48 @@ _EXPORT_COLUMNS = (
     ("created_by_name", "创建人"),
     ("created_at", "创建时间"),
     ("updated_at", "更新时间"),
+    # 0126：补齐 MS 导出可选字段（严重程度/缺陷来源/描述/平台/平台状态）
+    ("severity", "严重程度"),
+    ("source", "缺陷来源"),
+    ("description", "描述"),
+    ("platform", "缺陷平台"),
+    ("platform_status", "平台状态"),
 )
+_EXPORT_COLUMN_LABELS = dict(_EXPORT_COLUMNS)
+
+
+def _export_cell(r: Defect, key: str, names: dict[str, str]) -> Any:
+    if key == "num":
+        return r.num
+    if key == "id":
+        return r.id
+    if key == "title":
+        return r.title
+    if key == "status":
+        return r.status
+    if key == "priority":
+        return r.priority
+    if key == "tags":
+        return ",".join(_split_tags(r.tags))
+    if key == "handle_user_name":
+        return names.get(r.handle_user_id or "", "")
+    if key == "created_by_name":
+        return names.get(r.created_by or "", "")
+    if key == "created_at":
+        return schemas.iso(r.created_at) or ""
+    if key == "updated_at":
+        return schemas.iso(r.updated_at) or ""
+    if key == "severity":
+        return r.severity or ""
+    if key == "source":
+        return r.source or ""
+    if key == "description":
+        return r.description or ""
+    if key == "platform":
+        return r.platform or ""
+    if key == "platform_status":
+        return r.platform_status or ""
+    return ""
 
 
 @service(
@@ -1401,15 +1449,22 @@ async def defect_export(payload: schemas.DefectExportIn, ctx) -> schemas.DefectE
         missing = sorted(set(payload.defect_ids) - {r.id for r in rows})
         notes.append("有 " + str(len(missing)) + " 个缺陷未导出（不存在、在回收站或不属于本项目）")
     names = await _user_names(ctx.db, {r.handle_user_id for r in rows} | {r.created_by for r in rows})
+    # 0126：导出字段选择（MS IssueExportFieldSelect）；未知键 422 并列出可选键。
+    selected = list(_EXPORT_COLUMNS)
+    if payload.columns:
+        unknown = [k for k in payload.columns if k not in _EXPORT_COLUMN_LABELS]
+        if unknown:
+            raise ApiError(
+                "validation_failed", "未知的导出字段：" + "/".join(unknown), 422,
+                {"columns": unknown, "allowed": [k for k, _ in _EXPORT_COLUMNS]},
+            )
+        ordered = list(dict.fromkeys(payload.columns))
+        selected = [(k, _EXPORT_COLUMN_LABELS[k]) for k in ordered]
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow([label for _, label in _EXPORT_COLUMNS])
+    writer.writerow([label for _, label in selected])
     for r in rows:
-        writer.writerow([_csv_safe(c) for c in (
-            r.num, r.id, r.title, r.status, r.priority, ",".join(_split_tags(r.tags)),
-            names.get(r.handle_user_id or "", ""), names.get(r.created_by or "", ""),
-            schemas.iso(r.created_at) or "", schemas.iso(r.updated_at) or "",
-        )])
+        writer.writerow([_csv_safe(_export_cell(r, k, names)) for k, _ in selected])
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return schemas.DefectExportOut(filename="defects-" + stamp + ".csv",
                                    content="\ufeff" + buf.getvalue(), exported=len(rows), notes=notes)
@@ -1809,7 +1864,8 @@ async def defect_platform_config(payload: schemas.DefectPlatformConfigIn, ctx) -
 
 @service(
     perm="defect:defect:update", effect="write", name="defect_platform_sync",
-    description="从第三方平台同步缺陷到本项目（一期 stub：接口完整、不发真 HTTP、synced 恒 0）",
+    description="从第三方平台同步缺陷到本项目（取配置→适配器→按 platform+external_key 幂等落库；"
+                "适配器未接入真实平台时返回空清单与 0 计数，结果分解 scanned/created/updated/skipped）",
     http={"method": "POST", "path": "/defects/platforms/sync", "tags": ["defect"]},
 )
 async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> schemas.DefectPlatformSyncOut:
@@ -1836,11 +1892,16 @@ async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> sc
     from app.modules.defect.platforms import get_adapter
 
     adapter = get_adapter(payload.platform, cfg)
-    external = await adapter.sync_issues()  # 一期 stub 恒 []；不发真 HTTP
-    synced = 0
+    # 0126：增量起点透传（不传 = 全量）；只有传了 since 才带参，兼容无参 stub/替身。
+    external = (
+        await adapter.sync_issues(since=payload.since)
+        if payload.since else await adapter.sync_issues()
+    )
+    created = updated = skipped = 0
     for item in external:
         external_key = str(item.get("external_key", ""))
         if not external_key:
+            skipped += 1
             continue
         existing = (await ctx.db.execute(
             select(Defect).where(Defect.project_id == payload.project_id,
@@ -1850,7 +1911,7 @@ async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> sc
         if existing is not None:
             existing.platform_status = item.get("status")
             existing.updated_by = ctx.user_id
-            synced += 1
+            updated += 1
             continue
         resolved = await _resolve_template(ctx, payload.project_id, None)
         num = await _next_num(ctx, payload.project_id)
@@ -1865,7 +1926,10 @@ async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> sc
                      recycled=False, created_by=ctx.user_id, updated_by=ctx.user_id)
         ctx.db.add(row)
         await ctx.db.flush()
-        synced += 1
+        created += 1
     await ctx.db.commit()
-    return schemas.DefectPlatformSyncOut(platform=payload.platform, synced=synced, stub=True)
+    return schemas.DefectPlatformSyncOut(
+        platform=payload.platform, synced=created + updated, stub=True,
+        scanned=len(external), created=created, updated=updated, skipped=skipped,
+    )
 

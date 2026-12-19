@@ -20,6 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -168,12 +169,17 @@ def build_defect_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) 
     async def import_defects(
         project_id: str = Form(...),
         template_id: str | None = Form(default=None),
+        # 0126：update = 按「编号」匹配既有缺陷覆盖更新（不存在仍新建）；create = 保持原口径
+        # （忽略编号、重新取号新建）。缺省 create 保证既有调用方/回环测试行为不变。
+        mode: str = Form(default="create"),
         file: UploadFile = File(...),
         db: AsyncSession = Depends(get_db_dep),
         user: user_model = Depends(get_user_dep),
     ):
         ctx = await build_ctx(db, user, {"project_id": project_id}, entry="http")
         ctx.require("defect:defect:create")
+        if mode not in ("create", "update"):
+            raise ApiError("import_invalid", "mode 只支持 create/update", 422, {"mode": mode})
         tpl = await _resolve_template(ctx, project_id, template_id)
         data = await _read_upload(file)
         status_labels = await _status_labels(db, project_id)
@@ -212,7 +218,46 @@ def build_defect_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) 
 
         f = await defect_flow.load_flow(db, project_id)
         created: list[Defect] = []
+        updated = 0
+        # update 模式：先把本批「编号」命中的既有缺陷一次取齐（按项目 + num + 未回收）。
+        wanted_nums = [r["num"] for r in prepared if r["num"] is not None] if mode == "update" else []
+        existing_by_num: dict[int, Defect] = {}
+        if wanted_nums:
+            hit_rows = (await db.execute(
+                select(Defect).where(
+                    Defect.project_id == project_id,
+                    Defect.recycled.is_(False),
+                    Defect.num.in_(set(wanted_nums)),
+                )
+            )).scalars().all()
+            existing_by_num = {r.num: r for r in hit_rows}
         for row in prepared:
+            target = existing_by_num.get(row["num"]) if row["num"] is not None else None
+            if target is not None:
+                # 覆盖更新：标题必填；其余字段仅当 Excel 提供了值才覆盖（空 = 不抹掉现值），
+                # 标签与自定义字段按本行覆盖（Excel 是本次事实源）。
+                target.title = row["title"]
+                if row["description"] is not None:
+                    target.description = row["description"]
+                if row.get("priority_given"):
+                    target.priority = row["priority"]
+                if row["severity"] is not None:
+                    target.severity = row["severity"]
+                if row["status"] is not None:
+                    target.status = row["status"]
+                if row["handle_user_id"] is not None:
+                    target.handle_user_id = row["handle_user_id"]
+                target.tags = row["tags"]
+                target.updated_by = ctx.user_id
+                await db.flush()
+                await db.execute(
+                    sa_delete(DefectCustomField).where(
+                        DefectCustomField.defect_id == target.id))
+                for fid, v in row["custom"].items():
+                    db.add(DefectCustomField(defect_id=target.id, field_id=fid,
+                                             project_id=project_id, value=dump_value(v)))
+                updated += 1
+                continue
             num = await _next_num(ctx, project_id)
             obj = Defect(
                 project_id=project_id,
@@ -243,6 +288,8 @@ def build_defect_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) 
             await object_event(db, project_id=project_id, object_type=OBJECT_TYPE,
                                event=DEFECT_EVENT_CREATE, operator_id=ctx.user_id,
                                objects=[_event_row(r, status_name=f.name_of(r.status)) for r in created])
+        if mode == "update":
+            return {"created": len(created), "updated": updated, "rows": len(rows)}
         return {"created": len(created), "rows": len(rows)}
 
     @router.get("/defects/export-xlsx")

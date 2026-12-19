@@ -175,12 +175,30 @@ export type PlanNotifyField = { notify_event?: PlanNotifyEvent };
  *  schemas.PlanCreateIn 一致；省略/null = 未分组）。 */
 export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField & PlanSwitchFields
   & PlanNotifyField & { module_id?: string | null };
+/** 0126：计划执行配置 + MS 对齐的创建人/定时/手动状态字段（后端 PlanOut）。 */
+export type PlanExecutionMode = "serial" | "parallel";
+export type PlanEnvironmentType = "JSON" | "GROUP";
+export type PlanManualStatus = "prepare" | "underway" | "finished" | "completed";
+export type PlanConfigFields = {
+  execution_mode?: PlanExecutionMode;
+  environment_type?: PlanEnvironmentType;
+  environment_group_id?: string | null;
+  environment_group_name?: string | null;
+  manual_status?: PlanManualStatus | null;
+  schedule_task_id?: string | null;
+  schedule_cron?: string | null;
+  schedule_enabled?: boolean | null;
+  created_by_name?: string | null;
+};
+
 export type PlanUpdateBody = components["schemas"]["plan_update_body"]
   & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields & PlanNotifyField
   & PlanPoolField & { resource_pool_set?: boolean }
   // D686：批量移动要发 module_set/module_id（后端 PlanUpdateIn:98-99 的显式哨兵）；
   // 生成物 plan_update_body 本刀没有这两键（gen:api 禁跑），手写交集补齐，字段与后端逐字一致。
-  & { module_set?: boolean; module_id?: string | null };
+  & { module_set?: boolean; module_id?: string | null }
+  // 0126：执行配置与手动状态（None = 不改；哨兵允许清空/写入）
+  & { environment_group_set?: boolean; manual_status_set?: boolean } & PlanConfigFields;
 type PlanArchiveBody = components["schemas"]["plan_archive_body"];
 // D208：复制入参**手写**——gen:api 本刀禁跑（会自起后端抢业主 :8321 的服务），生成物里
 // 还没有 plan_copy_body；字段与后端 schemas.PlanCopyIn 逐字一致（project_id 必填，
@@ -215,7 +233,7 @@ type OkOut = components["schemas"]["OkOut"];
 // 列表行只带 followed（不带总数：列表不做每页 GROUP BY，总数只在详情回答）；
 // 关注态是**现查**plan_follower 的结果，不存前端第二份真相。
 export type PlanRow = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields
-  & PlanNotifyField & {
+  & PlanNotifyField & PlanConfigFields & {
   /** D279：责任人姓名（后端一次批量解析；没有可解析的名字时缺省，前端画「—」） */
   owner_name?: string | null;
   followed?: boolean;
@@ -250,7 +268,7 @@ export type PlanStatusSummary = {
   };
 };
 export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields
-  & PlanNotifyField & PlanPoolField & {
+  & PlanNotifyField & PlanPoolField & PlanConfigFields & {
   owner_name?: string | null;
   followed?: boolean;
   follower_count?: number;
@@ -302,11 +320,38 @@ export type PlanFunctionalListQuery = {
   /** none = 尚未给结论；不传 = 不筛 */
   result?: "none" | PlanFunctionalResult;
 };
+export type PlanFunctionalStepResult = {
+  index: number;
+  result: "none" | PlanFunctionalResult;
+  actual_result?: string | null;
+};
+export type PlanFunctionalCaseStep = {
+  index: number;
+  desc: string;
+  expected: string;
+};
+/** 0126：功能用例步骤级执行详情（GET /plans/{id}/functional-cases/{link_id}）。 */
+export type PlanFunctionalDetail = PlanFunctionalCaseRow & {
+  description?: string | null;
+  custom_fields?: Record<string, string>;
+  precondition?: string | null;
+  steps: PlanFunctionalCaseStep[];
+  remark?: string | null;
+  step_model?: string | null;
+  step_description?: string | null;
+  expected_result?: string | null;
+  case_type?: string | null;
+  actual_result?: string | null;
+  step_results: PlanFunctionalStepResult[];
+};
 export type PlanFunctionalExecuteBody = {
   project_id: string;
   link_ids: string[];
   result: PlanFunctionalResult;
   comment?: string;
+  actual_result?: string;
+  /** 0126：步骤四态结果（仅步骤级执行页传；不传 = 不改已存步骤现场） */
+  steps?: { index: number; result: PlanFunctionalResult; actual_result?: string }[];
 };
 
 // ── D342：计划脑图（作用域树，只读投影 + 结论字段） ──────────────────────
@@ -767,6 +812,12 @@ export const planApi = {
    *  拿 status 画结论会把「阻塞」显示成「未通过」。 */
   listFunctional: (planId: string, q: PlanFunctionalListQuery) =>
     get<Page<PlanFunctionalCaseRow>>("/plans/" + enc(planId) + "/functional-cases?" + qs(q),
+      { silent: true }),
+
+  /** 0126：计划内功能用例详情（步骤/前置条件/实际结果/步骤现场）。 */
+  functionalCaseDetail: (planId: string, linkId: string, projectId: string) =>
+    get<PlanFunctionalDetail>(
+      "/plans/" + enc(planId) + "/functional-cases/" + enc(linkId) + "?" + qs({ project_id: projectId }),
       { silent: true }),
 
   /** 写人工结论（批量 link_ids；覆盖当前结论 + 追加一条 history）。

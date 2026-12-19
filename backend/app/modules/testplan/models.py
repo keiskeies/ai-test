@@ -742,3 +742,62 @@ class PlanComment(ProjectScopedMixin, TimestampMixin, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     reply_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+
+
+# ── 0126：计划执行配置扩展（环境类型/环境组/并行模式/手动状态）与功能用例步骤级执行 ──
+# 不往 plan_record / plan_functional_exec / plan_functional_exec_history 加列：三张表的列集是
+# 既有 DDL 契约门逐列钉死的（test_d183_plan_crud / test_d183_plan_status / test_d204），
+# 新增配置与步骤结果各自独立成表，存量行零回填、缺行 = 默认值（serial / JSON / 无手动状态）。
+PLAN_EXECUTION_MODES: tuple[str, ...] = ("serial", "parallel")
+PLAN_ENVIRONMENT_TYPES: tuple[str, ...] = ("JSON", "GROUP")
+PLAN_MANUAL_STATUSES: tuple[str, ...] = ("prepare", "underway", "finished", "completed")
+
+
+class PlanExecConfig(ProjectScopedMixin, Base):
+    """计划执行配置（0126）。plan_id 主键：一计划一行，缺行等价于全默认值。
+
+    - `execution_mode`：serial / parallel（词表 PLAN_EXECUTION_MODES）。写入方 = plan_create /
+      plan_update（执行配置弹窗）；读方 = plan_execute（落进 plan_execution_queue.run_mode 与
+      报告 run_info.mode）。
+    - `environment_type`：JSON（各对象按环境字段自行取环境）/ GROUP（使用环境组统一环境）。
+      写入方同上；读方 = plan_execute（GROUP 时按环境组解析出项目环境覆盖 scenario 关联行）。
+    - `environment_group_id`：environment_group.id（无外键，写入时校验同项目存在）。
+    - `manual_status`：手动状态 prepare/underway/finished/completed（MS 计划状态列）；NULL = 未设置，
+      前端按实时现算状态展示。归档仍由 plan_record.archived 优先回答。
+    """
+
+    __tablename__ = "plan_exec_config"
+
+    plan_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    execution_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="serial", server_default="serial")
+    environment_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="JSON", server_default="JSON")
+    environment_group_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    manual_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class PlanFunctionalDetailExec(ProjectScopedMixin, Base):
+    """功能用例步骤级执行现场（0126）。link_id 唯一：一条关联一行，重复保存覆盖。
+
+    MS 的 `test_plan_functional_case` 把步骤结果 JSON 存在用例关联行上；本仓的
+    plan_functional_exec 列集被 D204 契约门钉死，所以另立本表存「实际结果 + 步骤四态」。
+    - `actual_result`：整体实际结果（MS 限 500 字，服务层校验）。
+    - `step_results`：JSON 数组 `[{index, result, actual_result}]`，result 复用
+      PLAN_FUNCTIONAL_RESULTS 四值；index 对应 functional_case.steps 的行号（0 基）。
+    """
+
+    __tablename__ = "plan_functional_detail_exec"
+    __table_args__ = (
+        UniqueConstraint("link_id", name="uq_plan_func_detail_exec_link"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    plan_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    link_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    actual_result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    step_results: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

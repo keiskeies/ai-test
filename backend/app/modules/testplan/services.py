@@ -119,12 +119,17 @@ from app.core.permissions import match_perm
 from app.core.service import ServiceResult, ensure_project_access, object_event, service
 from app.modules.testplan import schemas
 from app.modules.testplan.models import (
+    PLAN_ENVIRONMENT_TYPES,
+    PLAN_EXECUTION_MODES,
     PLAN_FUNCTIONAL_RESULTS,
+    PLAN_MANUAL_STATUSES,
     PLAN_NOTIFY_EVENTS,
     PlanCaseLink,
     PlanComment,
+    PlanExecConfig,
     PlanExecutionQueue,
     PlanFollower,
+    PlanFunctionalDetailExec,
     PlanFunctionalExec,
     PlanFunctionalExecHistory,
     PlanModule,
@@ -237,6 +242,14 @@ FUNCTIONAL_CASE = table(
     column("module_id"),
     column("description"),
     column("status"),
+    # 0126：步骤级执行/用例详情所需列（D289 前置条件/步骤/备注 + 0125 详情字段）
+    column("precondition"),
+    column("steps"),
+    column("remark"),
+    column("step_description"),
+    column("expected_result"),
+    column("step_model"),
+    column("case_type"),
 )
 # D342：计划脑图要画「本计划用到的模块子树」。模块是 functional 域的，走表名反射
 # （契约 1 的既有先例，零跨模块 import）。只取画节点要用的列：id/parent_id/name/sort/status。
@@ -265,6 +278,19 @@ ENVIRONMENT = table("environment", column("id"), column("project_id"))
 # 预测这两列会诱惑后人把「能跑什么」写进计划绑池的口径——那是调度的事，不是这一格。
 RESOURCE_POOL = table("resource_pool", column("id"), column("project_id"),
                       column("name"), column("enabled"))
+# 0126：计划执行配置的环境组（跨域反射 env 域，不 import env 模型——契约 1）。
+ENVIRONMENT_GROUP = table(
+    "environment_group", column("id"), column("project_id"), column("name"),
+)
+ENVIRONMENT_GROUP_ITEM = table(
+    "environment_group_item", column("group_id"), column("env_id"), column("project_id"),
+    column("sort"),
+)
+# 0126：计划列表的定时摘要（跨域反射 schedule 域）。
+SCHEDULE_TASK = table(
+    "schedule_task", column("id"), column("project_id"), column("subject_type"),
+    column("subject_id"), column("cron"), column("enabled"),
+)
 
 # R-6 池校验的三句人话（spec §5.3 要求「不存在 / 跨项目」与「已停用」分开说）。
 # Task 2 写入口（plan_update 绑池）用 _POOL_MISSING_PICK；Task 3 投递侧（_verify_pool，
@@ -380,9 +406,25 @@ PLAN_LIST_FILTER = ListViewFilter(
 register(PLAN_LIST_FILTER)
 
 
-def _out(p: PlanRecord, owner_name: str | None = None) -> schemas.PlanOut:
-    """行 → 出参。owner_name 由读路批量解析后传入（列表一次 IN 查询，避免 N+1）；
-    没有可解析的名字时如实给 None，前端画「—」，不画裸 UUID。"""
+def _cfg_dict(cfg: dict | None) -> dict:
+    """执行配置归一（缺行 = 默认值；不把缺行说成「配置了空值」）。"""
+    cfg = cfg or {}
+    return {
+        "execution_mode": cfg.get("execution_mode") or "serial",
+        "environment_type": cfg.get("environment_type") or "JSON",
+        "environment_group_id": cfg.get("environment_group_id"),
+        "environment_group_name": cfg.get("environment_group_name"),
+        "manual_status": cfg.get("manual_status"),
+    }
+
+
+def _out(p: PlanRecord, owner_name: str | None = None, created_by_name: str | None = None,
+         cfg: dict | None = None, sched: dict | None = None) -> schemas.PlanOut:
+    """行 → 出参。owner_name/created_by_name 由读路批量解析后传入（列表一次 IN 查询，
+    避免 N+1）；没有可解析的名字时如实给 None，前端画「—」，不画裸 UUID。
+    cfg/sched 是 0126 的配置与定时摘要（缺省 = 全默认 / 无定时）。"""
+    c = _cfg_dict(cfg)
+    s = sched or {}
     return schemas.PlanOut(
         id=p.id,
         project_id=p.project_id,
@@ -406,7 +448,16 @@ def _out(p: PlanRecord, owner_name: str | None = None) -> schemas.PlanOut:
         # R-6（0109）：计划记住的池回显（可空 = 没选过 / 已清空）。写回显同 notify_event，
         # 缺这一位弹窗预填永远读到 null，用户以为没保存上。
         resource_pool_id=p.resource_pool_id,
+        execution_mode=c["execution_mode"],
+        environment_type=c["environment_type"],
+        environment_group_id=c["environment_group_id"],
+        environment_group_name=c["environment_group_name"],
+        manual_status=c["manual_status"],
+        schedule_task_id=s.get("id"),
+        schedule_cron=s.get("cron"),
+        schedule_enabled=(bool(s["enabled"]) if "enabled" in s else None),
         created_by=p.created_by,
+        created_by_name=created_by_name,
         updated_by=p.updated_by,
         created_at=schemas.iso(p.created_at),
         updated_at=schemas.iso(p.updated_at),
@@ -424,11 +475,165 @@ async def _user_names(db, ids: set[str | None]) -> dict[str, str]:
     return {r.id: r.name for r in rows}
 
 
+async def _exec_cfg_map(db, plan_ids: list[str]) -> dict[str, dict]:
+    """批量取计划执行配置（一次 IN 查询 + 环境组名一次 IN 查询，绝不逐行查）。"""
+    if not plan_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(PlanExecConfig).where(PlanExecConfig.plan_id.in_(plan_ids))
+        )
+    ).scalars().all()
+    if not rows:
+        return {}
+    group_ids = {r.environment_group_id for r in rows if r.environment_group_id}
+    gnames: dict[str, str] = {}
+    if group_ids:
+        grows = (
+            await db.execute(
+                select(ENVIRONMENT_GROUP.c.id, ENVIRONMENT_GROUP.c.name)
+                .where(ENVIRONMENT_GROUP.c.id.in_(group_ids))
+            )
+        ).all()
+        gnames = {str(gid): str(name) for gid, name in grows}
+    return {
+        r.plan_id: {
+            "execution_mode": r.execution_mode,
+            "environment_type": r.environment_type,
+            "environment_group_id": r.environment_group_id,
+            "environment_group_name": gnames.get(r.environment_group_id or ""),
+            "manual_status": r.manual_status,
+        }
+        for r in rows
+    }
+
+
+async def _schedule_map(db, project_id: str, plan_ids: list[str]) -> dict[str, dict]:
+    """批量取计划的定时任务摘要（subject_type=plan；启用优先、同态按 id 稳定取一条）。"""
+    if not plan_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                SCHEDULE_TASK.c.id, SCHEDULE_TASK.c.subject_id,
+                SCHEDULE_TASK.c.cron, SCHEDULE_TASK.c.enabled,
+            )
+            .where(
+                SCHEDULE_TASK.c.project_id == project_id,
+                SCHEDULE_TASK.c.subject_type == "plan",
+                SCHEDULE_TASK.c.subject_id.in_(plan_ids),
+            )
+            .order_by(SCHEDULE_TASK.c.id)
+        )
+    ).all()
+    out: dict[str, dict] = {}
+    for tid, sid, cron, enabled in rows:
+        cur = out.get(str(sid))
+        cand = {"id": str(tid), "cron": str(cron), "enabled": int(enabled)}
+        if cur is None or (not cur["enabled"] and cand["enabled"]):
+            out[str(sid)] = cand
+    return out
+
+
 async def _out_named(db, p: PlanRecord) -> schemas.PlanOut:
-    """写路径（create/update/archive/copy）的回执也要带 owner_name：前端用回执原地
-    替换行，缺名字会把「责任人」列洗成「—」。"""
-    names = await _user_names(db, {p.owner_id})
-    return _out(p, names.get(p.owner_id) if p.owner_id else None)
+    """写路径（create/update/archive/copy）的回执也要带 owner_name/created_by_name 与
+    执行配置/定时摘要：前端用回执原地替换行，缺名字会把「责任人/创建人」列洗成「—」。"""
+    names = await _user_names(db, {p.owner_id, p.created_by})
+    cfg = (await _exec_cfg_map(db, [p.id])).get(p.id)
+    sched = (await _schedule_map(db, p.project_id, [p.id])).get(p.id)
+    return _out(
+        p,
+        names.get(p.owner_id) if p.owner_id else None,
+        names.get(p.created_by) if p.created_by else None,
+        cfg,
+        sched,
+    )
+
+
+def _check_execution_mode(value: str | None) -> None:
+    if value is not None and value not in PLAN_EXECUTION_MODES:
+        raise ApiError(
+            "invalid_execution_mode", "execution_mode 只支持 " + "/".join(PLAN_EXECUTION_MODES),
+            422, {"execution_mode": value, "allowed": list(PLAN_EXECUTION_MODES)},
+        )
+
+
+def _check_environment_type(value: str | None) -> None:
+    if value is not None and value not in PLAN_ENVIRONMENT_TYPES:
+        raise ApiError(
+            "invalid_environment_type",
+            "environment_type 只支持 " + "/".join(PLAN_ENVIRONMENT_TYPES),
+            422, {"environment_type": value, "allowed": list(PLAN_ENVIRONMENT_TYPES)},
+        )
+
+
+def _check_manual_status(value: str | None) -> None:
+    if value is not None and value not in PLAN_MANUAL_STATUSES:
+        raise ApiError(
+            "invalid_manual_status", "manual_status 只支持 " + "/".join(PLAN_MANUAL_STATUSES),
+            422, {"manual_status": value, "allowed": list(PLAN_MANUAL_STATUSES)},
+        )
+
+
+async def _check_env_group(db, project_id: str, group_id: str | None) -> str | None:
+    """环境组必须属于本项目（跨项目与不存在同码同文案 422；返回组名）。"""
+    if group_id is None:
+        return None
+    row = (
+        await db.execute(
+            select(ENVIRONMENT_GROUP.c.id, ENVIRONMENT_GROUP.c.name).where(
+                ENVIRONMENT_GROUP.c.id == group_id,
+                ENVIRONMENT_GROUP.c.project_id == project_id,
+            )
+        )
+    ).first()
+    if row is None:
+        raise ApiError(
+            "environment_group_not_found", "环境组不存在或不属于本项目", 422,
+            {"environment_group_id": group_id},
+        )
+    return str(row[1])
+
+
+async def _check_exec_config(db, project_id: str, *, mode: str, env_type: str,
+                             group_id: str | None) -> None:
+    """合并后的执行配置校验：GROUP 必须有环境组且组存在。"""
+    _check_execution_mode(mode)
+    _check_environment_type(env_type)
+    if group_id is not None:
+        await _check_env_group(db, project_id, group_id)
+    if env_type == "GROUP" and not group_id:
+        raise ApiError(
+            "environment_group_required", "环境类型为 GROUP 时必须选择环境组", 422,
+            {"environment_type": env_type},
+        )
+
+
+async def _env_group_env_id(db, project_id: str, group_id: str | None) -> str | None:
+    """环境组在本项目内解析出的第一个仍存在的环境 id（按组内 sort/env_id 定序）。"""
+    if not group_id:
+        return None
+    rows = (
+        await db.execute(
+            select(ENVIRONMENT_GROUP_ITEM.c.env_id)
+            .where(
+                ENVIRONMENT_GROUP_ITEM.c.group_id == group_id,
+                ENVIRONMENT_GROUP_ITEM.c.project_id == project_id,
+            )
+            .order_by(ENVIRONMENT_GROUP_ITEM.c.sort, ENVIRONMENT_GROUP_ITEM.c.env_id)
+        )
+    ).all()
+    for (env_id,) in rows:
+        hit = (
+            await db.execute(
+                select(ENVIRONMENT.c.id).where(
+                    ENVIRONMENT.c.id == env_id, ENVIRONMENT.c.project_id == project_id
+                )
+            )
+        ).first()
+        if hit is not None:
+            return str(env_id)
+    return None
 
 
 def _as_naive_utc(dt: datetime | None) -> datetime | None:
@@ -852,6 +1057,12 @@ async def plan_create(payload: schemas.PlanCreateIn, ctx) -> schemas.PlanOut:
     _check_span(payload.planned_start, payload.planned_end, "计划")
     _check_span(payload.actual_start, payload.actual_end, "实际")
     _check_notify_event(payload.notify_event)
+    # 0126：执行配置校验（环境类型 GROUP 必须有本项目环境组）+ 手动状态词表。
+    _check_manual_status(payload.manual_status)
+    await _check_exec_config(
+        ctx.db, payload.project_id, mode=payload.execution_mode,
+        env_type=payload.environment_type, group_id=payload.environment_group_id,
+    )
     p = PlanRecord(
         project_id=payload.project_id,
         name=payload.name,
@@ -875,6 +1086,22 @@ async def plan_create(payload: schemas.PlanCreateIn, ctx) -> schemas.PlanOut:
         updated_by=ctx.user_id,
     )
     ctx.db.add(p)
+    await ctx.db.flush()
+    # 缺行 = 默认值（serial/JSON/无手动状态）；只有显式写了非默认值才落配置行。
+    if (payload.execution_mode != "serial" or payload.environment_type != "JSON"
+            or payload.environment_group_id is not None or payload.manual_status is not None):
+        ctx.db.add(
+            PlanExecConfig(
+                plan_id=p.id,
+                project_id=payload.project_id,
+                execution_mode=payload.execution_mode,
+                environment_type=payload.environment_type,
+                environment_group_id=payload.environment_group_id,
+                manual_status=payload.manual_status,
+                created_by=ctx.user_id,
+                updated_by=ctx.user_id,
+            )
+        )
     await ctx.db.commit()
     # D323 发射点：新建计划 = CREATE（口径与缺陷/用例轴逐字同源：业务 commit 之后才发，
     # 返回值不读——通知失败不改写「计划已建」这个事实）。
@@ -942,11 +1169,22 @@ async def plan_list(payload: schemas.PlanListIn, ctx) -> ServiceResult:
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     followed = await _followed_ids(ctx.db, [p.id for p in page.items], ctx.user_id)
     # D279：责任人姓名一次批量解析（本页 IN 查询，绝不逐行 join/查询）。
-    names = await _user_names(ctx.db, {p.owner_id for p in page.items})
+    # 0126：创建人姓名、执行配置、定时摘要同样本页批量取（不逐行 N+1）。
+    names = await _user_names(
+        ctx.db, {p.owner_id for p in page.items} | {p.created_by for p in page.items})
+    plan_ids = [p.id for p in page.items]
+    cfg_map = await _exec_cfg_map(ctx.db, plan_ids)
+    sched_map = await _schedule_map(ctx.db, payload.project_id, plan_ids)
     return Page(
         items=[
             schemas.PlanListRowOut(
-                **_out(p, names.get(p.owner_id) if p.owner_id else None).model_dump(),
+                **_out(
+                    p,
+                    names.get(p.owner_id) if p.owner_id else None,
+                    names.get(p.created_by) if p.created_by else None,
+                    cfg_map.get(p.id),
+                    sched_map.get(p.id),
+                ).model_dump(),
                 followed=p.id in followed,
             )
             for p in page.items
@@ -1119,6 +1357,43 @@ async def plan_update(payload: schemas.PlanUpdateIn, ctx) -> schemas.PlanOut:
     _check_notify_event(payload.notify_event)
     if payload.notify_event is not None:
         p.notify_event = payload.notify_event
+    # 0126：执行配置（三格合并校验后才落值；None/未带哨兵 = 本次不动）。
+    cfg_touched = (
+        payload.execution_mode is not None
+        or payload.environment_type is not None
+        or payload.environment_group_set
+        or payload.manual_status is not None
+        or payload.manual_status_set
+    )
+    if cfg_touched:
+        _check_manual_status(payload.manual_status)
+        row = (
+            await ctx.db.execute(
+                select(PlanExecConfig).where(PlanExecConfig.plan_id == p.id)
+            )
+        ).scalar_one_or_none()
+        cur_mode = row.execution_mode if row is not None else "serial"
+        cur_type = row.environment_type if row is not None else "JSON"
+        cur_group = row.environment_group_id if row is not None else None
+        next_mode = payload.execution_mode if payload.execution_mode is not None else cur_mode
+        next_type = payload.environment_type if payload.environment_type is not None else cur_type
+        next_group = payload.environment_group_id if payload.environment_group_set else cur_group
+        await _check_exec_config(
+            ctx.db, payload.project_id, mode=next_mode, env_type=next_type, group_id=next_group)
+        if row is None:
+            row = PlanExecConfig(
+                plan_id=p.id, project_id=p.project_id, created_by=ctx.user_id)
+            ctx.db.add(row)
+            cur_mode, cur_type, cur_group, row.manual_status = (
+                "serial", "JSON", None, None)
+        row.execution_mode = next_mode
+        row.environment_type = next_type
+        row.environment_group_id = next_group
+        if payload.manual_status_set:
+            row.manual_status = payload.manual_status
+        elif payload.manual_status is not None:
+            row.manual_status = payload.manual_status
+        row.updated_by = ctx.user_id
     # 先后校验用**合并后的现值**：只改一端时也要和另一端比（改完才校验才不会漏）。
     _check_span(p.planned_start, p.planned_end, "计划")
     _check_span(p.actual_start, p.actual_end, "实际")
@@ -1154,6 +1429,11 @@ async def _purge_plan(db, p: PlanRecord) -> None:
         sa_delete(PlanFunctionalExecHistory).where(PlanFunctionalExecHistory.plan_id == p.id)
     )
     await db.execute(sa_delete(PlanFunctionalExec).where(PlanFunctionalExec.plan_id == p.id))
+    # 0126：步骤级执行现场与执行配置随计划删净（同事务）。
+    await db.execute(
+        sa_delete(PlanFunctionalDetailExec).where(PlanFunctionalDetailExec.plan_id == p.id)
+    )
+    await db.execute(sa_delete(PlanExecConfig).where(PlanExecConfig.plan_id == p.id))
     # D231：关注行按 plan_id 删净——计划没了，关注关系没有指向（同事务、同一条 commit）。
     await db.execute(sa_delete(PlanFollower).where(PlanFollower.plan_id == p.id))
     # 缺口②：计划评论按 plan_id 删净（同事务、同一条 commit）。全库无外键，评论随计划走；
@@ -1347,6 +1627,26 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
     ctx.db.add(target)
     # flush 只为拿 target.id（id 是 Python 侧 default，不 flush 还是 None）；不 commit。
     await ctx.db.flush()
+    # 0126：执行配置随源抄（同一套计划安排）；缺行 = 源为默认值，复制件也不落行。
+    src_cfg = (
+        await ctx.db.execute(
+            select(PlanExecConfig).where(PlanExecConfig.plan_id == src.id)
+        )
+    ).scalar_one_or_none()
+    if src_cfg is not None:
+        ctx.db.add(
+            PlanExecConfig(
+                plan_id=target.id,
+                project_id=src.project_id,
+                execution_mode=src_cfg.execution_mode,
+                environment_type=src_cfg.environment_type,
+                environment_group_id=src_cfg.environment_group_id,
+                # 手动状态不抄：复制件是新一轮计划，状态回到未设置（MS 同样复位 Prepare）。
+                manual_status=None,
+                created_by=ctx.user_id,
+                updated_by=ctx.user_id,
+            )
+        )
     links = (
         await ctx.db.execute(
             select(PlanCaseLink)
@@ -1975,6 +2275,9 @@ async def plan_link_delete(payload: schemas.PlanLinkDeleteIn, ctx) -> OkOut:
         sa_delete(PlanFunctionalExecHistory).where(PlanFunctionalExecHistory.link_id == lk.id)
     )
     await ctx.db.execute(sa_delete(PlanFunctionalExec).where(PlanFunctionalExec.link_id == lk.id))
+    await ctx.db.execute(
+        sa_delete(PlanFunctionalDetailExec).where(PlanFunctionalDetailExec.link_id == lk.id)
+    )
     await ctx.db.delete(lk)
     await ctx.db.commit()
     return OkOut(ok=True)
@@ -2114,6 +2417,9 @@ async def plan_link_batch_delete(
         sa_delete(PlanFunctionalExecHistory).where(PlanFunctionalExecHistory.link_id.in_(ids))
     )
     await ctx.db.execute(sa_delete(PlanFunctionalExec).where(PlanFunctionalExec.link_id.in_(ids)))
+    await ctx.db.execute(
+        sa_delete(PlanFunctionalDetailExec).where(PlanFunctionalDetailExec.link_id.in_(ids))
+    )
     for r in rows:
         await ctx.db.delete(r)
     await ctx.db.commit()
@@ -2265,10 +2571,67 @@ async def _functional_case_rows(db, project_id: str, case_ids: list[str]) -> dic
                 FUNCTIONAL_CASE.c.priority,
                 FUNCTIONAL_CASE.c.module_id,
                 FUNCTIONAL_CASE.c.description,
+                FUNCTIONAL_CASE.c.precondition,
+                FUNCTIONAL_CASE.c.steps,
+                FUNCTIONAL_CASE.c.remark,
+                FUNCTIONAL_CASE.c.step_description,
+                FUNCTIONAL_CASE.c.expected_result,
+                FUNCTIONAL_CASE.c.step_model,
+                FUNCTIONAL_CASE.c.case_type,
             ).where(FUNCTIONAL_CASE.c.project_id == project_id, FUNCTIONAL_CASE.c.id.in_(case_ids))
         )
     ).all()
-    return {str(r[0]): (r[2], r[1], r[3], r[4], r[5]) for r in rows}
+    # 前五行保持旧索引（num/name/priority/module_id/description），新列追加在尾部。
+    return {str(r[0]): tuple(r[2:]) for r in rows}
+
+
+def _parse_case_steps(raw: Any) -> list[dict[str, str]]:
+    """functional_case.steps（JSON 文本 `[{desc, expected}]`）→ 规范化步骤列表。
+    空/非法 JSON 一律当「没有分步」，不抛 500（存量脏数据不该让计划详情打不开）。"""
+    if not raw:
+        return []
+    data = raw
+    if isinstance(raw, str):
+        try:
+            import json
+
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        desc = item.get("desc")
+        expected = item.get("expected")
+        out.append({
+            "desc": str(desc) if desc is not None else "",
+            "expected": str(expected) if expected is not None else "",
+        })
+    return out
+
+
+def _step_results_out(raw: Any) -> list[schemas.PlanFunctionalStepResultOut]:
+    """plan_functional_detail_exec.step_results（JSON）→ 出参列表（容错，非法形状丢弃）。"""
+    if not isinstance(raw, list):
+        return []
+    out: list[schemas.PlanFunctionalStepResultOut] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get("index"))
+        except (TypeError, ValueError):
+            continue
+        result = str(item.get("result") or "none")
+        if result not in PLAN_FUNCTIONAL_RESULTS:
+            result = "none"
+        ar = item.get("actual_result")
+        out.append(schemas.PlanFunctionalStepResultOut(
+            index=idx, result=result, actual_result=(str(ar) if ar is not None else None)))
+    return out
 
 
 def _functional_subtree_ids(mod_rows, root_id: str) -> set[str]:
@@ -2520,10 +2883,33 @@ async def plan_functional_case_detail(
             )
         )
     ).all()
+    detail_row = (
+        await ctx.db.execute(
+            select(PlanFunctionalDetailExec).where(
+                PlanFunctionalDetailExec.link_id == lk.id,
+                PlanFunctionalDetailExec.project_id == payload.project_id,
+            )
+        )
+    ).scalar_one_or_none()
     return schemas.PlanFunctionalDetailOut(
         **base.model_dump(),
         description=(str(row[4]) if row is not None and row[4] is not None else None),
         custom_fields={str(fid): str(val) for fid, val in fields},
+        # 0126：用例步骤与详情字段（row 为 0.. 旧五列之后追加的新列）
+        precondition=(str(row[5]) if row is not None and row[5] is not None else None),
+        steps=[
+            schemas.PlanFunctionalCaseStepOut(index=i, desc=s["desc"], expected=s["expected"])
+            for i, s in enumerate(_parse_case_steps(row[6] if row is not None else None))
+        ],
+        remark=(str(row[7]) if row is not None and row[7] is not None else None),
+        step_description=(str(row[8]) if row is not None and row[8] is not None else None),
+        expected_result=(str(row[9]) if row is not None and row[9] is not None else None),
+        step_model=(str(row[10]) if row is not None and row[10] is not None else None),
+        case_type=(str(row[11]) if row is not None and row[11] is not None else None),
+        actual_result=(detail_row.actual_result if detail_row is not None else None),
+        step_results=(
+            _step_results_out(detail_row.step_results) if detail_row is not None else []
+        ),
     )
 
 
@@ -2553,6 +2939,38 @@ async def plan_functional_case_execute(payload: schemas.PlanFunctionalExecuteIn,
             422,
             {"result": payload.result},
         )
+    # 0126：步骤级结果校验（四态词表、index 不重复、总结果 pass 时步骤不得有失败/阻塞）。
+    step_payload: list[dict[str, Any]] | None = None
+    if payload.steps is not None:
+        seen_idx: set[int] = set()
+        for s in payload.steps:
+            if s.index in seen_idx:
+                raise ApiError("validation_failed", "步骤序号不能重复", 422,
+                               {"index": s.index})
+            seen_idx.add(s.index)
+            if s.result not in PLAN_FUNCTIONAL_RESULTS:
+                raise ApiError(
+                    "validation_failed",
+                    "步骤结论只支持 " + "/".join(PLAN_FUNCTIONAL_RESULTS),
+                    422, {"index": s.index, "result": s.result},
+                )
+        if payload.result == "pass" and any(
+            s.result in ("fail", "blocked") for s in payload.steps
+        ):
+            raise ApiError(
+                "invalid_step_result",
+                "存在失败或阻塞的步骤时，用例总体结论不能是通过",
+                422,
+                {"steps": [
+                    {"index": s.index, "result": s.result}
+                    for s in payload.steps if s.result in ("fail", "blocked")
+                ]},
+            )
+        step_payload = [
+            {"index": s.index, "result": s.result,
+             "actual_result": s.actual_result}
+            for s in payload.steps
+        ]
     # 去重但保序：同一批里重复传同一个 link 不是两个关联，只写一条当前结论/一条历史。
     link_ids = list(dict.fromkeys(payload.link_ids))
     links = (
@@ -2577,6 +2995,22 @@ async def plan_functional_case_execute(payload: schemas.PlanFunctionalExecuteIn,
     if bad_type:
         raise ApiError("validation_failed", "该关联不是功能用例，不能写人工结论", 422, {"link_ids": bad_type})
     existing = await _functional_exec_map(ctx.db, list(found))
+    # 0126：步骤级执行现场（plan_functional_detail_exec，一条关联一行）。
+    detail_rows = (
+        (
+            await ctx.db.execute(
+                select(PlanFunctionalDetailExec).where(
+                    PlanFunctionalDetailExec.link_id.in_(list(found)),
+                    PlanFunctionalDetailExec.project_id == payload.project_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+        if found
+        else []
+    )
+    detail_map = {r.link_id: r for r in detail_rows}
     # seq 按 link 各自续号（不依赖秒级 created_at 排序）。
     seq_rows = (
         await ctx.db.execute(
@@ -2602,6 +3036,25 @@ async def plan_functional_case_execute(payload: schemas.PlanFunctionalExecuteIn,
         ex.comment = payload.comment
         ex.executed_by = ctx.user_id
         ex.executed_at = now
+        # 0126：写步骤级现场（只传结论的旧调用方不碰这里，已存现场保持原样）。
+        if payload.actual_result is not None or step_payload is not None:
+            d = detail_map.get(lk.id)
+            if d is None:
+                d = PlanFunctionalDetailExec(
+                    project_id=payload.project_id,
+                    plan_id=p.id,
+                    link_id=lk.id,
+                    created_by=ctx.user_id,
+                    updated_by=ctx.user_id,
+                )
+                ctx.db.add(d)
+                detail_map[lk.id] = d
+            else:
+                d.updated_by = ctx.user_id
+            if payload.actual_result is not None:
+                d.actual_result = payload.actual_result
+            if step_payload is not None:
+                d.step_results = step_payload
         ctx.db.add(
             PlanFunctionalExecHistory(
                 project_id=payload.project_id,
@@ -4078,7 +4531,11 @@ def _report_components() -> dict[str, bool]:
 
 
 def _run_info_snapshot(resource_pool_id: str | None = None,
-                       resource_pool_name: str | None = None) -> dict:
+                       resource_pool_name: str | None = None,
+                       mode: str = "serial",
+                       environment_type: str = "JSON",
+                       environment_group_id: str | None = None,
+                       environment_group_name: str | None = None) -> dict:
     """投递那一刻的运行配置快照（裁决 6 点名的那几格，**实测 8 个键**：`mode` /
     `resource_pool_id` / `resource_pool_name` / `retry_enable` / `retry_num` /
     `on_sample_error` / `env_map` / `report_type`。原注释写「七格」是 R-6 加进
@@ -4091,9 +4548,12 @@ def _run_info_snapshot(resource_pool_id: str | None = None,
     §5.4）。调用方只可能在 `if links:` 建容器那一次传入。
     """
     return {
-        # mode：本次投递的执行方式。只有 serial —— plan_execute 逐条同步投 worker，
-        # 计划级并行开关不存在（与 plan_execution_queue.run_mode 的默认值同一个依据）。
-        "mode": "serial",
+        # mode：本次投递的执行方式（0126：参与计划的执行配置，默认 serial）。
+        "mode": mode,
+        # 0126：环境类型/环境组快照（缺省 JSON 且无组，与配置缺行同值）。
+        "environment_type": environment_type,
+        "environment_group_id": environment_group_id,
+        "environment_group_name": environment_group_name,
         # resource_pool_id：投递那一刻计划记着的池。业主 2026-12-16 推翻计划 §10.1 第 2 条
         # 「不做资源池」（原裁定：本格预留、值恒 null），逐字理由见
         # `docs/2026-12-16-r6-execution-config-design.md`；Task 4 起由 `_verify_pool` 的
@@ -4528,6 +4988,14 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
         pool = None
 
     links = await _plan_links(ctx.db, p.project_id, p.id)
+    # 0126：执行配置（缺行 = 默认 serial / JSON / 无环境组）。
+    plan_cfg = _cfg_dict((await _exec_cfg_map(ctx.db, [p.id])).get(p.id))
+    exec_mode = plan_cfg["execution_mode"]
+    group_env_id = (
+        await _env_group_env_id(ctx.db, p.project_id, plan_cfg["environment_group_id"])
+        if plan_cfg["environment_type"] == "GROUP"
+        else None
+    )
     # 「这一条投不投得出去」在这份代码里只由 `_PLAN_RUN_SERVICES` 一次判定（下面的派发循环
     # 查这张表，查不到就走跳过分支）。这里**不**预先滤出一份 targets：队列行的范围要覆盖
     # 全部关联（见下面 queue_row_ids 那段），而「投了几条」是从 items 里有没有 run_id 数出来
@@ -4588,8 +5056,14 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                 executed=executed,
                 executing=executing,
                 created_by=ctx.user_id,
-                run_info=_run_info_snapshot(pool[0] if pool else None,
-                                            pool[1] if pool else None),
+                run_info=_run_info_snapshot(
+                    pool[0] if pool else None,
+                    pool[1] if pool else None,
+                    mode=exec_mode,
+                    environment_type=plan_cfg["environment_type"],
+                    environment_group_id=plan_cfg["environment_group_id"],
+                    environment_group_name=plan_cfg["environment_group_name"],
+                ),
                 components=_report_components(),
             )
         )
@@ -4619,9 +5093,8 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                     # `plan.repeat_case` 开着时同一 subject 能挂两次（D292），按 subject_id 反查
                     # 会命中两条 run 而分不出谁是谁。逐字依据见 models.PlanExecutionQueue.link_id。
                     link_id=lk.id,
-                    # run_mode 只有 serial 一个来源：本函数逐条同步投，计划级并行开关不存在
-                    # （列的默认值同 serial，见 models.PlanExecutionQueue.run_mode 的列旁依据）。
-                    run_mode="serial",
+                    # 0126：run_mode 取计划执行配置（缺行 = serial）。
+                    run_mode=exec_mode,
                     # num = 本次投递内的序号，从 1 起且连续（裁决 2 + 验收 3）：与 _plan_links
                     # 的 ORDER BY PlanCaseLink.id 同序，所以第 N 行就是页面上第 N 条关联
                     # —— 含那几条投不出去的（它们占号，见上面建行范围那段）。
@@ -4684,8 +5157,11 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                                         lk.subject_id}
             # 环境覆盖只喂给认环境的那一家：ui/adb 两个执行入参没有 env_id（§四 末段），
             # 硬塞进去会在模型校验时 422，把「能跑」变成「全跳」。
-            if lk.subject_type == "scenario" and lk.env_id:
-                body["env_id"] = lk.env_id
+            # 0126：environment_type=GROUP 时用环境组解析出的项目环境覆盖关联行环境。
+            if lk.subject_type == "scenario":
+                chosen_env = group_env_id or lk.env_id
+                if chosen_env:
+                    body["env_id"] = chosen_env
             ctx.plan_id = p.id
             # R-1 T3：report_id 在循环外一次赋值（不逐条赋值）。原因是 `ctx.report_id` 的
             # 正确值对本次投递的每条关联都相同 —— 逐条赋同一个值 4 次只会让

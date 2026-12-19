@@ -199,6 +199,15 @@ function Detail() {
     setPlan((prev) => (prev ? { ...prev, resource_pool_id: poolId } : prev));
   }
 
+  // 0126：执行模式/环境类型/环境组写入成功后的本地改口（同 poolStored 的「只动这一格」）。
+  function configStored(patch: {
+    execution_mode: "serial" | "parallel";
+    environment_type: "JSON" | "GROUP";
+    environment_group_id: string | null;
+  }): void {
+    setPlan((prev) => (prev ? { ...prev, ...patch } : prev));
+  }
+
   // D231：关注/取关。回执里两问都是后端现查的结果（幂等），页面照抄，不在本地 ±1
   // ——「别人也在关注」这件事只有后端答得准。
   async function toggleFollow(): Promise<void> {
@@ -407,7 +416,8 @@ function Detail() {
           否则界面上「还绑着那条绑定」这句话要一直谎到用户刷新为止（挂账 F-1）。
           testid 一枚都不新增：弹窗内部那 15 枚都是 Task 5 已有的。 */}
       <RunConfigModal open={runCfgOpen} plan={plan} projectId={projectId} perms={perms}
-        onClose={() => setRunCfgOpen(false)} onRun={runFromConfig} onPoolStored={poolStored} />
+        onClose={() => setRunCfgOpen(false)} onRun={runFromConfig} onPoolStored={poolStored}
+        onConfigStored={configStored} />
 
       {/* D225 执行回执：一条一行，成功与跳过同表（跳过带人话原因）。「投递 ≠ 跑完」
           写在弹层正文里，免得有人等这里出通过率。 */}

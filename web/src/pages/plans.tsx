@@ -36,7 +36,8 @@ import type { PlanUpdateBody } from "../api/plan";
 import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { ApiErr, get } from "../api/client";
+import { ApiErr, get, post } from "../api/client";
+import { rebindTask } from "../api/schedule";
 import { planApi } from "../api/plan";
 import type { PlanModuleNode, PlanModuleTree, PlanNotifyEvent, PlanRow, PlanStatusSummary } from "../api/plan";
 import type { MemberRow } from "../api/api";
@@ -78,6 +79,25 @@ const PLAN_COL_CHOICES: ColumnChoice[] = [
   { key: "archived", label: "归档", defaultHidden: true },
   { key: "created_at", label: "创建时间", defaultHidden: true },
   { key: "updated_at", label: "更新时间", defaultHidden: true },
+  // 0126：MS 计划列表对齐列（默认收起，首屏仍 ≤8 列）
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "schedule", label: "定时", defaultHidden: true },
+  { key: "manual_status", label: "手动状态", defaultHidden: true },
+];
+
+const MANUAL_STATUS_LABELS: Record<string, string> = {
+  prepare: "准备",
+  underway: "进行中",
+  finished: "已结束",
+  completed: "已完成",
+};
+const MANUAL_STATUS_OPTIONS = Object.entries(MANUAL_STATUS_LABELS).map(([value, label]) => ({
+  value, label,
+}));
+
+const EXEC_MODE_OPTIONS = [
+  { value: "serial", label: "串行" },
+  { value: "parallel", label: "并行" },
 ];
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -145,6 +165,9 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
   // S-7：执行完通知（三值，默认「不通知」= 后端列默认 = 存量行为）。
   // 初值写 "none" 而不是从 editing 兜：editing 为 null（新建）时它就是答案本身。
   const [notifyEvent, setNotifyEvent] = useState<PlanNotifyEvent>("none");
+  // 0126：执行模式与手动状态（默认值不落进请求体，保持旧创建/编辑 body 逐字不变）
+  const [execMode, setExecMode] = useState<"serial" | "parallel">("serial");
+  const [manualStatus, setManualStatus] = useState<"prepare" | "underway" | "finished" | "completed" | null>(null);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [membersError, setMembersError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -167,6 +190,8 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
     // S-7：回填后端已存的档位；缺键（旧响应/旧桩）按后端的默认档 none 显示，
     // 不回落成 on_failure —— 那会把一个没配过的计划显示成「只发失败」，是替用户做决定。
     setNotifyEvent(editing?.notify_event ?? "none");
+    setExecMode((editing?.execution_mode as "serial" | "parallel" | undefined) ?? "serial");
+    setManualStatus(editing?.manual_status ?? null as "prepare" | "underway" | "finished" | "completed" | null);
     setSaveErr(null);
   }, [open, editing]);
 
@@ -229,6 +254,13 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
           // 动作本身；若只在用户动过才发，「从『每次执行后』调回『不通知』」会发不出去
           // （后端的 None = 本次不改），那个开关就成了只能开不能关的假门。
           notify_event: notifyEvent,
+          // 0126：只在改动时带键（旧整单 PATCH body 逐字不变）
+          ...(execMode !== (editing.execution_mode ?? "serial")
+            ? { execution_mode: execMode } : {}),
+          ...(manualStatus !== (editing.manual_status ?? null)
+            ? (manualStatus === null
+              ? { manual_status_set: true, manual_status: null }
+              : { manual_status: manualStatus }) : {}),
         });
       } else {
         // D211：module_id 只在新建时带（编辑路径不动模块归属——PlanUpdateIn 要 module_set
@@ -239,6 +271,8 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
           // S-7：与 PATCH 同一条理由——表单是全量语义，新建也如实带上这一档
           // （不带就走后端默认 none，用户选了「每次执行后」却建出一个不通知的计划）。
           notify_event: notifyEvent,
+          ...(execMode !== "serial" ? { execution_mode: execMode } : {}),
+          ...(manualStatus !== null ? { manual_status: manualStatus } : {}),
           ...(moduleId ? { module_id: moduleId } : {}) });
       }
       message.success(editing ? "已保存" : "测试计划已创建");
@@ -325,6 +359,19 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
             <Typography.Text strong>测试阶段</Typography.Text>
             <Input data-testid="plan-field-stage" maxLength={32} value={stage}
               placeholder="如「系统测试」" onChange={(e) => setStage(e.target.value)} />
+          </div>
+          <div>
+            <Typography.Text strong>执行模式</Typography.Text>
+            <Select data-testid="plan-field-execution-mode" style={{ width: "100%" }}
+              value={execMode} options={EXEC_MODE_OPTIONS}
+              onChange={(v) => setExecMode(v as "serial" | "parallel")} />
+          </div>
+          <div>
+            <Typography.Text strong>手动状态</Typography.Text>
+            <Select allowClear data-testid="plan-field-manual-status" style={{ width: "100%" }}
+              value={manualStatus ?? undefined} placeholder="未设置"
+              options={MANUAL_STATUS_OPTIONS}
+              onChange={(v) => setManualStatus((v ?? null) as "prepare" | "underway" | "finished" | "completed" | null)} />
           </div>
           <div>
             <Typography.Text strong>责任人</Typography.Text>
@@ -677,21 +724,92 @@ function PlansPanel() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveTarget, setMoveTarget] = useState<string | null>(null);
+  // 0126：批量定时（cron 弹窗）与行内状态/定时开关
+  const [batchScheduleOpen, setBatchScheduleOpen] = useState(false);
+  const [batchCron, setBatchCron] = useState("");
+  const [batchScheduleErr, setBatchScheduleErr] = useState<string | null>(null);
+
+  async function setManualStatusOf(row: PlanRow, next: string | null): Promise<void> {
+    setBusyId(row.id);
+    try {
+      upsert(await planApi.update(row.id, {
+        project_id: projectId,
+        manual_status_set: true,
+        manual_status: next as "prepare" | "underway" | "finished" | "completed" | null,
+      }));
+    } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
+  }
+
+  async function toggleSchedule(row: PlanRow): Promise<void> {
+    if (!row.schedule_task_id) return;
+    setBusyId(row.id);
+    try {
+      const next = row.schedule_enabled ? 0 : 1;
+      await rebindTask(row.schedule_task_id, {
+        project_id: projectId, task_id: row.schedule_task_id, enabled: next,
+      } as Parameters<typeof rebindTask>[1]);
+      upsert({ ...row, schedule_enabled: next === 1 });
+      message.success(next === 1 ? "定时已启用" : "定时已停用");
+    } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
+  }
+
+  async function batchSchedule(): Promise<void> {
+    const cron = batchCron.trim();
+    if (!cron) { setBatchScheduleErr("cron 不能为空（5 段式，如 0 2 * * *）"); return; }
+    const targets = rows.filter((r) => selected.includes(r.id) && !r.archived);
+    if (targets.length === 0) { setBatchScheduleErr("选中的计划均已归档，无法设置定时"); return; }
+    setBatchBusy(true); setBatchScheduleErr(null);
+    try {
+      const res = await runEach(targets, async (r) => {
+        await post("/schedule-tasks", {
+          project_id: projectId, name: `${r.name} 定时`, subject_type: "plan",
+          subject_id: r.id, cron, enabled: 1, notify_channel_ids: [],
+        });
+      }, (r) => r.id, (r) => r.name);
+      if (!res.failed.length) {
+        message.success(`已为 ${targets.length} 个计划创建定时任务`);
+        setBatchScheduleOpen(false); setBatchCron(""); clearSel(); void reload();
+      } else {
+        const first = res.failed[0];
+        setBatchScheduleErr(`有 ${res.failed.length} 个计划没创建成功（如「${first.label}」：${first.reason}）`);
+      }
+    } catch { /* toast 已在 client 弹 */ } finally { setBatchBusy(false); }
+  }
 
   /** 批量执行：逐个计划 POST /plans/{id}/execute。后端不答整体成败——投出去几条、几条
    *  没投出去（及原因）都在 items 里，前端把「计划级」的投出/跳过汇总成人话，不谎称全成。 */
   function batchExecute(): void {
     const ids = [...selected];
+    let chosenMode: "follow" | "serial" | "parallel" = "follow";
     Modal.confirm({
       centered: true,
       title: `执行选中的 ${ids.length} 个计划？`,
-      content: "对每个计划内全部可运行对象各投一次执行；已归档计划会被跳过（后端 409）。逐条回报投出/跳过。",
+      content: (
+        <Space direction="vertical" size={8}>
+          <Typography.Text>
+            对每个计划内全部可运行对象各投一次执行；已归档计划会被跳过（后端 409）。逐条回报投出/跳过。
+          </Typography.Text>
+          <div>
+            <Typography.Text strong>执行模式：</Typography.Text>
+            <Radio.Group defaultValue="follow" data-testid="plans-batch-exec-mode"
+              onChange={(e) => { chosenMode = e.target.value as "follow" | "serial" | "parallel"; }}>
+              <Radio value="follow">跟随各计划配置</Radio>
+              <Radio value="serial">串行</Radio>
+              <Radio value="parallel">并行</Radio>
+            </Radio.Group>
+          </div>
+        </Space>
+      ),
       okText: "执行", okButtonProps: { "data-testid": "plans-batch-execute-ok" }, cancelText: "取消",
       onOk: async () => {
         setBatchBusy(true);
         try {
           let submitted = 0; let skipped = 0; const skippedNames: string[] = [];
           const res = await runEach(ids, async (id) => {
+            // 选了串/并行才先 PATCH 该计划的执行配置（默认跟随 = 零 PATCH，保持旧形状）
+            if (chosenMode !== "follow") {
+              await planApi.update(id, { project_id: projectId, execution_mode: chosenMode });
+            }
             const out = await planApi.execute(id, { project_id: projectId, plan_id: id });
             submitted += out.submitted; skipped += out.skipped;
             if (out.skipped > 0) {
@@ -1004,6 +1122,40 @@ function PlansPanel() {
     { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 168, defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-updated">{fmtTime(v) ?? "—"}</Typography.Text>) },
+    // 0126：MS 计划列表对齐列（创建人 / 定时 / 手动状态），默认收起不影响首屏 ≤8 列。
+    { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 120, ellipsis: true,
+      defaultHidden: true,
+      render: (v: string | null) => (v
+        ? <span data-testid="plans-creator">{v}</span>
+        : <Typography.Text type="secondary" data-testid="plans-creator">—</Typography.Text>) },
+    { title: "定时", key: "schedule", width: 190, defaultHidden: true,
+      render: (_: unknown, r) => {
+        if (!r.schedule_task_id) {
+          return <Typography.Text type="secondary" data-testid={"plans-schedule-cell-" + r.id}>—</Typography.Text>;
+        }
+        return (
+          <Space size={6} data-testid={"plans-schedule-cell-" + r.id}>
+            <Tag className="tp-mono">{r.schedule_cron ?? "—"}</Tag>
+            {can(perms, "schedule:task:update") && !r.archived && (
+              <Switch size="small" checked={!!r.schedule_enabled} loading={busyId === r.id}
+                data-testid={"plans-schedule-switch-" + r.id}
+                aria-label={r.schedule_enabled ? "停用定时" : "启用定时"}
+                onChange={() => void toggleSchedule(r)} />
+            )}
+          </Space>
+        );
+      } },
+    { title: "手动状态", key: "manual_status", width: 140, defaultHidden: true,
+      render: (_: unknown, r) => (
+        <Select
+          size="small" allowClear style={{ width: 120 }}
+          data-testid={"plans-manual-status-" + r.id}
+          value={r.manual_status ?? undefined} placeholder="未设置"
+          disabled={!canUpdate || r.archived || busyId === r.id}
+          options={MANUAL_STATUS_OPTIONS}
+          onChange={(v) => void setManualStatusOf(r, (v as string | undefined) ?? null)}
+        />
+      ) },
     // 行操作合并（2026-12-03 §3）：原先四个小按钮铺在 240 宽的一列里，删除紧挨复制
     // 是误点高发区。现在每行只有两个目标——主操作「打开」（与名称链接同一个目标 /plans/:id）
     // + ⋯（修改在前、危险置底带分隔线）。缺位仍按权限位**不渲染**（不是禁用）。
@@ -1061,6 +1213,11 @@ function PlansPanel() {
       ...(canUpdate ? [{
         key: "move", label: "移动到模块", testId: "plans-batch-move",
         onClick: () => setMoveOpen(true),
+      }] : []),
+      // 0126：批量定时（逐个计划 POST /schedule-tasks，subject_type=plan）
+      ...(can(perms, "schedule:task:create") ? [{
+        key: "schedule", label: "批量定时", testId: "plans-batch-schedule",
+        onClick: () => { setBatchCron(""); setBatchScheduleErr(null); setBatchScheduleOpen(true); },
       }] : []),
       ...(canManage ? [{
         key: "archive", label: "批量归档", testId: "plans-batch-archive",
@@ -1276,6 +1433,27 @@ function PlansPanel() {
           value={moveTarget ?? undefined} placeholder="未分组（根）"
           options={flattenPlanModules(tree?.nodes ?? [])}
           onChange={(v) => setMoveTarget(v ?? null)} />
+      </Modal>
+
+      {/* 0126：批量定时（cron 由后端校验，失败原话回显） */}
+      <Modal centered open={batchScheduleOpen} title={`为选中的 ${selected.length} 个计划设置定时`}
+        okText="创建定时" cancelText="取消" confirmLoading={batchBusy}
+        data-testid="plans-batch-schedule-modal"
+        okButtonProps={{ "data-testid": "plans-batch-schedule-ok" }}
+        onOk={() => void batchSchedule()}
+        onCancel={() => { setBatchScheduleOpen(false); setBatchScheduleErr(null); }}>
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          <Input data-testid="plans-batch-schedule-cron" value={batchCron}
+            placeholder="5 段式 cron，如 0 2 * * *（每天 02:00）"
+            onChange={(e) => setBatchCron(e.target.value)} />
+          <Typography.Text type="secondary" className="tp-text-sm">
+            将为每个未归档的选中计划各创建一个启用状态的定时任务（subject_type=plan）。
+          </Typography.Text>
+          {batchScheduleErr && (
+            <Alert type="error" showIcon data-testid="plans-batch-schedule-error"
+              message={batchScheduleErr} />
+          )}
+        </Space>
       </Modal>
     </div>
   );

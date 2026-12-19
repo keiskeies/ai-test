@@ -78,6 +78,9 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "follow", label: "关注" },
   { key: "updby", label: "更新人" },
   { key: "updat", label: "更新时间" },
+  // 0126：第三方平台字段列（默认收起）
+  { key: "platform", label: "平台", defaultHidden: true },
+  { key: "platform_status", label: "平台状态", defaultHidden: true },
 ];
 
 function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, members, flow,
@@ -412,7 +415,22 @@ function DefectsList() {
   const [platformUrl, setPlatformUrl] = useState("");
   const [platformToken, setPlatformToken] = useState("");
   const [platformKey, setPlatformKey] = useState("");
-  const [platformSynced, setPlatformSynced] = useState<number | null>(null);
+  const [platformSince, setPlatformSince] = useState("");
+  const [platformResult, setPlatformResult] = useState<{
+    platform: string; synced: number; stub: boolean;
+    scanned?: number; created?: number; updated?: number; skipped?: number;
+  } | null>(null);
+  // 0126：导入模式（create 原口径重新取号 / update 按编号覆盖更新）
+  const importModeRef = useRef<"create" | "update">("create");
+  // 0126：导出字段选择弹窗
+  const [exportFieldsOpen, setExportFieldsOpen] = useState(false);
+  const [exportCols, setExportCols] = useState<{ key: string; label: string }[]>([]);
+  const [exportColKeys, setExportColKeys] = useState<string[]>([]);
+  const [exportColsLoading, setExportColsLoading] = useState(false);
+  const [exportColsErr, setExportColsErr] = useState<string | null>(null);
+  // 0126：平台/平台状态筛选（对齐 MS 缺陷列表筛选）
+  const [platformFilter, setPlatformFilter] = useState<string | undefined>();
+  const [platformStatusFilter, setPlatformStatusFilter] = useState("");
   /** B7：批量回收 8 秒撤销（真实 batch-restore）。 */
   async function undoBatchDelete(ids: string[]): Promise<void> {
     try {
@@ -499,12 +517,15 @@ function DefectsList() {
   type DefectQuery = {
     pid: string; inRecycled: boolean; status: string | undefined; priority: string | undefined;
     keyword: string; tag: string; followedOnly: boolean; filter: FilterDoc;
+    platform: string | undefined; platformStatus: string;
     current: number; pageSize: number;
   };
   const query = useMemo<DefectQuery>(() => ({
     pid, inRecycled, status, priority, keyword, tag, followedOnly, filter: advFilter,
+    platform: platformFilter, platformStatus: platformStatusFilter,
     current, pageSize,
-  }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter, current, pageSize]);
+  }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter,
+    platformFilter, platformStatusFilter, current, pageSize]);
 
   /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
   const buildListQuery = useCallback((sizeArg: number, currentArg: number, q: DefectQuery) => ({
@@ -512,11 +533,14 @@ function DefectsList() {
     status: q.status, priority: q.priority,
     keyword: q.keyword.trim() || undefined, tag: q.tag.trim() || undefined,
     followed_by_me: q.followedOnly || undefined,
+    platform: q.platform || undefined,
+    platform_status: q.platformStatus.trim() || undefined,
     // D216：空条件不上线（不是 filter=），非空才拼条件组 JSON
     filter: isFilterEmpty(q.filter) ? undefined : JSON.stringify(q.filter),
   }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, inRecycled, status, priority, keyword, tag, followedOnly,
+    platformFilter, platformStatusFilter,
     isFilterEmpty(advFilter) ? null : advFilter]);
 
   const fetchPage = useCallback(async (q: DefectQuery) => {
@@ -851,11 +875,12 @@ function DefectsList() {
     finally { setBatchBusy(false); }
   }
 
-  async function exportCsv(): Promise<void> {
+  async function exportCsv(columns?: string[]): Promise<void> {
     try {
       // 回收站视图没有导出入口语义：后端只导非回收缺陷，带 selected 只会得到 0 条 + 一条
       // 「未导出」提示；这里回到「全量非回收」，把按钮的真实能力说清楚。
-      const out = await defectApi.exportCsv(pid, !inRecycled && selected.length ? selected : undefined);
+      const out = await defectApi.exportCsv(
+        pid, !inRecycled && selected.length ? selected : undefined, columns);
       const blob = new Blob([out.content], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -881,12 +906,27 @@ function DefectsList() {
     } catch { /* client 已 toast */ }
   }
 
+  /** 0126：打开导出字段选择（取可导出列 → 勾选 → 带 columns 调 CSV 导出）。 */
+  async function openExportFields(): Promise<void> {
+    setExportFieldsOpen(true);
+    setExportColsErr(null);
+    setExportColsLoading(true);
+    try {
+      const out = await defectApi.exportColumns(pid);
+      setExportCols(out.columns);
+      setExportColKeys(out.columns.map((c) => c.key));
+    } catch (e) {
+      setExportCols([]); setExportColKeys([]);
+      setExportColsErr(e instanceof ApiErr ? e.message : "导出字段清单没取到");
+    } finally { setExportColsLoading(false); }
+  }
+
   // ── 缺口⑧：第三方平台同步 ──────────────────────────────────────────────
   /** 打开平台弹窗：拉平台目录（含本项目 configured 状态），回填已配置平台的连接信息。 */
   async function openPlatform(): Promise<void> {
     setPlatformOpen(true);
     setPlatformErr(null);
-    setPlatformSynced(null);
+    setPlatformResult(null);
     try {
       const out = await defectApi.platforms(pid);
       setPlatforms(out.items);
@@ -914,14 +954,19 @@ function DefectsList() {
       setPlatformBusy(false);
     }
   }
-  /** 触发同步（一期 stub：后端恒返回 synced=0、stub=true；弹窗里如实说明）。 */
+  /** 触发同步（结果按后端真实返回的 scanned/created/updated/skipped 展示；适配器未接入时如实说 0）。 */
   async function runPlatformSync(): Promise<void> {
     setPlatformBusy(true);
     setPlatformErr(null);
     try {
-      const out = await defectApi.platformSync({ project_id: pid, platform: platformSel });
-      setPlatformSynced(out.synced);
-      message.success("同步完成（一期占位：同步 " + out.synced + " 条）");
+      const out = await defectApi.platformSync({
+        project_id: pid, platform: platformSel,
+        ...(platformSince.trim() ? { since: platformSince.trim() } : {}),
+      });
+      setPlatformResult(out);
+      message.success(out.stub
+        ? `同步完成：当前平台适配器未接入真实接口，本次拉取 ${out.scanned ?? 0} 条`
+        : `同步完成：新增 ${out.created ?? 0}，更新 ${out.updated ?? 0}`);
     } catch (e) {
       setPlatformErr(e instanceof ApiErr ? e.message : String(e));
     } finally {
@@ -937,9 +982,12 @@ function DefectsList() {
     try {
       const fd = new FormData();
       fd.append("project_id", pid);
+      if (importModeRef.current === "update") fd.append("mode", "update");
       fd.append("file", f);
       const r = await defectApi.importDefects(fd);
-      message.success(`导入成功：${r.created} 条`);
+      message.success(importModeRef.current === "update"
+        ? `导入成功：新增 ${r.created} 条，更新 ${r.updated ?? 0} 条`
+        : `导入成功：${r.created} 条`);
       await reload();
     } catch (err: unknown) {
       if (err instanceof ApiErr) {
@@ -1335,7 +1383,7 @@ function DefectsList() {
         </Space>}>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
           <Alert type="info" showIcon
-            message="一期为占位实现：同步不会真的拉取外部缺陷（后端 stub 恒返回 0 条）。" />
+            message="平台适配器未接入真实接口时如实提示本次拉取条数，不会伪造写入数据。" />
           {platformErr && <Alert type="error" showIcon message={platformErr} />}
           <div>
             <Typography.Text type="secondary">平台</Typography.Text>
@@ -1358,9 +1406,11 @@ function DefectsList() {
             <Input data-testid="defect-platform-key" value={platformKey} style={{ width: "100%" }}
               placeholder="如 PROJ / 项目 ID" onChange={(e) => setPlatformKey(e.target.value)} />
           </div>
-          {platformSynced !== null && (
+          {platformResult && (
             <Alert type="success" showIcon
-              message={"同步完成：写入 " + platformSynced + " 条（一期占位，恒为 0）"} />
+              message={platformResult.stub
+                ? `同步完成：当前平台适配器未接入真实接口，本次拉取 ${platformResult.scanned ?? 0} 条`
+                : `同步完成：新增 ${platformResult.created ?? 0}，更新 ${platformResult.updated ?? 0}`} />
           )}
         </Space>
       </ModalShell>
