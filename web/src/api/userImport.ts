@@ -31,6 +31,16 @@ export interface UserImportCommitOut {
   skipped_detail: UserImportRowOutcome[];
 }
 
+// 0130：导入模板。后端 user_importers 解析器只收 CSV/TSV 文本（首行列头：账号/姓名/邮箱），
+// 不做二进制 XLS 解析；这里给一份带 UTF-8 BOM 的 CSV 模板——Excel 可直接打开并另存为 CSV，
+// 不画一个后端真认不了的「.xlsx 上传」假控件。
+export const USER_IMPORT_TEMPLATE_FILENAME = "用户导入模板.csv";
+
+export function userImportTemplateText(): string {
+  // BOM 让 Excel 正确识别中文列头；CRLF 是 Excel 导出的行尾习惯
+  return "\ufeff账号,姓名,邮箱\r\nexample,示例,example@example.com\r\n";
+}
+
 export function userImportPreview(text: string): Promise<UserImportPreviewOut> {
   return post<UserImportPreviewOut>("/system/users/import-preview", { text });
 }

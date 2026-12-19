@@ -128,6 +128,14 @@ function mockBackend(rows: UserRow[], over: {
       const r = take(over.toggleResp, nToggle++, { status: 200, body: rows[0] });
       return res(r.status, r.body);
     }
+    // 0130：编辑弹窗打开会取「用户当前组归属」与「用户组候选清单」两路（只读）。
+    // 这里回空，既有「改资料/改密码」断言与 0130 前逐字同形（未改勾选 = 不发 groups 写请求）。
+    if (method === "GET" && /^\/api\/v1\/system\/users\/[^/]+\/groups$/.test(url)) {
+      return res(200, { user_id: url.split("/")[5], group_ids: [], items: [] });
+    }
+    if (method === "GET" && url.startsWith("/api/v1/system/user-groups")) {
+      return res(200, { items: [] });
+    }
     // ── F-24 批量「加入」：三条宿主端点（逐条回执可变脸）+ 四条候选清单 ──────────
     if (method === "PUT" && /^\/api\/v1\/projects\/[^/]+\/members\/[^/]+$/.test(url)) {
       const r = take(over.projectPutResp, nProjectPut++, { status: 200, body: { id: "m1" } });
@@ -780,7 +788,8 @@ describe("D244 高级搜索 + 列设置（三件套铺到平台用户）", () =>
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     // D691：来源列加入候选（默认收起，但列设置面板仍列出全部候选供勾选）。
-    expect(labels).toEqual(["账号", "姓名", "邮箱", "创建时间", "类型", "状态", "来源"]);
+    // 0130：手机号与 ID 两列同样默认收起、可选。
+    expect(labels).toEqual(["账号", "姓名", "邮箱", "手机号", "创建时间", "类型", "状态", "来源", "ID"]);
     fireEvent.click(boxes[labels.indexOf("邮箱")]);
     await waitFor(() => expect(thead()).not.toContain("邮箱"));
     expect(thead()).toContain("创建时间");

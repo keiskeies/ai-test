@@ -163,4 +163,24 @@ describe("组织用户组抽屉", () => {
         && (c.body as { group_id?: string }).group_id === "g1",
     )).toBe(true));
   });
+
+  it("名称留空点保存：字段级红字、不发 POST，且不泄漏未处理 rejection（validateFields 就地吞掉）", async () => {
+    const seen: unknown[] = [];
+    const collect = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", collect);
+    try {
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("org-group-create"));
+      fireEvent.click(await screen.findByRole("button", { name: /保\s*存/ }));
+      expect(await screen.findByText("用户组名称必填")).toBeTruthy();
+      await new Promise((r) => setTimeout(r, 0));
+    } finally {
+      process.off("unhandledRejection", collect);
+    }
+    if (seen.length > 0) {
+      throw new Error("校验失败路径漏出未处理 rejection：" + seen.map(String).join("; "));
+    }
+    expect(calls.filter((c) => c.url.endsWith("/system/orgs/groups") && c.method === "POST"))
+      .toHaveLength(0);
+  });
 });

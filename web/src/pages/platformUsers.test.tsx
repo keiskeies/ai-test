@@ -58,6 +58,8 @@ describe("平台用户独立页", () => {
     expect(row.textContent).not.toContain("张三");
     fireEvent.click(handles[0]);
     await waitFor(() => expect(screen.getByTestId("user-toggle")).toBeTruthy());
+    // 0130：平台用户页把 system:user:delete 折算成 canDelete 传给 UsersTab（系统管理员 * 命中）
+    expect(screen.getByTestId("user-delete")).toBeTruthy();
   });
 
   it("非系统管理员：给诚实空态，且不发 /system/users 请求", async () => {

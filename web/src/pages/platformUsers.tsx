@@ -25,6 +25,7 @@ function UsersWorkbench() {
         canCreate={can(perms, "system:user:create")}
         canUpdate={can(perms, "system:user:update")}
         canDisable={can(perms, "system:user:disable")}
+        canDelete={can(perms, "system:user:delete")}
         selfId={user?.id ?? ""} />
     </div>
   );
@@ -34,7 +35,7 @@ export default function PlatformUsersPage() {
   return (
     <div data-testid="page-platform-users" className="tp-fill-stack">
       <PageHead title="用户管理"
-        desc="平台账号的创建、编辑、启停与批量导入；重置密码由管理员设新值，明文不留在平台上。" />
+        desc="平台账号的创建、编辑、启停、删除与批量导入；重置密码由管理员设新值，明文不留在平台上。" />
       <ProjectGate><UsersWorkbench /></ProjectGate>
     </div>
   );

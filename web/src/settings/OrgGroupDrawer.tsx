@@ -67,7 +67,15 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
   };
 
   const submit = async () => {
-    const v = await form.validateFields();
+    if (saving) return;
+    let v: GroupForm;
+    try {
+      // validateFields 的 rejection 就地吞掉（字段旁已有红字）：让它漏出去就是一条
+      // unhandled rejection（同 UsersTab.create / ChangePasswordModal 的既有口径）。
+      v = await form.validateFields();
+    } catch {
+      return;
+    }
     if (!org) return;
     setSaving(true);
     try {
@@ -83,6 +91,8 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
       setOpen(false);
       await load();
       onChanged();
+    } catch {
+      // 409 同名 / 403 无管理位：client 统一 toast，弹窗保持打开可改后重试
     } finally {
       setSaving(false);
     }

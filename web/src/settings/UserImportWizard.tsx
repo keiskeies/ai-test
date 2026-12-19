@@ -8,8 +8,10 @@ import { useMemo, useState } from "react";
 import {
   Alert, Button, Checkbox, Input, Space, Steps, Table, Typography, message,
 } from "antd";
-import { downloadErrorReport, FileTextPicker } from "../api/ImportWizard";
-import { userImportCommit, userImportPreview } from "../api/userImport";
+import { downloadBlob, downloadErrorReport, FileTextPicker } from "../api/ImportWizard";
+import {
+  USER_IMPORT_TEMPLATE_FILENAME, userImportCommit, userImportPreview, userImportTemplateText,
+} from "../api/userImport";
 import type { UserImportCommitOut, UserImportPreviewItem, UserImportPreviewOut } from "../api/userImport";
 import ModalShell from "../ui/ModalShell";
 
@@ -112,6 +114,15 @@ export default function UserImportWizard({ open, onClose, onImported }: {
             粘贴 CSV/TSV（首行列头，认「账号,姓名,邮箱」或 account,name/email；逗号或制表符分隔）。
             格式不合法的行会在下一步逐行说明「第几行为什么被跳过」，不静默丢行。
           </Typography.Text>
+          <Space size={8} wrap>
+            <Button data-testid="uiw-template" onClick={() => downloadBlob(
+              new Blob([userImportTemplateText()], { type: "text/csv;charset=utf-8" }),
+              USER_IMPORT_TEMPLATE_FILENAME,
+            )}>下载模板（CSV，Excel 可直接打开）</Button>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              模板列头与下方解析器认的列一致；用 Excel 填完后另存为 CSV/TSV 再选文件或粘贴。
+            </Typography.Text>
+          </Space>
           <Input.TextArea data-testid="uiw-text" rows={10} value={text} className="tp-mono"
             placeholder={"账号,姓名,邮箱\nzhangsan,张三,z@x.com"} onChange={(e) => setText(e.target.value)} />
           {/* 上限照抄后端 UserImportPreviewIn.text 的 max_length=2_000_000，不是前端发明的数 */}
