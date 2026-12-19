@@ -176,6 +176,16 @@ function mockBackend(over: BackendOpts = {}) {
       const row = ROWS.find((r) => r.id === a[1]) ?? ROWS[0];
       return resp(200, { ...row, archived: true });
     }
+    // D689：批量执行是前端循环单行 POST /plans/{id}/execute（后端无批量入口）。桩回逐条结果，
+    // 断的是前端「投出/跳过汇总」与「逐条调用」，不是守后端。
+    const ex = url.match(/\/plans\/([^/?]+)\/execute$/);
+    if (ex && method === "POST") {
+      return resp(200, {
+        plan_id: ex[1], submitted: 1, skipped: 0,
+        items: [{ link_id: "l1", subject_type: "scenario", subject_id: "s1",
+          subject_name: "结算主链路", run_id: "run_" + ex[1] }],
+      });
+    }
     // D231：关注/取关。回执两位都是后端现查结果；这里按路径前缀给确定值，
     // 断的是前端「按当前 followed 选路」与「照抄回执」，不是守桩。
     const f = url.match(/\/plans\/([^/?]+)\/(un)?follow$/);
@@ -415,6 +425,75 @@ describe("D209 批量删除计划", () => {
     expect(screen.queryByTestId("plans-batch-delete")).toBeNull();
   });
 });
+
+// D689：批量执行 / 批量归档 / 批量移动。后端只有单行入口，批量=前端按勾选串行调用、
+// 逐条记账（shared/batchRun）。钉：① 执行逐条 POST /plans/{id}/execute 且汇总投出/跳过；
+// ② 归档逐条 POST /plans/{id}/archive（已归档行被前端挡下不发起）；③ 移动逐条 PATCH
+// /plans/{id} 带 module_set+module_id；④ 权限缺位的项不渲染（执行=:execute、归档=:manage、
+// 移动=:update、删除=:delete，四位各管各的）。
+describe("D689 批量执行 / 归档 / 移动计划", () => {
+  it("批量执行：勾选 2 行 → 逐条 POST /plans/{id}/execute，汇总投出数", async () => {
+    mockBackend();
+    await renderSettled();
+    fireEvent.click(document.querySelector(".ant-table-thead input[type='checkbox']") as Element);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("plans-batch-execute"));
+    fireEvent.click(await screen.findByTestId("plans-batch-execute-ok"));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST" && c.url.match(/\/plans\/p[12]\/execute$/))).toHaveLength(2));
+    const ex = calls.filter((c) => c.method === "POST" && c.url.match(/\/plans\/p[12]\/execute$/));
+    // 每条 body 只带 project_id + plan_id（后端 PlanExecuteBody 逐字）
+    for (const c of ex) expect(c.body).toEqual({ project_id: "p1", plan_id: c.url.match(/\/plans\/([^/]+)\/execute$/)?.[1] });
+    // 投出汇总上屏（2 个计划各投出 1 = 2 个对象）
+    expect(await screen.findByText(/已投出 2 个对象/)).not.toBeNull();
+  });
+
+  it("批量归档：只对未归档行发起 POST /plans/{id}/archive（已归档行前端挡下）", async () => {
+    mockBackend();
+    await renderSettled();
+    // 勾两行（p1 未归档、p2 已归档）
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type='checkbox']"));
+    fireEvent.click(boxes[0]); fireEvent.click(boxes[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("plans-batch-archive"));
+    fireEvent.click(await screen.findByTestId("plans-batch-archive-ok"));
+    // 只有 p1 发起归档；p2 已归档被前端挡下（不发必 409 的请求）
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST" && c.url.endsWith("/archive"))).toHaveLength(1));
+    const ar = calls.find((c) => c.method === "POST" && c.url.endsWith("/archive"))!;
+    expect(ar.url).toContain("/plans/p1/archive");
+    expect(await screen.findByText(/已归档 1 条/)).not.toBeNull();
+  });
+
+  it("批量移动：选目标模块 → 逐条 PATCH /plans/{id} 带 module_set+module_id", async () => {
+    mockBackend({ tree: { nodes: [{ id: "m1", parent_id: null, name: "结算模块", sort: 0, plan_count: 0, children: [] }], unassigned_count: 1 } });
+    await renderSettled();
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type='checkbox']"));
+    fireEvent.click(boxes[0]); fireEvent.click(boxes[1]);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("plans-batch-move"));
+    // antd Select 不是原生 input：展开靠 .ant-select-selector 的 mousedown，选项靠 click
+    // （照 scenes.test.tsx 的 scene-move-target 手法）。testid 挂在 .ant-select 根上。
+    const selRoot = await screen.findByTestId("plans-move-target");
+    fireEvent.mouseDown(selRoot.querySelector(".ant-select-selector")!);
+    fireEvent.click(await screen.findByText("结算模块", { selector: ".ant-select-item-option-content" }));
+    fireEvent.click(await screen.findByTestId("plans-move-ok"));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH" && c.url.match(/\/plans\/p[12]$/))).toHaveLength(2));
+    const pt = calls.filter((c) => c.method === "PATCH" && c.url.match(/\/plans\/p[12]$/));
+    for (const c of pt) expect(c.body).toMatchObject({ project_id: "p1", module_set: true, module_id: "m1" });
+  });
+
+  it("权限缺位的批量项不渲染：只有 :read 时菜单里没有任何批量动作（隐藏非禁用）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["testplan:plan:read"] } });
+    mockBackend();
+    await renderSettled();
+    // READONLY 只有 read：无 delete/manage/execute/update → hasAnyBatch=false → 勾选了也不挂批量段
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type='checkbox']"));
+    if (boxes.length > 0) fireEvent.click(boxes[0]);
+    expect(screen.queryByTestId("plans-batch-execute")).toBeNull();
+    expect(screen.queryByTestId("plans-batch-archive")).toBeNull();
+    expect(screen.queryByTestId("plans-batch-move")).toBeNull();
+  });
+});
+
 
 describe("D211 计划模块树", () => {
   // 根 m1 计数 2（直属），子 m2 计数 1：父不并入子树，钉「直属」口径。

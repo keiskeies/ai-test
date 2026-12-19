@@ -31,6 +31,8 @@ import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import ScrollArea from "../ui/ScrollArea";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import { runEach, announceBatch } from "../shared/batchRun";
+import type { PlanUpdateBody } from "../api/plan";
 import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -436,6 +438,16 @@ function PlansPanel() {
     }
     return null;
   }
+
+  /** D689：把计划模块树摊平成「移动到模块」下拉的选项（缩进表层级，与 shared/moduleTree.ts
+   *  的 flatten 同款观感）。计划树是 PlanModuleNode（plan_count 计数），与 ModNode 不同形，
+   *  不复用 shared 那份——它要 status/count 两枚计划树没有的键。 */
+  function flattenPlanModules(nodes: PlanModuleNode[], depth = 0): { value: string; label: string }[] {
+    return nodes.flatMap((n) => [
+      { value: n.id, label: "　".repeat(depth) + n.name },
+      ...flattenPlanModules(n.children ?? [], depth + 1),
+    ]);
+  }
   const activeModule = filter.kind === "module" && tree
     ? findModule(tree.nodes, filter.id) : null;
 
@@ -655,6 +667,89 @@ function PlansPanel() {
         } catch { /* toast 已在 client 弹 */ }
       },
     });
+  }
+
+  // ── D689：批量执行 / 批量归档 / 批量移动 ──────────────────────────────────
+  // 后端只有单行入口（execute/archive/update 都带 plan_id），批量=前端按勾选串行调用、
+  // 逐条记账（shared/batchRun 的 runEach/announceBatch，与全站列表同口径）：不吞失败、
+  // 不假装整批成功。归档是终态（已归档再归档 409），批量归档只对未归档行发起。
+
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string | null>(null);
+
+  /** 批量执行：逐个计划 POST /plans/{id}/execute。后端不答整体成败——投出去几条、几条
+   *  没投出去（及原因）都在 items 里，前端把「计划级」的投出/跳过汇总成人话，不谎称全成。 */
+  function batchExecute(): void {
+    const ids = [...selected];
+    Modal.confirm({
+      centered: true,
+      title: `执行选中的 ${ids.length} 个计划？`,
+      content: "对每个计划内全部可运行对象各投一次执行；已归档计划会被跳过（后端 409）。逐条回报投出/跳过。",
+      okText: "执行", okButtonProps: { "data-testid": "plans-batch-execute-ok" }, cancelText: "取消",
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          let submitted = 0; let skipped = 0; const skippedNames: string[] = [];
+          const res = await runEach(ids, async (id) => {
+            const out = await planApi.execute(id, { project_id: projectId, plan_id: id });
+            submitted += out.submitted; skipped += out.skipped;
+            if (out.skipped > 0) {
+              const name = rows.find((r) => r.id === id)?.name ?? id;
+              skippedNames.push(name);
+            }
+          }, (id) => id, (id) => id);
+          if (!res.failed.length) {
+            message.success(`已投出 ${submitted} 个对象` + (skipped > 0 ? `，跳过 ${skipped} 个（${skippedNames.join("、")}）` : ""));
+          } else {
+            const first = res.failed[0];
+            message.warning(`投出 ${submitted} 个对象；${res.failed.length} 个计划没投出去（如「${first.label}」：${first.reason}）`);
+          }
+          clearSel();
+        } catch { /* toast 已在 client 弹 */ } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 批量归档：逐个计划 POST /plans/{id}/archive。归档是终态、无反归档；已归档的行后端
+   *  409 already_archived，runEach 会把它记成失败并如实报（不静默吞）。只对未归档行发起。 */
+  function batchArchive(): void {
+    const targets = rows.filter((r) => selected.includes(r.id) && !r.archived);
+    if (targets.length === 0) { message.info("选中的计划都已归档"); return; }
+    Modal.confirm({
+      centered: true,
+      title: `归档选中的 ${targets.length} 个计划？`,
+      content: "归档是终态：归档后不再参与执行编排，且没有反归档入口（已归档的会被后端 409 跳过）。",
+      okText: "归档", okButtonProps: { danger: true, "data-testid": "plans-batch-archive-ok" }, cancelText: "取消",
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets, async (r) => { upsert(await planApi.archive(r.id, { project_id: projectId })); },
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已归档");
+          clearSel();
+        } catch { /* toast 已在 client 弹 */ } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 批量移动：逐个计划 PATCH /plans/{id}（module_set=true + module_id）。module_id=null
+   *  = 移出到未分组（后端 module_set 哨兵语义）。成功后清勾选并重取列表（模块归属变了，
+   *  左树计数也要刷新）。 */
+  async function batchMove(): Promise<void> {
+    const ids = [...selected];
+    setBatchBusy(true);
+    try {
+      const res = await runEach(ids, async (id) => {
+        const body: PlanUpdateBody = { project_id: projectId, module_set: true, module_id: moveTarget };
+        upsert(await planApi.update(id, body));
+      }, (id) => id, (id) => id);
+      announceBatch(res, "已移动");
+      setMoveOpen(false);
+      setMoveTarget(null);
+      clearSel();
+      await reload();
+    } catch { /* toast 已在 client 弹 */ } finally { setBatchBusy(false); }
   }
 
   // D211：模块管理（新建 / 改名 / 删除）。都在左树工具栏上，权限位与计划本体同族
@@ -950,13 +1045,31 @@ function PlansPanel() {
   }
 
   // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
-  const plansBatchMenu: BatchMenuSpec | null = !canDelete || selected.length === 0 ? null : {
+  const hasAnyBatch = canDelete || canManage || can(perms, "testplan:plan:execute") || canUpdate;
+  const plansBatchMenu: BatchMenuSpec | null = !hasAnyBatch || selected.length === 0 ? null : {
     count: selected.length,
     scope: selAll ? "all" : "page",
     onClear: clearSel,
     testId: "plans-batch-bar",
+    busy: batchBusy,
     actions: [
-      { key: "del", label: "批量删除", danger: true, testId: "plans-batch-delete", onClick: batchRemove },
+      // 安全 → 中性 → 可恢复 → 不可逆：执行（投出去）→ 移动（可逆）→ 归档（终态）→ 删除（不可逆置底）。
+      ...(can(perms, "testplan:plan:execute") ? [{
+        key: "exec", label: "批量执行", testId: "plans-batch-execute",
+        onClick: batchExecute,
+      }] : []),
+      ...(canUpdate ? [{
+        key: "move", label: "移动到模块", testId: "plans-batch-move",
+        onClick: () => setMoveOpen(true),
+      }] : []),
+      ...(canManage ? [{
+        key: "archive", label: "批量归档", testId: "plans-batch-archive",
+        onClick: batchArchive,
+      }] : []),
+      ...(canDelete ? [{
+        key: "del", label: "批量删除", danger: true, separatorBefore: true,
+        testId: "plans-batch-delete", onClick: batchRemove,
+      }] : []),
     ],
   };
 
@@ -1152,6 +1265,18 @@ function PlansPanel() {
         lockedSubject={{ type: "plan", subjectId: scheduleRow?.id ?? null }}
         onClose={() => setScheduleRow(null)}
         onSaved={() => setScheduleRow(null)} />
+
+      {/* D689：批量移动到模块。allowClear 落「未分组（根）」= module_id=null（移出到未分组，
+          后端 module_set 哨兵语义）。树为空时也能移动（= 只可能移出到未分组）。 */}
+      <Modal centered open={moveOpen} title={`移动 ${selected.length} 个计划到模块`}
+        okText="移动" cancelText="取消" confirmLoading={batchBusy} data-testid="plans-move-modal"
+        okButtonProps={{ "data-testid": "plans-move-ok" }}
+        onOk={() => void batchMove()} onCancel={() => { setMoveOpen(false); setMoveTarget(null); }}>
+        <Select allowClear data-testid="plans-move-target" style={{ width: "100%" }}
+          value={moveTarget ?? undefined} placeholder="未分组（根）"
+          options={flattenPlanModules(tree?.nodes ?? [])}
+          onChange={(v) => setMoveTarget(v ?? null)} />
+      </Modal>
     </div>
   );
 }

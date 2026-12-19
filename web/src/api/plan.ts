@@ -175,9 +175,12 @@ export type PlanNotifyField = { notify_event?: PlanNotifyEvent };
  *  schemas.PlanCreateIn 一致；省略/null = 未分组）。 */
 export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField & PlanSwitchFields
   & PlanNotifyField & { module_id?: string | null };
-type PlanUpdateBody = components["schemas"]["plan_update_body"]
+export type PlanUpdateBody = components["schemas"]["plan_update_body"]
   & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields & PlanNotifyField
-  & PlanPoolField & { resource_pool_set?: boolean };
+  & PlanPoolField & { resource_pool_set?: boolean }
+  // D686：批量移动要发 module_set/module_id（后端 PlanUpdateIn:98-99 的显式哨兵）；
+  // 生成物 plan_update_body 本刀没有这两键（gen:api 禁跑），手写交集补齐，字段与后端逐字一致。
+  & { module_set?: boolean; module_id?: string | null };
 type PlanArchiveBody = components["schemas"]["plan_archive_body"];
 // D208：复制入参**手写**——gen:api 本刀禁跑（会自起后端抢业主 :8321 的服务），生成物里
 // 还没有 plan_copy_body；字段与后端 schemas.PlanCopyIn 逐字一致（project_id 必填，
