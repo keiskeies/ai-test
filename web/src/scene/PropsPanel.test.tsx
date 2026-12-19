@@ -112,8 +112,17 @@ function task(over: Partial<TaskOut> = {}): TaskOut {
 }
 
 function seed(over: Record<string, unknown> = {}): void {
+  const sc = over.scenario as {
+    name?: string; priority?: string; tags?: string[]; description?: string | null;
+  } | undefined;
   useSceneStore.setState({
     loading: false, projectId: "p1", scenarioId: "s1",
+    ...(sc ? {
+      name: sc.name ?? "",
+      priority: sc.priority ?? "P2",
+      tags: sc.tags ?? [],
+      description: sc.description ?? null,
+    } : {}),
     nodes: [], layout: {}, baselineNodes: "[]", selectedKey: null, selectedKeys: [],
     collapsed: [], serverIssues: [], cases: [], uiCases: [], adbCases: [],
     clipboard: null, readOnly: false,

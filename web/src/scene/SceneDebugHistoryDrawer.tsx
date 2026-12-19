@@ -68,7 +68,7 @@ export default function SceneDebugHistoryDrawer({ open, onClose, projectId, scen
         )}
         {state === "ok" && rows.length === 0 && (
           <EmptyState variant="first" title="还没有调试记录"
-            desc="点顶栏「调试」会跑当前未保存草稿并在这里留下一条记录。" />
+            desc="顶栏「调试」会跑当前未保存草稿并在这里留下一条记录。" />
         )}
         {state === "ok" && rows.length > 0 && (
           <Table<DebugRunRow> size="small" rowKey="id" pagination={false}

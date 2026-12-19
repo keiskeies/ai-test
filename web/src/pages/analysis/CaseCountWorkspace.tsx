@@ -462,7 +462,9 @@ export default function CaseCountWorkspace({
             )}
           </div>
         ) : (
-          <EmptyState testId="an-pc-idle" title="点击「查询」按当前筛选条件取数" />
+          <EmptyState testId="an-pc-idle" title="按当前筛选条件取数"
+            desc="尚未加载统计结果。"
+            primary={<Button type="primary" icon={<ReloadOutlined />} onClick={() => void query()}>查询</Button>} />
         )}
       </Card>
 

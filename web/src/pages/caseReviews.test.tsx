@@ -289,7 +289,7 @@ describe("评审列表 D221 高级搜索与列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "名称", "状态", "通过率", "规则", "标签", "评审人", "创建人", "更新时间"]);
+    expect(labels).toEqual(["ID", "名称", "状态", "阶段", "通过率", "规则", "标签", "评审人", "创建人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("通过率")]);
     await waitFor(() => expect(thead()).not.toContain("通过率"));
     expect(thead()).toContain("状态");

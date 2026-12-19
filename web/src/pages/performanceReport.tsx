@@ -25,6 +25,7 @@ import type {
 import TestDetailsCharts from "./performance/TestDetailsCharts";
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
+import { columnsScrollX } from "../shared/listFilters";
 import { downloadBlob } from "../api/ImportWizard";
 
 // D590：逐秒曲线（请求数 / 错误率 / 平均响应 + P90 整场参考线）单独 lazy 进——
@@ -46,7 +47,8 @@ const RunCharts = lazy(() => import("./performance/RunCharts"));
 // 所以必须进来登记，否则本页的「返回」会退回一个用户没来过的地方）。
 // 首页只回显「刚才动过什么」，用户点进报告后按返回应当回到首页而不是用例列表。
 export const PERF_REPORT_ORIGINS =
-  ["/performance-reports", "/performance-cases", "/performance-home"] as const;
+  ["/performance-reports", "/performance-cases", "/performance-home",
+    "/workbench/creation", "/workbench/focus", "/workbench/todo"] as const;
 
 // 报告状态五态：异步化后 run 行预建即 queued/running，worker 收口才落终态。 queued/running
 // 期间本页轮询 detail 到终态（见 POLL_INTERVAL_MS / TERMINAL），并给「停止」入口。
@@ -248,7 +250,7 @@ function RequestStatsTab({ rows }: { rows: Array<Record<string, unknown>> }) {
         </Typography.Text>
       ) : (
         <Table<Record<string, unknown>> rowKey={(r) => String(r.label ?? "")} size="small"
-          pagination={false} dataSource={shown} columns={cols} scroll={{ x: 1700 }}
+          pagination={false} dataSource={shown} columns={cols} scroll={{ x: columnsScrollX(cols, 0, 0) }}
           data-testid="perf-tab-reqstats" />
       )}
     </div>
@@ -641,7 +643,11 @@ function Detail() {
               别在这里另起一套叫法。 */}
           <Button icon={<ArrowLeftOutlined />} data-testid="perf-report-back"
             onClick={() => nav(back)}>
-            {back === "/performance-reports" ? "返回性能报告" : "返回性能用例"}
+            {back === "/performance-reports"
+              ? "返回性能报告"
+              : back === "/workbench/creation" ? "返回我创建的"
+                : back === "/workbench/focus" ? "返回我关注的"
+                  : back === "/workbench/todo" ? "返回我的待办" : "返回性能用例"}
           </Button>
           <Typography.Text strong>{report ? report.case_name + " · 执行报告" : "性能执行报告"}</Typography.Text>
           {report && (() => {

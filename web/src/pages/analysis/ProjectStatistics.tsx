@@ -205,7 +205,7 @@ export default function ProjectStatistics({
               ) : items.length === 0 ? (
                 <EmptyState testId="an-ps-history-empty" variant={tab === "mine" ? "filtered" : "first"}
                   title={tab === "mine" ? "你还没有保存过这类报表" : "这个项目还没有保存过这类报表"}
-                  desc="在右侧查询结果后点「保存」即可留档。" />
+                  desc="查询完成后，结果区上方的「保存」按钮可把当前报表留档。" />
               ) : (
                 <Space direction="vertical" size={6} style={{ width: "100%" }}>
                   {items.map((it) => {
@@ -213,7 +213,7 @@ export default function ProjectStatistics({
                     const canManage = it.is_mine || !!user?.is_system_admin;
                     return (
                       <div key={it.id} data-testid={"an-ps-history-item-" + it.id}
-                        style={{ padding: "6px 8px", borderRadius: 6, cursor: "pointer",
+                        style={{ padding: "6px 8px", borderRadius: "var(--tp-radius-lg)", cursor: "pointer",
                           background: active ? "var(--tp-bg-selected)" : undefined }}>
                         <Space style={{ width: "100%", justifyContent: "space-between" }} align="start">
                           <div onClick={() => void openHistory(it)} data-testid={"an-ps-history-open-" + it.id}

@@ -503,7 +503,7 @@ export default function WorkbenchTodoPage() {
                     render: (_: unknown, r) => (
                       r.latest_report_id ? (
                         <Typography.Link data-testid={"todos-perf-report-" + r.case_id}
-                          onClick={() => nav("/performance-reports/" + r.latest_report_id)}>
+                          onClick={() => nav("/performance-reports/" + r.latest_report_id + "?from=workbench/todo")}>
                           最新报告{r.report_count ? `（共 ${r.report_count} 份）` : ""}
                         </Typography.Link>
                       ) : <Typography.Text type="secondary" className="tp-text-sm">暂无报告</Typography.Text>

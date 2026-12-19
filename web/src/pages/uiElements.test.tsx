@@ -285,7 +285,9 @@ describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () =
       my_perms: ["ui:element:read", "ui:element:delete", "ui:module:read", "-system:*"] } });
     mockBackend([]);
     render(<MemoryRouter><UiElementsPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("ui-element-delete")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("ui-element-row-name")).not.toBeNull());
+    await openRowMenu(document, "ui-element-delete");
+    expect(screen.getByTestId("ui-element-delete")).not.toBeNull();
     expect(screen.queryByTestId("ui-element-new")).toBeNull();
   });
 });
@@ -1086,7 +1088,8 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
     await waitFor(() => expect(
       Array.from(lastDropdown().querySelectorAll(".ant-select-item-option-content"))
         .map((n) => n.textContent),
-    ).toEqual(["id", "css", "xpath", "text", "name"]));
+    ).toEqual(["id", "css", "xpath", "text", "name", "class_name", "tag_name", "link_text",
+      "partial_link_text", "label", "value", "index"]));
     expect(screen.getByText("项目内公开（关掉后仅自己与项目管理员可见）")).not.toBeNull();
     // 无引用行不画引用警示条（used_by=0）
     expect(document.body.textContent).not.toContain("正被");
@@ -1173,7 +1176,9 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
       my_perms: ["ui:element:read", "ui:element:delete", "ui:module:read", "-system:*"] } });
     mockElements();
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("ui-element-delete")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("ui-element-row-name")).not.toBeNull());
+    await openRowMenu(document, "ui-element-delete");
+    expect(screen.getByTestId("ui-element-delete")).not.toBeNull();
     expect(screen.queryByTestId("ui-element-edit")).toBeNull();
   });
 
@@ -1586,7 +1591,7 @@ describe("uiElements D423 徽标口径：树徽标 = 本页资产（元素）数
     elementServer([element("e1")], { tree: MIXED_TREE });
     renderPage();
     await waitForRows(1);
-    const badge = screen.getByTestId("module-count-登录模块");
+    const badge = await waitFor(() => screen.getByTestId("module-count-登录模块"));
     // 未 hover 时这句话压根不在 DOM（不是常驻 + tooltip 复读的假搬家）
     expect(document.body.textContent).not.toContain("未回收元素数（直属，不含子模块）");
     fireEvent.mouseEnter(badge);

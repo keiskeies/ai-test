@@ -224,7 +224,10 @@ describe("⑤ 就地新建：门与 payload", () => {
     openSel("-new-type");
     await screen.findByText("xpath");
     expect(Array.from(document.querySelectorAll(".ant-select-item-option-content"))
-      .map((n) => n.textContent)).toEqual(["id", "css", "xpath", "text", "name"]);
+      .map((n) => n.textContent)).toEqual([
+      "id", "css", "xpath", "text", "name", "class_name", "tag_name", "link_text",
+      "partial_link_text", "label", "value", "index",
+    ]);
     fireEvent.click(screen.getByText("xpath", { selector: ".ant-select-item-option-content" }));
     fireEvent.click(screen.getByTestId("el-pick-new-cancel"));
     expect(screen.queryByTestId("el-pick-new-form")).toBeNull();

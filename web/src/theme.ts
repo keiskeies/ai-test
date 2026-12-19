@@ -125,6 +125,8 @@ export const tp = {
   // 更挺拔，中文仍由 PingFang / 鸿蒙 / 雅黑逐级回退，跨平台观感不变。
   font: "Inter, system-ui, -apple-system, Segoe UI, PingFang SC, HarmonyOS Sans SC, Microsoft YaHei, sans-serif",
   mono: "JetBrains Mono, Consolas, monospace",
+  /** 图表图片导出的画布底：固定白底，不随深浅主题（导出物要能在任意文档底上读）。 */
+  exportCanvasBg: "#ffffff",
   /** 圆角角色表（§11.6.6）：2 微标 / 4 标签 / 5 控件 / 6 卡片 / 8 浮层 / 10 大面 / 999 胶囊。
    *  2026-12-03 产品化改版：三档口径——控件 6 / 卡片 10 / 浮层 12。
    *  6px 是 Linear / Vercel 一类工具型产品的常见控件半径；卡片与浮层各抬一档拉开层次。 */
@@ -237,6 +239,7 @@ export const tpDark: typeof tp = {
     s3: "0 20px 48px rgba(0,0,0,.60)",
     inset: "inset 0 1px 0 rgba(255,255,255,.05)",
   },
+  exportCanvasBg: "#ffffff",
 };
 
 /**

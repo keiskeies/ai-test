@@ -17,13 +17,13 @@ export default function SceneBasicInfoModal({ open, onClose }: {
   onClose: () => void;
 }) {
   const readOnly = useSceneStore((s) => s.readOnly);
-  const name = useSceneStore((s) => s.name);
+  const name = useSceneStore((s) => s.name || s.scenario?.name || "");
   const setName = useSceneStore((s) => s.setName);
-  const priority = useSceneStore((s) => s.priority);
+  const priority = useSceneStore((s) => s.priority || s.scenario?.priority || "P2");
   const setPriority = useSceneStore((s) => s.setPriority);
   const tags = useSceneStore((s) => s.tags);
   const setTags = useSceneStore((s) => s.setTags);
-  const description = useSceneStore((s) => s.description);
+  const description = useSceneStore((s) => s.description ?? s.scenario?.description ?? null);
   const setDescription = useSceneStore((s) => s.setDescription);
 
   return (

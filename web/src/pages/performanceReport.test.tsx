@@ -574,7 +574,7 @@ describe("L-4 返回按来源", () => {
         const rel = file.slice(SRC.length + 1).replace(/\\/g, "/");
         const stmt = (callAt(text, at) ?? "").replace(/\s+/g, " ");
         found.push(rel);
-        const from = /\?from=([\w-]+)/.exec(stmt)?.[1];
+        const from = /\?from=([\w/-]+)/.exec(stmt)?.[1];
         expect(from, `${rel} 有一个入口没声明来源，返回只能猜：${stmt}`).not.toBeNull();
         expect(allowed.has(from!), `${rel} 声明的来源不在详情页名单里：${from}`)
           .toBe(true);

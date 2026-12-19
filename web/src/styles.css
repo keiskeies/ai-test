@@ -57,6 +57,7 @@
      **这正是悬浮球压住行 `⋯` 菜单那个真实缺陷的根修**：旧值 1190 高于 Dropdown 的 1050，
      菜单项被球吃掉点击（e2e 靠 helpers.parkBallAway 把球挪开绕行）。 */
   --tp-z-pilot-ball: 900;          /* 悬浮球：内容带顶格，让位给一切弹层 */
+  --tp-z-fullscreen: 950;          /* 页内全屏（场景编辑器）：盖住内容与悬浮球，让位给 antd 弹层 */
   --tp-z-anchor-mask: 1049;        /* 自绘锚点菜单的遮罩，贴在自己的菜单下面 */
   --tp-z-anchor-menu: 1050;        /* 与 antd Dropdown 同档：同一时刻只会有一个开，遮罩已挡住页面 */
   --tp-z-palette: 1100;            /* 命令面板：盖住普通弹层 */

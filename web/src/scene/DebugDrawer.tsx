@@ -273,7 +273,7 @@ export async function startRun(
           graph: toGraphV1(st.nodes, st.layout) as unknown as Record<string, unknown>,
           variables: Object.fromEntries(Object.entries(st.variables).filter(([k]) => k !== "")),
           env_id: st.envId,
-          env_group_id: st.envGroupId,
+          ...(st.envGroupId ? { env_group_id: st.envGroupId } : {}),
           // 裁定①同源：草稿里改了失败策略没保存就点调试，执行按草稿来（后端 d326ab3
           // 接的就是这个字段；缺省 None=继承保存行，那是「没改」不是「按默认」）。
           // 注意：公共断言**不走** debug 请求体——后端 405647b 的快照在 enqueue 时取
@@ -282,7 +282,8 @@ export async function startRun(
           fail_fast: st.failFast,
         } as Parameters<typeof sceneApi.debug>[1])
       : await sceneApi.run(st.scenario!.id, {
-          project_id: st.projectId, env_id: st.envId, env_group_id: st.envGroupId,
+          project_id: st.projectId, env_id: st.envId,
+          ...(st.envGroupId ? { env_group_id: st.envGroupId } : {}),
         });
     api.getState().attachRun(out.run_id);
   } catch (e) {

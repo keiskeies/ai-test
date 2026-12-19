@@ -1406,7 +1406,7 @@ function CasesList() {
         onClick: () => void exportSelectedXmind(),
       }] : []),
       ...(canUpdate ? [{
-        key: "relate-demand", label: "关联需求", testId: "fc-batch-demand",
+        key: "relate-demand", label: "关联需求", testId: "fc-batch-relate-demand",
         onClick: () => { setDemandPlatformB(undefined); setDemandIdB(""); setDemandNameB(""); setDemandOpen(true); },
       }] : []),
       ...(canUpdate ? [{ key: "edit", label: "批量编辑", testId: "fc-batch-edit", onClick: openBatch }] : []),

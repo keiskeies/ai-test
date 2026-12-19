@@ -276,7 +276,7 @@ describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
     // 不给出入口才是 bug——所以改成断言它命中且唯一（少了它这条立刻红）。
     typeAddSearch("上传");
     await waitFor(() => expect(visibleSelectTexts()).toEqual(["上传"]));
-    typeAddSearch("断言文本");
+    typeAddSearch("assert_text");
     await clickSelectOption("断言文本"); // 唯一命中：assert_text 的 searchText「断言文本 assert_text」
 
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
@@ -297,7 +297,7 @@ describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
     expect(screen.queryByTestId("cmd-add-end")).toBeNull();
     expect(screen.getByText(/还没有命令/)).not.toBeNull();
     openAddSelect();
-    typeAddSearch("断言文本");
+    typeAddSearch("assert_text");
     await clickSelectOption("断言文本");
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     expect(lastRows<UiCommand>(onChange).map((r) => r.id)).toEqual(["u1"]); // 空列表 → u1

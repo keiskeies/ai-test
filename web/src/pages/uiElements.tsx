@@ -1189,7 +1189,7 @@ function ElementsWorkbench() {
           <Input data-testid="ui-element-name" maxLength={200} value={cName} autoFocus
             placeholder="元素名，如「登录按钮」（项目内唯一）" onChange={(e) => setCName(e.target.value)} />
           <Select data-testid="ui-element-type" style={{ width: "100%" }} value={cType}
-            options={LOCATOR_OPTIONS} onChange={setCType} />
+            listHeight={420} options={LOCATOR_OPTIONS} onChange={setCType} />
           <Input data-testid="ui-element-new-locator" maxLength={500} value={cLocator}
             placeholder="定位表达式，如 #submit-btn 或 //button[@type='submit']"
             onChange={(e) => CLocator(e.target.value)}
@@ -1215,7 +1215,7 @@ function ElementsWorkbench() {
           <Input data-testid="ui-element-edit-name" maxLength={200} value={eName} autoFocus
             placeholder="元素名，如「登录按钮」（项目内唯一）" onChange={(e) => setEName(e.target.value)} />
           <Select data-testid="ui-element-edit-type" style={{ width: "100%" }} value={eType}
-            options={LOCATOR_OPTIONS} onChange={setEType} />
+            listHeight={420} options={LOCATOR_OPTIONS} onChange={setEType} />
           <Input data-testid="ui-element-edit-locator" maxLength={500} value={eLocator}
             placeholder="定位表达式，如 #submit-btn 或 //button[@type='submit']"
             onChange={(e) => setELocator(e.target.value)} />

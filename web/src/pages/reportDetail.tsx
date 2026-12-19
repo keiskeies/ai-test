@@ -241,7 +241,7 @@ export function MetricChart({ stats }: { stats: Record<string, unknown> | null |
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {segs.map((s) => (
           <span key={s.key} className="tp-text-xs" data-testid={"metric-legend-" + s.key}>
-            <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2,
+            <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "var(--tp-radius-xs)",
               background: s.color, marginRight: 4 }} />
             {s.label} {m[s.key]}
           </span>

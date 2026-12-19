@@ -280,7 +280,7 @@ export default function WorkbenchCreationPage() {
                     render: (_: unknown, r: { case_id: string; report_count?: number; latest_report_id?: string | null }) => (
                       r.latest_report_id ? (
                         <Typography.Link data-testid={"creation-perf-report-" + r.case_id}
-                          onClick={() => nav("/performance-reports/" + r.latest_report_id)}>
+                          onClick={() => nav("/performance-reports/" + r.latest_report_id + "?from=workbench/creation")}>
                           最新报告{r.report_count ? `（共 ${r.report_count} 份）` : ""}
                         </Typography.Link>
                       ) : <Typography.Text type="secondary" className="tp-text-sm">暂无报告</Typography.Text>

@@ -119,6 +119,7 @@ function rgbTriple(hex: string): string {
  *  两道门都绿。 */
 const OWNED_ELSEWHERE: Record<string, string> = {
   "--tp-z-pilot-ball": "zLayer.contract.test.ts",
+  "--tp-z-fullscreen": "zLayer.contract.test.ts",
   "--tp-z-anchor-mask": "zLayer.contract.test.ts",
   "--tp-z-anchor-menu": "zLayer.contract.test.ts",
   "--tp-z-palette": "zLayer.contract.test.ts",

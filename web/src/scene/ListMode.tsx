@@ -330,7 +330,7 @@ export default function ListMode() {
                 checked={selectedSet.has(n.key)}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => {
-                  const cur = new Set(useSceneStore.getState().selectedKeys);
+                  const cur = new Set(st().selectedKeys);
                   if (e.target.checked) cur.add(n.key); else cur.delete(n.key);
                   setMulti([...cur]);
                 }} />

@@ -78,6 +78,7 @@ const ANTD_CEILING = POPUP_BASE + CONTAINER_OFFSET * (CONTAINER_MAX_COUNT + 1);
 
 const Z = {
   ball: cssNum("--tp-z-pilot-ball"),
+  fullscreen: cssNum("--tp-z-fullscreen"),
   anchorMask: cssNum("--tp-z-anchor-mask"),
   anchorMenu: cssNum("--tp-z-anchor-menu"),
   palette: cssNum("--tp-z-palette"),
@@ -107,6 +108,12 @@ describe("浮层层级表：数值由 antd 自身常量推导，不是拍出来�
     // 新增的某一层恰好 +1 撞上。
     expect(Z.ball).toBe(POPUP_BASE - CONTAINER_OFFSET);
     expect(Z.ball).toBeLessThan(POPUP_BASE);
+  });
+
+  it("页内全屏盖住内容与悬浮球，但不压 antd 弹层（全屏里的 Select 下拉仍可点）", () => {
+    expect(Z.fullscreen).toBeGreaterThan(Z.ball);
+    expect(Z.fullscreen).toBeLessThan(POPUP_BASE);
+    expect(read("scene/SceneEditor.tsx")).toContain("var(--tp-z-fullscreen)");
   });
 
   it("自绘锚点菜单与 antd Dropdown 同档，遮罩紧贴其下", () => {

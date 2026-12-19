@@ -392,7 +392,9 @@ export default function CaseAnalysisWorkspace({
             )}
           </div>
         ) : (
-          <EmptyState testId="an-pa-idle" title="点击「查询」按当前筛选条件取数" />
+          <EmptyState testId="an-pa-idle" title="按当前筛选条件取数"
+            desc="尚未加载分析结果。"
+            primary={<Button type="primary" icon={<ReloadOutlined />} onClick={() => void query()}>查询</Button>} />
         )}
       </Card>
 

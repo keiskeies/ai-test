@@ -264,7 +264,7 @@ export default function TestDetailsCharts(props: {
                         if (on) next.delete(s.key); else next.add(s.key);
                         setVisible(g.key, new Set(allKeys.filter((k) => !next.has(k))));
                       }}>
-                      <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4,
+                      <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "var(--tp-radius-sm)",
                         background: on ? s.color : "transparent", border: `1px solid ${s.color}`,
                         marginRight: 4 }} />
                       {s.label}

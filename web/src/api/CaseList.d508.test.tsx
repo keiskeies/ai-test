@@ -83,7 +83,7 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     // 操作列 title 是空串（表头不写字），末根按位置认；首根空串是勾选列。
     expect(thead()).toEqual(["", "用例", "优先级", "覆盖", "可执行", "执行结果", "通过率", ""]);
     expect(screen.getByTestId("case-row")).toBeTruthy();   // 用例名照画
-    for (const gone of ["数据集", "追加断言", "提取器", "版本", "创建人", "创建时间", "更新时间"]) {
+    for (const gone of ["状态", "标签", "数据集", "追加断言", "提取器", "版本", "创建人", "创建时间", "更新时间"]) {
       expect(thead(), `默认视图不该有「${gone}」：13 根 th 把名列挤到 66px`).not.toContain(gone);
     }
     // 藏 ≠ 没数据：默认收起列的单元格一律不画
@@ -102,7 +102,7 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     const labels = within(panel).getAllByRole("checkbox")
       .map((b) => (b.closest("label")?.textContent ?? "").trim());
     // 面板 = 全部可藏列（操作列不进来：它带着回收/彻底删除的出口）
-    expect(labels).toEqual(["用例", "优先级", "覆盖", "数据集", "追加断言", "提取器",
+    expect(labels).toEqual(["用例", "优先级", "状态", "标签", "覆盖", "数据集", "追加断言", "提取器",
       "可执行", "执行结果", "通过率", "版本", "创建人", "创建时间", "更新时间"]);
     const byLabel = (t: string) => {
       const boxes = within(panel).getAllByRole("checkbox");
@@ -127,13 +127,13 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     expect(document.querySelector(".ant-table-cell-fix-right")).toBeTruthy();
   });
 
-  it("用户把列全勾回来：13 列 + 勾选 + 操作 = 15 根 th（列设置不裁列，横滚兜住）", async () => {
+  it("用户把列全勾回来：15 列 + 勾选 + 操作 = 17 根 th（列设置不裁列，横滚兜住）", async () => {
     // 显式 pref 全显：hidden 里一个键都没有
     localStorage.setItem(KEY, JSON.stringify({ hidden: [] }));
     mockBackend([caseRow()]);
     renderList();
     await screen.findByTestId("case-row");
-    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(15);
+    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(17);
     // 默认收起列的显式 pref 腿：勾回来就得真画（applyColumnPrefs 按 pref，不再看 defaultHidden）
     expect(screen.getByTestId("case-version-c1").textContent).toBe("v2.1");
     expect(screen.getByTestId("case-owner-c1").textContent).toBe("系统管理员");

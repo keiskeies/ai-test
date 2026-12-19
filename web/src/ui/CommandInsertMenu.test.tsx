@@ -37,12 +37,12 @@ function mount(over: Partial<Parameters<typeof CommandInsertMenu>[0]> = {}) {
 afterEach(() => cleanup());
 
 describe("G05 插入面板：分组来自 COMMAND_CATEGORIES，一条命令都不许丢", () => {
-  it("7 个分类头按表序渲染且带计数；命令行 = 各分类成员合计 = 29；「UI 列表导入」保留空组并写明暂无命令", () => {
+  it("7 个分类头按表序渲染且带计数；命令行 = 各分类成员合计 = 44；「UI 列表导入」保留空组并写明暂无命令", () => {
     mount();
     const heads = COMMAND_CATEGORIES.map((c) =>
       screen.getByTestId("cmd-insert-panel-cat-" + c.key).textContent);
-    expect(heads).toEqual(["浏览器操作（6）", "弹窗操作（2）", "元素操作（9）", "鼠标操作（6）",
-      "输入操作（4）", "流程控制（2）", "UI 列表导入（0）"]);
+    expect(heads).toEqual(["浏览器操作（8）", "弹窗操作（2）", "元素操作（19）", "鼠标操作（6）",
+      "输入操作（4）", "流程控制（5）", "UI 列表导入（0）"]);
     expect(panelCmdButtons().sort()).toEqual([...COMMAND_TYPES].sort());
     expect(screen.getByTestId("cmd-insert-panel-cat-list_import").parentElement?.textContent)
       .toContain("暂无命令");
@@ -79,7 +79,7 @@ describe("G05 插入面板：搜索真的能定位命令", () => {
     fireEvent.change(screen.getByTestId("cmd-insert-panel-search"), { target: { value: "拖" } });
     expect(panelCmdButtons()).toEqual(["drag"]);
     fireEvent.change(screen.getByTestId("cmd-insert-panel-search"), { target: { value: "存进变量" } });
-    expect(panelCmdButtons()).toEqual(["get_text", "get_attr"]);
+    expect(panelCmdButtons()).toEqual(["extract", "get_text", "get_attr"]);
     fireEvent.change(screen.getByTestId("cmd-insert-panel-search"), { target: { value: "assert_element" } });
     expect(panelCmdButtons()).toEqual(["assert_element"]);
   });

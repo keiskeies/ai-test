@@ -478,7 +478,7 @@ function TrackBody() {
                           <span data-testid={"tk-maint-created-" + r.date}>{r.created}</span>
                           <span style={{ display: "inline-block", height: 8, minWidth: 2,
                             width: Math.round((r.created / maintMax) * 120),
-                            background: "var(--tp-primary-400, #1677ff)", borderRadius: 2 }} />
+                            background: "var(--tp-primary-400, #1677ff)", borderRadius: "var(--tp-radius-xs)" }} />
                         </Space>) },
                     { title: "更新", key: "u", width: 220,
                       render: (_, r) => (
@@ -486,7 +486,7 @@ function TrackBody() {
                           <span data-testid={"tk-maint-updated-" + r.date}>{r.updated}</span>
                           <span style={{ display: "inline-block", height: 8, minWidth: 2,
                             width: Math.round((r.updated / maintMax) * 120),
-                            background: "var(--tp-primary-200, #91caff)", borderRadius: 2 }} />
+                            background: "var(--tp-primary-200, #91caff)", borderRadius: "var(--tp-radius-xs)" }} />
                         </Space>) },
                   ]} />
                 <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-maint-note">

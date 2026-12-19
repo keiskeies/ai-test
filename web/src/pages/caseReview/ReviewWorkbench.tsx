@@ -482,7 +482,9 @@ export default function ReviewWorkbench({
       if (nxt < 0) {
         // 后面评完了、前面还剩几条：光标没有可去的地方，就**原地不动**并说还剩几条。
         // 这里绝不关窗——人还在队列中间，关窗等于把人踢出去（他也无从知道前面那几条怎么回去）。
-        message.info((crossPage ? "已加载 " : "本页 ") + "还剩 " + left + " 条待评审");
+        message.info(crossPage
+          ? "已加载 " + nextQueue.length + " 条，还剩 " + left + " 条待评审"
+          : "本页还剩 " + left + " 条待评审");
         return;
       }
       setIndex(nxt);

@@ -7,7 +7,7 @@ import * as echarts from "echarts/core";
 import { BarChart, LineChart, PieChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { tpv } from "../../theme";
+import { tp, tpv } from "../../theme";
 
 echarts.use([BarChart, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
@@ -55,7 +55,7 @@ export function downloadChartImage(
   chart: ChartInstance, type: "png" | "jpeg", filename: string,
 ): boolean {
   const url = chart.getDataURL?.({
-    type, pixelRatio: 2, backgroundColor: "#ffffff",
+    type, pixelRatio: 2, backgroundColor: tp.exportCanvasBg,
   });
   if (!url) return false;
   const a = document.createElement("a");

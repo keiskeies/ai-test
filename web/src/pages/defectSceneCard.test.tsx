@@ -361,8 +361,9 @@ describe("D682 现场卡：UI/ADB 用例汇总节点的形状（真走查量到�
     mockScene(UI_CASE);
     renderCard();
     await settle();
-    const reasons = screen.getAllByTestId("defect-scene-shot-reason").map((e) => e.textContent);
-    expect(reasons).toEqual(["命令失败自动截图", "整案终态截图"]);
+    await waitFor(() => expect(
+      screen.getAllByTestId("defect-scene-shot-reason").map((e) => e.textContent),
+    ).toEqual(["命令失败自动截图", "整案终态截图"]));
   });
 
   it("取字节真失败只让那张图变一句话，断言表与另一张图照常在场", async () => {

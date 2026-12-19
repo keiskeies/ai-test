@@ -236,8 +236,10 @@ describe("CaseTypeTab（默认导出直挂）", () => {
     renderTab({ tab: PLAN_TYPE_TABS[0] }); // functional 页签
     await waitFor(() => expect(screen.getByTestId("plan-case-row-lkF")).not.toBeNull());
     // lkF 的结论来自 /functional-cases（result:"pass", executed:true）→ 精确画「通过」。
+    await waitFor(() => expect(
+      screen.getByTestId("plan-func-result-lkF").getAttribute("data-result"),
+    ).toBe("pass"));
     const fc = screen.getByTestId("plan-func-result-lkF");
-    expect(fc.getAttribute("data-result")).toBe("pass");
     expect(fc.textContent).toContain("通过");
     // lkF2/lkF3 不在结论映射里（不在前 200 条或没取到）→ 诚实画「—」，不拿 status 反推。
     expect(screen.getByTestId("plan-func-result-lkF2").getAttribute("data-result")).toBe("unknown");

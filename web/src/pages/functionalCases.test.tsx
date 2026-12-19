@@ -606,7 +606,7 @@ describe("功能用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "版本", "模块",
+    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "用例类型", "执行方式", "版本", "模块",
       "执行结果", "责任人", "自定义字段", "更新人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("自定义字段")]);
     await waitFor(() => expect(thead()).not.toContain("自定义字段"));

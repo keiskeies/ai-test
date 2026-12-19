@@ -11,7 +11,7 @@ import { useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Table, Tabs, Typography, message } from "antd";
 import { DeleteOutlined, PlusOutlined } from "../ui/icons";
 import ModalShell from "../ui/ModalShell";
-import { useSceneStore } from "./store";
+import { useSceneApi, useSceneStore } from "./store";
 import { parseCsv, type CsvParseResult } from "./csvUpload";
 import { downloadBlob } from "../api/ImportWizard";
 
@@ -48,6 +48,8 @@ export default function SceneVariablesModal({ open, onClose }: {
   onClose: () => void;
 }) {
   const readOnly = useSceneStore((s) => s.readOnly);
+  const api = useSceneApi();
+  const getSt = () => api.getState();
   const variables = useSceneStore((s) => s.variables);
   const varTypes = useSceneStore((s) => s.varTypes);
   const setVariables = useSceneStore((s) => s.setVariables);
@@ -79,7 +81,7 @@ export default function SceneVariablesModal({ open, onClose }: {
   const entries = Object.entries(variables);
 
   const writeVar = (i: number, key: string, val: string) => {
-    const st = useSceneStore.getState();
+    const st = getSt();
     const oldKey = Object.keys(st.variables)[i] ?? "";
     const next = Object.entries(st.variables);
     next[i] = [key, val];
@@ -92,14 +94,14 @@ export default function SceneVariablesModal({ open, onClose }: {
     setVarTypes(t);
   };
   const writeVarType = (i: number, type: string) => {
-    const key = Object.keys(useSceneStore.getState().variables)[i] ?? "";
-    const t = { ...useSceneStore.getState().varTypes };
+    const key = Object.keys(getSt().variables)[i] ?? "";
+    const t = { ...getSt().varTypes };
     if (type === "" || type === "constant") delete t[key];
     else t[key] = type;
     setVarTypes(t);
   };
   const removeVar = (i: number) => {
-    const st = useSceneStore.getState();
+    const st = getSt();
     const oldKey = Object.keys(st.variables)[i] ?? "";
     const next = Object.entries(st.variables);
     next.splice(i, 1);
@@ -109,7 +111,7 @@ export default function SceneVariablesModal({ open, onClose }: {
     setVarTypes(t);
   };
   const addVar = () => {
-    const st = useSceneStore.getState();
+    const st = getSt();
     const base = "var";
     let k = base; let n = 2;
     while (k in st.variables) k = base + n++;
@@ -118,7 +120,7 @@ export default function SceneVariablesModal({ open, onClose }: {
   const applyVarBatch = () => {
     const pairs = parsePairs(varBatch);
     if (pairs.length === 0) return;
-    const st = useSceneStore.getState();
+    const st = getSt();
     const next = { ...st.variables };
     for (const [k, v] of pairs) next[k] = v;
     setVariables(next);
@@ -137,7 +139,7 @@ export default function SceneVariablesModal({ open, onClose }: {
     try {
       const parsedJson = JSON.parse(await file.text()) as unknown;
       if (Array.isArray(parsedJson)) {
-        const st = useSceneStore.getState();
+        const st = getSt();
         const nextVars = { ...st.variables };
         const nextTypes = { ...st.varTypes };
         for (const item of parsedJson) {
@@ -151,7 +153,7 @@ export default function SceneVariablesModal({ open, onClose }: {
         setVariables(nextVars);
         setVarTypes(nextTypes);
       } else if (parsedJson && typeof parsedJson === "object") {
-        const st = useSceneStore.getState();
+        const st = getSt();
         const nextVars = { ...st.variables };
         for (const [k, v] of Object.entries(parsedJson as Record<string, unknown>)) {
           if (k.trim() === "") continue;
@@ -169,7 +171,7 @@ export default function SceneVariablesModal({ open, onClose }: {
   // 请求头
   const hdrEntries = Object.entries(headers);
   const writeHeader = (oldKey: string, key: string, val: string) => {
-    const st = useSceneStore.getState();
+    const st = getSt();
     const next: Record<string, string> = {};
     let placed = false;
     for (const [k, v] of Object.entries(st.headers)) {
@@ -180,12 +182,12 @@ export default function SceneVariablesModal({ open, onClose }: {
     setHeaders(next);
   };
   const removeHeader = (key: string) => {
-    const next = { ...useSceneStore.getState().headers };
+    const next = { ...getSt().headers };
     delete next[key];
     setHeaders(next);
   };
   const addHeader = () => {
-    const st = useSceneStore.getState();
+    const st = getSt();
     let k = "Header"; let n = 2;
     while (k in st.headers) k = "Header" + n++;
     setHeaders({ ...st.headers, [k]: "" });
@@ -193,7 +195,7 @@ export default function SceneVariablesModal({ open, onClose }: {
   const applyHdrBatch = () => {
     const pairs = parsePairs(hdrBatch);
     if (pairs.length === 0) return;
-    const next = { ...useSceneStore.getState().headers };
+    const next = { ...getSt().headers };
     for (const [k, v] of pairs) next[k] = v;
     setHeaders(next);
     setHdrBatch("");

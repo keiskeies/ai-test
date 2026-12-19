@@ -21,6 +21,7 @@ import {
   DeleteOutlined, PlusOutlined, ReloadOutlined, SendOutlined,
 } from "../../ui/icons";
 import EmptyState from "../../ui/EmptyState";
+import ModalShell from "../../ui/ModalShell";
 import RowActions from "../../ui/RowActions";
 import { SkeletonTable } from "../../ui/Skeleton";
 import { useAuth } from "../../auth/store";
@@ -162,7 +163,7 @@ function ReportEditorModal({
   }
 
   return (
-    <Modal open width={760} title={editing ? "编辑企业报表 · " + editing.name : "新建企业报表"}
+    <ModalShell open size="lg" title={editing ? "编辑企业报表 · " + editing.name : "新建企业报表"}
       onCancel={onClose} footer={(
         <Space wrap>
           <Button onClick={onClose}>取消</Button>
@@ -296,7 +297,7 @@ function ReportEditorModal({
             ) : null}
           </Space>
         </div>
-      </Modal>
+      </ModalShell>
   );
 }
 
@@ -614,7 +615,7 @@ export default function EnterpriseReports({ projectId }: { projectId: string }) 
       ) : null}
 
       {/* 预览：按已存内容现渲染；notes 原样上屏 */}
-      <Modal open={previewState != null} width={680} footer={null}
+      <ModalShell open={previewState != null} size="lg" footer={null}
         title={previewState ? "企业报表预览 · " + previewState.report.name : ""}
         onCancel={() => setPreviewState(null)}>
         {previewState ? (
@@ -638,10 +639,10 @@ export default function EnterpriseReports({ projectId }: { projectId: string }) 
             </div>
           ) : null
         ) : null}
-      </Modal>
+      </ModalShell>
 
       {/* 发送记录：只有真实发送成功才落账（stub 不真发不落账） */}
-      <Modal open={recordsState != null} width={640} footer={null}
+      <ModalShell open={recordsState != null} size="md" footer={null}
         title={recordsState ? "发送记录 · " + recordsState.report.name : ""}
         onCancel={() => setRecordsState(null)}>
         {recordsState ? (
@@ -674,10 +675,10 @@ export default function EnterpriseReports({ projectId }: { projectId: string }) 
             </Space>
           )
         ) : null}
-      </Modal>
+      </ModalShell>
 
       {/* 测试发送：stub 不真发；真实发送由后端 sent 字段决定，绝不谎称成功 */}
-      <Modal open={testSend != null} width={560}
+      <ModalShell open={testSend != null} size="md"
         title={testSend ? "测试发送 · " + testSend.report.name : ""}
         onCancel={() => setTestSend(null)} footer={(
           <Space>
@@ -729,10 +730,10 @@ export default function EnterpriseReports({ projectId }: { projectId: string }) 
             ) : null}
           </Space>
         ) : null}
-      </Modal>
+      </ModalShell>
 
       {/* 报表级定时配置（复用 schedule 的 report_email 主体） */}
-      <Modal open={scheduleState != null} width={560}
+      <ModalShell open={scheduleState != null} size="md"
         title={scheduleState ? "定时设置 · " + scheduleState.report.name : ""}
         onCancel={() => setScheduleState(null)} footer={(
           <Space>
@@ -794,7 +795,7 @@ export default function EnterpriseReports({ projectId }: { projectId: string }) 
             </Typography.Text>
           </Space>
         ) : null}
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

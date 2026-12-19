@@ -81,6 +81,9 @@ const base: Handler = (url, method) => {
   if (url.includes("/defect-links")) return { status: 200, json: DEFECT_BODY };
   if (url.includes("/relations")) return { status: 200, json: RELATION_BODY };
   if (url.includes("/attachments")) return { status: 200, json: ATTACH_BODY };
+  if (/\/case-reviews\/[^/]+\/cases\/[^/]+\/results/.test(url) && method === "GET") {
+    return { status: 200, json: { items: [] } };
+  }
   if (url.includes("/results") && method === "POST") {
     return { status: 200, json: row({ case_id: caseIdIn(url), result: "pass" }) };
   }
@@ -163,7 +166,8 @@ async function until(cond: () => boolean, what: string): Promise<void> {
     if (cond()) return;
     await new Promise((r) => { setTimeout(r, 10); });
   }
-  throw new Error("等待超时：" + what);
+  throw new Error("等待超时：" + what + " | toasts=" + toasts()
+    + " | progress=" + txt("rw-progress") + " | posts=" + posts.length);
 }
 
 const byId = (id: string): HTMLElement | null => document.querySelector(`[data-testid="${id}"]`);

@@ -240,7 +240,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
     // .tp-fill 的扣减（topbar 56 + pagePad 16×2 = 88px）走 token 体系；
     // min-height 覆写回 560：画布 + 右栏 + 底部面板的最低可用高度比通用 480 更高
     <div data-testid="page-scene-editor" className="tp-fill" style={fullscreen
-      ? { position: "fixed", inset: 0, zIndex: 1200, background: "var(--tp-bg-layout)",
+      ? { position: "fixed", inset: 0, zIndex: "var(--tp-z-fullscreen)", background: "var(--tp-bg-layout)",
         padding: 12, minHeight: 0 }
       : { minHeight: 560 }} data-fullscreen={fullscreen ? "1" : "0"}>
       {readOnly && (

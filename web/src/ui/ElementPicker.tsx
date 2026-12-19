@@ -172,7 +172,7 @@ export default function ElementPicker({ value, onPick, testIdBase = "el-pick" }:
             <Input data-testid={testIdBase + "-new-name"} size="small" maxLength={200} value={cName} autoFocus
               placeholder="元素名（项目内唯一）" onChange={(e) => setCName(e.target.value)} />
             <Select data-testid={testIdBase + "-new-type"} size="small" style={{ width: "100%" }} value={cType}
-              options={TYPE_OPTIONS} onChange={setCType} />
+              listHeight={420} options={TYPE_OPTIONS} onChange={setCType} />
             <Input data-testid={testIdBase + "-new-locator"} size="small" maxLength={500} value={cLocator}
               placeholder="定位表达式，如 #submit-btn"
               onChange={(e) => CLocator(e.target.value)} onPressEnter={() => void submitCreate()} />
