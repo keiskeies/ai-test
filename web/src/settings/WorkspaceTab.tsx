@@ -22,10 +22,11 @@ import { FilterBar } from "../ui/Toolbar";
 import { get } from "../api/client";
 import { orgApi, type OrgItem } from "../api/org";
 import {
-  WORKSPACE_ROLE_OPTIONS, WS_ROLE_LABEL, quotaApi, workspaceApi,
+  WORKSPACE_ROLE_OPTIONS, WS_ROLE_LABEL, workspaceApi,
   type WorkspaceGroupItem, type WorkspaceItem, type WorkspaceMemberRow, type WorkspaceProjectRow,
-  type WorkspaceRole,
+  type WorkspaceRole, type WorkspaceProjectMemberAddResult,
 } from "../api/workspaces";
+import { ROLE_LABELS } from "../api/personal";
 import { QuotaEditDrawer } from "./QuotaTab";
 
 interface ProjectLite {
@@ -73,7 +74,7 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [editing, setEditing] = useState<WorkspaceItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [orgs, setOrgs] = useState<OrgItem[]>([]);
-  const [form] = Form.useForm<{ org_id: string; name: string }>();
+  const [form] = Form.useForm<{ org_id: string; name: string; description?: string }>();
 
   const [memberWs, setMemberWs] = useState<WorkspaceItem | null>(null);
   const [members, setMembers] = useState<WorkspaceMemberRow[]>([]);
@@ -85,6 +86,11 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [memberGroupIds, setMemberGroupIds] = useState<string[] | undefined>(undefined);
   const [memberQ, setMemberQ] = useState("");
   const [memberPage, setMemberPage] = useState(1);
+  // 0138：成员批量加入项目（候选只含当前调用者在该项目持 project:member:manage 的空间内项目）。
+  const [memberProjects, setMemberProjects] = useState<WorkspaceProjectRow[]>([]);
+  const [addProjectId, setAddProjectId] = useState<string | undefined>(undefined);
+  const [addProjectRole, setAddProjectRole] = useState("MEMBER");
+  const [addProjectResult, setAddProjectResult] = useState<WorkspaceProjectMemberAddResult | null>(null);
   // 勾选键是 Table rowKey=id（成员行 id）；批量移出接口要的是 user_id，提交前按 members 映射。
   const [selectedMemberRowIds, setSelectedMemberRowIds] = useState<string[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -134,7 +140,7 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
 
   const openEdit = (ws: WorkspaceItem) => {
     setEditing(ws);
-    form.setFieldsValue({ org_id: ws.org_id, name: ws.name });
+    form.setFieldsValue({ org_id: ws.org_id, name: ws.name, description: ws.description ?? "" });
     setOpen(true);
   };
 
@@ -143,10 +149,12 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     setSaving(true);
     try {
       if (editing) {
-        await workspaceApi.update(editing.id, values.name);
+        await workspaceApi.update(editing.id, values.name, values.description ?? "");
         message.success("工作空间已更新");
       } else {
-        await workspaceApi.create({ org_id: values.org_id, name: values.name });
+        await workspaceApi.create({
+          org_id: values.org_id, name: values.name, description: values.description ?? "",
+        });
         message.success("工作空间已创建");
       }
       setOpen(false);
@@ -179,6 +187,10 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     setMemberWs(ws);
     setMembers([]);
     setMemberGroups([]);
+    setMemberProjects([]);
+    setAddProjectId(undefined);
+    setAddProjectRole("MEMBER");
+    setAddProjectResult(null);
     setAccount("");
     setRole("WORKSPACE_MEMBER");
     setMemberGroupIds(undefined);
@@ -190,11 +202,45 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     void workspaceApi.workspaceGroups(ws.id)
       .then((r) => setMemberGroups(r.items ?? []))
       .catch(() => setMemberGroups([]));
+    if (canManage(ws)) {
+      // 0138：可加入的项目候选只在可管理时取；can_manage_members 由后端逐项目投影。
+      void workspaceApi.projects(ws.id)
+        .then((r) => setMemberProjects(r.items ?? []))
+        .catch(() => setMemberProjects([]));
+    }
     try {
       setMembers((await workspaceApi.members(ws.id)).items);
     } catch {
       // 403/404 已由 client 提示
     }
+  };
+
+  /** 0138：把勾选的成员批量加入所选项目（逐条回执，失败不静默吞）。 */
+  const addSelectedMembersToProject = async () => {
+    if (!memberWs || !addProjectId) {
+      message.warning("先选一个目标项目");
+      return;
+    }
+    const userIds = members
+      .filter((m) => selectedMemberRowIds.includes(m.id))
+      .map((m) => m.user_id);
+    if (userIds.length === 0) return;
+    setMemberBusy(true);
+    try {
+      const r = await workspaceApi.addMembersToProject(
+        memberWs.id, addProjectId, userIds, addProjectRole,
+      );
+      setAddProjectResult(r);
+      if (r.failed > 0) {
+        message.warning("已加入 " + r.added + " 名，" + r.failed + " 名失败（见抽屉内提示）");
+      } else if (r.skipped > 0) {
+        message.warning("已加入 " + r.added + " 名，" + r.skipped + " 名已是项目成员");
+      } else {
+        message.success("已加入项目：" + r.added + " 名");
+      }
+    } catch {
+      // 403（缺 project:member:manage）/ 409（项目不在本空间）/ 404 由 client 统一提示
+    } finally { setMemberBusy(false); }
   };
 
   const reloadMembers = async (wsId: string) => {
@@ -369,6 +415,19 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     [memberGroups],
   );
 
+  // 0138：可加入的项目候选——只列当前调用者能管成员的空间内项目（后端逐项目投影）。
+  const addProjectOptions = useMemo(
+    () => memberProjects.filter((p) => p.can_manage_members === true)
+      .map((p) => ({ value: p.id, label: p.name })),
+    [memberProjects],
+  );
+  const addProjectRoleOptions = useMemo(
+    () => ["MEMBER", "READONLY", "PROJECT_ADMIN"].map((v) => ({
+      value: v, label: ROLE_LABELS[v] ?? v,
+    })),
+    [],
+  );
+
   const memberPageCount = Math.max(1, Math.ceil(filteredMembers.length / MEMBER_PAGE_SIZE));
   const safeMemberPage = Math.min(memberPage, memberPageCount);
 
@@ -398,6 +457,12 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     {
       title: "工作空间", dataIndex: "name", key: "name",
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: "描述", dataIndex: "description", key: "description", width: 200, ellipsis: true,
+      render: (v: string | null | undefined) => (
+        <span className="tp-text-sm" title={v ?? undefined}>{v || "—"}</span>
+      ),
     },
     {
       title: "所属组织", dataIndex: "org_name", key: "org", width: 160,
@@ -486,6 +551,10 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
           <Form.Item name="name" label="名称" rules={[{ required: true, message: "空间名称必填" }]}>
             <Input data-testid="ws-name" maxLength={200} placeholder="例如：研发一组" />
           </Form.Item>
+          <Form.Item name="description" label="描述">
+            <Input.TextArea data-testid="ws-description" rows={3} maxLength={1000}
+              placeholder="可选；说明这个空间的用途" />
+          </Form.Item>
         </Form>
       </Modal>
 
@@ -513,6 +582,18 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 <Button danger data-testid="ws-member-batch-remove"
                   onClick={removeSelectedMembers}>移出所选（{selectedMemberRowIds.length}）</Button>
               )}
+              {selectedMemberRowIds.length > 0 && addProjectOptions.length > 0 && (
+                <Space size={6} wrap data-testid="ws-member-add-project-bar">
+                  <Select style={{ width: 180 }} showSearch optionFilterProp="label"
+                    placeholder="加入项目（空间内）" data-testid="ws-member-add-project-select"
+                    value={addProjectId} onChange={setAddProjectId} options={addProjectOptions} />
+                  <Select style={{ width: 120 }} data-testid="ws-member-add-project-role"
+                    value={addProjectRole} onChange={setAddProjectRole}
+                    options={addProjectRoleOptions} />
+                  <Button data-testid="ws-member-add-project" loading={memberBusy}
+                    onClick={() => void addSelectedMembersToProject()}>加入项目</Button>
+                </Space>
+              )}
             </Space>
           )}
           <div style={{ marginBottom: 8 }}>
@@ -527,6 +608,27 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
               )}
             </Space>
           </div>
+          {addProjectResult && (
+            <Alert
+              type={addProjectResult.failed > 0 ? "warning" : "info"} showIcon closable
+              style={{ marginBottom: 8 }} data-testid="ws-member-add-project-result"
+              onClose={() => setAddProjectResult(null)}
+              message={"加入项目结果：成功 " + addProjectResult.added + " 条，已存在 "
+                + addProjectResult.skipped + " 条，失败 " + addProjectResult.failed + " 条"}
+              description={(
+                <div>
+                  {addProjectResult.items.map((it) => (
+                    <div key={it.user_id} data-testid={"ws-member-add-project-item-" + it.user_id}>
+                      {(it.account ?? it.user_id) + "：" + (it.status === "added"
+                        ? "已加入项目"
+                        : it.status === "already_member"
+                          ? (it.reason ?? "已是项目成员")
+                          : (it.reason ?? "失败"))}
+                    </div>
+                  ))}
+                </div>
+              )} />
+          )}
           {memberNotice && (
             <Alert type={memberNotice.failures.length || memberNotice.notMember.length ? "warning" : "info"}
               showIcon closable style={{ marginBottom: 8 }} data-testid="ws-member-notice"

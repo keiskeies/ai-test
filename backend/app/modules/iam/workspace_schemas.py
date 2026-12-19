@@ -22,6 +22,8 @@ class WorkspaceIn(BaseModel):
     # 新建口仅系统管理员（与 org_create 同口径）。
     org_id: str
     name: str = Field(min_length=1, max_length=200)
+    # 0138：描述（对齐 MS SystemWorkspace 的名称+描述；可空 = 未填写）。
+    description: str | None = Field(default=None, max_length=1000)
 
 
 class WorkspaceListIn(BaseModel):
@@ -34,6 +36,8 @@ class WorkspaceOut(BaseModel):
     org_id: str
     org_name: str | None = None
     name: str
+    # 0138：描述（存量行无存值 → null，UI 画 —）。
+    description: str | None = None
     member_count: int = 0
     project_count: int = 0
     # 系统管理员 = SYSTEM_ADMIN；空间管理员/成员 = WORKSPACE_ADMIN/WORKSPACE_MEMBER；
@@ -47,9 +51,10 @@ class WorkspaceGetIn(BaseModel):
 
 
 class WorkspaceUpdateIn(BaseModel):
-    # workspace 表只有 name 可改（无 status/description 列，本轮不加列）。
+    # 0138：name 变为可选（None = 不改名，保留原校验长度）；description None = 不改、空串 = 清除。
     workspace_id: str
-    name: str = Field(min_length=1, max_length=200)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
 
 
 class WorkspaceDeleteIn(BaseModel):
@@ -99,6 +104,32 @@ class WorkspaceMemberBatchRemoveIn(BaseModel):
     user_ids: list[str] = Field(min_length=1, max_length=200)
 
 
+class WorkspaceMemberAddToProjectIn(BaseModel):
+    """0138：把本空间成员批量加入某项目（target_project_id 必须在空间内；无顶层 project_id）。"""
+
+    workspace_id: str
+    target_project_id: str
+    user_ids: list[str] = Field(min_length=1, max_length=200)
+    # 项目角色（内置或该项目自定义角色，服务端校验）；缺省 MEMBER。
+    role_code: str = Field(default="MEMBER", min_length=1, max_length=32)
+
+
+class WorkspaceProjectMemberAddItem(BaseModel):
+    user_id: str
+    account: str | None = None
+    # added / already_member / failed
+    status: str
+    reason: str | None = None
+
+
+class WorkspaceProjectMemberAddOut(BaseModel):
+    target_project_id: str
+    added: int = 0
+    skipped: int = 0
+    failed: int = 0
+    items: list[WorkspaceProjectMemberAddItem] = Field(default_factory=list)
+
+
 class WorkspaceMemberBatchFailure(BaseModel):
     account: str | None = None
     user_id: str | None = None
@@ -121,6 +152,9 @@ class WorkspaceProjectOut(BaseModel):
     status: str = "normal"
     # 6.2 软告警通道：仅 assign 回显时有意义（项目数软超限提示）；列表里恒为 None。
     quota_warning: str | None = None
+    # 0138：当前调用者是否能在该项目上管理成员（project:member:manage）。
+    # 成员抽屉「批量加入项目」的项目候选按它过滤——不给按下去必然 403 的假门。
+    can_manage_members: bool = False
 
 
 class WorkspaceProjectAssignIn(BaseModel):

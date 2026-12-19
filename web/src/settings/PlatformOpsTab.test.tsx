@@ -14,7 +14,7 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import { IntegrationsSection, PluginsSection, PoolsSection } from "./PlatformOpsTab";
+import { IntegrationsSection, PluginsSection, PoolsSection, SystemPoolsSection, SystemPluginsSection } from "./PlatformOpsTab";
 
 // 2026-12-02：三块各自独立成页，聚合组件已删除；测试仍按「三块同屏」钉接口契约，
 // 这里在测试内组合，不把聚合器加回生产代码。
@@ -44,6 +44,15 @@ const PLUG = {
   description: null, config: '{"brokers":[]}', enabled: true, loadable: false,
   created_by: "u1", created_at: null, updated_at: null,
 };
+const SYS_POOL = {
+  id: "sp1", project_id: null, name: "系统池", kind: "api", description: null,
+  capacity: 6, enabled: true, created_by: "u1", created_at: null, updated_at: null,
+};
+const SYS_PLUG = {
+  id: "spl1", project_id: null, name: "sys-kafka", kind: "protocol", version: "1.0.0",
+  description: null, config: '{"a":1}', enabled: true, loadable: false,
+  created_by: "u1", created_at: null, updated_at: null,
+};
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -56,6 +65,39 @@ beforeEach(() => {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ url, method, body });
+    // 0138 系统级（必须先于项目级判，因路径同样含 /resource-pools /plugins）
+    if (url.endsWith("/service-integrations/i1/test") && method === "POST") {
+      return resp(200, { ok: true, message: "服务可达（HEAD HTTP 200）", http_status: 200, authenticated: true });
+    }
+    if (url.includes("/system/resource-pools") && method === "GET") return resp(200, { items: [SYS_POOL] });
+    if (url.endsWith("/system/resource-pools") && method === "POST") {
+      return resp(201, { ...SYS_POOL, id: "sp9", ...body });
+    }
+    if (url.includes("/system/resource-pools/") && method === "PATCH") {
+      return resp(200, { ...SYS_POOL, ...body });
+    }
+    if (url.includes("/system/resource-pools/") && url.endsWith("/status")) {
+      return resp(200, { ...SYS_POOL, enabled: body.enabled });
+    }
+    if (url.includes("/system/resource-pools/") && url.endsWith("/delete")) {
+      return resp(200, { ok: true });
+    }
+    if (url.endsWith("/system/plugins/meta")) {
+      return resp(200, { kinds: ["protocol", "assertion"], note: "插件清单只做登记：没有动态装载点。" });
+    }
+    if (url.includes("/system/plugins") && method === "GET") return resp(200, { items: [SYS_PLUG] });
+    if (url.endsWith("/system/plugins") && method === "POST") {
+      return resp(201, { ...SYS_PLUG, id: "spl9", ...body });
+    }
+    if (url.includes("/system/plugins/") && method === "PATCH") {
+      return resp(200, { ...SYS_PLUG, ...body });
+    }
+    if (url.includes("/system/plugins/") && url.endsWith("/status")) {
+      return resp(200, { ...SYS_PLUG, enabled: body.enabled });
+    }
+    if (url.includes("/system/plugins/") && url.endsWith("/delete")) {
+      return resp(200, { ok: true });
+    }
     if (url.includes("/service-integrations/meta")) return resp(200, { kinds: ["github", "gitlab", "gitee"] });
     if (url.includes("/service-integrations?") && method === "GET") return resp(200, { items: [INT] });
     if (url.endsWith("/service-integrations") && method === "POST") {
@@ -191,5 +233,81 @@ describe("平台运维", () => {
     expect(screen.queryByTestId("pool-row-actions")).toBeNull();
     expect(screen.queryByTestId("plugin-row-actions")).toBeNull();
     expect((screen.getByTestId("si-toggle-i1") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // ── 0138：连通性测试（手动触发，结果上屏） ──
+  it("连通性测试：行菜单点「测试连接」→ POST /test（body 逐字）并把结果上屏", async () => {
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
+    await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
+    expect(screen.queryByTestId("si-test")).toBeNull();
+    await openRowMenu("si");
+    fireEvent.click(screen.getByTestId("si-test"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/service-integrations/i1/test"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({ project_id: "p1", integration_id: "i1" });
+    });
+    const result = await screen.findByTestId("si-test-result");
+    expect(result.textContent).toContain("服务可达（HEAD HTTP 200）");
+    expect(result.textContent).toContain("主仓库");
+  });
+
+  it("READONLY 行菜单不存在：不会渲染「测试连接」假入口", async () => {
+    render(<PlatformOpsAll projectId="p1" perms={["*:read"]} />);
+    await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
+    expect(screen.queryByTestId("si-row-actions")).toBeNull();
+    expect(screen.queryByTestId("si-test")).toBeNull();
+  });
+});
+
+describe("0138 系统级资源池 / 插件", () => {
+  it("系统级资源池：独立列表 + 新建 body 不含 project_id + 启停/删除走 /system/*", async () => {
+    render(<SystemPoolsSection perms={FULL} />);
+    await waitFor(() => expect(screen.getByText("系统池")).toBeTruthy());
+    expect(calls.some((c) => c.method === "GET" && c.url.includes("/system/resource-pools"))).toBe(true);
+    fireEvent.click(screen.getByTestId("sys-pool-new"));
+    fireEvent.change(screen.getByTestId("sys-pool-name"), { target: { value: "新系统池" } });
+    fireEvent.click(screen.getByTestId("sys-pool-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/system/resource-pools"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({ name: "新系统池", kind: "local", capacity: 1 });
+      expect(c!.body as Record<string, unknown>).not.toHaveProperty("project_id");
+    });
+    const sw = await screen.findByTestId("sys-pool-toggle-sp1");
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls.some((c) =>
+      c.url.endsWith("/system/resource-pools/sp1/status")
+      && (c.body as { pool_id?: string }).pool_id === "sp1")).toBe(true));
+    fireEvent.click(screen.getByTestId("sys-pool-row-actions-more"));
+    await waitFor(() => expect(screen.getByTestId("sys-pool-del")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("sys-pool-del"));
+    await waitFor(() => expect(calls.some((c) =>
+      c.method === "POST" && c.url.endsWith("/system/resource-pools/sp1/delete"))).toBe(true));
+  });
+
+  it("系统级插件：装载列恒「未装载」；config 非 JSON 前端拦下且不发 POST", async () => {
+    render(<SystemPluginsSection perms={FULL} />);
+    await waitFor(() => expect(screen.getByText("sys-kafka")).toBeTruthy());
+    expect(screen.getByTestId("sys-plugin-unloaded").textContent).toBe("未装载");
+    expect(screen.getByText(/没有动态装载点/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("sys-plugin-new"));
+    fireEvent.change(screen.getByTestId("sys-plugin-name"), { target: { value: "坏系统插件" } });
+    fireEvent.change(screen.getByTestId("sys-plugin-config"), { target: { value: "{oops" } });
+    fireEvent.click(screen.getByTestId("sys-plugin-save"));
+    await waitFor(() => expect(screen.getByText("配置必须是合法 JSON")).toBeTruthy());
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/system/plugins"))).toBe(false);
+  });
+
+  it("系统级只读：不渲染新建/编辑/删除/⋯，启停开关按不动", async () => {
+    render(<><SystemPoolsSection perms={["*:read"]} /><SystemPluginsSection perms={["*:read"]} /></>);
+    await waitFor(() => expect(screen.getByText("系统池")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("sys-kafka")).toBeTruthy());
+    expect(screen.queryByTestId("sys-pool-new")).toBeNull();
+    expect(screen.queryByTestId("sys-plugin-new")).toBeNull();
+    expect(screen.queryByTestId("sys-pool-row-actions")).toBeNull();
+    expect(screen.queryByTestId("sys-plugin-row-actions")).toBeNull();
+    expect((screen.getByTestId("sys-pool-toggle-sp1") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("sys-plugin-toggle-spl1") as HTMLButtonElement).disabled).toBe(true);
   });
 });

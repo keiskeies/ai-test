@@ -13,19 +13,25 @@
 """
 from __future__ import annotations
 
+from sqlalchemy import bindparam, text
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import new_id
 from app.core.errors import ApiError
+from app.core.permissions import match_perm
 from app.core.service import service
+from app.modules.iam import project_services
 from app.modules.iam import workspace_schemas as schemas
 from app.modules.iam.access import workspace_caps, workspace_role
 from app.modules.iam.models import (
     WORKSPACE_ROLES,
+    CustomRole,
     Org,
     Project,
+    ProjectMember,
+    RoleTemplate,
     User,
     UserGroup,
     UserGroupMember,
@@ -34,6 +40,7 @@ from app.modules.iam.models import (
     WorkspaceQuota,
 )
 from app.modules.iam.quota_services import check_quota
+from app.modules.iam.roles import role_by_code
 
 
 def _forbidden() -> ApiError:
@@ -163,11 +170,41 @@ async def _admin_count(db: AsyncSession, workspace_id: str) -> int:
 
 
 def _ws_out(ws: Workspace, org_name: str | None, member_count: int, project_count: int,
-            my_role: str | None) -> schemas.WorkspaceOut:
+            my_role: str | None, description: str | None = None) -> schemas.WorkspaceOut:
     return schemas.WorkspaceOut(
         id=ws.id, org_id=ws.org_id, org_name=org_name, name=ws.name,
+        description=description,
         member_count=member_count, project_count=project_count,
         my_role=my_role, created_at=ws.created_at,
+    )
+
+
+# 0138：workspace.description 列由迁移 0138 落库；iam/models.py 不在本车道文件所有权内，
+# 在这里用表名 SQL 读写该列（与 dashboard_services 跨表 SQL 同口径），避免动公共模型文件。
+# NEEDS SHARED: iam/models.py 给 Workspace 补 description 映射后，可把这三处 SQL 换回 ORM 属性。
+async def _desc_map(db: AsyncSession, workspace_ids: list[str]) -> dict[str, str | None]:
+    if not workspace_ids:
+        return {}
+    rows = (await db.execute(
+        text("SELECT id, description FROM workspace WHERE id IN :ids").bindparams(
+            bindparam("ids", expanding=True)),
+        {"ids": list(workspace_ids)},
+    )).all()
+    return {r[0]: r[1] for r in rows}
+
+
+def _norm_description(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    s = raw.strip()
+    return s or None
+
+
+async def _write_description(db: AsyncSession, workspace_id: str,
+                             description: str | None) -> None:
+    await db.execute(
+        text("UPDATE workspace SET description = :d WHERE id = :id"),
+        {"d": description, "id": workspace_id},
     )
 
 
@@ -206,7 +243,8 @@ async def workspace_list(payload: schemas.WorkspaceListIn, ctx) -> dict:
             stmt = stmt.where(Workspace.org_id == payload.org_id)
         rows = (await db.execute(
             stmt.order_by(Workspace.created_at.desc(), Workspace.id.desc()))).all()
-        items = [_ws_out(w, on, int(mc), int(pc), "SYSTEM_ADMIN")
+        descs = await _desc_map(db, [w.id for w, *_rest in rows])
+        items = [_ws_out(w, on, int(mc), int(pc), "SYSTEM_ADMIN", descs.get(w.id))
                  for w, on, mc, pc in rows]
     else:
         stmt = (
@@ -221,7 +259,8 @@ async def workspace_list(payload: schemas.WorkspaceListIn, ctx) -> dict:
             stmt = stmt.where(Workspace.org_id == payload.org_id)
         rows = (await db.execute(
             stmt.order_by(Workspace.created_at.desc(), Workspace.id.desc()))).all()
-        items = [_ws_out(w, on, int(mc), int(pc), role)
+        descs = await _desc_map(db, [w.id for w, *_rest in rows])
+        items = [_ws_out(w, on, int(mc), int(pc), role, descs.get(w.id))
                  for w, on, mc, pc, role in rows]
     return {"items": [x.model_dump() for x in items]}
 
@@ -237,8 +276,9 @@ async def workspace_get(payload: schemas.WorkspaceGetIn, ctx) -> dict:
     db = ctx.db
     ws = await _require_read(db, ctx, payload.workspace_id)
     mc, pc = await _ws_counts(db, ws.id)
+    descs = await _desc_map(db, [ws.id])
     return _ws_out(ws, await _org_name(db, ws.org_id), mc, pc,
-                   await _role_of(db, ctx, ws.id)).model_dump()
+                   await _role_of(db, ctx, ws.id), descs.get(ws.id)).model_dump()
 
 
 @service(
@@ -261,15 +301,19 @@ async def workspace_create(payload: schemas.WorkspaceIn, ctx) -> dict:
     if dup is not None:
         raise ApiError("conflict", "同组织下已有同名工作空间", 409, {"name": payload.name})
     ws = Workspace(id=new_id(), org_id=org.id, name=payload.name)
+    desc = _norm_description(payload.description)
     db.add(ws)
     db.add(WorkspaceMember(workspace_id=ws.id, user_id=ctx.user_id, role_code="WORKSPACE_ADMIN"))
+    await db.flush()
+    if desc is not None:
+        await _write_description(db, ws.id, desc)
     await db.commit()
-    return _ws_out(ws, org.name, 1, 0, "SYSTEM_ADMIN").model_dump()
+    return _ws_out(ws, org.name, 1, 0, "SYSTEM_ADMIN", desc).model_dump()
 
 
 @service(
     perm="system:workspace:update", effect="write", name="workspace_update",
-    description="改工作空间名称（系统管理员或该空间管理员）",
+    description="改工作空间名称与描述（系统管理员或该空间管理员）",
     http={"method": "POST", "path": "/system/workspaces/update", "tags": ["system"]},
     tool=False, dynamic_perm=True,
 )
@@ -277,17 +321,22 @@ async def workspace_update(payload: schemas.WorkspaceUpdateIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
     ws = await _require_cap(db, ctx, payload.workspace_id, "system:workspace:update")
-    if payload.name != ws.name:
+    if payload.name is not None and payload.name != ws.name:
         dup = (await db.execute(select(Workspace.id).where(
             Workspace.org_id == ws.org_id, Workspace.name == payload.name,
             Workspace.id != ws.id))).scalar_one_or_none()
         if dup is not None:
             raise ApiError("conflict", "同组织下已有同名工作空间", 409, {"name": payload.name})
         ws.name = payload.name
+    desc = _norm_description(payload.description) if payload.description is not None else None
+    if payload.description is not None:
+        await _write_description(db, ws.id, desc)
     await db.commit()
+    if payload.description is None:
+        desc = (await _desc_map(db, [ws.id])).get(ws.id)
     mc, pc = await _ws_counts(db, ws.id)
     return _ws_out(ws, await _org_name(db, ws.org_id), mc, pc,
-                   await _role_of(db, ctx, ws.id)).model_dump()
+                   await _role_of(db, ctx, ws.id), desc).model_dump()
 
 
 @service(
@@ -541,6 +590,90 @@ async def workspace_member_batch_remove(payload: schemas.WorkspaceMemberBatchRem
 
 
 @service(
+    perm="system:workspace:member:manage", effect="write",
+    name="workspace_member_batch_add_project",
+    description="把本空间成员批量加入空间内某项目（逐条结果；目标项目必须在空间内；"
+                "非系统管理员需在该项目持有 project:member:manage）",
+    http={"method": "POST", "path": "/system/workspaces/members/add-to-project",
+          "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_batch_add_project(
+        payload: schemas.WorkspaceMemberAddToProjectIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_cap(db, ctx, payload.workspace_id,
+                            "system:workspace:member:manage")
+    proj = (await db.execute(select(Project).where(
+        Project.id == payload.target_project_id,
+        Project.deleted_at.is_(None)))).scalar_one_or_none()
+    if proj is None:
+        raise ApiError("not_found", "项目不存在", 404,
+                       {"project_id": payload.target_project_id})
+    # 项目越权防护一：治理目标必须属于当前工作空间（不能借空间口给别人空间/未归属的项目加人）。
+    if proj.workspace_id != ws.id:
+        raise ApiError("project_not_in_workspace", "目标项目不在该工作空间下", 409,
+                       {"target_project_id": payload.target_project_id})
+    # 项目越权防护二：非系统管理员还必须在该项目持有成员管理位（空间角色不自动获得项目权限）。
+    if not ctx.is_system_admin:
+        caller = await db.get(User, ctx.user_id)
+        if caller is None:
+            raise _forbidden()
+        proj_perms = await project_services.perms_for(db, caller, proj.id)
+        if not match_perm(proj_perms, "project:member:manage"):
+            raise ApiError("insufficient_permission", "缺少权限：project:member:manage", 403,
+                           {"perm": "project:member:manage"})
+    # 角色校验与项目成员接口同口径（内置模板 / 快照模板 / 本项目自定义角色）。
+    role_code = payload.role_code
+    if role_by_code(role_code) is None:
+        tpl_codes = set((await db.execute(select(RoleTemplate.code))).scalars().all())
+        custom_codes = set((await db.execute(select(CustomRole.code).where(
+            CustomRole.project_id == proj.id))).scalars().all())
+        if role_code not in tpl_codes | custom_codes:
+            raise ApiError("not_found", "角色不存在", 404, {"role_code": role_code})
+    uids = list(dict.fromkeys(payload.user_ids))
+    users = {u.id: u for u in (await db.execute(
+        select(User).where(User.id.in_(uids)))).scalars().all()}
+    ws_member_ids = set((await db.execute(select(WorkspaceMember.user_id).where(
+        WorkspaceMember.workspace_id == ws.id,
+        WorkspaceMember.user_id.in_(uids)))).scalars().all())
+    existing_member_ids = set((await db.execute(select(ProjectMember.user_id).where(
+        ProjectMember.project_id == proj.id,
+        ProjectMember.user_id.in_(uids)))).scalars().all())
+    added = 0
+    skipped = 0
+    failed = 0
+    items: list[schemas.WorkspaceProjectMemberAddItem] = []
+    for uid in uids:
+        u = users.get(uid)
+        if u is None:
+            failed += 1
+            items.append(schemas.WorkspaceProjectMemberAddItem(
+                user_id=uid, status="failed", reason="用户不存在"))
+            continue
+        if uid not in ws_member_ids:
+            failed += 1
+            items.append(schemas.WorkspaceProjectMemberAddItem(
+                user_id=uid, account=u.account, status="failed",
+                reason="不是本工作空间成员，已跳过"))
+            continue
+        if uid in existing_member_ids:
+            skipped += 1
+            items.append(schemas.WorkspaceProjectMemberAddItem(
+                user_id=uid, account=u.account, status="already_member",
+                reason="已是项目成员，未改动角色"))
+            continue
+        db.add(ProjectMember(project_id=proj.id, user_id=uid, role_code=role_code))
+        added += 1
+        items.append(schemas.WorkspaceProjectMemberAddItem(
+            user_id=uid, account=u.account, status="added"))
+    await db.commit()
+    return schemas.WorkspaceProjectMemberAddOut(
+        target_project_id=proj.id, added=added, skipped=skipped, failed=failed,
+        items=items).model_dump()
+
+
+@service(
     perm="system:workspace:read", effect="read", name="workspace_project_list",
     description="工作空间下的项目列表（系统管理员或任意空间成员；只列治理信息）",
     http={"method": "POST", "path": "/system/workspaces/projects/query", "tags": ["system"]},
@@ -554,9 +687,20 @@ async def workspace_project_list(payload: schemas.WorkspaceProjectListIn, ctx) -
         select(Project).where(Project.workspace_id == ws.id)
         .order_by(Project.created_at.desc(), Project.id.desc())
     )).scalars().all()
-    return {"items": [schemas.WorkspaceProjectOut(
-        id=p.id, name=p.name, description=p.description, status=p.status).model_dump()
-        for p in rows]}
+    item_user = None if ctx.is_system_admin else await db.get(User, ctx.user_id)
+    items: list[dict] = []
+    for p in rows:
+        if ctx.is_system_admin:
+            can_manage = True
+        elif item_user is None:
+            can_manage = False
+        else:
+            perms = await project_services.perms_for(db, item_user, p.id)
+            can_manage = match_perm(perms, "project:member:manage")
+        items.append(schemas.WorkspaceProjectOut(
+            id=p.id, name=p.name, description=p.description, status=p.status,
+            can_manage_members=can_manage).model_dump())
+    return {"items": items}
 
 
 @service(

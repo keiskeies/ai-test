@@ -8,13 +8,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import ipaddress
 import json
 import re
 import smtplib
+import socket
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
+import httpx
 from sqlalchemy import or_, select, text
 
 from app.core.errors import ApiError, OkOut
@@ -70,6 +73,9 @@ _HEX_COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{6})?$")
 # SMTP 出站超时（秒）：测试连接在 asyncio.to_thread 里跑，必须有界，避免服务器无响应时
 # 请求线程无限挂起（MS 的 EmailSetting 测试连接同样按连接/读超时处理）。
 SMTP_TIMEOUT_SECONDS = 10
+# 服务集成连通性探测超时（秒）：与 api_test/import_services._FETCH_TIMEOUT_S 同值（5 秒），
+# 手动触发的出站探测必须有界；不跟随重定向，避免把 SSRF 闸校验过的主机再跳到内网。
+INT_TEST_TIMEOUT_SECONDS = 5.0
 
 
 def _check_base_url(url: str) -> None:
@@ -83,6 +89,42 @@ def _check_json(name: str, raw: str) -> None:
         json.loads(raw)
     except (TypeError, ValueError) as e:
         raise ApiError("bad_json", name + " 不是合法 JSON：" + str(e), 422, {}) from e
+
+
+def _assert_public_host(url: str) -> None:
+    """SSRF 闸（0138 服务集成连通性测试）：与 api_test/import_services._assert_public_host
+    同一套规则（D345 / §145.3 裁定 1）——先解析主机名，命中 loopback/私网/链路本地/组播/
+    保留段或非公网字面量 IP 即 422。
+
+    为什么在这里写一份而不是 import api_test：领域模块之间零横向 import 是 import-linter
+    契约 1。规则口径必须与那边逐字一致（改规则时两处同改）；诚实边界同样成立：本闸是
+    「先解析、后连接」，挡不住 DNS 重绑定，但把「服务器主动打内网/云元数据地址」关掉。
+    """
+    p = urlsplit(url)
+    if p.scheme not in ("http", "https"):
+        raise ApiError("bad_url", "base_url 必须是 http(s) 且带主机名", 422, {"base_url": url})
+    host = p.hostname or ""
+    if not host:
+        raise ApiError("validation_failed", "URL 缺主机名", 422, {"url": url})
+    try:
+        literal = ipaddress.ip_address(host)
+        if not literal.is_global:
+            raise ApiError("validation_failed",
+                           "URL 指向内网/保留地址，拒绝探测（SSRF 防护）", 422, {"url": url})
+        return
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise ApiError("validation_failed", "URL 主机名解析失败：" + type(e).__name__, 422,
+                       {"url": url}) from e
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise ApiError("validation_failed",
+                           "URL 主机名解析到内网/保留地址，拒绝探测（SSRF 防护）", 422,
+                           {"url": url, "host": host})
 
 
 # ══════════ 服务集成 ══════════
@@ -254,6 +296,77 @@ async def integration_status(payload: schemas.IntegrationStatusIn,
     return _int_out(row)
 
 
+def _probe_result(status: int, method: str, authenticated: bool) -> schemas.IntegrationTestOut:
+    """把一次真实探测响应翻成可读结论；无令牌时如实标注「匿名探测」，绝不冒充已认证。"""
+    ok = 200 <= status < 400
+    if authenticated:
+        if ok:
+            return schemas.IntegrationTestOut(
+                ok=True, http_status=status, authenticated=True,
+                message=f"服务可达（{method} HTTP {status}）")
+        return schemas.IntegrationTestOut(
+            ok=False, http_status=status, authenticated=True,
+            message=f"服务返回 HTTP {status}（请检查访问令牌或 base_url）")
+    suffix = "；未配置访问令牌，本次为匿名探测"
+    if ok:
+        return schemas.IntegrationTestOut(
+            ok=True, http_status=status, authenticated=False,
+            message=f"服务可达（{method} HTTP {status}）" + suffix)
+    return schemas.IntegrationTestOut(
+        ok=False, http_status=status, authenticated=False,
+        message=f"服务返回 HTTP {status}" + suffix)
+
+
+async def _http_probe(url: str, token: str) -> schemas.IntegrationTestOut:
+    """按保存的 base_url 真实发起有限出站请求（HEAD，405/501 回退 GET）；单测可 monkeypatch。"""
+    headers = {"Accept": "application/json, */*"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        async with httpx.AsyncClient(
+            timeout=INT_TEST_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False,
+        ) as client:
+            resp = await client.head(url, headers=headers)
+            method, status = "HEAD", resp.status_code
+            if status in (405, 501):
+                async with client.stream("GET", url, headers=headers) as r2:
+                    method, status = "GET", r2.status_code
+    except httpx.HTTPError as e:
+        return schemas.IntegrationTestOut(
+            ok=False, message="连接失败：" + type(e).__name__ + "：" + str(e)[:200],
+            http_status=None, authenticated=bool(token))
+    return _probe_result(status, method, bool(token))
+
+
+async def _probe_integration(url: str, token: str) -> schemas.IntegrationTestOut:
+    _check_base_url(url)
+    _assert_public_host(url)
+    return await _http_probe(url, token)
+
+
+@service(
+    perm="integration:integration:update", effect="write", name="integration_test",
+    description="测试服务集成连通性（SSRF 闸 + 5 秒超时 + 不跟随重定向；无令牌如实标注匿名探测）",
+    http={"method": "POST", "path": "/service-integrations/{integration_id}/test",
+          "tags": ["platform_ops"]},
+)
+async def integration_test(payload: schemas.IntegrationTestIn,
+                           ctx) -> schemas.IntegrationTestOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("integration:integration:update")
+    assert ctx.db is not None
+    row = await _integration(ctx.db, payload.project_id, payload.integration_id)
+    token = ""
+    if row.token_enc:
+        try:
+            token = dec_key(row.token_enc)
+        except ApiError:
+            return schemas.IntegrationTestOut(
+                ok=False, message="保存的令牌无法解密，请重新填写令牌后再测试",
+                http_status=None, authenticated=False)
+    return await _probe_integration(row.base_url, token)
+
+
 # ══════════ 资源池 ══════════
 def _pool_out(r: ResourcePool) -> schemas.PoolOut:
     return schemas.PoolOut(
@@ -376,6 +489,144 @@ async def resource_pool_delete(payload: schemas.PoolDeleteIn, ctx) -> OkOut:
     ctx.require("resource:pool:delete")
     assert ctx.db is not None
     row = await _pool(ctx.db, payload.project_id, payload.pool_id)
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return OkOut(ok=True)
+
+
+# ── 系统级资源池（0138；project_id IS NULL，仅系统管理员） ────────────────
+async def _system_pool(db, pid: str) -> ResourcePool:
+    row = (await db.execute(select(ResourcePool).where(
+        ResourcePool.id == pid, ResourcePool.project_id.is_(None)))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "系统级资源池不存在", 404, {"pool_id": pid})
+    return row
+
+
+async def _system_pool_name_taken(db, name: str, exclude: str | None = None) -> bool:
+    stmt = select(ResourcePool.id).where(
+        ResourcePool.project_id.is_(None), ResourcePool.name == name)
+    if exclude:
+        stmt = stmt.where(ResourcePool.id != exclude)
+    return (await db.execute(stmt.limit(1))).first() is not None
+
+
+@service(
+    perm="system:resource_pool:read", effect="read", name="system_resource_pool_list",
+    description="系统级资源池列表（project_id 为空的注册项；关键词/只看启用）",
+    http={"method": "GET", "path": "/system/resource-pools", "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_resource_pool_list(payload: schemas.SystemPoolListIn,
+                                    ctx) -> schemas.PoolListOut:
+    ctx.require("system:resource_pool:read")
+    assert ctx.db is not None
+    stmt = select(ResourcePool).where(ResourcePool.project_id.is_(None))
+    if payload.enabled_only:
+        stmt = stmt.where(ResourcePool.enabled.is_(True))
+    if payload.keyword:
+        stmt = stmt.where(ResourcePool.name.contains(payload.keyword, autoescape=True))
+    rows = (await ctx.db.execute(stmt.order_by(
+        ResourcePool.created_at, ResourcePool.id))).scalars().all()
+    return schemas.PoolListOut(items=[_pool_out(r) for r in rows])
+
+
+@service(
+    perm="system:resource_pool:read", effect="read", name="system_resource_pool_get",
+    description="系统级资源池详情",
+    http={"method": "GET", "path": "/system/resource-pools/{pool_id}",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_resource_pool_get(payload: schemas.SystemPoolGetIn,
+                                   ctx) -> schemas.PoolOut:
+    ctx.require("system:resource_pool:read")
+    assert ctx.db is not None
+    return _pool_out(await _system_pool(ctx.db, payload.pool_id))
+
+
+@service(
+    perm="system:resource_pool:create", effect="write", name="system_resource_pool_create",
+    description="新建系统级资源池（仅系统管理员；名称系统级唯一；容量仅登记）",
+    http={"method": "POST", "path": "/system/resource-pools", "tags": ["platform_ops"],
+          "status": 201},
+    tool=False,
+)
+async def system_resource_pool_create(payload: schemas.SystemPoolCreateIn,
+                                      ctx) -> schemas.PoolOut:
+    ctx.require("system:resource_pool:create")
+    assert ctx.db is not None
+    if await _system_pool_name_taken(ctx.db, payload.name):
+        raise ApiError("conflict", "系统级资源池名已存在", 409, {"name": payload.name})
+    row = ResourcePool(project_id=None, name=payload.name, kind=payload.kind,
+                       description=payload.description, capacity=payload.capacity,
+                       enabled=payload.enabled, created_by=ctx.user_id,
+                       updated_by=ctx.user_id)
+    ctx.db.add(row)
+    await ctx.db.commit()
+    return _pool_out(row)
+
+
+@service(
+    perm="system:resource_pool:update", effect="write", name="system_resource_pool_update",
+    description="更新系统级资源池（含启停；仅系统管理员）",
+    http={"method": "PATCH", "path": "/system/resource-pools/{pool_id}",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_resource_pool_update(payload: schemas.SystemPoolUpdateIn,
+                                      ctx) -> schemas.PoolOut:
+    ctx.require("system:resource_pool:update")
+    assert ctx.db is not None
+    row = await _system_pool(ctx.db, payload.pool_id)
+    if payload.name is not None and payload.name != row.name:
+        if await _system_pool_name_taken(ctx.db, payload.name, exclude=row.id):
+            raise ApiError("conflict", "系统级资源池名已存在", 409, {"name": payload.name})
+        row.name = payload.name
+    if payload.kind is not None:
+        row.kind = payload.kind
+    if payload.description is not None:
+        row.description = payload.description
+    if payload.capacity is not None:
+        row.capacity = payload.capacity
+    if payload.enabled is not None:
+        row.enabled = payload.enabled
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _pool_out(row)
+
+
+@service(
+    perm="system:resource_pool:update", effect="write", name="system_resource_pool_status",
+    description="启用/停用系统级资源池",
+    http={"method": "POST", "path": "/system/resource-pools/{pool_id}/status",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_resource_pool_status(payload: schemas.SystemPoolStatusIn,
+                                      ctx) -> schemas.PoolOut:
+    ctx.require("system:resource_pool:update")
+    assert ctx.db is not None
+    row = await _system_pool(ctx.db, payload.pool_id)
+    row.enabled = payload.enabled
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _pool_out(row)
+
+
+@service(
+    perm="system:resource_pool:delete", effect="destructive",
+    name="system_resource_pool_delete",
+    description="删除系统级资源池（仅系统管理员）",
+    http={"method": "POST", "path": "/system/resource-pools/{pool_id}/delete",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_resource_pool_delete(payload: schemas.SystemPoolDeleteIn,
+                                      ctx) -> OkOut:
+    ctx.require("system:resource_pool:delete")
+    assert ctx.db is not None
+    row = await _system_pool(ctx.db, payload.pool_id)
     await ctx.db.delete(row)
     await ctx.db.commit()
     return OkOut(ok=True)
@@ -531,6 +782,161 @@ async def plugin_status(payload: schemas.PluginStatusIn, ctx) -> schemas.PluginO
     row.updated_by = ctx.user_id
     await ctx.db.commit()
     return _plugin_out(row)
+
+
+# ── 系统级插件（0138；project_id IS NULL，仅系统管理员） ────────────────
+async def _system_plugin(db, pid: str) -> Plugin:
+    row = (await db.execute(select(Plugin).where(
+        Plugin.id == pid, Plugin.project_id.is_(None)))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "系统级插件不存在", 404, {"plugin_id": pid})
+    return row
+
+
+async def _system_plugin_name_taken(db, name: str, exclude: str | None = None) -> bool:
+    stmt = select(Plugin.id).where(Plugin.project_id.is_(None), Plugin.name == name)
+    if exclude:
+        stmt = stmt.where(Plugin.id != exclude)
+    return (await db.execute(stmt.limit(1))).first() is not None
+
+
+@service(
+    perm="system:plugin:read", effect="read", name="system_plugin_meta",
+    description="系统级插件类型词表与装载状态说明（当前版本无装载点）",
+    http={"method": "GET", "path": "/system/plugins/meta", "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_meta(payload: schemas.SystemPluginMetaIn,
+                             ctx) -> schemas.PluginMetaOut:
+    ctx.require("system:plugin:read")
+    return schemas.PluginMetaOut(
+        kinds=list(PLUGIN_KINDS),
+        note="插件清单只做登记：当前版本没有动态装载点，协议与断言仍走内置实现。")
+
+
+@service(
+    perm="system:plugin:read", effect="read", name="system_plugin_list",
+    description="系统级插件登记列表（project_id 为空；关键词/只看启用）",
+    http={"method": "GET", "path": "/system/plugins", "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_list(payload: schemas.SystemPluginListIn,
+                             ctx) -> schemas.PluginListOut:
+    ctx.require("system:plugin:read")
+    assert ctx.db is not None
+    stmt = select(Plugin).where(Plugin.project_id.is_(None))
+    if payload.enabled_only:
+        stmt = stmt.where(Plugin.enabled.is_(True))
+    if payload.keyword:
+        stmt = stmt.where(or_(
+            Plugin.name.contains(payload.keyword, autoescape=True),
+            Plugin.description.contains(payload.keyword, autoescape=True),
+        ))
+    rows = (await ctx.db.execute(stmt.order_by(Plugin.created_at, Plugin.id))).scalars().all()
+    return schemas.PluginListOut(items=[_plugin_out(r) for r in rows])
+
+
+@service(
+    perm="system:plugin:read", effect="read", name="system_plugin_get",
+    description="系统级插件详情",
+    http={"method": "GET", "path": "/system/plugins/{plugin_id}", "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_get(payload: schemas.SystemPluginGetIn,
+                            ctx) -> schemas.PluginOut:
+    ctx.require("system:plugin:read")
+    assert ctx.db is not None
+    return _plugin_out(await _system_plugin(ctx.db, payload.plugin_id))
+
+
+@service(
+    perm="system:plugin:create", effect="write", name="system_plugin_create",
+    description="登记系统级插件（仅系统管理员；名称系统级唯一；config 必须是合法 JSON）",
+    http={"method": "POST", "path": "/system/plugins", "tags": ["platform_ops"],
+          "status": 201},
+    tool=False,
+)
+async def system_plugin_create(payload: schemas.SystemPluginCreateIn,
+                               ctx) -> schemas.PluginOut:
+    ctx.require("system:plugin:create")
+    assert ctx.db is not None
+    if await _system_plugin_name_taken(ctx.db, payload.name):
+        raise ApiError("conflict", "系统级插件名已存在", 409, {"name": payload.name})
+    _check_json("config", payload.config)
+    row = Plugin(project_id=None, name=payload.name, kind=payload.kind,
+                 version=payload.version, description=payload.description,
+                 config=payload.config, enabled=payload.enabled,
+                 created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(row)
+    await ctx.db.commit()
+    return _plugin_out(row)
+
+
+@service(
+    perm="system:plugin:update", effect="write", name="system_plugin_update",
+    description="更新系统级插件登记（配置 JSON 校验；仅系统管理员）",
+    http={"method": "PATCH", "path": "/system/plugins/{plugin_id}",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_update(payload: schemas.SystemPluginUpdateIn,
+                               ctx) -> schemas.PluginOut:
+    ctx.require("system:plugin:update")
+    assert ctx.db is not None
+    row = await _system_plugin(ctx.db, payload.plugin_id)
+    if payload.name is not None and payload.name != row.name:
+        if await _system_plugin_name_taken(ctx.db, payload.name, exclude=row.id):
+            raise ApiError("conflict", "系统级插件名已存在", 409, {"name": payload.name})
+        row.name = payload.name
+    if payload.kind is not None:
+        row.kind = payload.kind
+    if payload.version is not None:
+        row.version = payload.version
+    if payload.description is not None:
+        row.description = payload.description
+    if payload.config is not None:
+        _check_json("config", payload.config)
+        row.config = payload.config
+    if payload.enabled is not None:
+        row.enabled = payload.enabled
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _plugin_out(row)
+
+
+@service(
+    perm="system:plugin:update", effect="write", name="system_plugin_status",
+    description="启用/停用系统级插件登记（不代表已装载）",
+    http={"method": "POST", "path": "/system/plugins/{plugin_id}/status",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_status(payload: schemas.SystemPluginStatusIn,
+                               ctx) -> schemas.PluginOut:
+    ctx.require("system:plugin:update")
+    assert ctx.db is not None
+    row = await _system_plugin(ctx.db, payload.plugin_id)
+    row.enabled = payload.enabled
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _plugin_out(row)
+
+
+@service(
+    perm="system:plugin:delete", effect="destructive", name="system_plugin_delete",
+    description="删除系统级插件登记（仅系统管理员）",
+    http={"method": "POST", "path": "/system/plugins/{plugin_id}/delete",
+          "tags": ["platform_ops"]},
+    tool=False,
+)
+async def system_plugin_delete(payload: schemas.SystemPluginDeleteIn,
+                               ctx) -> OkOut:
+    ctx.require("system:plugin:delete")
+    assert ctx.db is not None
+    row = await _system_plugin(ctx.db, payload.plugin_id)
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return OkOut(ok=True)
 
 
 # ══════════ 系统信息 / 许可证 ══════════

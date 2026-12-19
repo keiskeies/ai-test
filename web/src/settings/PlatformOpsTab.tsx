@@ -1,12 +1,14 @@
-// 平台运维（D203）：服务集成 / 资源池 / 插件登记三块。
-// 三块的共同口径：这里只做「登记面」的增删改查与启停，不假装已经接通——
-// 集成不发连通性请求、资源池容量只是登记值、插件没有装载点（loadable 恒 false）。
+// 平台运维（D203）：服务集成 / 资源池 / 插件登记三块（0138 补齐系统级资源池与插件作用域、
+// 手动连通性测试）。三块的共同口径：不做假接通——集成连通性测试只在用户点击后真实发起
+// 有限请求（无令牌如实标注匿名探测）、资源池容量只是登记值、插件没有装载点（loadable 恒 false）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert, Button, Input, InputNumber, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
-import { platformOpsApi, type Integration, type Plugin, type Pool } from "../api/platformOps";
+import {
+  platformOpsApi, type Integration, type IntegrationTestResult, type Plugin, type Pool,
+} from "../api/platformOps";
 import { ApiErr } from "../api/client";
 import { can } from "../auth/perms";
 import RowActions from "../ui/RowActions";
@@ -116,6 +118,10 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
   const [err, setErr] = useState<string | null>(null);
   const [kw, setKw] = useState("");
   const [modal, setModal] = useState<{ editing: Integration | null } | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<
+    (IntegrationTestResult & { id: string; name: string }) | null
+  >(null);
   const canCreate = can(perms, "integration:integration:create");
   const canUpdate = can(perms, "integration:integration:update");
   const canDelete = can(perms, "integration:integration:delete");
@@ -138,6 +144,19 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
     await load();
   }
 
+  async function runTest(r: Integration): Promise<void> {
+    setTestingId(r.id);
+    try {
+      const res = await platformOpsApi.testIntegration(projectId, r.id);
+      setTestResult({ ...res, id: r.id, name: r.name });
+    } catch (e) {
+      setTestResult({
+        id: r.id, name: r.name, ok: false, http_status: null, authenticated: false,
+        message: e instanceof ApiErr ? e.message : "连通性测试请求失败",
+      });
+    } finally { setTestingId(null); }
+  }
+
   return (
     <section data-testid="platform-integrations">
       <Space style={{ marginBottom: 8 }} wrap>
@@ -152,8 +171,19 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
           onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
       </Space>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
-        只登记配置，不主动发起任何出站请求（不做连通性测试）；令牌加密存储，列表只回末 4 位。
+        只登记配置，不主动发起任何出站请求；点击行菜单「测试连接」才按保存的 base_url 发起一次
+        有限探测（SSRF 防护、5 秒超时、不跟随重定向）。令牌加密存储，列表只回末 4 位。
       </Typography.Paragraph>
+      {testResult && (
+        <Alert
+          data-testid="si-test-result"
+          type={testResult.ok ? "success" : "error"} showIcon closable
+          style={{ marginBottom: 8 }} onClose={() => setTestResult(null)}
+          message={"连通性测试 · " + testResult.name + (testResult.http_status
+            ? "（HTTP " + testResult.http_status + "）" : "")}
+          description={testResult.message}
+        />
+      )}
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={items}
         locale={{ emptyText: "还没有服务集成" }}
@@ -180,10 +210,17 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
               primary={canUpdate ? {
                 label: "编辑", testId: "si-edit", onClick: () => setModal({ editing: r }),
               } : undefined}
-              items={canDelete ? [{
-                key: "del", label: "删除", testId: "si-del", danger: true, separatorBefore: true,
-                onClick: () => void remove(r),
-              }] : []} />) },
+              items={[
+                ...(canUpdate ? [{
+                  key: "test", label: testingId === r.id ? "测试中…" : "测试连接",
+                  testId: "si-test", disabled: testingId === r.id,
+                  onClick: () => void runTest(r),
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "删除", testId: "si-del", danger: true, separatorBefore: true,
+                  onClick: () => void remove(r),
+                }] : []),
+              ]} />) },
         ]} />
       <IntegrationModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />
@@ -192,9 +229,12 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
 }
 
 // ══════════ 资源池 ══════════
-function PoolModal({ open, projectId, editing, onClose, onSaved }: {
-  open: boolean; projectId: string; editing: Pool | null;
+function PoolModal({ open, projectId, editing, onClose, onSaved, system = false, idPrefix = "pool" }: {
+  open: boolean; projectId?: string; editing: Pool | null;
   onClose: () => void; onSaved: () => void;
+  /** 0138：系统级资源池走 /system/resource-pools*，payload 不带 project_id。 */
+  system?: boolean;
+  idPrefix?: string;
 }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("local");
@@ -215,13 +255,23 @@ function PoolModal({ open, projectId, editing, onClose, onSaved }: {
     if (!name.trim()) { message.warning("名称必填"); return; }
     setBusy(true); setErr(null);
     try {
-      if (editing) {
-        await platformOpsApi.updatePool(projectId, editing.id, {
+      if (system) {
+        if (editing) {
+          await platformOpsApi.updateSystemPool(editing.id, {
+            name: name.trim(), kind, capacity, description, enabled,
+          });
+        } else {
+          await platformOpsApi.createSystemPool({
+            name: name.trim(), kind, capacity, description, enabled,
+          });
+        }
+      } else if (editing) {
+        await platformOpsApi.updatePool(projectId!, editing.id, {
           name: name.trim(), kind, capacity, description, enabled,
         });
       } else {
         await platformOpsApi.createPool({
-          project_id: projectId, name: name.trim(), kind, capacity, description, enabled,
+          project_id: projectId!, name: name.trim(), kind, capacity, description, enabled,
         });
       }
       message.success(editing ? "已保存" : "资源池已创建");
@@ -234,22 +284,22 @@ function PoolModal({ open, projectId, editing, onClose, onSaved }: {
   return (
     <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑资源池" : "新建资源池"} okText="保存" cancelText="取消"
-      okButtonProps={{ loading: busy, "data-testid": "pool-save" }} onOk={() => void submit()}>
+      okButtonProps={{ loading: busy, "data-testid": idPrefix + "-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
         <div>
           <Typography.Text strong>名称</Typography.Text>
-          <Input data-testid="pool-name" maxLength={200} value={name}
+          <Input data-testid={idPrefix + "-name"} maxLength={200} value={name}
             onChange={(e) => setName(e.target.value)} />
         </div>
         <Space size={12} wrap>
           <div>
             <Typography.Text strong>类型</Typography.Text>
-            <Select data-testid="pool-kind" value={kind} style={{ width: 140 }} onChange={setKind}
+            <Select data-testid={idPrefix + "-kind"} value={kind} style={{ width: 140 }} onChange={setKind}
               options={Object.entries(POOL_KIND_LABEL).map(([value, label]) => ({ value, label }))} />
           </div>
           <div>
             <Typography.Text strong>容量</Typography.Text>
-            <InputNumber data-testid="pool-capacity" min={1} max={1000} value={capacity}
+            <InputNumber data-testid={idPrefix + "-capacity"} min={1} max={1000} value={capacity}
               onChange={(v) => setCapacity(v ?? 1)} />
           </div>
           <div>
@@ -338,10 +388,92 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
   );
 }
 
+/** 0138：系统级资源池（project_id 为空的平台层登记项；仅系统管理员可见/可写）。 */
+export function SystemPoolsSection({ perms }: { perms: string[] }) {
+  const [items, setItems] = useState<Pool[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [kw, setKw] = useState("");
+  const [modal, setModal] = useState<{ editing: Pool | null } | null>(null);
+  const canCreate = can(perms, "system:resource_pool:create");
+  const canUpdate = can(perms, "system:resource_pool:update");
+  const canDelete = can(perms, "system:resource_pool:delete");
+
+  const load = useCallback(async () => {
+    setLoading(true); setErr(null);
+    try {
+      setItems((await platformOpsApi.systemPools(kw || undefined)).items);
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "系统级资源池加载失败");
+    } finally { setLoading(false); }
+  }, [kw]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function remove(r: Pool): Promise<void> {
+    await platformOpsApi.deleteSystemPool(r.id);
+    message.success("已删除");
+    await load();
+  }
+
+  return (
+    <section data-testid="system-platform-pools">
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Typography.Title level={5} style={{ margin: 0 }}>系统级资源池</Typography.Title>
+        {canCreate && (
+          <Button size="small" icon={<PlusOutlined />} data-testid="sys-pool-new"
+            onClick={() => setModal({ editing: null })}>新建系统资源池</Button>
+        )}
+        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+          onClick={() => void load()} /></Tooltip>
+        <Input.Search allowClear placeholder="资源池名称" style={{ width: 200 }} value={kw}
+          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+      </Space>
+      <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
+        系统级资源池是平台层登记项（不属于任何项目）；容量仍是登记值，当前版本执行调度尚未读取系统池。
+      </Typography.Paragraph>
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
+      <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={items}
+        locale={{ emptyText: "还没有系统级资源池" }}
+        columns={[
+          { title: "名称", dataIndex: "name" },
+          { title: "类型", dataIndex: "kind", width: 90,
+            render: (v: string) => <Tag>{POOL_KIND_LABEL[v] ?? v}</Tag> },
+          { title: "容量", dataIndex: "capacity", width: 80 },
+          { title: "说明", dataIndex: "description", ellipsis: true },
+          { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r) => (
+            <Switch size="small" checked={v} disabled={!canUpdate}
+              data-testid={"sys-pool-toggle-" + r.id}
+              onChange={async (checked) => {
+                try {
+                  await platformOpsApi.setSystemPoolStatus(r.id, checked);
+                  setItems((prev) => prev.map((x) => x.id === r.id ? { ...x, enabled: checked } : x));
+                } catch (e) {
+                  setErr(e instanceof ApiErr ? e.message : "启停失败");
+                }
+              }} />) },
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
+            <RowActions testId="sys-pool-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "sys-pool-edit", onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={canDelete ? [{
+                key: "del", label: "删除", testId: "sys-pool-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }] : []} />) },
+        ]} />
+      <PoolModal open={modal !== null} editing={modal?.editing ?? null} system idPrefix="sys-pool"
+        onClose={() => setModal(null)} onSaved={() => void load()} />
+    </section>
+  );
+}
+
 // ══════════ 插件登记 ══════════
-function PluginModal({ open, projectId, editing, onClose, onSaved }: {
-  open: boolean; projectId: string; editing: Plugin | null;
+function PluginModal({ open, projectId, editing, onClose, onSaved, system = false, idPrefix = "plugin" }: {
+  open: boolean; projectId?: string; editing: Plugin | null;
   onClose: () => void; onSaved: () => void;
+  /** 0138：系统级插件走 /system/plugins*，payload 不带 project_id。 */
+  system?: boolean;
+  idPrefix?: string;
 }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("protocol");
@@ -365,14 +497,26 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
     try { JSON.parse(config); } catch { setErr("配置必须是合法 JSON"); return; }
     setBusy(true); setErr(null);
     try {
-      if (editing) {
-        await platformOpsApi.updatePlugin(projectId, editing.id, {
+      if (system) {
+        if (editing) {
+          await platformOpsApi.updateSystemPlugin(editing.id, {
+            name: name.trim(), kind, version: version.trim() || "1.0.0",
+            config, description, enabled,
+          });
+        } else {
+          await platformOpsApi.createSystemPlugin({
+            name: name.trim(), kind, version: version.trim() || "1.0.0",
+            config, description, enabled,
+          });
+        }
+      } else if (editing) {
+        await platformOpsApi.updatePlugin(projectId!, editing.id, {
           name: name.trim(), kind, version: version.trim() || "1.0.0",
           config, description, enabled,
         });
       } else {
         await platformOpsApi.createPlugin({
-          project_id: projectId, name: name.trim(), kind, version: version.trim() || "1.0.0",
+          project_id: projectId!, name: name.trim(), kind, version: version.trim() || "1.0.0",
           config, description, enabled,
         });
       }
@@ -386,22 +530,22 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
   return (
     <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑插件登记" : "登记插件"} okText="保存" cancelText="取消"
-      okButtonProps={{ loading: busy, "data-testid": "plugin-save" }} onOk={() => void submit()}>
+      okButtonProps={{ loading: busy, "data-testid": idPrefix + "-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
         <Space size={12} wrap>
           <div>
             <Typography.Text strong>名称</Typography.Text>
-            <Input data-testid="plugin-name" maxLength={200} value={name}
+            <Input data-testid={idPrefix + "-name"} maxLength={200} value={name}
               onChange={(e) => setName(e.target.value)} />
           </div>
           <div>
             <Typography.Text strong>类型</Typography.Text>
-            <Select data-testid="plugin-kind" value={kind} style={{ width: 120 }} onChange={setKind}
+            <Select data-testid={idPrefix + "-kind"} value={kind} style={{ width: 120 }} onChange={setKind}
               options={Object.entries(PLUGIN_KIND_LABEL).map(([value, label]) => ({ value, label }))} />
           </div>
           <div>
             <Typography.Text strong>版本</Typography.Text>
-            <Input data-testid="plugin-version" style={{ width: 110 }} maxLength={32} value={version}
+            <Input data-testid={idPrefix + "-version"} style={{ width: 110 }} maxLength={32} value={version}
               onChange={(e) => setVersion(e.target.value)} />
           </div>
           <div>
@@ -411,7 +555,7 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
         </Space>
         <div>
           <Typography.Text strong>配置（JSON）</Typography.Text>
-          <Input.TextArea data-testid="plugin-config" rows={5} value={config}
+          <Input.TextArea data-testid={idPrefix + "-config"} rows={5} value={config}
             onChange={(e) => setConfig(e.target.value)} />
         </div>
         <div>
@@ -506,6 +650,94 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
               }] : []} />) },
         ]} />
       <PluginModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
+        onClose={() => setModal(null)} onSaved={() => void load()} />
+    </section>
+  );
+}
+
+/** 0138：系统级插件登记（project_id 为空的平台层登记项；仅系统管理员可见/可写）。 */
+export function SystemPluginsSection({ perms }: { perms: string[] }) {
+  const [items, setItems] = useState<Plugin[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [kw, setKw] = useState("");
+  const [modal, setModal] = useState<{ editing: Plugin | null } | null>(null);
+  const canCreate = can(perms, "system:plugin:create");
+  const canUpdate = can(perms, "system:plugin:update");
+  const canDelete = can(perms, "system:plugin:delete");
+
+  const load = useCallback(async () => {
+    setLoading(true); setErr(null);
+    try {
+      const [list, meta] = await Promise.all([
+        platformOpsApi.systemPlugins(kw || undefined), platformOpsApi.systemPluginMeta(),
+      ]);
+      setItems(list.items); setNote(meta.note);
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "系统级插件加载失败");
+    } finally { setLoading(false); }
+  }, [kw]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function remove(r: Plugin): Promise<void> {
+    await platformOpsApi.deleteSystemPlugin(r.id);
+    message.success("已删除");
+    await load();
+  }
+
+  const noteText = useMemo(() => note || "插件只做登记：当前版本没有动态装载点。", [note]);
+
+  return (
+    <section data-testid="system-platform-plugins">
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Typography.Title level={5} style={{ margin: 0 }}>系统级插件登记</Typography.Title>
+        {canCreate && (
+          <Button size="small" icon={<PlusOutlined />} data-testid="sys-plugin-new"
+            onClick={() => setModal({ editing: null })}>登记系统插件</Button>
+        )}
+        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+          onClick={() => void load()} /></Tooltip>
+        <Input.Search allowClear placeholder="插件名称" style={{ width: 200 }} value={kw}
+          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+      </Space>
+      <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
+        {noteText}
+      </Typography.Paragraph>
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
+      <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={items}
+        locale={{ emptyText: "还没有系统级插件" }}
+        columns={[
+          { title: "名称", dataIndex: "name" },
+          { title: "类型", dataIndex: "kind", width: 90,
+            render: (v: string) => <Tag>{PLUGIN_KIND_LABEL[v] ?? v}</Tag> },
+          { title: "版本", dataIndex: "version", width: 90 },
+          { title: "配置", dataIndex: "config", ellipsis: true,
+            render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+          { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r) => (
+            <Switch size="small" checked={v} disabled={!canUpdate}
+              data-testid={"sys-plugin-toggle-" + r.id}
+              onChange={async (checked) => {
+                try {
+                  await platformOpsApi.setSystemPluginStatus(r.id, checked);
+                  setItems((prev) => prev.map((x) => x.id === r.id ? { ...x, enabled: checked } : x));
+                } catch (e) {
+                  setErr(e instanceof ApiErr ? e.message : "启停失败");
+                }
+              }} />) },
+          { title: "装载", dataIndex: "loadable", width: 90, render: (v: boolean) => v
+            ? <Tag color="green">已装载</Tag> : <Tag data-testid="sys-plugin-unloaded">未装载</Tag> },
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
+            <RowActions testId="sys-plugin-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "sys-plugin-edit", onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={canDelete ? [{
+                key: "del", label: "删除", testId: "sys-plugin-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }] : []} />) },
+        ]} />
+      <PluginModal open={modal !== null} editing={modal?.editing ?? null} system idPrefix="sys-plugin"
         onClose={() => setModal(null)} onSaved={() => void load()} />
     </section>
   );

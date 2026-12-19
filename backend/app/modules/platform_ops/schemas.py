@@ -84,6 +84,19 @@ class IntegrationListOut(BaseModel):
     items: list[IntegrationOut] = []
 
 
+class IntegrationTestIn(BaseModel):
+    project_id: str
+    integration_id: str
+
+
+class IntegrationTestOut(BaseModel):
+    # 连通性测试结果：不落库、不回显令牌；authenticated=False 表示本次未携带令牌（匿名探测）。
+    ok: bool
+    message: str
+    http_status: int | None = None
+    authenticated: bool = False
+
+
 # ══════════ 资源池 ══════════
 class PoolListIn(BaseModel):
     project_id: str
@@ -122,7 +135,8 @@ class PoolDeleteIn(BaseModel):
 
 class PoolOut(BaseModel):
     id: str
-    project_id: str
+    # 0138：project_id=None 表示系统级资源池（仅系统管理员在 /system/* 下管理）。
+    project_id: str | None = None
     name: str
     kind: str
     description: str | None = None
@@ -135,6 +149,42 @@ class PoolOut(BaseModel):
 
 class PoolListOut(BaseModel):
     items: list[PoolOut] = []
+
+
+# ── 系统级资源池（0138；payload 不含 project_id，仅系统管理员） ──
+class SystemPoolListIn(BaseModel):
+    keyword: str | None = Field(default=None, max_length=200)
+    enabled_only: bool = False
+
+
+class SystemPoolGetIn(BaseModel):
+    pool_id: str
+
+
+class SystemPoolCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    kind: str = Field(default="local", pattern="^(api|ui|adb|local)$")
+    description: str | None = None
+    capacity: int = Field(default=1, ge=1, le=1000)
+    enabled: bool = True
+
+
+class SystemPoolUpdateIn(BaseModel):
+    pool_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: str | None = Field(default=None, pattern="^(api|ui|adb|local)$")
+    description: str | None = None
+    capacity: int | None = Field(default=None, ge=1, le=1000)
+    enabled: bool | None = None
+
+
+class SystemPoolStatusIn(BaseModel):
+    pool_id: str
+    enabled: bool
+
+
+class SystemPoolDeleteIn(BaseModel):
+    pool_id: str
 
 
 # ══════════ 插件 ══════════
@@ -192,7 +242,8 @@ class PluginStatusIn(BaseModel):
 
 class PluginOut(BaseModel):
     id: str
-    project_id: str
+    # 0138：project_id=None 表示系统级插件登记项（仅系统管理员在 /system/* 下管理）。
+    project_id: str | None = None
     name: str
     kind: str
     version: str
@@ -209,6 +260,48 @@ class PluginOut(BaseModel):
 
 class PluginListOut(BaseModel):
     items: list[PluginOut] = []
+
+
+# ── 系统级插件（0138；payload 不含 project_id，仅系统管理员） ──
+class SystemPluginMetaIn(BaseModel):
+    pass
+
+
+class SystemPluginListIn(BaseModel):
+    keyword: str | None = Field(default=None, max_length=200)
+    enabled_only: bool = False
+
+
+class SystemPluginGetIn(BaseModel):
+    plugin_id: str
+
+
+class SystemPluginCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    kind: str = Field(default="protocol", pattern="^(protocol|assertion)$")
+    version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    description: str | None = None
+    config: str = Field(default="{}", max_length=20_000)
+    enabled: bool = True
+
+
+class SystemPluginUpdateIn(BaseModel):
+    plugin_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: str | None = Field(default=None, pattern="^(protocol|assertion)$")
+    version: str | None = Field(default=None, min_length=1, max_length=32)
+    description: str | None = None
+    config: str | None = Field(default=None, max_length=20_000)
+    enabled: bool | None = None
+
+
+class SystemPluginStatusIn(BaseModel):
+    plugin_id: str
+    enabled: bool
+
+
+class SystemPluginDeleteIn(BaseModel):
+    plugin_id: str
 
 
 # ══════════ 系统信息 ══════════

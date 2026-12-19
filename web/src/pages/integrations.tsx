@@ -22,7 +22,7 @@ export default function IntegrationsPage() {
   return (
     <div data-testid="page-integrations" className="tp-fill-stack">
       <PageHead title="服务集成"
-        desc="登记 GitHub / GitLab / Gitee 等外部平台凭据；只保存配置，不主动探测连通性，令牌加密存储。" />
+        desc="登记 GitHub / GitLab / Gitee 等外部平台凭据；令牌加密存储；连通性探测仅在点击「测试连接」时手动发起，不主动探测。" />
       <ProjectGate><IntegrationsWorkbench /></ProjectGate>
     </div>
   );

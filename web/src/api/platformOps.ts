@@ -6,13 +6,19 @@ export type Integration = {
   has_token: boolean; token_hint: string | null; description: string | null;
   enabled: boolean; created_by: string | null; created_at: string | null; updated_at: string | null;
 };
+/** 0138：连通性测试回执（不落库；authenticated=false = 本次匿名探测）。 */
+export type IntegrationTestResult = {
+  ok: boolean; message: string; http_status: number | null; authenticated: boolean;
+};
 export type Pool = {
-  id: string; project_id: string; name: string; kind: string; description: string | null;
+  // 0138：系统级资源池 project_id 为 null。
+  id: string; project_id: string | null; name: string; kind: string; description: string | null;
   capacity: number; enabled: boolean; created_by: string | null;
   created_at: string | null; updated_at: string | null;
 };
 export type Plugin = {
-  id: string; project_id: string; name: string; kind: string; version: string;
+  // 0138：系统级插件 project_id 为 null。
+  id: string; project_id: string | null; name: string; kind: string; version: string;
   description: string | null; config: string; enabled: boolean; loadable: boolean;
   created_by: string | null; created_at: string | null; updated_at: string | null;
 };
@@ -57,6 +63,10 @@ export const platformOpsApi = {
   setIntegrationStatus: (projectId: string, id: string, enabled: boolean) =>
     post<Integration>("/service-integrations/" + enc(id) + "/status",
       { project_id: projectId, integration_id: id, enabled }),
+  /** 0138：连通性测试（后端 SSRF 闸 + 有限出站；无令牌如实标注匿名探测）。 */
+  testIntegration: (projectId: string, id: string) =>
+    post<IntegrationTestResult>("/service-integrations/" + enc(id) + "/test",
+      { project_id: projectId, integration_id: id }),
 
   // 资源池
   pools: (projectId: string, keyword?: string, enabledOnly?: boolean) =>
@@ -72,6 +82,22 @@ export const platformOpsApi = {
   deletePool: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/resource-pools/" + enc(id) + "/delete",
       { project_id: projectId, pool_id: id }),
+
+  // 系统级资源池（0138；仅系统管理员，payload 不带 project_id）
+  systemPools: (keyword?: string, enabledOnly?: boolean) =>
+    get<{ items: Pool[] }>("/system/resource-pools" + qs({
+      keyword, enabled_only: enabledOnly || undefined })),
+  createSystemPool: (body: {
+    name: string; kind?: string; description?: string | null;
+    capacity?: number; enabled?: boolean;
+  }) => post<Pool>("/system/resource-pools", body),
+  updateSystemPool: (id: string, body: {
+    name?: string; kind?: string; description?: string | null; capacity?: number; enabled?: boolean;
+  }) => patch<Pool>("/system/resource-pools/" + enc(id), { pool_id: id, ...body }),
+  setSystemPoolStatus: (id: string, enabled: boolean) =>
+    post<Pool>("/system/resource-pools/" + enc(id) + "/status", { pool_id: id, enabled }),
+  deleteSystemPool: (id: string) =>
+    post<{ ok: boolean }>("/system/resource-pools/" + enc(id) + "/delete", { pool_id: id }),
 
   // 插件
   pluginMeta: (projectId: string) =>
@@ -93,4 +119,23 @@ export const platformOpsApi = {
   setPluginStatus: (projectId: string, id: string, enabled: boolean) =>
     post<Plugin>("/plugins/" + enc(id) + "/status",
       { project_id: projectId, plugin_id: id, enabled }),
+
+  // 系统级插件（0138；仅系统管理员，payload 不带 project_id）
+  systemPluginMeta: () =>
+    get<{ kinds: string[]; note: string }>("/system/plugins/meta"),
+  systemPlugins: (keyword?: string, enabledOnly?: boolean) =>
+    get<{ items: Plugin[] }>("/system/plugins" + qs({
+      keyword, enabled_only: enabledOnly || undefined })),
+  createSystemPlugin: (body: {
+    name: string; kind?: string; version?: string;
+    description?: string | null; config?: string; enabled?: boolean;
+  }) => post<Plugin>("/system/plugins", body),
+  updateSystemPlugin: (id: string, body: {
+    name?: string; kind?: string; version?: string; description?: string | null;
+    config?: string; enabled?: boolean;
+  }) => patch<Plugin>("/system/plugins/" + enc(id), { plugin_id: id, ...body }),
+  setSystemPluginStatus: (id: string, enabled: boolean) =>
+    post<Plugin>("/system/plugins/" + enc(id) + "/status", { plugin_id: id, enabled }),
+  deleteSystemPlugin: (id: string) =>
+    post<{ ok: boolean }>("/system/plugins/" + enc(id) + "/delete", { plugin_id: id }),
 };

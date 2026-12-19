@@ -20,6 +20,8 @@ export interface WorkspaceItem {
   org_id: string;
   org_name: string | null;
   name: string;
+  /** 0138：描述（可空；存量/旧响应缺席时按空值降级）。 */
+  description?: string | null;
   member_count: number;
   project_count: number;
   /** 系统管理员 = SYSTEM_ADMIN；非成员在列表里不出现。 */
@@ -82,6 +84,17 @@ export interface WorkspaceProjectRow {
   description: string | null;
   status: string;
   quota_warning?: string | null;
+  /** 0138：当前调用者能否在该项目上管理成员（成员抽屉「加入项目」候选按它过滤）。 */
+  can_manage_members?: boolean;
+}
+
+/** 0138：工作空间成员批量加入项目的逐条回执。 */
+export interface WorkspaceProjectMemberAddResult {
+  target_project_id: string;
+  added: number;
+  skipped: number;
+  failed: number;
+  items: { user_id: string; account?: string | null; status: string; reason?: string | null }[];
 }
 
 export interface WorkspaceMineRow {
@@ -97,10 +110,14 @@ export const workspaceApi = {
     post<{ items: WorkspaceItem[] }>("/system/workspaces/query", { q, org_id: orgId ?? null }),
   get: (workspaceId: string) =>
     post<WorkspaceItem>("/system/workspaces/get", { workspace_id: workspaceId }),
-  create: (body: { org_id: string; name: string }) =>
+  create: (body: { org_id: string; name: string; description?: string | null }) =>
     post<WorkspaceItem>("/system/workspaces", body),
-  update: (workspaceId: string, name: string) =>
-    post<WorkspaceItem>("/system/workspaces/update", { workspace_id: workspaceId, name }),
+  update: (workspaceId: string, name: string, description?: string | null) =>
+    post<WorkspaceItem>("/system/workspaces/update", {
+      workspace_id: workspaceId, name,
+      // undefined = 不带该键（后端不改描述）；"" = 清除；非空 = 写入。
+      ...(description !== undefined ? { description } : {}),
+    }),
   remove: (workspaceId: string) =>
     post<{ ok: boolean }>("/system/workspaces/delete", { workspace_id: workspaceId }),
   members: (workspaceId: string) =>
@@ -127,6 +144,13 @@ export const workspaceApi = {
   batchRemoveMembers: (workspaceId: string, userIds: string[]) =>
     post<WorkspaceMemberBatchRemoveResult>("/system/workspaces/members/batch-remove",
       { workspace_id: workspaceId, user_ids: userIds }),
+  /** 0138：把本空间成员批量加入空间内某项目（逐条结果；目标项目必须在空间内）。 */
+  addMembersToProject: (workspaceId: string, targetProjectId: string, userIds: string[],
+    roleCode = "MEMBER") =>
+    post<WorkspaceProjectMemberAddResult>("/system/workspaces/members/add-to-project", {
+      workspace_id: workspaceId, target_project_id: targetProjectId,
+      user_ids: userIds, role_code: roleCode,
+    }),
   /** 0130：本工作空间的 WORKSPACE 用户组候选（成员可多组归属）。 */
   workspaceGroups: (workspaceId: string) =>
     get<{ items: WorkspaceGroupItem[] }>(

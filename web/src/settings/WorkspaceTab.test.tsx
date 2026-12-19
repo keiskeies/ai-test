@@ -47,6 +47,8 @@ let memberRows: Record<string, unknown>[] = [MEMBER_ROW];
 let memberGroupOptions: Record<string, unknown>[] = [];
 let batchFailures: { account?: string; reason: string }[] = [];
 let batchRemoveNotMember: string[] = [];
+let workspaceProjectRows: Record<string, unknown>[] = [PROJ_ROW];
+let addProjectResult: Record<string, unknown> | null = null;
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -60,6 +62,8 @@ beforeEach(() => {
   memberGroupOptions = [];
   batchFailures = [];
   batchRemoveNotMember = [];
+  workspaceProjectRows = [PROJ_ROW];
+  addProjectResult = null;
   // Modal.confirm 静态弹窗挂 body 独立 root，cleanup 管不到；上一用例残留的确认框
   // 会让 .ant-modal-confirm 抓到旧的那个（按钮文案对不上）。每个用例前同步摘净。
   Modal.destroyAll();
@@ -87,7 +91,14 @@ beforeEach(() => {
       return resp(200, { ...MEMBER_ROW, id: "wm9", account: body.account, role_code: body.role_code });
     }
     if (url.endsWith("/system/workspaces/members/remove")) return resp(200, { ok: true });
-    if (url.endsWith("/system/workspaces/projects/query")) return resp(200, { items: [PROJ_ROW] });
+    if (url.endsWith("/system/workspaces/members/add-to-project")) {
+      return resp(200, addProjectResult ?? {
+        target_project_id: (body as { target_project_id?: string }).target_project_id,
+        added: 1, skipped: 0, failed: 0,
+        items: [{ user_id: "u1", account: "zhangsan", status: "added", reason: null }],
+      });
+    }
+    if (url.endsWith("/system/workspaces/projects/query")) return resp(200, { items: workspaceProjectRows });
     // 项目选择器拉全量项目（与 OrgTab.test 同形）：GET /projects?…
     if (url.includes("/projects?") && method === "GET") return resp(200, { items: [PROJ_ROW] });
     if (url.endsWith("/system/workspaces/projects/assign")) {
@@ -562,5 +573,95 @@ describe("工作空间 Tab：0130 用户组与批量成员", () => {
       expect(c!.body).toEqual({ workspace_id: "w1", user_ids: ["u1"] });
     });
     expect((await screen.findByTestId("ws-member-notice")).textContent).toContain("未找到成员：u9");
+  });
+});
+
+describe("工作空间 Tab：0138 描述与成员加入项目", () => {
+  it("描述：列表显示描述（缺省画 —）；编辑/新建提交都带 description", async () => {
+    wsRows = [ws({ description: "交易治理空间" })];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    expect(screen.getByText("交易治理空间")).toBeTruthy();
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("ws-edit-w1"));
+    const desc = await screen.findByTestId("ws-description");
+    expect((desc as HTMLTextAreaElement).value).toBe("交易治理空间");
+    fireEvent.change(desc, { target: { value: "改后的描述" } });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces/update"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({
+        workspace_id: "w1", name: "核心交易空间", description: "改后的描述",
+      });
+    });
+  });
+
+  it("描述：新建空间把 description 带进 POST body；列表缺省不画假值", async () => {
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    // 缺省描述画 —（不是空串/假文案）
+    expect(screen.getByTestId("tab-workspaces").textContent).toContain("—");
+    fireEvent.click(screen.getByTestId("ws-create"));
+    const nameInput = await screen.findByTestId("ws-name");
+    openDropdown(screen.getByTestId("ws-org"));
+    await clickOption("研发中心");
+    fireEvent.change(nameInput, { target: { value: "带描述新空间" } });
+    fireEvent.change(screen.getByTestId("ws-description"), { target: { value: "这是描述" } });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces") && x.method === "POST");
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({
+        org_id: "o1", name: "带描述新空间", description: "这是描述",
+      });
+    });
+  });
+
+  it("成员批量加入项目：只列 can_manage_members 的项目；提交 body 逐字、逐条结果上屏", async () => {
+    workspaceProjectRows = [
+      { ...PROJ_ROW, can_manage_members: true },
+      { id: "p2", name: "无权项目", description: null, status: "normal", can_manage_members: false },
+    ];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("张三");
+    const box = document.querySelector(
+      '[data-testid="ws-member-drawer"] .ant-table-tbody tr.ant-table-row input[type="checkbox"]') as HTMLInputElement;
+    fireEvent.click(box);
+    const sel = await screen.findByTestId("ws-member-add-project-select");
+    openDropdown(sel);
+    await waitFor(() => expect(visibleOptions().some((o) => (o.textContent ?? "").includes("订单中心"))).toBe(true));
+    expect(visibleOptions().some((o) => (o.textContent ?? "").includes("无权项目"))).toBe(false);
+    await clickOption("订单中心");
+    fireEvent.click(screen.getByTestId("ws-member-add-project"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.url.endsWith("/system/workspaces/members/add-to-project"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        workspace_id: "w1", target_project_id: "p1", user_ids: ["u1"], role_code: "MEMBER",
+      });
+    });
+    const result = await screen.findByTestId("ws-member-add-project-result");
+    expect(result.textContent).toContain("成功 1 条");
+    expect(screen.getByTestId("ws-member-add-project-item-u1").textContent).toContain("已加入项目");
+  });
+
+  it("成员批量加入项目：无可管理项目时不渲染入口（不摆必然 403 的假门）", async () => {
+    workspaceProjectRows = [{ ...PROJ_ROW, can_manage_members: false }];
+    render(<WorkspaceTab isSysAdmin />);
+    await screen.findByTestId("workspace-row-w1");
+    fireEvent.click(screen.getByTestId("ws-members-w1"));
+    await screen.findByTestId("ws-member-drawer");
+    await screen.findByText("张三");
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/system/workspaces/projects/query"))).toBe(true));
+    const box = document.querySelector(
+      '[data-testid="ws-member-drawer"] .ant-table-tbody tr.ant-table-row input[type="checkbox"]') as HTMLInputElement;
+    fireEvent.click(box);
+    await waitFor(() => expect(screen.getByTestId("ws-member-batch-remove")).toBeTruthy());
+    expect(screen.queryByTestId("ws-member-add-project-select")).toBeNull();
+    expect(screen.queryByTestId("ws-member-add-project")).toBeNull();
   });
 });

@@ -1,14 +1,16 @@
-"""平台运维域（D203）：服务集成 / 资源池 / 插件登记（三张项目级表）。
+"""平台运维域（D203）：服务集成 / 资源池 / 插件登记（0138 起资源池/插件支持系统级作用域）。
 
-三条边界写在这里，防止「登记表」被读成「已接上」：
+四条边界写在这里，防止「登记表」被读成「已接上」：
 
-- `service_integration` 只存配置（token 走 Fernet），**本刀不发任何出站请求**。
-  MS 的「测试连通」要服务器主动打用户填的 URL，那是 SSRF 面；做它要另开一套
-  域名白名单 + 禁内网地址的校验，不属于这张表的交付。
+- `service_integration` 只存配置（token 走 Fernet）。列表与 CRUD **不发任何出站请求**；
+  唯一出站是手动触发的 `integration_test`（0138）：SSRF 闸 + 5 秒超时 + 不跟随重定向 +
+  trust_env=False，结果不落库；无令牌时如实标明匿名探测，不拿空结果冒充连通。
 - `resource_pool` 只登记容量与启停；**调度器仍是一个 Celery worker**。
-  有行不等于有消费者 —— 台账里明写。
+  有行不等于有消费者 —— 台账里明写。`project_id IS NULL` = 系统级登记项（仅系统管理员
+  经 `/system/resource-pools*` 管理），非空 = 项目级（存量语义不变）。
 - `plugin` 只登记清单（名称/类型/版本/配置 JSON）；**没有装载点**。
   协议与断言仍硬编码在 `shared/assertions.py`，这里不做动态 import（任意代码执行是独立安全题）。
+  `project_id IS NULL` = 系统级插件登记项（仅系统管理员经 `/system/plugins*` 管理）。
 """
 from __future__ import annotations
 
@@ -49,8 +51,12 @@ class ServiceIntegration(ProjectScopedMixin, TimestampMixin, Base):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
-class ResourcePool(ProjectScopedMixin, TimestampMixin, Base):
-    """执行资源池（C6）。容量只是登记值；调度消费者未接（模块 docstring）。"""
+class ResourcePool(TimestampMixin, Base):
+    """执行资源池（C6）。容量只是登记值；调度消费者未接（模块 docstring）。
+
+    `project_id IS NULL` = 系统级注册项（0138）：同一张表、同一组字段，存量项目行语义不变。
+    系统级重名由服务层守卫（MySQL UNIQUE 不约束 NULL）；项目级仍靠 DB 唯一约束兜底。
+    """
 
     __tablename__ = "resource_pool"
     __table_args__ = (
@@ -58,6 +64,7 @@ class ResourcePool(ProjectScopedMixin, TimestampMixin, Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     kind: Mapped[str] = mapped_column(String(24), nullable=False, default="local")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -67,8 +74,8 @@ class ResourcePool(ProjectScopedMixin, TimestampMixin, Base):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
-class Plugin(ProjectScopedMixin, TimestampMixin, Base):
-    """插件清单（C7）。登记 ≠ 装载；没有 import 入口。"""
+class Plugin(TimestampMixin, Base):
+    """插件清单（C7）。登记 ≠ 装载；没有 import 入口。0138 起 project_id 可空（NULL=系统级）。"""
 
     __tablename__ = "plugin"
     __table_args__ = (
@@ -76,6 +83,7 @@ class Plugin(ProjectScopedMixin, TimestampMixin, Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     kind: Mapped[str] = mapped_column(String(24), nullable=False, default="protocol")
     version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.0")
