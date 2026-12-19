@@ -569,6 +569,78 @@ describe("批量导出 JMX（P1⑥）", () => {
   });
 });
 
+// D686 批量条 [导出 ZIP]：与 D74/P1⑥ 同手法——mock sceneApi.exportZip、桩 createObjectURL 记 Blob、
+// spy anchor.click 钉下载。钉三件事：① 点钮 → 真调 exportZip 且入参 = 勾选 id 原样；
+// ② base64 内容解回字节落盘成 .zip（真能带走，不是 toast 空转）；③ notes 非空出 warning 不静默、
+// 无 scenario:read 隐藏。
+describe("批量导出 ZIP（D686）", () => {
+  // 最小合法 zip（空 ZIP 结尾EOCD）的 base64：验证前端 atob → 字节 → Blob 这条链真落地。
+  const ZIP_B64 = "UEsFBgAAAAAAAAAAAA==";
+  const ZIP_OUT = {
+    filename: "scenarios-test.zip", media_type: "application/zip",
+    content: ZIP_B64, exported: 1, notes: [],
+  };
+
+  function checkRows(...idx: number[]) {
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
+    for (const i of idx) fireEvent.click(boxes[i]);
+  }
+
+  it("勾选 1 行 → [导出 ZIP] 入参 scenario_ids 恰好是该 id，base64 解回字节落盘下载", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    const exp = vi.spyOn(sceneApi, "exportZip").mockResolvedValue(ZIP_OUT);
+    mockRows([scene()]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-export-zip"));
+    await waitFor(() => expect(exp).toHaveBeenCalledTimes(1));
+    const body = exp.mock.calls[0][0];
+    expect(body.project_id).toBe("p1");
+    expect([...(body.scenario_ids ?? [])]).toEqual(["s1"]);
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    const blobArg = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls[0][0] as Blob;
+    // base64 解回的字节必须等于原 zip 字节（atob 链没断）
+    const bytes = new Uint8Array(await blobArg.arrayBuffer());
+    const expectBytes = new Uint8Array(atob(ZIP_B64).split("").map((c) => c.charCodeAt(0)));
+    expect(Array.from(bytes)).toEqual(Array.from(expectBytes));
+    expect(await screen.findByText(/已打包 1 条场景/)).not.toBeNull();
+    clickSpy.mockRestore();
+  });
+
+  it("notes 非空（未打包被引用资产）→ warning 如实报，不静默", async () => {
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(sceneApi, "exportZip").mockResolvedValue({
+      ...ZIP_OUT, notes: ["本 ZIP 只含场景快照 JSON 与引用 id 清单；被引用的接口/UI/ADB 资产未打包"],
+    });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-export-zip"));
+    await waitFor(() => expect(warnSpy).toHaveBeenCalled());
+    expect(String(warnSpy.mock.calls[0][0])).toContain("未打包");
+    warnSpy.mockRestore();
+  });
+
+  it("无 scenario:read → [导出 ZIP] 不渲染（隐藏而非禁用）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["scenario:update"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    checkRows(0);
+    await openSceneBatchMenu();
+    expect(screen.getByTestId("scene-batch-move")).not.toBeNull(); // 对照组：update 位在 → 移动在
+    expect(screen.queryByTestId("scene-batch-export-zip")).toBeNull();
+  });
+});
+
+
 // P1④：场景变量导入导出（行操作「⋯」里）。导出=下载 JSON；导入=Modal 选文件 + 乐观锁 version。
 // 钉的是「真入口」：按钮在（canUpdate 门内）、导出真调 variableExport、导入 Modal 真开、
 // 409 如实提示刷新（不静默覆盖）。无 scenario:update 时两个入口都不渲染（隐藏非禁用）。

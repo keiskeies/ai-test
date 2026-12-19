@@ -166,6 +166,18 @@ export type ScenarioExportOut = {
 export type ScenarioJmxExportIn = { project_id: string; scenario_ids?: string[] | null };
 export type ScenarioJmxExportOut = { jmx: string; exported: number; notes: string[] };
 
+// D686 场景打包导出 ZIP（手写镜像，字段名与后端 schemas.ScenarioExportZipIn/Out 逐字一致）。
+// content = base64(zip 字节)：前端 atob 解回 Uint8Array 落 .zip；media_type 后端给死（application/zip）。
+// zip 内只装场景快照 JSON + refs.json + README，不打包被引用的接口/UI/ADB 资产（诚实降级）。
+export type ScenarioExportZipIn = { project_id: string; scenario_ids?: string[] | null };
+export type ScenarioExportZipOut = {
+  filename: string;
+  media_type: string;
+  content: string;
+  exported: number;
+  notes: string[];
+};
+
 // D274 场景导入（手写镜像，字段名与后端 schemas.ScenarioImportIn/Out 逐字一致）。
 // 导入只吃本平台导出的 JSON 快照（export 的回灌对手方）；导出文件里的 scenario_id /
 // validation / refs 是溯源字段，后端不声明、一律忽略并重新生成 id / 现算校验。
@@ -339,6 +351,10 @@ export const sceneApi = {
   /** P1⑥ 场景 JMX 导出：ids 传了只导这几条；缺省 = 全量。产出 JMeter JMX 文本（只导 HTTP 主干，
    *  其余 kind 逐条点名降级在 notes）。与 export 同口径（勾选/全量、重复 422、缺失 404）。 */
   exportJmx: (body: ScenarioJmxExportIn) => post<ScenarioJmxExportOut>("/scenario-jmx-export", body),
+
+  /** D686 场景打包导出 ZIP：ids 传了只打包这几条；缺省 = 全量。产出 base64 的 .zip
+   *  （场景快照 JSON + refs.json + README），前端 atob 落地。与 export 同口径（勾选/全量、重复 422、缺失 404）。 */
+  exportZip: (body: ScenarioExportZipIn) => post<ScenarioExportZipOut>("/scenario-export-zip", body),
 
   /** D274：导入本平台导出的场景快照。逐条重新校验（有任何一条不合法整批 422、不写入）；
    *  重名自动加「 (导入)」后缀，模块/环境在目标项目不存在时清空——回包逐项如实报。 */

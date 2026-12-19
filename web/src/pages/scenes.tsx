@@ -833,6 +833,21 @@ function ScenesWorkbench() {
     } catch { /* toast 在 client */ } finally { setExporting(false); }
   }
 
+  // D686 场景打包导出 ZIP：与 exportSelected 同口径（批量条恒带 sel），但产出 base64 的 .zip
+  // （场景快照 JSON + refs.json + README）。atob 解回字节落盘；被引用资产未打包，notes 如实展开。
+  async function exportZipSelected(): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await sceneApi.exportZip({ project_id: pid, scenario_ids: sel });
+      const bin = atob(out.content);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      downloadBlob(new Blob([bytes], { type: out.media_type }), out.filename);
+      if (out.notes.length > 0) message.warning("已打包 " + out.exported + " 条，另有 " + out.notes.length + " 条说明：\n" + out.notes.join("\n"));
+      else message.success("已打包 " + out.exported + " 条场景（.zip）");
+    } catch { /* toast 在 client */ } finally { setExporting(false); }
+  }
+
   // 导入（D274）：本平台导出的 JSON 快照 → /scenario-import。只认 `scenarios` 数组，
   // 不猜 MS/JMeter 格式；422 的逐条校验明细要展开到 toast（后端整批不写，用户需要知道
   // 是哪几条挡住的）。input 每次清空 value，同一份文件可以连续选两次。
@@ -1294,6 +1309,10 @@ function ScenesWorkbench() {
         ...(canRead ? [{
           key: "export-jmx", label: "导出 JMX", testId: "scene-batch-export-jmx",
           onClick: () => void exportJmxSelected(),
+        }] : []),
+        ...(canRead ? [{
+          key: "export-zip", label: "导出 ZIP", testId: "scene-batch-export-zip",
+          onClick: () => void exportZipSelected(),
         }] : []),
         ...(canDelete ? [{
           key: "del", label: "回收站", danger: true as const, separatorBefore: true, testId: "scene-batch-del",
