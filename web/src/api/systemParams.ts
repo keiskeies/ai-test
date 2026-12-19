@@ -7,7 +7,10 @@
 import { create } from "zustand";
 import { get, put } from "./client";
 
-export const SYSTEM_PARAMETER_KEYS = ["site_url", "prometheus_url", "selenium_grid_url", "help_url"] as const;
+// D692（缺口 A3 品牌定制）：site_name 是文本键（系统显示名），其余四键是 URL 键。
+export const SYSTEM_PARAMETER_KEYS = ["site_name", "site_url", "prometheus_url", "selenium_grid_url", "help_url"] as const;
+/** URL 键集合：只有这些键做 http(s) URL 校验（与后端 SYSTEM_PARAMETER_URL_KEYS 逐字一致）。 */
+const URL_KEYS = new Set<string>(["site_url", "prometheus_url", "selenium_grid_url", "help_url"]);
 export type SystemParameterKey = (typeof SYSTEM_PARAMETER_KEYS)[number];
 export type SystemParameterValues = Record<SystemParameterKey, string>;
 
@@ -26,6 +29,8 @@ export function validateSystemParameters(values: SystemParameterValues): string 
   for (const key of SYSTEM_PARAMETER_KEYS) {
     const v = (values[key] ?? "").trim();
     if (!v) continue;
+    // D692：site_name 是文本键，不做 URL 校验。
+    if (!URL_KEYS.has(key)) continue;
     let u: URL;
     try { u = new URL(v); } catch { return "「" + KEY_LABEL[key] + "」必须是完整的 http(s) URL"; }
     if (u.protocol !== "http:" && u.protocol !== "https:") return "「" + KEY_LABEL[key] + "」只支持 http / https";
@@ -37,15 +42,22 @@ export function validateSystemParameters(values: SystemParameterValues): string 
 }
 
 export const KEY_LABEL: Record<SystemParameterKey, string> = {
+  site_name: "系统名称",
   site_url: "当前站点 URL",
   prometheus_url: "Prometheus 地址",
   selenium_grid_url: "Selenium Grid 地址",
   help_url: "帮助文档地址",
 };
 
-type SiteUrlState = { siteUrl: string; helpUrl: string; loaded: boolean };
+// D692（缺口 A3）：siteName = 系统显示名（顶栏/侧栏品牌区消费），空回落 "TestPilot"。
+type SiteUrlState = { siteUrl: string; helpUrl: string; siteName: string; loaded: boolean };
 
-export const useSiteUrl = create<SiteUrlState>(() => ({ siteUrl: "", helpUrl: "", loaded: false }));
+export const useSiteUrl = create<SiteUrlState>(() => ({ siteUrl: "", helpUrl: "", siteName: "", loaded: false }));
+
+/** 系统显示名（顶栏/侧栏品牌区）。空回落 "TestPilot"（品牌锚点，不造「配了也变」的假承诺）。 */
+export function siteName(): string {
+  return useSiteUrl.getState().siteName || "TestPilot";
+}
 
 let bootstrapPromise: Promise<void> | null = null;
 
@@ -54,16 +66,18 @@ export function bootstrapSiteUrl(): Promise<void> {
   if (bootstrapPromise) return bootstrapPromise;
   bootstrapPromise = systemParamsApi.get()
     .then((out) => { useSiteUrl.setState({
-      siteUrl: (out.values.site_url ?? "").trim(), helpUrl: (out.values.help_url ?? "").trim(), loaded: true,
+      siteUrl: (out.values.site_url ?? "").trim(), helpUrl: (out.values.help_url ?? "").trim(),
+      siteName: (out.values.site_name ?? "").trim(), loaded: true,
     }); })
-    .catch(() => { useSiteUrl.setState({ siteUrl: "", helpUrl: "", loaded: true }); });
+    .catch(() => { useSiteUrl.setState({ siteUrl: "", helpUrl: "", siteName: "", loaded: true }); });
   return bootstrapPromise;
 }
 
 /** 保存成功后同步缓存，别让用户刷新页面才看到分享链接变过来。 */
 export function primeSystemParams(values: SystemParameterValues): void {
   useSiteUrl.setState({
-    siteUrl: (values.site_url ?? "").trim(), helpUrl: (values.help_url ?? "").trim(), loaded: true,
+    siteUrl: (values.site_url ?? "").trim(), helpUrl: (values.help_url ?? "").trim(),
+    siteName: (values.site_name ?? "").trim(), loaded: true,
   });
 }
 

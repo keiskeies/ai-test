@@ -48,8 +48,8 @@ import InboxBell from "./InboxBell";
 import ShellTabs from "./ShellTabs";
 import HelpMenu from "./HelpMenu";
 import { initInboxPolling } from "../shared/inboxStore";
-// 系统参数（site_url / help_url）：登录壳挂载时拉一次，供分享/Mock 地址与顶栏帮助入口消费。
-import { bootstrapSiteUrl } from "../api/systemParams";
+// 系统参数（site_name / site_url / help_url）：登录壳挂载时拉一次，供品牌区/分享/Mock 地址与顶栏帮助入口消费。
+import { bootstrapSiteUrl, useSiteUrl } from "../api/systemParams";
 // D318：项目应用开关（关掉即从导航/分享/脑图入口消失）——口径与消费点见 shared/projectApps.ts。
 import { bootstrapProjectApps, useAppEnabledFn } from "../shared/projectApps";
 
@@ -104,6 +104,8 @@ export default function Shell() {
   const t = tokensFor(mode);
   // 系统参数只拉一次（403 静默）：非管理员读不到就是空，地址回落浏览器 origin。
   useEffect(() => { void bootstrapSiteUrl(); }, []);
+  // D692（缺口 A3）：系统显示名（品牌区消费），空回落 "TestPilot"。
+  const siteName = useSiteUrl((s) => s.siteName || "TestPilot");
   // D329：未读数轮询挂在壳层而不是消息中心页——铃铛在各页顶栏都要有数，
   // 挂在页面里会出现「人在缺陷页、铃铛永远 0」。返回的 cleanup 必须接住：
   // 壳层随登录重建，不接就是每次重新登录多一条 30s 定时器。
@@ -206,7 +208,7 @@ export default function Shell() {
   return (
     <>
       <ProLayout
-        title="TestPilot"
+        title={siteName}
         // 折叠态的 class：顶栏要让开侧栏（见文件头），宽度跟着侧栏的展开/折叠换，
         // CSS 侧按这个类切 208 / 56 两个值——用 ProLayout 的 className 而不是 :has()，
         // 老浏览器与 e2e 都解析得动。
@@ -222,7 +224,7 @@ export default function Shell() {
             aria-expanded={!collapsed}
             onClick={toggleCollapsed}>
             <span className="tp-logo-mark"><RobotOutlined size={15} /></span>
-            {!collapsed && <span className="tp-sider-brand-title">TestPilot</span>}
+            {!collapsed && <span className="tp-sider-brand-title">{siteName}</span>}
           </button>
         )}
         // 顶栏不再有品牌区（logo 在侧栏），所以这个槽整块关掉——留着会是一条占位的空 div。

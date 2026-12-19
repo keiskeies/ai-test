@@ -34,7 +34,7 @@ let calls: Call[] = [];
 function mockBackend(initial: Partial<SystemParameterValues> = {}) {
   calls = [];
   let stored: SystemParameterValues = {
-    site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "", ...initial,
+    site_name: "", site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "", ...initial,
   };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -55,13 +55,13 @@ function mockBackend(initial: Partial<SystemParameterValues> = {}) {
 }
 
 const V = (o: Partial<SystemParameterValues>): SystemParameterValues => ({
-  site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "", ...o,
+  site_name: "", site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "", ...o,
 });
 
 beforeEach(() => {
   cleanup();
   localStorage.clear();
-  useSiteUrl.setState({ siteUrl: "", helpUrl: "", loaded: true });
+  useSiteUrl.setState({ siteUrl: "", helpUrl: "", siteName: "", loaded: true });
   useAuth.setState({
     user: { id: "u1", account: "admin", name: "管理员", email: null, is_system_admin: true, status: "active" },
     project: PROJECT, ready: true,
@@ -169,8 +169,9 @@ describe("系统参数页", () => {
     fireEvent.click(screen.getByTestId("sysparam-save"));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     const put = calls.find((c) => c.method === "PUT");
+    // D692：site_name 是文本键（系统显示名），整批五键。
     expect(put?.body).toEqual({
-      values: { site_url: "https://tp.example.com", prometheus_url: "http://p:9090", selenium_grid_url: "", help_url: "" },
+      values: { site_name: "", site_url: "https://tp.example.com", prometheus_url: "http://p:9090", selenium_grid_url: "", help_url: "" },
     });
     expect(siteOrigin()).toBe("https://tp.example.com");
     await waitFor(() => expect((screen.getByTestId("sysparam-save") as HTMLButtonElement).disabled).toBe(true));

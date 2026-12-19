@@ -333,8 +333,9 @@ async def test_perf_report_delete_removes_run_and_samples_keeps_case(client, mak
 
 
 # ══════════ 系统参数 ══════════
-_KEYS = ("site_url", "prometheus_url", "selenium_grid_url", "help_url")
-_GOOD = {"site_url": "https://tp.example.com", "prometheus_url": "http://p:9090/prometheus",
+# D692（缺口 A3）：site_name 是文本键（系统显示名），不参与 URL 校验。
+_KEYS = ("site_name", "site_url", "prometheus_url", "selenium_grid_url", "help_url")
+_GOOD = {"site_name": "我的测试平台", "site_url": "https://tp.example.com", "prometheus_url": "http://p:9090/prometheus",
          "selenium_grid_url": "http://grid:4444", "help_url": "https://docs.example.com/tp"}
 
 

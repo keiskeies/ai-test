@@ -18,6 +18,7 @@ from app.modules.platform_ops.models import (
     INTEGRATION_KINDS,
     PLUGIN_KINDS,
     SYSTEM_PARAMETER_KEYS,
+    SYSTEM_PARAMETER_URL_KEYS,
     Plugin,
     ResourcePool,
     ServiceIntegration,
@@ -551,6 +552,9 @@ async def system_parameters_update(payload: schemas.SystemParametersUpdateIn,
     for key, raw in payload.values.items():
         value = raw.strip()
         if not value:
+            continue
+        # D692（缺口 A3）：site_name 是文本键（系统显示名），不做 URL 校验。
+        if key not in SYSTEM_PARAMETER_URL_KEYS:
             continue
         parsed = urlparse(value)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:

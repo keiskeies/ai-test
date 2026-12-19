@@ -21,8 +21,13 @@ INTEGRATION_KINDS: tuple[str, ...] = ("github", "gitlab", "gitee")
 POOL_KINDS: tuple[str, ...] = ("api", "ui", "adb", "local")
 PLUGIN_KINDS: tuple[str, ...] = ("protocol", "assertion")
 SYSTEM_PARAMETER_KEYS: tuple[str, ...] = (
-    "site_url", "prometheus_url", "selenium_grid_url", "help_url",
+    "site_name", "site_url", "prometheus_url", "selenium_grid_url", "help_url",
 )
+# D692（缺口 A3 品牌定制）：URL 键集合——只有这些键做 http(s) URL 校验。
+# site_name 是文本键（系统显示名），不在其中，跳过 URL 校验（见 services 的校验循环）。
+SYSTEM_PARAMETER_URL_KEYS: frozenset[str] = frozenset({
+    "site_url", "prometheus_url", "selenium_grid_url", "help_url",
+})
 
 
 class ServiceIntegration(ProjectScopedMixin, TimestampMixin, Base):
