@@ -60,11 +60,15 @@ async def _proj(client: AsyncClient, h: dict, name: str) -> str:
 
 
 async def _member(client: AsyncClient, conn, h: dict, pid: str, uid: str, role: str) -> None:
-    """角色行是后面所有可见性/权限判定的前提，必须先落到自己的事务。"""
+    """角色行由 set_member 自行 commit；不在这里再 conn.commit()。
+
+    set_member 是手写路由（非 @service 包装），它 commit 后还有一次 project_group_refs 查询，
+    会在共用 session 上留下一个活动事务；此时再直接提交底层 conn 会把 session 的事务解绑，
+    下一个写请求/commit 会炸 "This transaction is inactive"。
+    """
     r = await client.put(_BASE + f"/projects/{pid}/members/{uid}",
                          json={"role_code": role}, headers=h)
     assert r.status_code == 200, r.text
-    await conn.commit()
 
 
 async def _mod(client: AsyncClient, conn, h: dict, pid: str, name: str) -> str:

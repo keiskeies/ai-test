@@ -2602,7 +2602,8 @@ async def _functional_case_rows(db, project_id: str, case_ids: list[str]) -> dic
         )
     ).all()
     # 前五行保持旧索引（num/name/priority/module_id/description），新列追加在尾部。
-    return {str(r[0]): tuple(r[2:]) for r in rows}
+    # 注意 select 列序是 id/name/num/...，所以元组首项取 num(r[2])、次项才是 name(r[1])。
+    return {str(r[0]): (r[2], r[1], r[3], *r[4:]) for r in rows}
 
 
 def _parse_case_steps(raw: Any) -> list[dict[str, str]]:

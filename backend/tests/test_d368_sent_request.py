@@ -219,13 +219,15 @@ def test_send_has_no_second_render():
                 and n.func.id in ("render", "render_deep")]
 
     survivors = _calls(src) + _calls(pathlib.Path(core.__file__).read_text(encoding="utf-8"))
-    # D503 之后 core.py 有 3 处 render_deep：:458 run_api 实发请求（唯一实发来源）、
-    # :222/:223 前置/后置 SQL 的请求与参数渲染（D503 JDBC 处理器，落库前一次性渲染）。
-    assert len(survivors) == 3, (
-        "渲染调用点应为 3 处（`execution/core.run_api` 实发 + D503 前置/后置 SQL 两处），实际 "
+    # D503 之后 core.py 有 3 处 render_deep：:671 run_api 实发请求（唯一实发来源）、
+    # :428/:429 前置/后置 SQL 的请求与参数渲染（D503 JDBC 处理器，落库前一次性渲染）；
+    # 0139 又加 1 处 :210 HTTP 条件表条件头的变量渲染（环境配置里允许写 ${var}，与请求头
+    # 同一份 render_vars）——它不重渲请求对象本身、也不改写 sent_request 的来源。
+    assert len(survivors) == 4, (
+        "渲染调用点应为 4 处（实发 + 前置/后置 SQL 两处 + HTTP 条件头一处），实际 "
         + str(len(survivors)) + " 处：" + str(survivors)
         + " ⇒ 0 处＝渲染被执行链整体删掉了，本腿的「_send 里没有」就成了空洞的胜利；"
-          "≥4 处＝多了来源，回到双渲染")
+          "新增第 5 处＝多了来源，先确认不是双渲染再更新本门")
     # 阳性对照：分母门在什么输入下会红？把执行核全部 render_deep 抹掉 ⇒ 必须是 0 处。
     _no_render_core = pathlib.Path(core.__file__).read_text(encoding="utf-8").replace(
         "render_deep(", "_removed_render(")

@@ -199,7 +199,7 @@ async def test_copy_by_version_no_source_row_copies_nothing(client, make_user) -
                                 "definition_ids": [only_v2["id"]]}, headers=h)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["copied"] == [{"definition_id": only_v2["id"], "moved": 0}], body
+    assert body["copied"] == [{"definition_id": only_v2["id"], "moved": 0, "mock_moved": 0}], body
 
 
 # ══════════ 4. 权限：只读角色 403 ══════════

@@ -92,7 +92,9 @@ def test_file_create_perm_is_projected_into_the_tree() -> None:
     """上传位必须在树上——否则自定义角色永远勾不到「上传」。"""
     pts = set(REGISTRY.perm_points())
     assert "file:file:create" in pts, "上传位没进注册表：自定义角色永远拿不到上传能力"
-    spec = next(t for t in REGISTRY.all() if t.perm == "file:file:create")
+    spec = REGISTRY.get("filelib_create_perm")
+    assert spec is not None and spec.perm == "file:file:create", \
+        "上传位的权限投影注册项 filelib_create_perm 不在注册表（file_repository_pull 也会占同名位）"
     assert spec.http is None, "注册项不该长出 HTTP 路由（真路由是手写 multipart router）"
     assert spec.tool is False, "注册项不是 Agent 工具，模型永远不该看见它"
     assert spec.name not in {t.name for t in REGISTRY.list_tools(None)}, \

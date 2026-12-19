@@ -81,7 +81,7 @@ async def test_engine_create_miss_then_overwrite_hit(client, admin_h, monkeypatc
     assert src.status_code in (200, 201), src.text
     source_id = src.json()["id"]
 
-    async def _fetch_fake(_url: str) -> str:
+    async def _fetch_fake(_url: str, _auth=None) -> str:
         return _OPENAPI3
 
     monkeypatch.setattr(import_services, "_fetch_url", _fetch_fake)

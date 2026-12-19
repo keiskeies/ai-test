@@ -62,10 +62,11 @@ async def _proj(client: AsyncClient, h: dict, name: str) -> str:
 
 
 async def _member(client: AsyncClient, conn, h: dict, pid: str, uid: str, role: str) -> None:
+    """set_member 自行 commit 后还会查询分组，共用 session 上留有活动事务；
+    此时再直接 conn.commit() 会把 session 事务解绑，后续写请求会炸 inactive。"""
     r = await client.put(_BASE + f"/projects/{pid}/members/{uid}",
                          json={"role_code": role}, headers=h)
     assert r.status_code == 200, r.text
-    await conn.commit()  # 角色行是后面所有可见性/权限判定的前提，必须先落
 
 
 def _req(raw: str = '{"a":1}') -> dict:

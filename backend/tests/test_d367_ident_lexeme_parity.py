@@ -54,6 +54,9 @@ FRONTEND_SITES = {
     # D497 调试响应→一键生成断言（MS 断言面板「推荐 JSONPath 断言」那一档）：BARE_KEY 是
     # 后端 app/shared/jsonpath.py 认的裸键形的第 5 份前端抄本（与权威同核心，逐字节相等）。
     "api/suggestAssertions.ts": "BARE_KEY（JSONPath 裸键形状）",
+    # 0139 环境类型化变量：VAR_NAME_RE 校验 ${变量} 名（前端无法 import Python 权威，
+    # 与 shared/vars._PAT 捕获组逐字节对齐；出现新抄本必须登记并过 S3 比对）。
+    "api/envVars.ts": "VAR_NAME_RE（0139 环境类型化变量名）",
 }
 
 

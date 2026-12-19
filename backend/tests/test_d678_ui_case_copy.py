@@ -57,10 +57,10 @@ async def _proj(client, h: dict, name: str) -> str:
 
 
 async def _member(client, conn, h: dict, pid: str, uid: str, role: str) -> None:
+    """同 d679：set_member 自行 commit 后在共用 session 留活动事务，不能再裸 conn.commit()。"""
     r = await client.put(_BASE + f"/projects/{pid}/members/{uid}",
                          json={"role_code": role}, headers=h)
     assert r.status_code == 200, r.text
-    await conn.commit()  # 角色行是后面所有可见性判定的前提，必须先落
 
 
 async def _mod(client, conn, h: dict, pid: str, name: str) -> str:

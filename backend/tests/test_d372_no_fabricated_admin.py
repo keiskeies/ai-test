@@ -169,6 +169,8 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_engine_handlers.py": 4,
     "test_engine_runner.py": 2,
     "test_env_advanced_config.py": 1,
+    # 0139 环境类型化变量/HTTP 条件档：ServiceCtx 照 resolve_project_perms + 库行标志构造。
+    "test_env_api2_variables_conditions.py": 1,
     "test_env_config_ext.py": 1,
     "test_env_secret_masking.py": 1,
     "test_env_service.py": 1,
@@ -221,7 +223,8 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     # `perms={"*"}` 改成 `resolve_project_perms` 解析 + `is_system_admin=me[...]` 照行读
     # ⇒ 各从上一行迁到本行（10→8、24→26）。总数 70 不变：这是形状迁移，不是新增站点。
     # 2026-12-09：d458 的纯库行解析快照落进本形状（26→27）。
-    "flag=from-row/expr uid=real-row wild=False": 27,
+    # 0139：test_env_api2_variables_conditions 的 ServiceCtx 走 resolve_project_perms（27→28）。
+    "flag=from-row/expr uid=real-row wild=False": 28,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

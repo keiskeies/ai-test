@@ -91,7 +91,9 @@ async def test_detail_summary_is_the_same_row_as_the_list(client, session, make_
     # 时间序列 = perf_run_sample 原行按 second 升序，含空桶
     assert [p["second"] for p in body["time_series"]] == [0, 1, 2], body["time_series"]
     assert body["time_series"][1] == {"second": 1, "requests": 0, "success": 0, "rps": 0.0,
-                                      "avg_ms": 0.0, "failed": 0, "error": 0}
+                                      "avg_ms": 0.0, "failed": 0, "error": 0,
+                                      "p90_ms": None, "response_bytes": None,
+                                      "active_threads": None}
     # 错误分布：两桶都有数，share 是对总请求的占比
     dist = {x["kind"]: x for x in body["error_distribution"]}
     assert set(dist) == {"failed", "error"}, body["error_distribution"]
