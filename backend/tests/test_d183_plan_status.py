@@ -500,9 +500,13 @@ async def test_status_perm_gated_by_real_custom_role(client, session, make_user)
 async def test_status_reads_write_nothing(client, session, conn, make_user) -> None:
     """GET 前后 plan_record / plan_case_link / run_record 行数逐一相等；
     plan_record 列集仍恰好九列（状态要落库 = 撞步 1 DDL 反面清单）；
-    整个 testplan 模块源码里不许出现 started_at/finished_at——run_record 的时间列
-    精度 0 且主键 uuid4，谁碰它们谁就在假装有秩序（判断 1 (b) 路的源码级钉；
+    整个 testplan 模块源码里不许用 started_at/finished_at 判「最近一条」——run_record 的
+    时间列精度 0 且主键 uuid4，谁碰它们排序/选最近谁就在假装有秩序（判断 1 (b) 路的源码级钉；
     行为用例照不出「用了假秩序但碰巧这次对」，只能扫，步 1 用例 7 同法）。
+
+    0135 例外：执行容器耗时 elapsed_ms 只读 `RUN_RECORD_TIMED.c.started_at/finished_at`
+    做 min/max 跨度（真实起止窗口），不是排序也不是选最近一条；放行的仅是这只专用反射表的
+    两列属性访问，任何其他对象上的同名属性/关键字仍是红。
     """
     boss, hb = await make_user("d183s3nw", admin=True)
     pid = await _proj(client, hb, "D183零落库")
@@ -553,16 +557,28 @@ async def test_status_reads_write_nothing(client, session, conn, make_user) -> N
     assert files, "扫描目录错了：" + str(_MODULE_DIR)
     import ast
 
+    def _is_elapsed_span_column(node: ast.Attribute) -> bool:
+        """仅放行 `RUN_RECORD_TIMED.c.started_at/finished_at`（0135 耗时跨度专用反射表）。"""
+        parent = node.value
+        return (
+            isinstance(parent, ast.Attribute)
+            and parent.attr == "c"
+            and isinstance(parent.value, ast.Name)
+            and parent.value.id == "RUN_RECORD_TIMED"
+        )
+
     for f in files:
         tree = ast.parse(f.read_text(encoding="utf-8-sig"))
         for node in ast.walk(tree):
             used = None
             if isinstance(node, ast.Attribute) and node.attr in ("started_at", "finished_at"):
-                used = node.attr
+                if not _is_elapsed_span_column(node):
+                    used = node.attr
             elif isinstance(node, ast.keyword) and node.arg in ("started_at", "finished_at"):
                 used = node.arg
             assert used is None, \
                 f.name + " 取了 run_record 的时间列 " + used + "（精度 0，判不了序——步 3 判断 1 走 (b)）。" \
+                "只有 0135 耗时跨度的 RUN_RECORD_TIMED.c.started_at/finished_at 获准。" \
                 "扫 AST 不扫子串：判断的口径本身写在 docstring 里，提名字不等于碰列。"
 
 

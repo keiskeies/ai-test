@@ -123,6 +123,20 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     # POST 承载 left/right 双版本号（GET 装不下两个路径参数会 422）；权限位 scenario:read
     # 与 scenario_revisions 一致，读不到场景自然 404。
     "scenario_revision_diff": "场景版本对比：select 区间流水后纯折叠字段级 before/after（scenario/services.py:705-751），零写入零外呼；POST 承载 left/right 版本。",
+    # —— 2026-12-20 收口批次：统计/预览/依赖图/版本对比/草稿调试/元素 Excel/删除预检 ——
+    # 逐条函数体与辅助函数核过：只有 ensure_project_access + select + 纯折叠；POST 只为
+    # 承载复合筛选或一组 id（GET 会把 list 投影成 query 而 422），无 add/flush/commit、
+    # 无 delete、无外呼。公开脚本草稿调试沿用 public_script_debug 的同一把尺子：
+    # 只跑编辑器草稿沙箱，脚本与运行结果都不落库。
+    "analysis_enterprise_report_preview": "企业报表预览：按 steps 现渲染 Markdown，_render_steps 只 select 历史报表/动态重算，零写入零外呼（enterprise_report_services.py:662-680,197-253）。",
+    "analysis_project_stat_case_analysis": "项目统计·用例分析：_compute_case_analysis 只 select 聚合功能用例，无写入（statistics_services.py:643-655,504+）。",
+    "analysis_project_stat_case_count": "项目统计·用例统计：_compute_case_count 只 select 聚合四类用例，无写入（statistics_services.py:487-500,367+）。",
+    "api_definition_version_diff": "接口版本对比：读取两条版本行 + 版本名映射后纯算字段/请求体差异，零写入（api_test/version_services.py:463-512）。",
+    "functional_case_graph": "功能用例依赖图：只 select 用例与关联行后建节点/边，零写入（functional/services.py:2533-2577）。",
+    "public_script_debug_draft": "公共脚本草稿调试：只跑受限沙箱 run_script，草稿与结果都不落库（同 public_script_debug 口径，project_settings/services.py:754-773）。",
+    "ui_element_excel_export": "UI 元素 Excel 导出：select 可见非回收元素后内存生成 xlsx（base64），零写入零外呼（ui_test/element_services.py:1268-1300）。",
+    "ui_element_excel_template": "UI 元素 Excel 模板：纯常量表头内存生成 xlsx，不读写业务表（ui_test/element_services.py:1251-1266）。",
+    "version_delete_check": "版本删除前预检：只读版本行与 ASSET_TABLES 计数后给 blockers，零写入（versioning/services.py:285-304,80-97；GET 路径含 delete 字样故入本名单）。",
 }
 
 

@@ -59,10 +59,11 @@ _SCENARIO = sa_table("scenario", sa_column("id"), sa_column("project_id"),
 
 
 # D616：定时任务段同样走表名反射（schedule 与 api_test 同在 import-linter 的 independence
-# 清单里，import schedule.models 会把契约 1 跑红）。只借四列。
+# 清单里，import schedule.models 会把契约 1 跑红）。只借取数所需的列。
 _SCHEDULE_TASK = sa_table("schedule_task", sa_column("id"), sa_column("project_id"),
-                          sa_column("subject_type"), sa_column("name"),
-                          sa_column("cron"), sa_column("enabled"), sa_column("last_run"))
+                          sa_column("subject_type"), sa_column("subject_id"),
+                          sa_column("name"), sa_column("cron"), sa_column("enabled"),
+                          sa_column("last_run"))
 
 # 「本项目算不算接口侧的定时任务」的判据 = subject_type 白名单。**不写死字符串**：
 # schedule 侧的白名单与展示名是 service.SUBJECT_TYPES / SUBJECT_LABELS 的既有真源

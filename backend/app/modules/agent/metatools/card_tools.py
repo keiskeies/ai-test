@@ -141,6 +141,12 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/system/auth-sources",  # 认证源（G24 §4.3，nav-auth-sources：LDAP/CAS/OIDC/OAuth2 登录源；navMenu hidden 但确实可达，同 /system/dashboard）
     "/platform",  # 平台治理（2026-12-10 起「系统设置 → 平台治理」，nav-platform：页内左侧 tab，切 tab 不动路由）
     "/ui/scenarios",  # UI 场景（B1/D690，nav-ui-scenarios：UI 场景管理页，可导航）
+    # 2026-12-20 第五次对账：授权/配额页（0130 落）与独立操作日志页是真实静态路由，
+    # OpenPageCard 此前报 422；路由表在 app.tsx 里一直可达，漏的是白名单登记。
+    "/license",  # 授权管理（0130，导航「系统设置 → 授权管理」）
+    "/project-quota",  # 项目配额（0130，导航「系统设置 → 项目配额」）
+    "/system/operating-logs",  # 系统操作日志（独立页）
+    "/workspace/operating-logs",  # 工作空间操作日志（独立页）
 )
 
 # graph 引用类 kind → 资产模型（ref 必须解析到本项目内可见资产，id/名内联进 payload）
