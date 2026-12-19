@@ -12,7 +12,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
-TARGET_TYPES: tuple[str, ...] = ("report", "plan_report", "api_doc", "perf_report")
+# D688：ui_report = UI 测试报告的公开分享。它本质是一条 run_record（subject_type="ui_case"），
+# 但命令级明细在 run_step_result 里（通用 report 分支只给 run_record 汇总，不带命令步），
+# 所以单独成一类、payload 里多带 steps。词表真值在此，五份手抄由 test_d341/d383 钉相等。
+TARGET_TYPES: tuple[str, ...] = ("report", "plan_report", "api_doc", "perf_report", "ui_report")
 
 
 class ShareLink(ProjectScopedMixin, TimestampMixin, Base):

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from app.modules.execution.models import RunRecord
+from app.modules.execution.models import RunRecord, RunStepResult
 from app.modules.performance.models import PerfRun, PerfRunSample
 from app.modules.share.models import ShareLink
 from app.modules.testplan.models import PlanReport, PlanReportItem
@@ -277,4 +277,88 @@ async def test_share_expiry_in_past_still_rejected(client, session, make_user) -
         "expires_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
     }, headers=h)
     assert c.status_code == 422 and c.json()["code"] == "bad_expiry"
+
+
+# ══════════ D688：UI 测试报告分享 ══════════
+#
+# UI 报告本质是一条 run_record（subject_type="ui_case"），但命令级明细住在 run_step_result
+# （一命令一行 R102）。通用 report 分支只给 run_record 汇总、没有命令步，所以 ui_report 单列：
+# 公开载荷的 report 里多带 steps。这一支钉住：标题取 subject_name、命令步逐条出、case 汇总节点
+# 不混进 steps（同 ui_test/report_services.ui_report_get 的口径）。
+
+
+def _ui_run(session, pid: str, uid: str, rid: str = "r-ui") -> RunRecord:
+    run = RunRecord(id=rid, project_id=pid, subject_type="ui_case", subject_id="uc1",
+                  subject_name="登录用例", trigger="manual", status="failed",
+                  elapsed_ms=2500, stats={"total": 3, "pass": 2, "fail": 1, "skip": 0, "error": 0},
+                  created_by=uid, summary_graph={"version": 1, "nodes": []})
+    session.add(run)
+    # case 汇总节点：它的耗时/结论是顶层字段，不该重复混进命令步列表。
+    session.add(RunStepResult(id=rid + "-case", run_id=rid, step_key="case", row_no=0,
+                             kind="case", status="failed", parent_step_key=None,
+                             elapsed_ms=2500, detail={"commands": [], "message": None}))
+    # 三条命令步（parent_step_key="case"，R102）。assertions 一条真、一条空、一条没存（None）。
+    session.add(RunStepResult(id=rid + "-s1", run_id=rid, step_key="open", row_no=0,
+                             kind="open", status="pass", parent_step_key="case",
+                             elapsed_ms=800, detail={"message": "打开成功", "assertions": []}))
+    session.add(RunStepResult(id=rid + "-s2", run_id=rid, step_key="assert_text", row_no=0,
+                             kind="assert_text", status="fail", parent_step_key="case",
+                             elapsed_ms=300, detail={"message": "断言失败", "assertions": [
+                                 {"type": "text", "passed": False, "expected": "你好", "actual": "再见"}]}))
+    session.add(RunStepResult(id=rid + "-s3", run_id=rid, step_key="screenshot", row_no=0,
+                             kind="screenshot", status="skip", parent_step_key="case",
+                             elapsed_ms=None, detail=None))
+    return run
+
+
+async def test_ui_report_share_public_with_command_steps(client, session, make_user) -> None:
+    """D688：UI 报告能分享——ui_report 目标公开解析回 subject_name 标题 + 命令级明细。"""
+    boss, h = await make_user("d688a", admin=True)
+    pid = await _proj(client, h, "D688UI报告")
+    _ui_run(session, pid, boss.id)
+    await session.commit()
+    await _share_on(client, h, pid)
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "ui_report", "target_id": "r-ui",
+    }, headers=h)
+    assert c.status_code == 201, c.text
+    token = c.json()["token"]
+    # 标题取 run_record.subject_name（UI 用例名快照），与 report 分支同尺。
+    assert c.json()["title"] == "登录用例"
+
+    pub = await client.get(_BASE + "/share/" + token)  # 不带 Authorization
+    assert pub.status_code == 200, pub.text
+    body = pub.json()
+    assert body["type"] == "ui_report" and body["title"] == "登录用例"
+    rep = body["report"]
+    assert rep["subject_type"] == "ui_case" and rep["subject_name"] == "登录用例"
+    assert rep["status"] == "failed" and rep["stats"]["fail"] == 1
+    # 命令步逐条出，按 (step_key, row_no) 排；case 汇总节点不在其中。
+    steps = rep["steps"]
+    assert [s["step_key"] for s in steps] == ["assert_text", "open", "screenshot"]
+    by_key = {s["step_key"]: s for s in steps}
+    assert by_key["open"]["kind"] == "open" and by_key["open"]["status"] == "pass"
+    assert by_key["open"]["message"] == "打开成功"
+    assert by_key["open"]["assertions"] == []  # 真·零断言：存了空列表，不是 None。
+    assert by_key["assert_text"]["status"] == "fail"
+    assert by_key["assert_text"]["message"] == "断言失败"
+    assert by_key["assert_text"]["assertions"][0]["passed"] is False
+    # 老行缺 detail（None）：message/assertions 都如实给 None（「没记」不演成「没有断言」）。
+    assert by_key["screenshot"]["status"] == "skip" and by_key["screenshot"]["message"] is None
+    assert by_key["screenshot"]["assertions"] is None
+
+
+async def test_ui_report_share_cross_project_404(client, session, make_user) -> None:
+    """D688：ui_report 也守跨项目围栏——目标不在本项目 ⇒ 404（与 report 分支同口径）。"""
+    boss, h = await make_user("d688x", admin=True)
+    pid = await _proj(client, h, "D688UI甲")
+    pid2 = await _proj(client, h, "D688UI乙")
+    _ui_run(session, pid, boss.id, "r-uix")
+    await session.commit()
+    await _share_on(client, h, pid)
+    # 用别的项目的 id 建链：_target 查不到（project_id 不匹配）⇒ 404。
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid2, "target_type": "ui_report", "target_id": "r-uix",
+    }, headers=h)
+    assert c.status_code == 404, c.text
 

@@ -55,6 +55,15 @@ PERF_RUN_SAMPLE = table(
     column("success"), column("failed"), column("error"), column("rps"),
     column("avg_ms"),
 )
+# D688：UI 报告的命令级明细住执行域的 run_step_result（一命令一行，R102）。
+# 分享模块用 table() 声明跨域只读投影是既有手法（上面 RUN_RECORD/PLAN_REPORT 同例），
+# 不 import ui_test/execution 任何模块（契约 1：领域模块零横向 import）。
+RUN_STEP_RESULT = table(
+    "run_step_result",
+    column("id"), column("run_id"), column("step_key"), column("row_no"), column("kind"),
+    column("status"), column("parent_step_key"), column("subject_name"), column("elapsed_ms"),
+    column("detail"), column("created_at"),
+)
 
 
 def _json_val(v: Any) -> Any:
@@ -77,14 +86,15 @@ def _iso(dt: Any) -> str | None:
 async def _target(db, project_id: str, target_type: str, target_id: str) -> tuple[str, Any]:
     """返回 (标题, 行)；目标不存在/跨项目同 404。"""
     tbl = {"report": RUN_RECORD, "plan_report": PLAN_REPORT,
-           "api_doc": API_DEF, "perf_report": PERF_RUN}[target_type]
+           "api_doc": API_DEF, "perf_report": PERF_RUN, "ui_report": RUN_RECORD}[target_type]
     row = (await db.execute(select(tbl).where(
         tbl.c.id == target_id, tbl.c.project_id == project_id))).first()
     if row is None:
         raise ApiError("not_found", "分享目标不存在", 404,
                        {"target_type": target_type, "target_id": target_id})
-    # 各表的展示标题列不同：report→subject_name、perf_report→case_name、其余→name。
-    title = row.subject_name if target_type == "report" else (
+    # 各表的展示标题列不同：report/ui_report→subject_name、perf_report→case_name、其余→name。
+    # D688：ui_report 与 report 同指 run_record，标题同取 subject_name（UI 用例名快照）。
+    title = row.subject_name if target_type in ("report", "ui_report") else (
         row.case_name if target_type == "perf_report" else row.name)
     return title, row
 
@@ -224,6 +234,34 @@ async def resolve_share(db, token: str, password: str | None) -> dict[str, Any]:
             "summary_graph": _json_val(row.summary_graph),
             "started_at": _iso(row.started_at), "finished_at": _iso(row.finished_at),
             "elapsed_ms": row.elapsed_ms, "error": row.error,
+        }
+    elif link.target_type == "ui_report":
+        # D688：UI 报告 = run_record（subject_type="ui_case"）+ 命令级明细（run_step_result，
+        # 一命令一行 R102）。通用 report 分支只有 run_record 汇总、没有命令步，所以单列这一支：
+        # payload.report 多带 steps（命令/状态/耗时/信息/断言），与 uiReports.ReportDrawer 同一份口径。
+        # 查询与 ui_test/report_services.ui_report_get 同尺：按 (step_key, row_no) 排、剔掉
+        # 「case」汇总节点（它的耗时/结论是顶层字段，不重复混进步骤列表）。老行没写步骤就是
+        # 空列表（不伪造）；截图/制品字节不在分享范围内（同 report 分支）。
+        rows = (await db.execute(select(RUN_STEP_RESULT).where(
+            RUN_STEP_RESULT.c.run_id == row.id,
+        ).order_by(RUN_STEP_RESULT.c.step_key, RUN_STEP_RESULT.c.row_no))).all()
+        steps = []
+        for x in rows:
+            if x.step_key == "case":
+                continue
+            detail = _json_val(x.detail)
+            detail = detail if isinstance(detail, dict) else {}
+            steps.append({
+                "step_key": x.step_key, "kind": x.kind, "status": x.status,
+                "elapsed_ms": x.elapsed_ms,
+                "message": detail.get("message"), "assertions": detail.get("assertions"),
+            })
+        payload["report"] = {
+            "id": row.id, "subject_type": row.subject_type, "subject_name": row.subject_name,
+            "status": row.status, "stats": _json_val(row.stats),
+            "started_at": _iso(row.started_at), "finished_at": _iso(row.finished_at),
+            "elapsed_ms": row.elapsed_ms, "error": row.error,
+            "steps": steps,
         }
     elif link.target_type == "plan_report":
         items = (await db.execute(select(PLAN_REPORT_ITEM).where(
