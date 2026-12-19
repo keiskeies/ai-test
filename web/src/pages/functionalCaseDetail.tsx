@@ -45,6 +45,35 @@ import RelationGraphDrawer from "./functionalCases/RelationGraphDrawer";
 import ScrollArea from "../ui/ScrollArea";
 import { SkeletonDetail } from "../ui/Skeleton";
 
+import { versionApi } from "../api/version";
+const CASE_TYPE_OPTIONS = [
+  { value: "functional", label: "功能用例" },
+  { value: "performance", label: "性能用例" },
+  { value: "api", label: "接口用例" },
+];
+const METHOD_OPTIONS = [
+  { value: "manual", label: "手工" },
+  { value: "auto", label: "自动化" },
+];
+const STEP_MODEL_OPTIONS = [
+  { value: "STEP", label: "步骤" },
+  { value: "TEXT", label: "文本" },
+];
+const DEMAND_PLATFORM_OPTIONS = [
+  { value: "jira", label: "Jira" },
+  { value: "tapd", label: "TAPD" },
+  { value: "zentao", label: "禅道" },
+  { value: "azure_devops", label: "Azure DevOps" },
+  { value: "other", label: "其他" },
+];
+const RELATE_TEST_OPTIONS = [
+  { value: "api_case", label: "接口用例" },
+  { value: "scenario", label: "场景" },
+  { value: "ui_case", label: "UI 用例" },
+  { value: "adb_case", label: "设备用例" },
+  { value: "perf_case", label: "性能用例" },
+  { value: "other", label: "其他" },
+];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 /** 步骤行要一个稳定 key（Table 的 rowKey），与列表页抽屉同款：下标会在删行后错位。 */
@@ -417,8 +446,11 @@ function ChangeHistoryCard({ projectId, caseId, reloadKey }: {
  *  （最老在前），当前版本行 is_latest=true。本页只做只读呈现 + 两版本字段级对比——
  *  检出（以旧版本快照插新行）不在本刀范围。保存成功后父层 bump versionKey 重拉：
  *  跨版本编辑会插新行，链是服务端真值，不在前端拼假行。 */
-function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
-  projectId: string; caseId: string; canRead: boolean; reloadKey: number;
+function VersionHistoryCard({ projectId, caseId, canRead, canCreate, canUpdate, canDelete,
+  reloadKey, onChanged }: {
+  projectId: string; caseId: string; canRead: boolean;
+  canCreate: boolean; canUpdate: boolean; canDelete: boolean;
+  reloadKey: number; onChanged: (openCaseId?: string) => void;
 }) {
   const [rows, setRows] = useState<CaseVersionRow[]>([]);
   const [refId, setRefId] = useState("");
@@ -428,6 +460,13 @@ function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
   const [diff, setDiff] = useState<CaseDiffOut | null>(null);
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffErr, setDiffErr] = useState<string | null>(null);
+  // 0125：版本写操作（创建版本 / 检出 / 置为最新 / 删除）
+  const [createOpen, setCreateOpen] = useState(false);
+  const [verOpts, setVerOpts] = useState<{ id: string; name: string }[]>([]);
+  const [optsLoading, setOptsLoading] = useState(false);
+  const [newVersionId, setNewVersionId] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [writeErr, setWriteErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!canRead) return;
@@ -445,26 +484,105 @@ function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
       : xs.length >= 2 ? xs : [...xs, id]);
   }
 
-  async function doDiff(): Promise<void> {
-    if (sel.length !== 2 || !refId) return;
-    // 左=先勾的、右=后勾的；但按版本链时间序归位：链是 created_at 升序，下标小者较早。
-    // 用户从左读到右就是「从早到晚」，与后端「字段级并排」语义和人的时间直觉一致。
-    const li = rows.findIndex((r) => r.id === sel[0]);
-    const ri = rows.findIndex((r) => r.id === sel[1]);
-    const leftId = li <= ri ? sel[0] : sel[1];
-    const rightId = li <= ri ? sel[1] : sel[0];
+  async function openCreate(): Promise<void> {
+    setCreateOpen(true);
+    setWriteErr(null);
+    setNewVersionId(undefined);
+    setOptsLoading(true);
+    try { setVerOpts(await versionApi.options(projectId)); }
+    catch { setVerOpts([]); setWriteErr("项目版本候选没取到，稍后重试"); }
+    finally { setOptsLoading(false); }
+  }
+
+  const usedVersions = new Set(rows.map((r) => r.version_id).filter(Boolean));
+  const availableOpts = verOpts.filter((o) => !usedVersions.has(o.id))
+    .map((o) => ({ value: o.id, label: o.name }));
+
+  async function doCreateVersion(): Promise<void> {
+    if (!newVersionId) { message.warning("请选择一个项目版本"); return; }
+    setBusy(true); setWriteErr(null);
+    try {
+      const out = await functionalApi.createVersion(projectId, caseId, newVersionId);
+      setCreateOpen(false);
+      await load();
+      onChanged(out.id !== caseId ? out.id : undefined);
+    } catch (e) {
+      setWriteErr(e instanceof ApiErr ? e.message : "创建版本失败，请重试");
+    } finally { setBusy(false); }
+  }
+
+  async function doCheckout(rowId: string): Promise<void> {
+    setBusy(true); setWriteErr(null);
+    try {
+      const out = await functionalApi.checkoutVersion(projectId, caseId, rowId);
+      await load();
+      onChanged(out.id !== caseId ? out.id : undefined);
+    } catch (e) {
+      setWriteErr(e instanceof ApiErr ? e.message : "检出失败，请重试");
+    } finally { setBusy(false); }
+  }
+
+  async function doSetLatest(rowId: string): Promise<void> {
+    setBusy(true); setWriteErr(null);
+    try {
+      await functionalApi.setLatestVersion(projectId, caseId, rowId);
+      await load();
+      onChanged();
+    } catch (e) {
+      setWriteErr(e instanceof ApiErr ? e.message : "置为最新失败，请重试");
+    } finally { setBusy(false); }
+  }
+
+  function doDelete(row: CaseVersionRow): void {
+    Modal.confirm({
+      title: "删除这个历史版本？",
+      content: `删除后版本 #${row.num}${row.version_name ? "（" + row.version_name + "）" : ""} 的快照将不可恢复。`,
+      okText: "删除", okButtonProps: { danger: true, "data-testid": "fcd-version-del-ok" },
+      cancelText: "取消",
+      onOk: async () => {
+        setBusy(true); setWriteErr(null);
+        try {
+          await functionalApi.deleteVersion(projectId, caseId, row.id);
+          setSel((xs) => xs.filter((x) => x !== row.id));
+          await load();
+          onChanged();
+        } catch (e) {
+          setWriteErr(e instanceof ApiErr ? e.message : "删除版本失败，请重试");
+          throw e;
+        } finally { setBusy(false); }
+      },
+    });
+  }
+
+  async function doDiff(leftId: string, rightId: string): Promise<void> {
+    if (!leftId || !rightId || !refId) return;
+    // 左=较早、右=较新；按版本链时间序归位：链是 created_at 升序，下标小者较早。
+    const li = rows.findIndex((r) => r.id === leftId);
+    const ri = rows.findIndex((r) => r.id === rightId);
+    const lId = li <= ri ? leftId : rightId;
+    const rId = li <= ri ? rightId : leftId;
     setDiffBusy(true); setDiffErr(null);
-    try { setDiff(await functionalApi.caseDiff(projectId, refId, leftId, rightId)); }
+    try { setDiff(await functionalApi.caseDiff(projectId, refId, lId, rId)); }
     catch (e) { setDiffErr(e instanceof ApiErr ? e.message : "对比没取到，重试或换个版本对"); }
     finally { setDiffBusy(false); }
   }
 
+  const latestRow = rows.find((r) => r.is_latest);
   const canDiff = canRead && sel.length === 2 && Boolean(refId);
+  const selSingle = sel.length === 1 ? rows.find((r) => r.id === sel[0]) : undefined;
+  const canDiffLatest = canRead && Boolean(selSingle && !selSingle.is_latest && latestRow && refId);
   return (
     <div data-testid="fcd-versions">
-      <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="fcd-versions-title">
-        版本历史（{rows.length}）
-      </Typography.Title>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="fcd-versions-title">
+          版本历史（{rows.length}）
+        </Typography.Title>
+        {canRead && canCreate && (
+          <Button size="small" data-testid="fcd-version-create-open" onClick={() => void openCreate()}>
+            创建版本
+          </Button>
+        )}
+      </div>
       {err ? (
         <EmptyState variant="error" compact testId="fcd-versions-error" title={err}
           primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
@@ -476,7 +594,7 @@ function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
       ) : (
         <>
           <Typography.Text type="secondary" className="tp-text-sm">
-            勾选两个版本后可做字段级对比；最旧一行没有「更早版本」可对。
+            勾选两个版本后可做字段级对比；勾选一个非当前版本可与最新版本对比。
           </Typography.Text>
           <div className="tp-list" style={{ marginTop: 8 }}>
             {rows.map((v, i) => (
@@ -498,16 +616,58 @@ function VersionHistoryCard({ projectId, caseId, canRead, reloadKey }: {
                       版本：{v.version_name}
                     </Typography.Text>
                   )}
+                  {!v.is_latest && canUpdate && (
+                    <Button size="small" type="link" disabled={busy}
+                      data-testid={"fcd-version-set-latest-" + v.id}
+                      onClick={() => void doSetLatest(v.id)}>
+                      置为最新
+                    </Button>
+                  )}
+                  {!v.is_latest && canUpdate && (
+                    <Button size="small" type="link" disabled={busy}
+                      data-testid={"fcd-version-checkout-" + v.id}
+                      onClick={() => void doCheckout(v.id)}>
+                      检出
+                    </Button>
+                  )}
+                  {!v.is_latest && rows.length > 1 && canDelete && (
+                    <Button size="small" type="link" danger disabled={busy}
+                      data-testid={"fcd-version-delete-" + v.id}
+                      onClick={() => doDelete(v)}>
+                      删除
+                    </Button>
+                  )}
                 </Space>
               </div>
             ))}
           </div>
-          <Button size="small" data-testid="fcd-versions-diff" disabled={!canDiff}
-            loading={diffBusy} onClick={() => void doDiff()}>
-            对比选中版本
-          </Button>
+          <Space size={8} wrap>
+            <Button size="small" data-testid="fcd-versions-diff" disabled={!canDiff}
+              loading={diffBusy} onClick={() => void doDiff(sel[0] ?? "", sel[1] ?? "")}>
+              对比选中版本
+            </Button>
+            <Button size="small" data-testid="fcd-versions-diff-latest"
+              disabled={!canDiffLatest || diffBusy}
+              onClick={() => void doDiff(selSingle?.id ?? "", latestRow?.id ?? "")}>
+              与最新版本对比
+            </Button>
+          </Space>
         </>
       )}
+      {writeErr && <Alert type="error" showIcon style={{ marginTop: 8 }} message={writeErr} />}
+
+      <ModalShell centered open={createOpen} destroyOnHidden title="创建版本"
+        okText="创建" onOk={() => void doCreateVersion()} confirmLoading={busy}
+        okButtonProps={{ "data-testid": "fcd-version-create-ok" }}
+        cancelText="取消" onCancel={() => setCreateOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          以当前最新版本内容为快照，绑定到所选项目版本并成为新的当前版本。
+        </Typography.Paragraph>
+        <Select data-testid="fcd-version-create-select" style={{ width: "100%" }}
+          loading={optsLoading} value={newVersionId} onChange={setNewVersionId}
+          placeholder={availableOpts.length === 0 ? "没有可用的项目版本（已用版本不可重复创建）" : "选择项目版本"}
+          options={availableOpts} disabled={optsLoading || availableOpts.length === 0} />
+      </ModalShell>
 
       {diff && (
         <ModalShell centered open destroyOnHidden size="lg" title="版本对比"
@@ -584,6 +744,9 @@ function snapshotFromCase(c: CaseDetail): string {
     c.name, c.priority, c.description ?? "", c.module_id, c.owner_id, c.tags ?? [],
     c.custom_fields ?? {}, c.precondition ?? "",
     (c.steps ?? []).map((s) => [s.desc, s.expected]), c.remark ?? "", c.case_status || "prepare",
+    c.case_type ?? "", c.method ?? "", c.test_id ?? "", c.other_test_name ?? "",
+    c.step_model || "STEP", c.step_description ?? "", c.expected_result ?? "",
+    c.demand_id ?? "", c.demand_platform ?? "", c.demand_name ?? "",
   ]);
 }
 
@@ -596,6 +759,7 @@ function Detail({ id }: { id: string }) {
   // D684：版本链与对比两端点同守 functional:case:read——页面能进来已隐含读权限，
   // 但整块仍显式按读位门控（缺位整块不渲染，与其余卡同一纪律）。
   const canRead = can(perms, "functional:case:read");
+  const canCreate = can(perms, "functional:case:create");
   const canComment = can(perms, "functional:case:comment");
   // F-2：加入公共库写的是公共用例库那个域（publiccase:item:add），不是 functional:*。
   const canAddPublicCase = can(perms, "publiccase:item:add");
@@ -622,6 +786,17 @@ function Detail({ id }: { id: string }) {
   const [steps, setSteps] = useState<StepRow[]>([]);
   const [remark, setRemark] = useState("");
   const [caseStatus, setCaseStatus] = useState("prepare");
+  // 0125：MS 用例详情字段
+  const [caseType, setCaseType] = useState<string | undefined>();
+  const [method, setMethod] = useState<string | undefined>();
+  const [testId, setTestId] = useState<string | undefined>();
+  const [otherTestName, setOtherTestName] = useState("");
+  const [stepModel, setStepModel] = useState("STEP");
+  const [stepDescription, setStepDescription] = useState("");
+  const [expectedResult, setExpectedResult] = useState("");
+  const [demandPlatform, setDemandPlatform] = useState<string | undefined>();
+  const [demandId, setDemandId] = useState("");
+  const [demandName, setDemandName] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
@@ -648,6 +823,9 @@ function Detail({ id }: { id: string }) {
   const formSnapshot = JSON.stringify([
     name, priority, description, moduleId, ownerId, tags, custom,
     precondition, steps.map((s) => [s.desc, s.expected]), remark, caseStatus,
+    caseType ?? "", method ?? "", testId ?? "", otherTestName,
+    stepModel, stepDescription, expectedResult,
+    demandId, demandPlatform ?? "", demandName,
   ]);
   const dirty = Boolean(row) && formSnapshot !== baselineRef.current;
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -678,6 +856,16 @@ function Detail({ id }: { id: string }) {
       setSteps((c.steps ?? []).map((s) => ({ ...s, key: nextStepKey() })));
       setRemark(c.remark ?? "");
       setCaseStatus(c.case_status || "prepare");
+      setCaseType(c.case_type ?? undefined);
+      setMethod(c.method ?? undefined);
+      setTestId(c.test_id ?? undefined);
+      setOtherTestName(c.other_test_name ?? "");
+      setStepModel(c.step_model || "STEP");
+      setStepDescription(c.step_description ?? "");
+      setExpectedResult(c.expected_result ?? "");
+      setDemandPlatform(c.demand_platform ?? undefined);
+      setDemandId(c.demand_id ?? "");
+      setDemandName(c.demand_name ?? "");
       const d = await projectMetaApi.template(pid, c.template_id).catch(() => null);
       setTpl(d);
       // D557：进场即基线——这一屏就是服务端真值，dirty 从 false 起算。
@@ -707,6 +895,15 @@ function Detail({ id }: { id: string }) {
         case_status: caseStatus,
         owner_id: ownerId, owner_set: true,
         tags,
+        case_type: caseType ?? null, method: method ?? null,
+        test_id: testId ?? null, test_id_set: true,
+        other_test_name: otherTestName.trim() || null, other_test_name_set: true,
+        step_model: stepModel, step_description: stepDescription.trim() || null,
+        step_description_set: true, expected_result: expectedResult.trim() || null,
+        expected_result_set: true,
+        demand_id: demandId.trim() || null, demand_id_set: true,
+        demand_platform: demandPlatform ?? null, demand_platform_set: true,
+        demand_name: demandName.trim() || null, demand_name_set: true,
         module_id: moduleId, module_set: true,
         ...(tpl ? { custom_fields: custom } : {}),
       });
@@ -716,6 +913,16 @@ function Detail({ id }: { id: string }) {
       setSteps((out.steps ?? []).map((s) => ({ ...s, key: nextStepKey() })));
       setRemark(out.remark ?? "");
       setCaseStatus(out.case_status || "prepare");
+      setCaseType(out.case_type ?? undefined);
+      setMethod(out.method ?? undefined);
+      setTestId(out.test_id ?? undefined);
+      setOtherTestName(out.other_test_name ?? "");
+      setStepModel(out.step_model || "STEP");
+      setStepDescription(out.step_description ?? "");
+      setExpectedResult(out.expected_result ?? "");
+      setDemandPlatform(out.demand_platform ?? undefined);
+      setDemandId(out.demand_id ?? "");
+      setDemandName(out.demand_name ?? "");
       setHistoryKey((k) => k + 1);
       setVersionKey((k) => k + 1);
       // D557：改动已落库，基线推到服务端回读的新值——保存后 dirty 归 false。
@@ -909,6 +1116,27 @@ function Detail({ id }: { id: string }) {
                   placeholder="例如：已登录管理员账号；项目内已有默认模板"
                   onChange={(e) => setPrecondition(e.target.value)} />
               </EditorField>
+              <EditorField label="步骤模型" hint="文本模式用整段描述 + 预期结果；步骤模式逐行填写">
+                <Select data-testid="fcd-field-step-model" style={{ width: "100%" }}
+                  value={stepModel} disabled={!canUpdate}
+                  onChange={setStepModel} options={STEP_MODEL_OPTIONS} />
+              </EditorField>
+              {stepModel === "TEXT" ? (
+                <>
+                  <EditorField label="步骤描述" hint="文本模式下整段描述执行步骤">
+                    <Input.TextArea data-testid="fcd-field-step-description" rows={4}
+                      maxLength={20000} value={stepDescription} disabled={!canUpdate}
+                      placeholder="例如：打开登录页，输入正确凭据并提交"
+                      onChange={(e) => setStepDescription(e.target.value)} />
+                  </EditorField>
+                  <EditorField label="预期结果" hint="文本模式下整段描述预期结果">
+                    <Input.TextArea data-testid="fcd-field-expected-result" rows={4}
+                      maxLength={20000} value={expectedResult} disabled={!canUpdate}
+                      placeholder="例如：跳转到首页并显示当前账号"
+                      onChange={(e) => setExpectedResult(e.target.value)} />
+                  </EditorField>
+                </>
+              ) : (
               <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
                 <Table<StepRow> size="small" pagination={false} rowKey="key"
                   className="tp-step-table" data-testid="fcd-steps"
@@ -923,6 +1151,7 @@ function Detail({ id }: { id: string }) {
                   </Button>
                 )}
               </EditorField>
+              )}
               <EditorField label="备注" hint="只给组内看，不影响执行判定">
                 <Input.TextArea data-testid="fcd-field-remark" rows={3} maxLength={20000}
                   value={remark} disabled={!canUpdate}
@@ -977,7 +1206,13 @@ function Detail({ id }: { id: string }) {
           {canRead && (
             <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
               <VersionHistoryCard projectId={pid} caseId={row.id} canRead={canRead}
-                reloadKey={versionKey} />
+                canCreate={canCreate} canUpdate={canUpdate} canDelete={canDelete}
+                reloadKey={versionKey}
+                onChanged={(openCaseId) => {
+                  if (openCaseId && openCaseId !== row.id) { nav("/functional/cases/" + openCaseId); return; }
+                  void load();
+                  setVersionKey((k) => k + 1);
+                }} />
             </div>
           )}
 
@@ -1035,9 +1270,46 @@ function Detail({ id }: { id: string }) {
                 </Typography.Text>
               </EditorField>
               <EditorField label="需求单号" hint="本仓自由填写单号，不接需求平台：能不能点开要看你们有没有需求系统">
-                <Typography.Text data-testid="fcd-demand" className="tp-text-sm" type={row.demand_id ? undefined : "secondary"}>
-                  {row.demand_id ?? "未关联需求"}
+                <Typography.Text data-testid="fcd-demand" className="tp-text-sm" type={(demandId || row.demand_id) ? undefined : "secondary"}>
+                  {demandId || row.demand_id || "未关联需求"}
                 </Typography.Text>
+              </EditorField>
+              <EditorField label="用例类型">
+                <Select data-testid="fcd-field-case-type" allowClear style={{ width: "100%" }}
+                  value={caseType} disabled={!canUpdate} placeholder="未指定"
+                  onChange={(v) => setCaseType(v ?? undefined)} options={CASE_TYPE_OPTIONS} />
+              </EditorField>
+              <EditorField label="执行方式">
+                <Select data-testid="fcd-field-method" allowClear style={{ width: "100%" }}
+                  value={method} disabled={!canUpdate} placeholder="未指定"
+                  onChange={(v) => setMethod(v ?? undefined)} options={METHOD_OPTIONS} />
+              </EditorField>
+              <EditorField label="关联测试">
+                <Space direction="vertical" size={6} style={{ width: "100%" }}>
+                  <Select data-testid="fcd-field-test-id" allowClear style={{ width: "100%" }}
+                    value={testId} disabled={!canUpdate} placeholder="选择关联测试类型"
+                    onChange={(v) => setTestId(v ?? undefined)} options={RELATE_TEST_OPTIONS} />
+                  {testId === "other" && (
+                    <Input data-testid="fcd-field-other-test-name" value={otherTestName}
+                      disabled={!canUpdate} placeholder="关联测试名称"
+                      maxLength={255} onChange={(e) => setOtherTestName(e.target.value)} />
+                  )}
+                </Space>
+              </EditorField>
+              <EditorField label="需求平台">
+                <Space direction="vertical" size={6} style={{ width: "100%" }}>
+                  <Select data-testid="fcd-field-demand-platform" allowClear style={{ width: "100%" }}
+                    value={demandPlatform} disabled={!canUpdate} placeholder="选择需求平台"
+                    onChange={(v) => setDemandPlatform(v ?? undefined)} options={DEMAND_PLATFORM_OPTIONS} />
+                  <Input data-testid="fcd-field-demand-id" value={demandId}
+                    disabled={!canUpdate || !demandPlatform} placeholder="需求编号/链接"
+                    maxLength={255} onChange={(e) => setDemandId(e.target.value)} />
+                  {demandPlatform === "other" && (
+                    <Input data-testid="fcd-field-demand-name" value={demandName}
+                      disabled={!canUpdate} placeholder="需求名称"
+                      maxLength={255} onChange={(e) => setDemandName(e.target.value)} />
+                  )}
+                </Space>
               </EditorField>
             </div>
           </div>

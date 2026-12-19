@@ -15,7 +15,7 @@ import ELK from "elkjs/lib/elk.bundled.js";
 import ModalShell from "../../ui/ModalShell";
 import EmptyState from "../../ui/EmptyState";
 import { NodeIndexOutlined } from "../../ui/icons";
-import { functionalApi, type CaseRelations } from "../../api/functional";
+import { functionalApi, type CaseGraphOut, type CaseRelations } from "../../api/functional";
 import { downloadBlob } from "../../api/ImportWizard";
 
 const NODE_W = 200;
@@ -23,7 +23,7 @@ const NODE_H = 56;
 const GAP_SIBLING = 40; // 同层横向距（喂 nodeNode）
 const GAP_LAYER = 56;   // 层间纵向距（喂 nodeNodeBetweenLayers）
 
-type GNode = { id: string; num: number; name: string; role: "pre" | "cur" | "post" };
+type GNode = { id: string; num: number; name: string; role: "pre" | "cur" | "post" | "batch" };
 
 function buildGraph(rel: CaseRelations, caseId: string, caseName: string) {
   const nodes: GNode[] = [{ id: "cur", num: 0, name: caseName, role: "cur" }];
@@ -60,7 +60,8 @@ async function layoutGraph(nodes: GNode[], edges: { id: string; source: string; 
   } catch {
     // 保底：左中右三列纵排——不美观但绝不重叠。
     const map: Record<string, { x: number; y: number }> = {};
-    const col = (role: GNode["role"]) => (role === "pre" ? 0 : role === "cur" ? 1 : 2);
+    const col = (role: GNode["role"]) =>
+      (role === "batch" ? 1 : role === "pre" ? 0 : role === "cur" ? 1 : 2);
     const seq: Record<number, number> = { 0: 0, 1: 0, 2: 0 };
     for (const n of nodes) {
       const c = col(n.role);
@@ -75,6 +76,7 @@ const ROLE_META: Record<GNode["role"], { label: string; color: string }> = {
   pre: { label: "前置", color: "var(--tp-func-warning, #d48806)" },
   cur: { label: "当前", color: "var(--tp-primary-600, #1677ff)" },
   post: { label: "后置", color: "var(--tp-func-success, #389e0d)" },
+  batch: { label: "所选", color: "var(--tp-primary-600, #1677ff)" },
 };
 
 function GraphNode(props: NodeProps) {
@@ -93,7 +95,8 @@ function GraphNode(props: NodeProps) {
       <span style={{ width: 4, background: meta.color, borderRadius: "6px 0 0 6px", flex: "0 0 4px" }} />
       <div style={{ padding: "6px 10px", minWidth: 0, flex: 1 }}>
         <div className="tp-text-xs" style={{ color: meta.color }}>
-          {d.node.role === "cur" ? "当前用例" : meta.label + "用例"}
+          {d.node.role === "batch" ? "用例"
+            : d.node.role === "cur" ? "当前用例" : meta.label + "用例"}
         </div>
         <div className="tp-text-sm" style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {d.node.num ? d.node.num + " " : ""}{d.node.name}
@@ -113,28 +116,51 @@ export interface RelationGraphDrawerProps {
   projectId: string;
   caseId: string;
   caseName: string;
+  /** 0125：批量依赖图——给多于 1 个 id 时走后端 /functional-cases/graph（含直连节点）。 */
+  caseIds?: string[];
   onClose: () => void;
 }
 
-export default function RelationGraphDrawer({ open, projectId, caseId, caseName, onClose }: RelationGraphDrawerProps) {
+export default function RelationGraphDrawer({ open, projectId, caseId, caseName, caseIds, onClose }: RelationGraphDrawerProps) {
+  const batchMode = (caseIds?.length ?? 0) > 1;
   const [rel, setRel] = useState<CaseRelations | null>(null);
+  const [batch, setBatch] = useState<CaseGraphOut | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
   const wrapRef = useRef<HTMLDivElement>(null);
+  const batchKey = batchMode ? (caseIds ?? []).join(",") : "";
 
   const load = useCallback(async () => {
     setErr(null);
-    try { setRel(await functionalApi.relations(projectId, caseId)); }
-    catch { setErr("前后置关系没取到——不代表没有关系，重试本抽屉"); }
-  }, [projectId, caseId]);
+    try {
+      if (batchMode) {
+        setBatch(await functionalApi.caseGraph(projectId, caseIds ?? []));
+      } else {
+        setRel(await functionalApi.relations(projectId, caseId));
+      }
+    } catch { setErr("前后置关系没取到——不代表没有关系，重试本抽屉"); }
+  }, [projectId, caseId, batchMode, batchKey]);
 
   useEffect(() => {
     if (!open) return;
-    setRel(null); setPos({});
+    setRel(null); setBatch(null); setPos({});
     void load();
   }, [open, load]);
 
-  const graph = useMemo(() => (rel ? buildGraph(rel, caseId, caseName) : null), [rel, caseId, caseName]);
+  const graph = useMemo(() => {
+    if (batchMode) {
+      if (!batch) return null;
+      return {
+        nodes: batch.nodes.map((n): GNode => ({
+          id: n.id, num: n.num, name: n.name, role: "batch",
+        })),
+        edges: batch.edges.map((e, i) => ({
+          id: `e-batch-${i}`, source: e.source, target: e.target,
+        })),
+      };
+    }
+    return rel ? buildGraph(rel, caseId, caseName) : null;
+  }, [batchMode, batch, rel, caseId, caseName]);
 
   useEffect(() => {
     if (!graph) return;
@@ -161,7 +187,9 @@ export default function RelationGraphDrawer({ open, projectId, caseId, caseName,
     downloadBlob(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }), `依赖图谱-${caseName || caseId}.svg`);
   }
 
-  const empty = rel && rel.predecessors.length === 0 && rel.successors.length === 0;
+  const empty = graph !== null && graph.edges.length === 0
+    && (batchMode ? graph.nodes.length === 0 : (rel?.predecessors.length === 0 && rel?.successors.length === 0));
+  const loading = batchMode ? batch === null : rel === null;
 
   return (
     <ModalShell open={open} size="xl" title="依赖图谱" data-testid="rg-drawer"
@@ -179,12 +207,12 @@ export default function RelationGraphDrawer({ open, projectId, caseId, caseName,
           // D417：错误态空态自带「重试」把手，本就不在「无把手」之列；写明理由免误读。
           <EmptyState variant="error" testId="rg-error" title={err}
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
-        ) : !rel ? (
+        ) : loading ? (
           <div data-testid="rg-loading" style={{ padding: 24, color: "var(--tp-text-3)" }}>图谱加载中…</div>
         ) : empty ? (
           // D417：图谱是「前后置关系」的另一种画法；空态不另摆「去加关系」的假门——
           // 加关系的真入口在同一详情页的「前后置用例」卡里，这里只如实说明数据从哪来。
-          <EmptyState testId="rg-empty" title="当前没有前后置关系"
+          <EmptyState testId="rg-empty" title={batchMode ? "所选用例之间没有依赖关系" : "当前没有前后置关系"}
             desc="图谱画的是前置 → 当前 → 后置 的依赖关系；没有关系时这张图就是空的。" />
         ) : (
           <ReactFlow
@@ -196,11 +224,20 @@ export default function RelationGraphDrawer({ open, projectId, caseId, caseName,
           </ReactFlow>
         )}
       </div>
-      {rel && !empty && (
+      {graph && !empty && (
         <Space size={16} style={{ marginTop: 8 }}>
           <Typography.Text type="secondary" className="tp-text-sm">图例：</Typography.Text>
-          <Typography.Text className="tp-text-sm">前置 {rel.predecessors.length}</Typography.Text>
-          <Typography.Text className="tp-text-sm">后置 {rel.successors.length}</Typography.Text>
+          {batchMode ? (
+            <>
+              <Typography.Text className="tp-text-sm">用例 {graph.nodes.length}</Typography.Text>
+              <Typography.Text className="tp-text-sm">依赖 {graph.edges.length}</Typography.Text>
+            </>
+          ) : (
+            <>
+              <Typography.Text className="tp-text-sm">前置 {rel?.predecessors.length ?? 0}</Typography.Text>
+              <Typography.Text className="tp-text-sm">后置 {rel?.successors.length ?? 0}</Typography.Text>
+            </>
+          )}
         </Space>
       )}
     </ModalShell>

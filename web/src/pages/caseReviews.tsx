@@ -21,7 +21,8 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { functionalApi, type CaseRow } from "../api/functional";
 import {
-  reviewApi, REVIEW_STATUS_META, type ReviewModuleNode, type ReviewRow,
+  reviewApi, REVIEW_STATUS_META, REVIEW_STAGE_META, REVIEW_STAGE_OPTIONS,
+  type ReviewModuleNode, type ReviewRow,
 } from "../api/review";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -43,6 +44,7 @@ const REVIEW_COL_CHOICES: ColumnChoice[] = [
   { key: "num", label: "ID" },
   { key: "name", label: "名称" },
   { key: "status", label: "状态" },
+  { key: "stage", label: "阶段", defaultHidden: true },
   { key: "rate", label: "通过率" },
   { key: "pass_rule", label: "规则", defaultHidden: true },
   { key: "tags", label: "标签" },
@@ -67,11 +69,23 @@ function flattenModules(nodes: ReviewModuleNode[], depth = 0): { value: string; 
   return out;
 }
 
-function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved }: {
+/** ISO 串 → datetime-local 输入值（本地时区）；空/非法回空串。 */
+function toLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+    + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+
+export function CreateReviewModal({ open, projectId, modules, members, editing, onClose, onSaved }: {
   open: boolean;
   projectId: string;
   modules: ReviewModuleNode[];
   members: MemberRow[];
+  /** 0125：给定则为编辑态；为空是新建态。 */
+  editing?: ReviewRow | null;
   onClose: () => void;
   /** D296：回传新建评审 id —— MS 创建完直接进详情页做「规划&执行」。 */
   onSaved: (id?: string) => void;
@@ -86,29 +100,73 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
   const [endAt, setEndAt] = useState("");
   const [caseIds, setCaseIds] = useState<string[]>([]);
   const [reviewerIds, setReviewerIds] = useState<string[]>([]);
+  const [reviewersTouched, setReviewersTouched] = useState(false);
+  const [stage, setStage] = useState("prepare");
+  const [stageTouched, setStageTouched] = useState(false);
   const [cases, setCases] = useState<CaseRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const isEdit = Boolean(editing);
 
   useEffect(() => {
     if (!open) return;
+    setTags([]); setStartAt(""); setEndAt(""); setCaseIds([]); setReviewerIds([]);
+    setReviewersTouched(false); setStageTouched(false); setErr(null);
+    if (editing) {
+      setName(editing.name);
+      setModuleId(editing.module_id);
+      setDescription(editing.description ?? "");
+      setPassRule(editing.pass_rule);
+      setTags(editing.tags ?? []);
+      setStartAt(toLocalInput(editing.start_at));
+      setEndAt(toLocalInput(editing.end_at));
+      setStage(editing.stage || (editing.status === "completed" ? "completed"
+        : editing.status === "in_review" ? "underway" : "prepare"));
+      // 评审人回填：distribution 给按人聚合的行（user_id），只用于回填与「未改动就不提交」。
+      void (async () => {
+        try {
+          const d = await reviewApi.distribution(projectId, editing.id);
+          setReviewerIds(d.reviewer_results.map((x) => x.user_id));
+        } catch { setReviewerIds([]); }
+      })();
+      return;
+    }
     setName(""); setModuleId(null); setDescription(""); setPassRule("single");
-    setTags([]); setStartAt(""); setEndAt(""); setCaseIds([]); setReviewerIds([]); setErr(null);
+    setStage("prepare");
     void (async () => {
       try {
         const r = await functionalApi.listCases({ project_id: projectId, current: 1, size: 200 });
         setCases(r.items.filter((c) => !c.recycled));
       } catch { setCases([]); }
     })();
-  }, [open, projectId]);
+  }, [open, projectId, editing]);
 
   async function submit(): Promise<void> {
     if (!name.trim()) { message.warning("评审名称必填"); return; }
     // D296：不强制凑齐用例与人 —— MS 的评审是「创建（只填名称/范围/规则）→ 规划&执行
     // （在详情页挑用例、分配评审人、提交结果）」两步入场。这里若继续硬拦，等于把
     // 第二步的门槛搬到第一步，用户没法先建一个空评审再慢慢攒用例。
+    if (startAt && endAt && new Date(endAt) < new Date(startAt)) {
+      setErr("结束时间不能早于开始时间"); return;
+    }
     setBusy(true); setErr(null);
     try {
+      if (editing) {
+        const updated = await reviewApi.update(editing.id, {
+          project_id: projectId, review_id: editing.id, name: name.trim(),
+          description: description.trim() || null,
+          module_id: moduleId, module_set: true,
+          start_at: startAt ? new Date(startAt).toISOString() : null, start_at_set: true,
+          end_at: endAt ? new Date(endAt).toISOString() : null, end_at_set: true,
+          tags,
+          ...(reviewersTouched ? { reviewer_ids: reviewerIds } : {}),
+          ...(stageTouched ? { stage } : {}),
+        });
+        message.success("评审已更新");
+        onSaved(updated.id);
+        onClose();
+        return;
+      }
       const row = await reviewApi.create({
         project_id: projectId, module_id: moduleId, name: name.trim(), description,
         pass_rule: passRule, tags,
@@ -123,9 +181,11 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
     } finally { setBusy(false); }
   }
 
+  const archived = Boolean(editing && (editing.stage === "archived"));
   return (
     <ModalShell open={open} onCancel={onClose} centered size="lg" destroyOnHidden
-      title="新建用例评审" okText="创建" cancelText="取消"
+      title={isEdit ? "编辑评审" : "新建用例评审"}
+      okText={isEdit ? "保存" : "创建"} cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "review-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={12} style={{ width: "100%" }}>
         <div>
@@ -142,11 +202,30 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
           </div>
           <div>
             <Typography.Text strong>通过规则</Typography.Text>
-            <Select style={{ width: 150 }} value={passRule}
+            <Select style={{ width: 150 }} value={passRule} disabled={isEdit}
               onChange={(v) => setPassRule(v as "single" | "multiple")}
               options={[{ value: "single", label: "单人通过" }, { value: "multiple", label: "多人通过" }]} />
+            {isEdit && (
+              <Typography.Text type="secondary" className="tp-text-sm" style={{ marginLeft: 6 }}>
+                创建后不可改
+              </Typography.Text>
+            )}
           </div>
         </Space>
+        {isEdit && (
+          <div>
+            <Typography.Text strong>阶段</Typography.Text>
+            <Select data-testid="review-field-stage" style={{ width: 200, marginLeft: 8 }}
+              value={stage} disabled={archived}
+              onChange={(v) => { setStage(v); setStageTouched(true); }}
+              options={REVIEW_STAGE_OPTIONS} />
+            {archived && (
+              <Typography.Text type="secondary" className="tp-text-sm" style={{ marginLeft: 8 }}>
+                已归档为终态，不可再流转
+              </Typography.Text>
+            )}
+          </div>
+        )}
         <div>
           <Typography.Text strong>标签</Typography.Text>
           <Select mode="tags" data-testid="review-field-tags" style={{ width: "100%" }}
@@ -166,23 +245,27 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
           <Typography.Text strong>描述</Typography.Text>
           <Input.TextArea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
         </div>
-        <div>
-          <Typography.Text strong>用例（最多列出前 200 条）</Typography.Text>
-          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
-            可留空，稍后在详情页「规划」里再挑
-          </Typography.Text>
-          <Select data-testid="review-field-cases" mode="multiple" style={{ width: "100%" }}
-            value={caseIds} onChange={setCaseIds} optionFilterProp="label"
-            placeholder="选择要评审的用例（可留空）"
-            options={cases.map((c) => ({ value: c.id, label: c.num + " " + c.name }))} />
-        </div>
+        {!isEdit && (
+          <div>
+            <Typography.Text strong>用例（最多列出前 200 条）</Typography.Text>
+            <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+              可留空，稍后在详情页「规划」里再挑
+            </Typography.Text>
+            <Select data-testid="review-field-cases" mode="multiple" style={{ width: "100%" }}
+              value={caseIds} onChange={setCaseIds} optionFilterProp="label"
+              placeholder="选择要评审的用例（可留空）"
+              options={cases.map((c) => ({ value: c.id, label: c.num + " " + c.name }))} />
+          </div>
+        )}
         <div>
           <Typography.Text strong>评审人</Typography.Text>
           <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
-            可留空，稍后在详情页批量分派
+            {isEdit ? "修改后将整体替换评审内全部用例的评审人" : "可留空，稍后在详情页批量分派"}
           </Typography.Text>
           <Select data-testid="review-field-reviewers" mode="multiple" style={{ width: "100%" }}
-            value={reviewerIds} onChange={setReviewerIds} optionFilterProp="label"
+            value={reviewerIds}
+            onChange={(v) => { setReviewerIds(v); setReviewersTouched(true); }}
+            optionFilterProp="label"
             placeholder="选择评审人（可留空）"
             options={members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }))} />
         </div>
@@ -244,6 +327,8 @@ function ReviewsList() {
   const [colPref, setColPref] = useColumnPrefs("case_review",
     REVIEW_COL_CHOICES.map((c) => c.key));
   const [createOpen, setCreateOpen] = useState(false);
+  // 0125：编辑评审（复用同一表单弹窗，编辑态不重复拉用例列表）。
+  const [editing, setEditing] = useState<ReviewRow | null>(null);
   // 窄档（<1440）收列：这张表 1440 档声明宽合计 1016px，而左树+右栏留出的表体可视宽
   // 实测只有 878px（版式量测轨 1280 档读数）——不点名收列时 antd 按比例缩窄名称列，
   // 中文逐字断行=竖排。收哪两列按「低优先级先让位」定：评审人数只是计数、标签在本页
@@ -583,6 +668,13 @@ function ReviewsList() {
               const m = REVIEW_STATUS_META[v] ?? { label: v, color: "default" };
               return <Tag color={m.color}>{m.label}</Tag>;
             } },
+            { title: "阶段", key: "stage", dataIndex: "stage", width: 100, defaultHidden: true,
+              render: (v: string | undefined, r) => {
+                const code = v || (r.status === "completed" ? "completed"
+                  : r.status === "in_review" ? "underway" : "prepare");
+                const m = REVIEW_STAGE_META[code] ?? { label: code, color: "default" };
+                return <Tag color={m.color}>{m.label}</Tag>;
+              } },
             { title: "通过率", key: "rate", width: 160, render: (_, r) => (
               <Space size={6}>
                 <Progress percent={r.pass_rate} size="small" style={{ width: 90 }}
@@ -610,14 +702,20 @@ function ReviewsList() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            // §3.1 两目标：评审只有「打开 + 删除」，删除是危险项 → 收进 ⋯，不再常驻红色钮。
+            // §3.1 两目标：评审有「打开 + 编辑 + 删除」，删除是危险项 → 收进 ⋯，不再常驻红色钮。
             { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
               <RowActions testId="caseReviews-row-actions"
                 primary={{ label: "打开", testId: "review-row-open", onClick: () => nav("/reviews/" + r.id) }}
-                items={(canDelete ? [{
-                  key: "del", label: "删除", danger: true, separatorBefore: true, testId: "review-del",
-                  onClick: () => { setDel(r); setDelName(""); },
-                }] : [])} />
+                items={[
+                  ...(canUpdate ? [{
+                    key: "edit", label: "编辑", testId: "review-edit",
+                    onClick: () => setEditing(r),
+                  }] : []),
+                  ...(canDelete ? [{
+                    key: "del", label: "删除", danger: true, separatorBefore: true, testId: "review-del",
+                    onClick: () => { setDel(r); setDelName(""); },
+                  }] : []),
+                ]} />
             ) },
           ], colPref)}
           cardFooter={(
@@ -633,12 +731,14 @@ function ReviewsList() {
         />
         </ListPanel>
 
-        <CreateReviewModal open={createOpen} projectId={pid} modules={tree} members={members}
-          onClose={() => setCreateOpen(false)}
+        <CreateReviewModal open={createOpen || editing !== null} projectId={pid}
+          modules={tree} members={members} editing={editing}
+          onClose={() => { setCreateOpen(false); setEditing(null); }}
           onSaved={(id) => {
             void reload(); void loadTree();
             // D296：新建完直接进详情页 —— 那里才是「规划&执行」发生的地方。
-            if (id) nav("/reviews/" + id);
+            // 编辑态保存后留在列表页刷新，不跳详情。
+            if (id && !editing) nav("/reviews/" + id);
           }} />
 
         <ModalShell centered open={del !== null} onCancel={() => { setDel(null); setDelName(""); }}

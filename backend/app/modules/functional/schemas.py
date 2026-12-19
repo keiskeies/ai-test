@@ -6,10 +6,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.modules.functional.models import CASE_STATUS_DEFAULT, CASE_STATUSES, PRIORITIES
+from app.modules.functional.models import (
+    CASE_METHODS,
+    CASE_STATUS_DEFAULT,
+    CASE_STATUSES,
+    CASE_TYPES,
+    PRIORITIES,
+    STEP_MODELS,
+)
 
 _PRIORITY_PATTERN = "^(" + "|".join(PRIORITIES) + ")$"
 _CASE_STATUS_PATTERN = "^(" + "|".join(CASE_STATUSES) + ")$"
+_CASE_TYPE_PATTERN = "^(" + "|".join(CASE_TYPES) + ")$"
+_CASE_METHOD_PATTERN = "^(" + "|".join(CASE_METHODS) + ")$"
+_STEP_MODEL_PATTERN = "^(" + "|".join(STEP_MODELS) + ")$"
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -85,6 +95,9 @@ class CaseListIn(BaseModel):
     filter: str | None = None
     # D295：版本筛选（可空 = 不过滤；只筛该版本绑定的用例）
     version_id: str | None = None
+    # 0125：用例类型/执行方式筛选（可空 = 不过滤）
+    case_type: str | None = Field(default=None, pattern=_CASE_TYPE_PATTERN)
+    method: str | None = Field(default=None, pattern=_CASE_METHOD_PATTERN)
     current: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=200)
 
@@ -142,6 +155,16 @@ class CaseCreateIn(BaseModel):
     version_id: str | None = None
     # D330：需求单号（自由文本，无第三方平台校验；空 = 未绑定）
     demand_id: str | None = None
+    # 0125：MS 用例详情字段（全可空；词表外由 pattern 422 拦住）
+    case_type: str | None = Field(default=None, pattern=_CASE_TYPE_PATTERN)
+    method: str | None = Field(default=None, pattern=_CASE_METHOD_PATTERN)
+    test_id: str | None = Field(default=None, max_length=64)
+    other_test_name: str | None = Field(default=None, max_length=255)
+    step_model: str | None = Field(default=None, pattern=_STEP_MODEL_PATTERN)
+    step_description: str | None = None
+    expected_result: str | None = None
+    demand_platform: str | None = Field(default=None, max_length=64)
+    demand_name: str | None = Field(default=None, max_length=255)
     custom_fields: dict[str, Any] = Field(default_factory=dict)
 
     _demand = field_validator("demand_id")(_check_demand)
@@ -176,6 +199,23 @@ class CaseUpdateIn(BaseModel):
     # D330：需求单号三态（不带 = 不改、带 null = 解绑、带值 = 改），与 owner_set 同尺
     demand_id: str | None = None
     demand_id_set: bool = False
+    # 0125：用例类型/执行方式/关联测试/步骤模型/需求平台级联的三态哨兵。
+    # 不带 = 不改；带 null/"" = 清空（_set 为真时）；带值 = 改。
+    case_type: str | None = Field(default=None, pattern=_CASE_TYPE_PATTERN)
+    method: str | None = Field(default=None, pattern=_CASE_METHOD_PATTERN)
+    test_id: str | None = Field(default=None, max_length=64)
+    test_id_set: bool = False
+    other_test_name: str | None = Field(default=None, max_length=255)
+    other_test_name_set: bool = False
+    step_model: str | None = Field(default=None, pattern=_STEP_MODEL_PATTERN)
+    step_description: str | None = None
+    step_description_set: bool = False
+    expected_result: str | None = None
+    expected_result_set: bool = False
+    demand_platform: str | None = Field(default=None, max_length=64)
+    demand_platform_set: bool = False
+    demand_name: str | None = Field(default=None, max_length=255)
+    demand_name_set: bool = False
     custom_fields: dict[str, Any] | None = None
 
     _demand = field_validator("demand_id")(_check_demand)
@@ -212,6 +252,9 @@ class CaseBatchUpdateIn(BaseModel):
     # D330：需求单号——批量编辑的第三个字段，三态与 module_set 同尺
     demand_id: str | None = None
     demand_id_set: bool = False
+    # 0125：批量关联需求时的平台/名称（与 demand_id 同一次三态一组写入）
+    demand_platform: str | None = Field(default=None, max_length=64)
+    demand_name: str | None = Field(default=None, max_length=255)
     module_id: str | None = None
     module_set: bool = False
     # D551：标签——批量编辑的第四个字段。与 module_set 同款哨兵区分「不改」与「清空」：
@@ -253,6 +296,16 @@ class CaseOut(BaseModel):
     version_name: str | None = None
     # D330：需求单号（列表与详情都要带：只有详情带的话，列表按需求筛完看不出筛到了什么）
     demand_id: str | None = None
+    # 0125：用例类型 / 执行方式 / 关联测试 / 步骤模型 / 需求平台级联
+    case_type: str | None = None
+    method: str | None = None
+    test_id: str | None = None
+    other_test_name: str | None = None
+    step_model: str | None = None
+    step_description: str | None = None
+    expected_result: str | None = None
+    demand_platform: str | None = None
+    demand_name: str | None = None
     created_by: str | None = None
     created_by_name: str | None = None
     updated_by: str | None = None
@@ -717,3 +770,58 @@ class CaseCheckoutIn(BaseModel):
 
 class CaseCheckoutOut(CaseOut):
     """检出回执 = 新行的完整 CaseOut（与 create/update 同形）。"""
+
+
+# ══════════ 0125：版本写操作（创建版本 / 置为最新 / 删除版本）══════════
+
+
+class CaseVersionCreateIn(BaseModel):
+    """创建版本：以指定项目版本新建一行快照（同 MS createVersion）。
+    version_id 必填且必须是本项目版本（服务层校验）；同血缘已有该版本 → 409。"""
+
+    project_id: str
+    case_id: str
+    version_id: str = Field(min_length=1, max_length=36)
+
+
+class CaseSetLatestIn(BaseModel):
+    """置为最新：把血缘内某一版本行标成当前版本（is_latest=1，其余 0）。"""
+
+    project_id: str
+    case_id: str
+    version_id: str = Field(min_length=1, max_length=36)
+
+
+class CaseVersionDeleteIn(BaseModel):
+    """删除某个历史版本行（同血缘；不允许删当前最新版本 / 唯一版本）。"""
+
+    project_id: str
+    case_id: str
+    version_id: str = Field(min_length=1, max_length=36)
+
+
+# ══════════ 0125：功能用例依赖图（批量生成依赖图）══════════
+
+
+class CaseGraphIn(BaseModel):
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class CaseGraphNode(BaseModel):
+    id: str
+    num: int
+    name: str
+    priority: str = "P2"
+    module_id: str | None = None
+
+
+class CaseGraphEdge(BaseModel):
+    source: str
+    target: str
+    relation_type: str
+
+
+class CaseGraphOut(BaseModel):
+    nodes: list[CaseGraphNode] = []
+    edges: list[CaseGraphEdge] = []

@@ -29,11 +29,15 @@ export type ReviewRow = {
   end_at: string | null;
   started: boolean;
   status: "not_started" | "in_review" | "completed";
+  /** 0125：生命周期阶段 prepare/underway/completed/finished/archived（旧数据按 status 回退） */
+  stage?: string;
   case_count: number;
   pass_count: number;
   resolved_count: number;
   pass_rate: number;
   reviewer_count: number;
+  /** 0125：评审人姓名列表（去重；列表「评审人」列展示用） */
+  reviewer_names?: string[];
   created_by: string | null;
   created_by_name: string | null;
   created_at: string | null;
@@ -209,11 +213,25 @@ export const reviewApi = {
     post<ReviewRow>("/case-reviews", body),
   get: (projectId: string, id: string) =>
     get<ReviewRow>("/case-reviews/" + enc(id) + qs({ project_id: projectId })),
-  update: (id: string, body: { project_id: string; name?: string; description?: string | null;
+  update: (id: string, body: { project_id: string; review_id: string; name?: string; description?: string | null;
                                module_id?: string | null; module_set?: boolean;
                                start_at?: string | null; start_at_set?: boolean;
-                               end_at?: string | null; end_at_set?: boolean }) =>
+                               end_at?: string | null; end_at_set?: boolean;
+                               tags?: string[]; reviewer_ids?: string[];
+                               stage?: string }) =>
     patch<ReviewRow>("/case-reviews/" + enc(id), body),
+  /** 0125：评审生命周期流转（prepare/underway/completed/finished/archived）。 */
+  setStage: (projectId: string, id: string, stage: string) =>
+    post<ReviewRow>("/case-reviews/" + enc(id) + "/stage",
+      { project_id: projectId, review_id: id, stage }),
+  /** 0125：批量取消关联（后端既有 cases/batch-delete，补前端线）。 */
+  batchDisassociate: (projectId: string, reviewId: string, caseIds: string[]) =>
+    post<{ ok: boolean }>("/case-reviews/" + enc(reviewId) + "/cases/batch-delete",
+      { project_id: projectId, review_id: reviewId, case_ids: caseIds }),
+  /** 0125：评审报告（读时聚合）。 */
+  report: (projectId: string, reviewId: string) =>
+    get<ReviewReport>("/case-reviews/" + enc(reviewId) + "/report"
+      + qs({ project_id: projectId })),
   remove: (projectId: string, id: string, confirmName: string) =>
     post<{ ok: boolean }>("/case-reviews/" + enc(id) + "/delete",
       { project_id: projectId, review_id: id, confirm_name: confirmName }),
@@ -234,10 +252,17 @@ export const reviewApi = {
       project_id: projectId, review_ids: reviewIds, module_id: moduleId }),
 
   cases: (q: { project_id: string; review_id: string; result?: string; reviewer_id?: string;
-               todo_only?: boolean; keyword?: string; current: number; size: number }) =>
+               todo_only?: boolean; keyword?: string;
+               module_id?: string; unfiled_only?: boolean;
+               sort_by?: "sort" | "num" | "name" | "updated_at" | "result";
+               sort_order?: "asc" | "desc";
+               current: number; size: number }) =>
     get<ReviewCasePage>("/case-reviews/" + enc(q.review_id) + "/cases" + qs({
       project_id: q.project_id, result: q.result, reviewer_id: q.reviewer_id,
-      todo_only: q.todo_only || undefined, keyword: q.keyword, current: q.current, size: q.size })),
+      todo_only: q.todo_only || undefined, keyword: q.keyword,
+      module_id: q.module_id, unfiled_only: q.unfiled_only || undefined,
+      sort_by: q.sort_by, sort_order: q.sort_order,
+      current: q.current, size: q.size })),
   associate: (projectId: string, reviewId: string, caseIds: string[], reviewerIds?: string[]) =>
     post<{ created: number; skipped: number }>("/case-reviews/" + enc(reviewId) + "/cases",
       { project_id: projectId, review_id: reviewId, case_ids: caseIds,
@@ -304,6 +329,38 @@ export const reviewApi = {
   deleteCaseComment: (projectId: string, commentId: string) =>
     post<{ ok: boolean; affected: number }>("/case-review-comments/" + enc(commentId) + "/delete",
       { project_id: projectId, comment_id: commentId }),
+};
+
+/** 0125：评审生命周期阶段（对齐 MS TestCaseReviewList 的五态）。存码、展示中文。 */
+export const REVIEW_STAGE_META: Record<string, { label: string; color: string }> = {
+  prepare: { label: "未开始", color: "default" },
+  underway: { label: "进行中", color: "processing" },
+  completed: { label: "已完成", color: "success" },
+  finished: { label: "已结束", color: "warning" },
+  archived: { label: "已归档", color: "default" },
+};
+export const REVIEW_STAGE_OPTIONS = Object.entries(REVIEW_STAGE_META).map(([value, m]) => ({
+  value, label: m.label,
+}));
+
+export type ReviewReportReviewerRow = {
+  user_id: string; name: string | null; assigned: number;
+  pass_count: number; fail_count: number; pending_count: number;
+};
+export type ReviewReportCase = {
+  case_id: string; num: number; name: string; priority: string;
+  result: "pending" | "pass" | "fail"; re_review: boolean;
+  reviewers: Reviewer[];
+  results: { user_id: string; user_name: string | null; action: string;
+    comment: string | null; created_at: string | null }[];
+};
+export type ReviewReport = {
+  review_id: string; review_name: string; num: number; status: string; stage: string;
+  pass_rule: string; pass_rate: number; case_count: number; pass_count: number;
+  fail_count: number; pending_count: number; resolved_count: number;
+  start_at: string | null; end_at: string | null; created_by_name: string | null;
+  generated_at: string; reviewer_results: ReviewReportReviewerRow[];
+  cases: ReviewReportCase[];
 };
 
 export const REVIEW_STATUS_META: Record<string, { label: string; color: string }> = {

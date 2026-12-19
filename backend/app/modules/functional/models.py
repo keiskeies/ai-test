@@ -27,6 +27,16 @@ STATUS_RECYCLED = "recycled"
 CASE_STATUSES: tuple[str, ...] = ("prepare", "underway", "completed")
 CASE_STATUS_DEFAULT: str = CASE_STATUSES[0]
 
+# 0125：对齐 MS 功能用例详情字段（TestCaseDetail.vue / CaseDetailComponent.vue）。
+# - case_type：用例类型 functional / performance / api
+# - method：执行方式 manual / auto（auto 时关联自动化测试 test_id / other_test_name）
+# - step_model：步骤模型 STEP（分步表格，落在既有 steps 列）/ TEXT（文本描述 + 预期结果）
+# 全部可空：存量数据不回填假值，null = 未填写（前端画「—」/按 STEP 兜底展示既有 steps）。
+CASE_TYPES: tuple[str, ...] = ("functional", "performance", "api")
+CASE_METHODS: tuple[str, ...] = ("manual", "auto")
+STEP_MODELS: tuple[str, ...] = ("STEP", "TEXT")
+STEP_MODEL_DEFAULT = "STEP"
+
 
 class FunctionalModule(ProjectScopedMixin, TimestampMixin, Base):
     """功能用例专用模块树（第 5 份，与 api/scenario/ui/adb 四棵同形但不合并）。"""
@@ -103,6 +113,19 @@ class FunctionalCase(ProjectScopedMixin, TimestampMixin, Base):
     # 120 与 MS 同宽（`V78__v1.8_release.sql:78`）：这列装的是别家系统的单号，长度不归我们定。
     # 写：create/update（三态）/批量编辑（三态）/批量复制（随抄）；读：详情+列表出参+高级搜索。
     demand_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    # 0125：MS 用例详情字段（全可空，存量数据为 NULL 不崩）。
+    # case_type / method / test_id / other_test_name / step_model / step_description /
+    # expected_result / demand_platform / demand_name 与 MS TestCaseDetail.vue、
+    # CaseDetailComponent.vue、CaseBaseInfo.vue（关联需求平台级联）逐项对位。
+    case_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    test_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    other_test_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    step_model: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    step_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expected_result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    demand_platform: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    demand_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

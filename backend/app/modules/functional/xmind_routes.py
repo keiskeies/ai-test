@@ -157,10 +157,12 @@ def build_functional_xmind_router(*, get_db_dep: Any, get_user_dep: Any, user_mo
     async def xmind_export(
         project_id: str = Query(...),
         module_id: str | None = Query(default=None),
+        ids: str | None = Query(default=None, max_length=16000),
         db: AsyncSession = Depends(get_db_dep),
         user: user_model = Depends(get_user_dep),
     ):
-        """导出为 `.xmind`：默认整项目，给 module_id 就只导那棵子树（含未分类以外的模块）。"""
+        """导出为 `.xmind`：默认整项目，给 module_id 就只导那棵子树（含未分类以外的模块）；
+        给 ids（逗号分隔，≤500）就只导所选用例（「导出所选脑图」，与导出所选 Excel 同尺）。"""
         ctx = await build_ctx(db, user, {"project_id": project_id}, entry="http")
         ctx.require("functional:case:read")
         mods = (await db.execute(
@@ -172,6 +174,14 @@ def build_functional_xmind_router(*, get_db_dep: Any, get_user_dep: Any, user_mo
             if module_id not in paths:
                 raise ApiError("not_found", "模块不存在", 404, {"module_id": module_id})
             keep = _subtree_ids(list(mods), module_id)
+        selected: set[str] | None = None
+        if ids is not None:
+            wanted = [i.strip() for i in ids.split(",") if i.strip()]
+            if not wanted:
+                raise ApiError("empty_ids", "ids 为空", 422, {})
+            if len(wanted) > 500:
+                raise ApiError("too_many_ids", "一次最多导出 500 条", 422, {"limit": 500})
+            selected = set(wanted)
         cases = (await db.execute(
             select(FunctionalCase)
             .where(FunctionalCase.project_id == project_id, FunctionalCase.status == STATUS_NORMAL)
@@ -181,6 +191,8 @@ def build_functional_xmind_router(*, get_db_dep: Any, get_user_dep: Any, user_mo
         used_paths: list[tuple[str, ...]] = []
         for c in cases:
             if keep is not None and (not c.module_id or str(c.module_id) not in keep):
+                continue
+            if selected is not None and str(c.id) not in selected:
                 continue
             path = tuple(p for p in paths.get(str(c.module_id or ""), "").split("/") if p)
             out.append(_to_xmind_case(c, path))

@@ -22,7 +22,7 @@
 // 所以所有计数句子的分母都写明是「本页」（本仓口径：「共 N 条」只用于服务端 total）。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { Alert, Button, Input, Radio, Space, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Input, Popover, Radio, Space, Table, Tag, Typography, message } from "antd";
 import ModalShell from "../../ui/ModalShell";
 import EmptyState from "../../ui/EmptyState";
 import { ApiErr } from "../../api/client";
@@ -32,9 +32,12 @@ import {
   type CaseDefectLink, type CaseDetail, type CaseRelationItem, type CaseStep,
   type FunctionalModuleNode,
 } from "../../api/functional";
-import { reviewApi, RESULT_META, type ReviewCaseRow } from "../../api/review";
+import {
+  reviewApi, ACTION_LABEL, RESULT_META, type ReviewCaseRow, type ReviewResultRow,
+} from "../../api/review";
 import { statusMeta } from "../../api/defect";
 import { moduleNameMap } from "../functionalCases";
+import ReviewCaseComments from "../../ui/ReviewCaseComments";
 import { fmtTime } from "../../shared/timefmt";
 import { NO_DATA } from "../../shared/numfmt";
 
@@ -161,6 +164,17 @@ export interface ReviewWorkbenchProps {
    *  父层必须在**打开那一刻**算定并冻结，不能弹窗开着时随 rows 重算——否则提交后
    *  「第一条 pending」可能变成 0，把游标从第 7 条拽回第 1 条。 */
   startIndex: number;
+  /** 0125：跨分页上一条/下一条。可选：不传时保持既有「队列=本页」语义逐字不变；
+   *  传了才在到达本页边界时按当前筛选/排序拉上一页或下一页并拼接本地队列。 */
+  pageInfo?: {
+    current: number;
+    pageSize: number;
+    total: number | null;
+    fetchPage: (page: number) => Promise<{ items: ReviewCaseRow[]; total: number | null }>;
+  };
+  /** 0125：评论页签（仅在 canComment 为 true 时渲染；缺省不改变既有页签条）。 */
+  meId?: string;
+  canComment?: boolean;
   /** 结论提交成功后回传服务端回执：父层用它就地更新那一行的 result，不整页重拉
    *  （重拉会把队列换成服务端序，而这里正拿这份顺序数「第 i / n 条」）。 */
   onResult: (row: ReviewCaseRow) => void;
@@ -176,7 +190,8 @@ export interface ReviewWorkbenchProps {
 }
 
 export default function ReviewWorkbench({
-  open, projectId, reviewId, queue, startIndex, onResult, onOpenCase, onClose, onClosed,
+  open, projectId, reviewId, queue, startIndex, pageInfo, meId, canComment,
+  onResult, onOpenCase, onClose, onClosed,
 }: ReviewWorkbenchProps) {
   const [index, setIndex] = useState(startIndex);
   const [action, setAction] = useState<Action>("pass");
@@ -197,11 +212,25 @@ export default function ReviewWorkbench({
   useLayoutEffect(() => { queueRef.current = localQueue; }, [localQueue]);
   const [content, setContent] = useState<Content>(() => emptyContent(""));
   const [modules, setModules] = useState<FunctionalModuleNode[]>([]);
-  const [tab, setTab] = useState<"defects" | "relations" | "attachments">("defects");
+  const [tab, setTab] = useState<"defects" | "relations" | "attachments" | "comments">("defects");
+  // 0125：跨分页状态 + 评审历史（ReviewerStatus 浮层与评论历史）
+  const [pageState, setPageState] = useState<{ current: number; total: number | null }>({
+    current: pageInfo?.current ?? 1, total: pageInfo?.total ?? null,
+  });
+  const [pageBusy, setPageBusy] = useState(false);
+  const [crossPage, setCrossPage] = useState(false);
+  const extraIdsRef = useRef<Set<string>>(new Set());
+  const pageInfoRef = useRef(pageInfo);
+  pageInfoRef.current = pageInfo;
+  const [hist, setHist] = useState<{ phase: "pending" | "ok" | "err"; rows: ReviewResultRow[] }>(
+    { phase: "pending", rows: [] });
 
   const row = localQueue[index] ?? null;
   const caseId = row?.case_id ?? "";
   const n = localQueue.length;
+  const hasPrevPage = Boolean(pageInfo && pageState.current > 1);
+  const hasNextPage = Boolean(pageInfo && pageInfo.pageSize > 0
+    && pageState.total !== null && pageState.current * pageInfo.pageSize < pageState.total);
   // 脏 = 「选了非默认结论 或 意见非空」（计划 §3.4 口径）。默认结论是 pass，所以只挪了
   // 单选没打字也算脏：那是一个还没落盘的判断，不是「没动过」。
   const dirty = action !== "pass" || comment.trim() !== "";
@@ -217,10 +246,20 @@ export default function ReviewWorkbench({
   useEffect(() => {
     setLocalQueue((prev) => {
       const byId = new Map(prev.map((x) => [x.case_id, x] as const));
-      return queue.map((r) => {
+      const resolved = queue.map((r) => {
         const local = byId.get(r.case_id);
         return local && local.result !== "pending" ? local : r;
       });
+      if (!pageInfoRef.current) return resolved;
+      // 跨分页：保留跨页拉进来的额外行（extraIdsRef），并沿用 prev 顺序；父层新增的行补在末尾。
+      const wanted = new Map(resolved.map((r) => [r.case_id, r] as const));
+      const out: ReviewCaseRow[] = [];
+      for (const p of prev) {
+        if (wanted.has(p.case_id)) { out.push(wanted.get(p.case_id)!); wanted.delete(p.case_id); }
+        else if (extraIdsRef.current.has(p.case_id)) out.push(p);
+      }
+      for (const r of resolved) if (wanted.has(r.case_id)) out.push(r);
+      return out;
     });
   }, [queue]);
 
@@ -235,11 +274,27 @@ export default function ReviewWorkbench({
       // 这一句必须写在上面那个合并 effect **之后**：两者同帧时后写的赢，进场那帧要的正是
       // 「照抄父层」而不是「留住上一次的本地结论」。调换这两个 effect 的位置会带回旧结论。
       setLocalQueue(queue);
+      extraIdsRef.current = new Set();
+      setCrossPage(false);
+      setPageBusy(false);
+      setPageState({ current: pageInfoRef.current?.current ?? 1,
+        total: pageInfoRef.current?.total ?? null });
       setAction("pass"); setComment(""); setSubmitErr(null); setTab("defects");
       setContent(emptyContent(""));
     }
     wasOpen.current = open;
   }, [open, startIndex, queue]);
+
+  // 0125：评审历史（当前用例）——ReviewerStatus 浮层与评论历史共用这一份读面。
+  useEffect(() => {
+    if (!open || !caseId) { setHist({ phase: "pending", rows: [] }); return; }
+    let dead = false;
+    setHist({ phase: "pending", rows: [] });
+    reviewApi.history(projectId, reviewId, caseId)
+      .then((r) => { if (!dead) setHist({ phase: "ok", rows: r.items }); })
+      .catch(() => { if (!dead) setHist({ phase: "err", rows: [] }); });
+    return () => { dead = true; };
+  }, [open, projectId, reviewId, caseId]);
 
   // 模块树只为把 module_id 说成模块名。它挂了不报错、不挡评审：那是一格装饰，
   // 而「模块 -」（NO_DATA）比「整块读不到」诚实（模块名读不到 ≠ 用例读不到）。
@@ -337,6 +392,52 @@ export default function ReviewWorkbench({
     onClose();
   }
 
+  /** 0125：跨分页上一条。本页内直接退一格；已在首条则按当前筛选拉上一页并接在队首。 */
+  async function goPrev(): Promise<void> {
+    if (pageBusy) return;
+    if (index > 0) { setIndex(index - 1); return; }
+    if (!pageInfo || pageState.current <= 1) return;
+    setPageBusy(true);
+    try {
+      const r = await pageInfo.fetchPage(pageState.current - 1);
+      const have = new Set(queueRef.current.map((x) => x.case_id));
+      const add = r.items.filter((x) => !have.has(x.case_id));
+      setPageState({ current: pageState.current - 1, total: r.total });
+      if (add.length > 0) {
+        for (const x of add) extraIdsRef.current.add(x.case_id);
+        setLocalQueue((prev) => [...add, ...prev]);
+        setCrossPage(true);
+        setIndex(add.length - 1);
+      }
+    } catch {
+      message.error("上一页用例没取到，请重试");
+    } finally { setPageBusy(false); }
+  }
+
+  /** 0125：跨分页下一条。本页内直接进一格；已在末条则按当前筛选拉下一页并接在队尾。 */
+  async function goNext(): Promise<void> {
+    if (pageBusy) return;
+    if (index < n - 1) { setIndex(index + 1); return; }
+    if (!pageInfo || !hasNextPage) return;
+    setPageBusy(true);
+    try {
+      const r = await pageInfo.fetchPage(pageState.current + 1);
+      const base = queueRef.current;
+      const have = new Set(base.map((x) => x.case_id));
+      const add = r.items.filter((x) => !have.has(x.case_id));
+      setPageState({ current: pageState.current + 1, total: r.total });
+      if (add.length > 0) {
+        for (const x of add) extraIdsRef.current.add(x.case_id);
+        const oldN = base.length;
+        setLocalQueue((prev) => [...prev, ...add]);
+        setCrossPage(true);
+        setIndex(oldN);
+      }
+    } catch {
+      message.error("下一页用例没取到，请重试");
+    } finally { setPageBusy(false); }
+  }
+
   /** 提交。失败时**停在当前条**并把错误留在结论面板里——自动跳下一条会把没评的当成评过的。 */
   async function submit(): Promise<void> {
     // 这一行是**重入门**：结论区的 loading 只挡得住鼠标点击（antd 在 loading 时吞掉点击），
@@ -373,7 +474,7 @@ export default function ReviewWorkbench({
       const left = nextQueue.filter((x) => x.result === "pending").length;
       if (left === 0) {
         // n 取队列长度 = 本页行数，措辞必须说清分母是本页（队列裁定；跨页总数另说）。
-        message.success("本页 " + nextQueue.length + " 条已全部评审");
+        message.success((crossPage ? "已加载 " : "本页 ") + nextQueue.length + " 条已全部评审");
         exit();
         return;
       }
@@ -381,7 +482,7 @@ export default function ReviewWorkbench({
       if (nxt < 0) {
         // 后面评完了、前面还剩几条：光标没有可去的地方，就**原地不动**并说还剩几条。
         // 这里绝不关窗——人还在队列中间，关窗等于把人踢出去（他也无从知道前面那几条怎么回去）。
-        message.info("本页还剩 " + left + " 条待评审");
+        message.info((crossPage ? "已加载 " : "本页 ") + "还剩 " + left + " 条待评审");
         return;
       }
       setIndex(nxt);
@@ -400,6 +501,15 @@ export default function ReviewWorkbench({
   // 最后一条待评审：按钮说「提交」而不是「提交并下一条」——没有下一条还写「并下一条」是假承诺。
   // 判据同样是「光标之后」而不是「还剩几条」：这里要决定的是**下一跳去不去**，不是本页评没评完。
   const isLastPending = nextPendingIn(localQueue, index) < 0;
+  const latestByReviewer = useMemo(() => {
+    const m = new Map<string, ReviewResultRow>();
+    for (const r of hist.rows) {
+      if (!r.active) continue;
+      const cur = m.get(r.user_id);
+      if (!cur || (r.created_at ?? "") >= (cur.created_at ?? "")) m.set(r.user_id, r);
+    }
+    return Array.from(m.values());
+  }, [hist.rows]);
   const main = content.main;
   const detail = main.kind === "ready" ? main.detail : null;
   // 结论区可不可用 = 「这条到底能不能评」：用例已删、或内容还没读到手（读不到 / 还在读）
@@ -416,12 +526,14 @@ export default function ReviewWorkbench({
       footer={(
         <Space data-testid="rw-footer">
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="rw-progress">
-            {n === 0 ? "本页没有用例" : "第 " + (index + 1) + " / " + n + " 条（本页）"}
+            {n === 0 ? "本页没有用例"
+              : "第 " + (index + 1) + " / " + n + " 条" + (crossPage ? "（已加载）" : "（本页）")}
           </Typography.Text>
-          <Button data-testid="rw-prev" disabled={index <= 0}
-            onClick={() => setIndex((i) => Math.max(0, i - 1))}>上一条</Button>
-          <Button data-testid="rw-next" disabled={index >= n - 1}
-            onClick={() => setIndex((i) => Math.min(n - 1, i + 1))}>下一条</Button>
+          <Button data-testid="rw-prev" disabled={pageBusy || (index <= 0 && !hasPrevPage)}
+            onClick={() => void goPrev()}>上一条</Button>
+          <Button data-testid="rw-next" loading={pageBusy}
+            disabled={pageBusy || (index >= n - 1 && !hasNextPage)}
+            onClick={() => void goNext()}>下一条</Button>
           <Button type="primary" data-testid="rw-submit" loading={busy} disabled={blocked}
             onClick={() => void submit()}>
             {isLastPending ? "提交" : "提交并下一条"}
@@ -519,10 +631,11 @@ export default function ReviewWorkbench({
                       ——ink-bar 动画与滚动条在 jsdom 量不到，对这几行死数据也毫无增益。 */}
                   <div role="tablist" data-testid="rw-tablist"
                     style={{ display: "flex", gap: 4, borderBottom: "1px solid var(--tp-split)", marginBottom: 10 }}>
-                    {([["defects", "关联缺陷"], ["relations", "依赖关系"], ["attachments", "附件"]] as const)
+                    {([["defects", "关联缺陷"], ["relations", "依赖关系"], ["attachments", "附件"],
+                      ...(canComment ? [["comments", "评论"]] : [])] as const)
                       .map(([k, label]) => (
                         <button key={k} type="button" role="tab" aria-selected={tab === k}
-                          data-testid={"rw-tab-" + k} onClick={() => setTab(k)}
+                          data-testid={"rw-tab-" + k} onClick={() => setTab(k as typeof tab)}
                           style={{ border: 0, background: "none", cursor: "pointer", padding: "6px 12px",
                             fontWeight: tab === k ? 600 : 400,
                             borderBottom: tab === k ? "2px solid var(--tp-primary-600)" : "2px solid transparent" }}>
@@ -541,6 +654,10 @@ export default function ReviewWorkbench({
                   {tab === "attachments" && (
                     <AttachmentPane axis={content.attachments} retry={() => void loadAttachments(caseId)}
                       onOpenCase={() => onOpenCase(caseId)} projectId={projectId} />
+                  )}
+                  {tab === "comments" && canComment && (
+                    <ReviewCaseComments projectId={projectId} reviewId={reviewId} caseId={caseId}
+                      meId={meId ?? ""} canWrite />
                   )}
                 </div>
               </>
@@ -577,10 +694,87 @@ export default function ReviewWorkbench({
                 ——再提交会覆盖为新的结论。
               </Typography.Paragraph>
             )}
+            {row && (
+              <Space size={8} wrap style={{ marginTop: 12 }}>
+                <Button size="small" data-testid="rw-open-case"
+                  onClick={() => onOpenCase(caseId)}>查看用例</Button>
+                <Popover trigger="click" placement="leftTop" title="评审人状态与历史"
+                  content={<ReviewerHistoryPopover hist={hist} latest={latestByReviewer} />}>
+                  <Button size="small" data-testid="rw-reviewer-status">评审人状态</Button>
+                </Popover>
+              </Space>
+            )}
           </div>
         </div>
       </div>
     </ModalShell>
+  );
+}
+
+/** 0125：评审人状态浮层 + 评论历史。数据全部来自 reviewApi.history 一个读面：
+ *  最新有效结论按人取（同人多次提交，时间较新者为准），评论历史保留全部记录。 */
+function ReviewerHistoryPopover({ hist, latest }: {
+  hist: { phase: "pending" | "ok" | "err"; rows: ReviewResultRow[] };
+  latest: ReviewResultRow[];
+}) {
+  return (
+    <div data-testid="rw-reviewer-popover" style={{ width: 360, maxHeight: 340, overflowY: "auto" }}>
+      <Typography.Text strong>评审人状态</Typography.Text>
+      {hist.phase === "pending" ? (
+        <div data-testid="rw-history-loading">
+          <Typography.Text type="secondary" className="tp-text-sm">评审历史加载中…</Typography.Text>
+        </div>
+      ) : hist.phase === "err" ? (
+        <div data-testid="rw-history-error">
+          <Typography.Text type="secondary" className="tp-text-sm">
+            评审历史没取到——不代表没有评审记录，关闭后重试打开。
+          </Typography.Text>
+        </div>
+      ) : (
+        <>
+          <div style={{ marginTop: 6 }}>
+            {latest.length === 0 ? (
+              <Typography.Text type="secondary" className="tp-text-sm">还没有有效评审记录</Typography.Text>
+            ) : latest.map((r) => (
+              <div key={r.user_id} data-testid="rw-reviewer-row" style={{ marginBottom: 4 }}>
+                <Space size={6} wrap>
+                  <Typography.Text className="tp-text-sm">{r.user_name ?? r.user_id}</Typography.Text>
+                  <Tag color={r.action === "fail" ? "error" : r.action === "pass" ? "success" : "default"}>
+                    {ACTION_LABEL[r.action] ?? r.action}
+                  </Tag>
+                </Space>
+                {r.comment && (
+                  <Typography.Paragraph type="secondary" className="tp-text-sm"
+                    style={{ margin: "2px 0 0" }}>{r.comment}</Typography.Paragraph>
+                )}
+              </div>
+            ))}
+          </div>
+          <div style={{ borderTop: "1px solid var(--tp-split)", margin: "10px 0 6px" }} />
+          <Typography.Text strong>评论历史</Typography.Text>
+          <div style={{ marginTop: 6 }}>
+            {hist.rows.length === 0 ? (
+              <Typography.Text type="secondary" className="tp-text-sm">还没有评审记录</Typography.Text>
+            ) : hist.rows.map((r) => (
+              <div key={r.id} data-testid="rw-history-row" style={{ marginBottom: 6 }}>
+                <Space size={6} wrap>
+                  <Typography.Text className="tp-text-sm">{r.user_name ?? r.user_id}</Typography.Text>
+                  <Tag>{ACTION_LABEL[r.action] ?? r.action}</Tag>
+                  {!r.active && <Tag>作废</Tag>}
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    {fmtTime(r.created_at) ?? NO_DATA}
+                  </Typography.Text>
+                </Space>
+                {r.comment && (
+                  <Typography.Paragraph className="tp-text-sm"
+                    style={{ margin: "2px 0 0", whiteSpace: "pre-wrap" }}>{r.comment}</Typography.Paragraph>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

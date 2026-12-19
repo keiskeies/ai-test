@@ -21,6 +21,8 @@ from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.review import schemas
 from app.modules.review.models import (
+    REVIEW_STAGE_DEFAULT,
+    REVIEW_STAGES,
     STATUS_NORMAL,
     STATUS_RECYCLED,
     CaseReview,
@@ -228,14 +230,34 @@ def _summary(started: bool, links: list[CaseReviewCase]) -> dict:
             "resolved_count": resolved, "pass_rate": rate}
 
 
+def _stage_of(review: CaseReview, status: str) -> str:
+    """0125：生命周期阶段——显式存了就用存的，存量 NULL 按派生 status 回退。"""
+    if review.stage in REVIEW_STAGES:
+        return review.stage
+    return {"not_started": "prepare", "in_review": "underway",
+            "completed": "completed"}.get(status, REVIEW_STAGE_DEFAULT)
+
+
+def _apply_stage(review: CaseReview, target: str) -> None:
+    current = _stage_of(review, _summary(review.started, []).get("status", "not_started"))
+    if current == "archived" and target != "archived":
+        raise ApiError("archived_terminal", "已归档的评审不能再改状态", 409,
+                       {"stage": current})
+    review.stage = target
+    if target in ("underway", "completed", "finished", "archived"):
+        review.started = True
+
+
 async def _review_fields(db, review: CaseReview) -> dict:
     """ReviewOut 的共用出参装配。抽成 dict 是为了让详情/列表两种扩展形状共用同一份取数。"""
     links = (await db.execute(select(CaseReviewCase).where(
         CaseReviewCase.review_id == review.id))).scalars().all()
     s = _summary(review.started, list(links))
-    reviewer_count = int((await db.execute(
-        select(func.count(func.distinct(CaseReviewReviewer.user_id))).where(
-            CaseReviewReviewer.review_id == review.id))).scalar_one())
+    reviewer_ids_rows = (await db.execute(
+        select(func.distinct(CaseReviewReviewer.user_id)).where(
+            CaseReviewReviewer.review_id == review.id))).scalars().all()
+    reviewer_names_map = await _user_names(db, set(reviewer_ids_rows))
+    reviewer_count = len(reviewer_ids_rows)
     names = await _user_names(db, {review.created_by})
     return dict(
         id=review.id, num=review.num, project_id=review.project_id,
@@ -243,9 +265,12 @@ async def _review_fields(db, review: CaseReview) -> dict:
         pass_rule=review.pass_rule, tags=split_tags(review.tags),
         start_at=schemas.iso(review.start_at),
         end_at=schemas.iso(review.end_at), started=review.started,
-        status=s["status"], case_count=s["case_count"], pass_count=s["pass_count"],
+        status=s["status"], stage=_stage_of(review, s["status"]),
+        case_count=s["case_count"], pass_count=s["pass_count"],
         resolved_count=s["resolved_count"], pass_rate=s["pass_rate"],
-        reviewer_count=reviewer_count, created_by=review.created_by,
+        reviewer_count=reviewer_count,
+        reviewer_names=sorted((reviewer_names_map.get(u) or u) for u in reviewer_ids_rows),
+        created_by=review.created_by,
         created_by_name=names.get(review.created_by or ""),
         created_at=schemas.iso(review.created_at), updated_at=schemas.iso(review.updated_at),
     )
@@ -542,6 +567,13 @@ async def review_list(payload: schemas.ReviewListIn, ctx) -> ServiceResult:
     rev_counts = dict((await ctx.db.execute(
         select(CaseReviewReviewer.review_id, func.count(func.distinct(CaseReviewReviewer.user_id)))
         .where(CaseReviewReviewer.review_id.in_(ids)).group_by(CaseReviewReviewer.review_id))).all())
+    rev_user_rows = (await ctx.db.execute(
+        select(CaseReviewReviewer.review_id, CaseReviewReviewer.user_id)
+        .where(CaseReviewReviewer.review_id.in_(ids)).distinct())).all()
+    rev_users: dict[str, set[str]] = {}
+    for rid, uid in rev_user_rows:
+        rev_users.setdefault(rid, set()).add(uid)
+    rev_names_map = await _user_names(ctx.db, set().union(*rev_users.values()) if rev_users else set())
     names = await _user_names(ctx.db, {r.created_by for r in rows})
     # D334：一页一次 IN 取「我关注了哪几个」，逐行问就是 N+1（同 D234/D333 口径）。
     followed_ids = await _followed_review_ids(ctx.db, ids, ctx.user_id)
@@ -554,9 +586,12 @@ async def review_list(payload: schemas.ReviewListIn, ctx) -> ServiceResult:
             description=r.description, pass_rule=r.pass_rule, tags=split_tags(r.tags),
             start_at=schemas.iso(r.start_at),
             end_at=schemas.iso(r.end_at), started=r.started, status=s["status"],
+            stage=_stage_of(r, s["status"]),
             case_count=s["case_count"], pass_count=s["pass_count"],
             resolved_count=s["resolved_count"], pass_rate=s["pass_rate"],
-            reviewer_count=int(rev_counts.get(r.id, 0)), created_by=r.created_by,
+            reviewer_count=int(rev_counts.get(r.id, 0)),
+            reviewer_names=sorted((rev_names_map.get(u) or u) for u in rev_users.get(r.id, set())),
+            created_by=r.created_by,
             created_by_name=names.get(r.created_by or ""),
             created_at=schemas.iso(r.created_at), updated_at=schemas.iso(r.updated_at),
         ))
@@ -638,6 +673,39 @@ async def review_update(payload: schemas.ReviewUpdateIn, ctx) -> schemas.ReviewO
         r.end_at = payload.end_at
     if r.start_at and r.end_at and r.end_at < r.start_at:
         raise ApiError("bad_time_range", "结束时间不能早于开始时间", 422, {})
+    # 0125：编辑态可改生命周期阶段（MS TestCaseReviewEdit statusChange）与评审人。
+    if payload.stage is not None:
+        _apply_stage(r, payload.stage)
+    if payload.reviewer_ids is not None:
+        reviewer_ids = await _validate_users(ctx.db, payload.reviewer_ids)
+        links = (await ctx.db.execute(select(CaseReviewCase).where(
+            CaseReviewCase.review_id == r.id))).scalars().all()
+        for lnk in links:
+            await ctx.db.execute(sa_delete(CaseReviewReviewer).where(
+                CaseReviewReviewer.review_id == r.id,
+                CaseReviewReviewer.case_id == lnk.case_id))
+            for uid in reviewer_ids:
+                ctx.db.add(CaseReviewReviewer(review_id=r.id, case_id=lnk.case_id,
+                                              user_id=uid, project_id=r.project_id))
+            await ctx.db.flush()
+            await _recompute_case(ctx.db, lnk, r.pass_rule)
+    r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return await _review_out(ctx.db, r)
+
+
+@service(
+    perm="review:review:update", effect="write", name="review_stage_update",
+    description="评审生命周期流转（prepare/underway/completed/finished/archived）",
+    http={"method": "POST", "path": "/case-reviews/{review_id}/stage", "tags": ["review"]},
+    tool=False,
+)
+async def review_stage_update(payload: schemas.ReviewStageIn, ctx) -> schemas.ReviewOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:update")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    _apply_stage(r, payload.stage)
     r.updated_by = ctx.user_id
     await ctx.db.commit()
     return await _review_out(ctx.db, r)
@@ -807,7 +875,46 @@ async def review_case_list(payload: schemas.ReviewCaseListIn, ctx) -> ServiceRes
             FUNCTIONAL_CASE.c.project_id == payload.project_id,
             FUNCTIONAL_CASE.c.name.like(kw))
         stmt = stmt.where(CaseReviewCase.case_id.in_(sub))
-    stmt = stmt.order_by(CaseReviewCase.sort, CaseReviewCase.id)
+    # 0125：模块树筛选（含子树；未分类 = module_id 为空）；与 MS TestReviewFunction 左树对齐。
+    if payload.unfiled_only:
+        stmt = stmt.where(CaseReviewCase.case_id.in_(select(FUNCTIONAL_CASE.c.id).where(
+            FUNCTIONAL_CASE.c.project_id == payload.project_id,
+            FUNCTIONAL_CASE.c.module_id.is_(None))))
+    elif payload.module_id:
+        mods = (await ctx.db.execute(select(FUNCTIONAL_MODULE).where(
+            FUNCTIONAL_MODULE.c.project_id == payload.project_id,
+            FUNCTIONAL_MODULE.c.status == "normal"))).all()
+        children: dict[str, list[str]] = {}
+        for m in mods:
+            if m[2]:
+                children.setdefault(str(m[2]), []).append(str(m[0]))
+        subtree: set[str] = set()
+        stack = [payload.module_id]
+        while stack:
+            cur = stack.pop()
+            if cur in subtree:
+                continue
+            subtree.add(cur)
+            stack.extend(children.get(cur, []))
+        stmt = stmt.where(CaseReviewCase.case_id.in_(select(FUNCTIONAL_CASE.c.id).where(
+            FUNCTIONAL_CASE.c.project_id == payload.project_id,
+            FUNCTIONAL_CASE.c.module_id.in_(subtree))))
+    # 0125：排序（默认 sort 列；其余按关联用例列子查询，与 MS 表头排序对齐）。
+    dir_fn = (lambda col: col.desc()) if payload.sort_order == "desc" else (lambda col: col.asc())
+    if payload.sort_by == "num":
+        order_col = select(FUNCTIONAL_CASE.c.num).where(
+            FUNCTIONAL_CASE.c.id == CaseReviewCase.case_id).scalar_subquery()
+        stmt = stmt.order_by(dir_fn(order_col), CaseReviewCase.id)
+    elif payload.sort_by == "name":
+        order_col = select(FUNCTIONAL_CASE.c.name).where(
+            FUNCTIONAL_CASE.c.id == CaseReviewCase.case_id).scalar_subquery()
+        stmt = stmt.order_by(dir_fn(order_col), CaseReviewCase.id)
+    elif payload.sort_by == "updated_at":
+        stmt = stmt.order_by(dir_fn(CaseReviewCase.updated_at), CaseReviewCase.id)
+    elif payload.sort_by == "result":
+        stmt = stmt.order_by(dir_fn(CaseReviewCase.result), CaseReviewCase.id)
+    else:
+        stmt = stmt.order_by(dir_fn(CaseReviewCase.sort), CaseReviewCase.id)
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     links = page.items
     names = await _case_names(ctx.db, payload.project_id, {lnk.case_id for lnk in links})
@@ -1655,4 +1762,66 @@ async def review_case_comment_delete(payload: schemas.ReviewCaseCommentDeleteIn,
     await ctx.db.delete(row)
     await ctx.db.commit()
     return schemas.ReviewCaseCommentBatchOut(ok=True, affected=1)
+
+
+# ══════════ 0125：评审报告（读时聚合，复用 distribution 的同源口径）══════════
+
+
+@service(
+    perm="review:review:read", effect="read", name="review_report",
+    description="评审报告（概览 + 评审人分布 + 逐用例结论与最新意见；读时聚合）",
+    http={"method": "GET", "path": "/case-reviews/{review_id}/report", "tags": ["review"]},
+    tool=False,
+)
+async def review_report(payload: schemas.ReviewGetIn, ctx) -> schemas.ReviewReportOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:read")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    dist = await review_distribution(schemas.ReviewGetIn(
+        project_id=payload.project_id, review_id=payload.review_id), ctx)
+    links = (await ctx.db.execute(select(CaseReviewCase).where(
+        CaseReviewCase.review_id == r.id).order_by(CaseReviewCase.sort, CaseReviewCase.id)
+    )).scalars().all()
+    case_rows = await _minder_case_rows(ctx.db, payload.project_id, {l.case_id for l in links})
+    rmap = await _reviewers_map(ctx.db, r.id, [l.case_id for l in links])
+    results = (await ctx.db.execute(select(CaseReviewResult).where(
+        CaseReviewResult.review_id == r.id,
+        CaseReviewResult.active.is_(True)).order_by(CaseReviewResult.created_at.asc())
+    )).scalars().all()
+    res_names = await _user_names(ctx.db, {x.user_id for x in results})
+    by_case: dict[str, list[dict]] = {}
+    for x in results:
+        by_case.setdefault(x.case_id, []).append({
+            "user_id": x.user_id, "user_name": res_names.get(x.user_id),
+            "action": x.action, "comment": x.comment,
+            "created_at": schemas.iso(x.created_at),
+        })
+    cases: list[dict] = []
+    for lnk in links:
+        row = case_rows.get(lnk.case_id)
+        cases.append({
+            "case_id": lnk.case_id,
+            "num": int(row[0]) if row else 0,
+            "name": str(row[1]) if row else "",
+            "priority": str(row[2]) if row else "P2",
+            "result": lnk.result,
+            "re_review": lnk.re_review,
+            "reviewers": [x.model_dump() for x in rmap.get(lnk.case_id, [])],
+            "results": by_case.get(lnk.case_id, []),
+        })
+    fail_count = sum(1 for l in links if l.result == "fail")
+    pending_count = sum(1 for l in links if l.result == "pending")
+    return schemas.ReviewReportOut(
+        review_id=r.id, review_name=r.name, num=r.num, status=dist.status,
+        stage=dist.stage, pass_rule=dist.pass_rule, pass_rate=dist.pass_rate,
+        case_count=dist.case_count, pass_count=dist.pass_count,
+        fail_count=fail_count, pending_count=pending_count,
+        resolved_count=dist.resolved_count,
+        start_at=dist.start_at, end_at=dist.end_at,
+        created_by_name=dist.created_by_name,
+        generated_at=schemas.iso(datetime.now(UTC)) or "",
+        reviewer_results=[x.model_dump() for x in dist.reviewer_results],
+        cases=cases,
+    )
 

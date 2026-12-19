@@ -6,10 +6,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.modules.review.models import PASS_RULES, RESULT_ACTIONS
+from app.modules.review.models import (
+    PASS_RULES,
+    RESULT_ACTIONS,
+    REVIEW_STAGES,
+)
 
 _PASS_RULE_PATTERN = "^(" + "|".join(PASS_RULES) + ")$"
 _ACTION_PATTERN = "^(" + "|".join(RESULT_ACTIONS) + ")$"
+_STAGE_PATTERN = "^(" + "|".join(REVIEW_STAGES) + ")$"
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -121,6 +126,19 @@ class ReviewUpdateIn(BaseModel):
     pass_rule: str | None = Field(default=None, pattern=_PASS_RULE_PATTERN)
     # D291：None = 不改；[] = 清空；有值 = 改（与功能用例/计划同款哨兵）。
     tags: list[str] | None = None
+    # 0125：编辑评审时可整体替换评审人（对齐 MS TestCaseReviewEdit userIds）。
+    # None = 不改；[] = 清空所有评审人；有值 = 给评审内全部用例 replace 成这些人。
+    reviewer_ids: list[str] | None = Field(default=None, max_length=200)
+    # 0125：评审生命周期阶段（编辑态可改；单独端点 review_stage_update 同口径）。
+    stage: str | None = Field(default=None, pattern=_STAGE_PATTERN)
+
+
+class ReviewStageIn(BaseModel):
+    """0125：评审生命周期流转（Prepare/Underway/Completed/Finished/Archived）。"""
+
+    project_id: str
+    review_id: str
+    stage: str = Field(pattern=_STAGE_PATTERN)
 
 
 class ReviewGetIn(BaseModel):
@@ -152,11 +170,15 @@ class ReviewOut(BaseModel):
     end_at: str | None = None
     started: bool = False
     status: str = "not_started"
+    # 0125：生命周期阶段（prepare/underway/completed/finished/archived）；旧数据按 status 回退
+    stage: str = "prepare"
     case_count: int = 0
     pass_count: int = 0
     resolved_count: int = 0
     pass_rate: float = 0
     reviewer_count: int = 0
+    # 0125：评审人姓名列表（去重后按名字；列表「评审人」列展示用）
+    reviewer_names: list[str] = []
     created_by: str | None = None
     created_by_name: str | None = None
     created_at: str | None = None
@@ -262,8 +284,36 @@ class ReviewCaseListIn(BaseModel):
     reviewer_id: str | None = None
     todo_only: bool = False
     keyword: str | None = Field(default=None, max_length=255)
+    # 0125：模块树筛选（含子树）+ 未分类 + 排序（对齐 MS TestReviewTestCaseList 模块/排序）
+    module_id: str | None = None
+    unfiled_only: bool = False
+    sort_by: Literal["sort", "num", "name", "updated_at", "result"] = "sort"
+    sort_order: Literal["asc", "desc"] = "asc"
     current: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=200)
+
+
+class ReviewReportOut(BaseModel):
+    """0125：评审报告（读时聚合，同 _summary 口径）。"""
+
+    review_id: str
+    review_name: str
+    num: int
+    status: str
+    stage: str
+    pass_rule: str
+    pass_rate: float
+    case_count: int
+    pass_count: int
+    fail_count: int
+    pending_count: int
+    resolved_count: int
+    start_at: str | None = None
+    end_at: str | None = None
+    created_by_name: str | None = None
+    generated_at: str
+    reviewer_results: list["ReviewReviewerResultOut"] = []
+    cases: list[dict] = []
 
 
 class ReviewCaseOut(BaseModel):

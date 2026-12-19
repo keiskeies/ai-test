@@ -23,6 +23,12 @@ PASS_RULES: tuple[str, ...] = ("single", "multiple")
 CASE_RESULTS: tuple[str, ...] = ("pending", "pass", "fail")
 RESULT_ACTIONS: tuple[str, ...] = ("suggestion", "pass", "fail")
 REVIEW_STATUSES: tuple[str, ...] = ("not_started", "in_review", "completed")
+# 0125：评审生命周期阶段（对齐 MS TestCaseReviewList.vue:212-216 / TestPlanStatusButton.vue
+# 的 Prepare/Underway/Completed/Finished/Archived）。与读时聚合的 `status`
+# （not_started/in_review/completed）是两回事：status 答「用例评完没有」，stage 答
+# 「这个评审流程走到哪一步」，两个轴互不覆盖。列可空，存量行按 status 派生回退。
+REVIEW_STAGES: tuple[str, ...] = ("prepare", "underway", "completed", "finished", "archived")
+REVIEW_STAGE_DEFAULT = "prepare"
 STATUS_NORMAL = "normal"
 STATUS_RECYCLED = "recycled"
 
@@ -60,6 +66,8 @@ class CaseReview(ProjectScopedMixin, TimestampMixin, Base):
     end_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     # 是否已有人提交过结论（只为状态筛选/展示；结论本身的真相在关联行与历史里）
     started: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 0125：评审生命周期阶段（REVIEW_STAGES；NULL = 旧数据/未显式推进，读侧按派生 status 回退）
+    stage: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

@@ -59,6 +59,16 @@ export type CaseRow = {
   /** D330（审计 A9）：需求单号。只有一列，它同时是标识与显示文本（无第三方平台可解析），
    *  所以后端直接给字符串、不给 `*_name` 第二字段。null/缺省 = 未绑定。 */
   demand_id?: string | null;
+  /** 0125：MS 用例详情字段（可空 = 未填写/旧数据） */
+  case_type?: string | null;
+  method?: string | null;
+  test_id?: string | null;
+  other_test_name?: string | null;
+  step_model?: string | null;
+  step_description?: string | null;
+  expected_result?: string | null;
+  demand_platform?: string | null;
+  demand_name?: string | null;
   created_by: string | null;
   created_by_name: string | null;
   updated_by: string | null;
@@ -89,6 +99,9 @@ export type CaseListQuery = {
   recycled?: boolean;
   /** D234：「我关注的」视图轴（后端与模块/未分组/关键词/高级搜索并行 AND）。 */
   followed_by_me?: boolean;
+  /** 0125：用例类型 / 执行方式筛选（可空 = 不过滤） */
+  case_type?: string;
+  method?: string;
   /** D219：高级搜索条件组（JSON 串，字段白名单由后端 FUNCTIONAL_CASE_LIST_FILTER 给）。 */
   filter?: string;
   current: number;
@@ -190,6 +203,12 @@ export type CaseDiffOut = {
   fields: CaseDiffField[];
 };
 
+export type CaseGraphNode = {
+  id: string; num: number; name: string; priority: string; module_id?: string | null;
+};
+export type CaseGraphEdge = { source: string; target: string; relation_type: string };
+export type CaseGraphOut = { nodes: CaseGraphNode[]; edges: CaseGraphEdge[] };
+
 export type CaseCreateBody = {
   project_id: string;
   module_id?: string | null;
@@ -211,6 +230,16 @@ export type CaseCreateBody = {
   demand_id?: string | null;
   template_id?: string | null;
   custom_fields?: Record<string, unknown>;
+  /** 0125：MS 用例详情字段 */
+  case_type?: string | null;
+  method?: string | null;
+  test_id?: string | null;
+  other_test_name?: string | null;
+  step_model?: string | null;
+  step_description?: string | null;
+  expected_result?: string | null;
+  demand_platform?: string | null;
+  demand_name?: string | null;
 };
 
 export type CaseUpdateBody = {
@@ -238,6 +267,22 @@ export type CaseUpdateBody = {
   /** D330：需求单号三态——不带 = 不改、带 null = 解绑、带值 = 改（与 owner_set 同尺） */
   demand_id?: string | null;
   demand_id_set?: boolean;
+  /** 0125：用例类型/执行方式/关联测试/步骤模型/需求平台级联 */
+  case_type?: string | null;
+  method?: string | null;
+  test_id?: string | null;
+  test_id_set?: boolean;
+  other_test_name?: string | null;
+  other_test_name_set?: boolean;
+  step_model?: string | null;
+  step_description?: string | null;
+  step_description_set?: boolean;
+  expected_result?: string | null;
+  expected_result_set?: boolean;
+  demand_platform?: string | null;
+  demand_platform_set?: boolean;
+  demand_name?: string | null;
+  demand_name_set?: boolean;
   module_id?: string | null;
   module_set?: boolean;
   template_id?: string | null;
@@ -257,6 +302,9 @@ export type CaseBatchUpdateBody = {
   module_set?: boolean;
   demand_id?: string | null;
   demand_id_set?: boolean;
+  /** 0125：批量关联需求的平台与名称（与 demand_id 同批写入） */
+  demand_platform?: string | null;
+  demand_name?: string | null;
   /** D551：标签。tags_set 哨兵区分「不改」与「清空」；replace 给定时是替换，
    *  否则在每条用例自己的标签上做 add/remove（与单条 PATCH 同口径）。 */
   tags_set?: boolean;
@@ -446,6 +494,23 @@ export const functionalApi = {
   caseVersions: (projectId: string, caseId: string) =>
     get<CaseVersionsOut>("/functional-cases/" + enc(caseId) + "/versions"
       + qs({ project_id: projectId })),
+  /** 0125：版本写操作——创建版本（以项目版本新建一行快照）、检出（以旧版本行快照插新行）、置为最新、删除历史版本。 */
+  checkoutVersion: (projectId: string, caseId: string, versionRowId: string) =>
+    post<CaseRow>("/functional-cases/checkout",
+      { project_id: projectId, case_id: caseId, version_id: versionRowId }),
+  createVersion: (projectId: string, caseId: string, versionId: string) =>
+    post<CaseRow>("/functional-cases/" + enc(caseId) + "/versions",
+      { project_id: projectId, case_id: caseId, version_id: versionId }),
+  setLatestVersion: (projectId: string, caseId: string, versionId: string) =>
+    post<CaseVersionsOut>("/functional-cases/versions/set-latest",
+      { project_id: projectId, case_id: caseId, version_id: versionId }),
+  deleteVersion: (projectId: string, caseId: string, versionId: string) =>
+    post<{ ok: boolean; affected: number }>("/functional-cases/versions/delete",
+      { project_id: projectId, case_id: caseId, version_id: versionId }),
+  /** 0125：按勾选 id 集合生成依赖关系图。 */
+  caseGraph: (projectId: string, caseIds: string[]) =>
+    post<CaseGraphOut>("/functional-cases/graph", { project_id: projectId, case_ids: caseIds }),
+
   /** 字段级并排对比（六个内容字段）。refId 由页面从 caseVersions 回包顶层取来传入，
    *  封装不自己再发一次 GET 只为拿血缘键——版本链已在屏上，多发一次是浪费。 */
   caseDiff: (projectId: string, refId: string, leftId: string, rightId: string) =>
@@ -469,8 +534,8 @@ export const functionalApi = {
   /** 空白脑图模板（词表写在全的示例：`tc:` / `id:` / `pc:` / `rc:` / `tag:` + 步骤）。 */
   xmindTemplate: (projectId: string) =>
     getBlob("/functional-cases/xmind-template" + qs({ project_id: projectId })),
-  /** 导出脑图：不给 module_id = 整项目，给了只导那棵子树。 */
-  exportXmind: (q: { project_id: string; module_id?: string }) =>
+  /** 导出脑图：不给 module_id = 整项目，给了只导那棵子树；给 ids = 只导所选（≤500）。 */
+  exportXmind: (q: { project_id: string; module_id?: string; ids?: string }) =>
     getBlob("/functional-cases/xmind-export" + qs(q)),
   /**
    * 导入脑图（multipart，全有或全无）。`id:` 命中已有用例 = 更新，没命中 = 该行报错

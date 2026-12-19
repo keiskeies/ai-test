@@ -36,6 +36,7 @@ import CaseMindmap from "../api/CaseMindmap";
 import MindWorkbench from "./functional/MindWorkbench";
 // F-2：「添加到公共用例库」的选库框。与详情页共用同一份（两处动作完全相同）。
 import PublicLibraryPicker from "./functionalCases/PublicLibraryPicker";
+import RelationGraphDrawer from "./functionalCases/RelationGraphDrawer";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
@@ -61,6 +62,36 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+// 0125：MS 用例详情字段词表（TestCaseDetail.vue / CaseDetailComponent.vue / CaseBaseInfo.vue）。
+const CASE_TYPE_OPTIONS = [
+  { value: "functional", label: "功能用例" },
+  { value: "performance", label: "性能用例" },
+  { value: "api", label: "接口用例" },
+];
+const METHOD_OPTIONS = [
+  { value: "manual", label: "手工" },
+  { value: "auto", label: "自动化" },
+];
+const STEP_MODEL_OPTIONS = [
+  { value: "STEP", label: "步骤" },
+  { value: "TEXT", label: "文本" },
+];
+// 需求平台：与缺陷平台集成同一组已注册平台（jira/tapd/zentao/azure_devops）+ other 自由填写。
+const DEMAND_PLATFORM_OPTIONS = [
+  { value: "jira", label: "Jira" },
+  { value: "tapd", label: "TAPD" },
+  { value: "zentao", label: "禅道" },
+  { value: "azure_devops", label: "Azure DevOps" },
+  { value: "other", label: "其他" },
+];
+const RELATE_TEST_OPTIONS = [
+  { value: "api_case", label: "接口用例" },
+  { value: "scenario", label: "场景" },
+  { value: "ui_case", label: "UI 用例" },
+  { value: "adb_case", label: "设备用例" },
+  { value: "perf_case", label: "性能用例" },
+  { value: "other", label: "其他" },
+];
 // D291：MS v2 列表的「用例状态」列。流程轴（与 status=回收站位分开），三态全画。
 const CASE_STATUS_COLOR: Record<string, string> = {
   prepare: "default", underway: "processing", completed: "success",
@@ -76,6 +107,8 @@ const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
   { key: "tags", label: "标签", defaultHidden: true },
   { key: "prio", label: "优先级" },
   { key: "case_status", label: "用例状态" },
+  { key: "case_type", label: "用例类型", defaultHidden: true },
+  { key: "method", label: "执行方式", defaultHidden: true },
   { key: "version", label: "版本", defaultHidden: true },
   { key: "module", label: "模块", defaultHidden: true },
   { key: "exec", label: "执行结果", defaultHidden: true },
@@ -163,6 +196,17 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
   const [steps, setSteps] = useState<StepRow[]>([]);
   const [remark, setRemark] = useState("");
   const [caseStatus, setCaseStatus] = useState("prepare");
+  // 0125：MS 用例详情字段
+  const [caseType, setCaseType] = useState<string | undefined>();
+  const [method, setMethod] = useState<string | undefined>();
+  const [testId, setTestId] = useState<string | undefined>();
+  const [otherTestName, setOtherTestName] = useState("");
+  const [stepModel, setStepModel] = useState("STEP");
+  const [stepDescription, setStepDescription] = useState("");
+  const [expectedResult, setExpectedResult] = useState("");
+  const [demandPlatform, setDemandPlatform] = useState<string | undefined>();
+  const [demandId, setDemandId] = useState("");
+  const [demandName, setDemandName] = useState("");
   const [moduleId, setModuleId] = useState<string | null>(null);
   // D281：责任人（null = 还没定人，不默认指派）
   const [ownerId, setOwnerId] = useState<string | null>(null);
@@ -214,6 +258,16 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
     setSteps((editing?.steps ?? []).map((s) => ({ ...s, key: nextStepKey() })));
     setRemark(editing?.remark ?? "");
     setCaseStatus(editing?.case_status ?? "prepare");
+    setCaseType(editing?.case_type ?? undefined);
+    setMethod(editing?.method ?? undefined);
+    setTestId(editing?.test_id ?? undefined);
+    setOtherTestName(editing?.other_test_name ?? "");
+    setStepModel(editing?.step_model || "STEP");
+    setStepDescription(editing?.step_description ?? "");
+    setExpectedResult(editing?.expected_result ?? "");
+    setDemandPlatform(editing?.demand_platform ?? undefined);
+    setDemandId(editing?.demand_id ?? "");
+    setDemandName(editing?.demand_name ?? "");
     setErr(null);
     setTemplates([]);
     setTpl(null);
@@ -243,6 +297,12 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
     if (!name.trim()) { message.warning("用例名称必填"); return; }
     if (!templateId) { message.warning("还没有可用模板"); return; }
     if (!caseStatus) { message.warning("用例状态必填"); return; }
+    if (method === "auto" && testId === "other" && !otherTestName.trim()) {
+      message.warning("关联测试选「其他」时请填写测试名称"); return;
+    }
+    if (demandPlatform === "other" && demandId.trim() && !demandName.trim()) {
+      message.warning("需求平台选「其他」时请填写需求名称"); return;
+    }
     // 两列全空的行不提交（后端也会丢，但请求体里就不该出现空行）
     const cleanSteps: CaseStep[] = steps
       .map(({ desc, expected }) => ({ desc: desc.trim(), expected: expected.trim() }))
@@ -263,6 +323,15 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
           owner_id: ownerId, owner_set: true,
           tags,
           version_id: versionId, version_set: true,
+          case_type: caseType ?? null, method: method ?? null,
+          test_id: testId ?? null, test_id_set: true,
+          other_test_name: otherTestName.trim() || null, other_test_name_set: true,
+          step_model: stepModel, step_description: stepDescription.trim() || null,
+          step_description_set: true, expected_result: expectedResult.trim() || null,
+          expected_result_set: true,
+          demand_id: demandId.trim() || null, demand_id_set: true,
+          demand_platform: demandPlatform ?? null, demand_platform_set: true,
+          demand_name: demandName.trim() || null, demand_name_set: true,
           module_id: moduleId, module_set: true, template_id: templateId, custom_fields: custom,
         });
       } else {
@@ -270,6 +339,12 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
           project_id: projectId, name: name.trim(), priority, description,
           precondition: preconditionText, steps: cleanSteps, remark: remarkText,
           case_status: caseStatus,
+          case_type: caseType ?? null, method: method ?? null,
+          test_id: testId ?? null, other_test_name: otherTestName.trim() || null,
+          step_model: stepModel, step_description: stepDescription.trim() || null,
+          expected_result: expectedResult.trim() || null,
+          demand_id: demandId.trim() || null,
+          demand_platform: demandPlatform ?? null, demand_name: demandName.trim() || null,
           owner_id: ownerId,
           tags,
           version_id: versionId,
@@ -379,15 +454,35 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
                   value={precondition} placeholder="例如：已登录管理员账号；项目内已有默认模板"
                   onChange={(e) => setPrecondition(e.target.value)} />
               </EditorField>
-              <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
-                <Table<StepRow> size="small" pagination={false} rowKey="key"
-                  className="tp-step-table" dataSource={steps} columns={stepColumns}
-                  locale={{ emptyText: "还没有步骤；点下方「添加步骤」逐行补" }} />
-                <Button type="dashed" block data-testid="fc-step-add" style={{ marginTop: 8 }}
-                  onClick={() => setSteps((xs) => [...xs, { key: nextStepKey(), desc: "", expected: "" }])}>
-                  添加步骤
-                </Button>
+              <EditorField label="步骤模型" hint="步骤：逐行「步骤描述 + 预期结果」；文本：整段文本描述与预期结果">
+                <Segmented data-testid="fc-field-step-model" value={stepModel}
+                  onChange={(v) => setStepModel(String(v))}
+                  options={STEP_MODEL_OPTIONS} />
               </EditorField>
+              {stepModel === "TEXT" ? (
+                <>
+                  <EditorField label="步骤描述">
+                    <Input.TextArea data-testid="fc-field-step-description" rows={4} maxLength={20000}
+                      value={stepDescription} onChange={(e) => setStepDescription(e.target.value)}
+                      placeholder="用文字描述执行步骤" />
+                  </EditorField>
+                  <EditorField label="预期结果">
+                    <Input.TextArea data-testid="fc-field-expected-result" rows={3} maxLength={20000}
+                      value={expectedResult} onChange={(e) => setExpectedResult(e.target.value)}
+                      placeholder="执行后应该看到什么" />
+                  </EditorField>
+                </>
+              ) : (
+                <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
+                  <Table<StepRow> size="small" pagination={false} rowKey="key"
+                    className="tp-step-table" dataSource={steps} columns={stepColumns}
+                    locale={{ emptyText: "还没有步骤；点下方「添加步骤」逐行补" }} />
+                  <Button type="dashed" block data-testid="fc-step-add" style={{ marginTop: 8 }}
+                    onClick={() => setSteps((xs) => [...xs, { key: nextStepKey(), desc: "", expected: "" }])}>
+                    添加步骤
+                  </Button>
+                </EditorField>
+              )}
               <EditorField label="备注" hint="只给组内看，不影响执行判定">
                 <Input.TextArea data-testid="fc-field-remark" rows={3} maxLength={20000}
                   value={remark} placeholder="可选：执行注意事项、数据来源等"
@@ -426,6 +521,48 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
               <Select data-testid="fc-field-status" style={{ width: "100%" }} value={caseStatus}
                 onChange={setCaseStatus} options={CASE_STATUS_OPTIONS} />
             </EditorField>
+            <EditorField label="用例类型">
+              <Select data-testid="fc-field-case-type" allowClear style={{ width: "100%" }}
+                value={caseType} placeholder="未填写"
+                onChange={(v) => setCaseType(v ?? undefined)} options={CASE_TYPE_OPTIONS} />
+            </EditorField>
+            <EditorField label="执行方式">
+              <Select data-testid="fc-field-method" allowClear style={{ width: "100%" }}
+                value={method} placeholder="未填写"
+                onChange={(v) => setMethod(v ?? undefined)} options={METHOD_OPTIONS} />
+            </EditorField>
+            {method === "auto" && (
+              <>
+                <EditorField label="关联测试">
+                  <Select data-testid="fc-field-test-id" allowClear style={{ width: "100%" }}
+                    value={testId} placeholder="选择自动化对象类型"
+                    onChange={(v) => setTestId(v ?? undefined)} options={RELATE_TEST_OPTIONS} />
+                </EditorField>
+                {testId === "other" && (
+                  <EditorField label="测试名称" required>
+                    <Input data-testid="fc-field-other-test-name" maxLength={255}
+                      value={otherTestName} onChange={(e) => setOtherTestName(e.target.value)}
+                      placeholder="关联测试的名称" />
+                  </EditorField>
+                )}
+              </>
+            )}
+            <EditorField label="需求平台">
+              <Select data-testid="fc-field-demand-platform" allowClear style={{ width: "100%" }}
+                value={demandPlatform} placeholder="未关联需求平台"
+                onChange={(v) => setDemandPlatform(v ?? undefined)}
+                options={DEMAND_PLATFORM_OPTIONS} />
+            </EditorField>
+            <EditorField label="需求编号" hint="关联需求单号；平台选「其他」时请填写需求名称">
+              <Input data-testid="fc-field-demand-id" maxLength={120} value={demandId}
+                onChange={(e) => setDemandId(e.target.value)} placeholder="如 REQ-1234" />
+            </EditorField>
+            {demandPlatform === "other" && (
+              <EditorField label="需求名称" required>
+                <Input data-testid="fc-field-demand-name" maxLength={255} value={demandName}
+                  onChange={(e) => setDemandName(e.target.value)} placeholder="需求名称" />
+              </EditorField>
+            )}
             <EditorField label="版本" hint="留空 = 不绑版本；默认取项目最新版本">
               <Select data-testid="fc-field-version" allowClear style={{ width: "100%" }}
                 value={versionId ?? undefined} placeholder="不绑版本"
@@ -476,6 +613,7 @@ function CasesList() {
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "functional:case:create");
+  const canRead = can(perms, "functional:case:read");
   const canUpdate = can(perms, "functional:case:update");
   const canDelete = can(perms, "functional:case:delete");
   const canModuleCreate = can(perms, "functional:module:create");
@@ -507,6 +645,9 @@ function CasesList() {
   // 一个能设不能复原的把手比没有更糟。改受控后两者同一真相。
   const [tagDraft, setTagDraft] = useState("");
   const [priority, setPriority] = useState<string | undefined>();
+  // 0125：用例类型 / 执行方式筛选（列筛选；与 MS TestCaseList 列 filters 对位）
+  const [caseTypeFilter, setCaseTypeFilter] = useState<string | undefined>();
+  const [methodFilter, setMethodFilter] = useState<string | undefined>();
   // D295：版本筛选（undefined = 全部版本）+ 下拉候选（只列 open 版本）
   // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
   // URL 只做「进场口径」：版本视图页的「查看」带 ?version_id= 跳过来时写进全局一次。
@@ -527,12 +668,14 @@ function CasesList() {
   // 快捷筛选收进「筛选」弹层（5 个件平铺约 620px，加上三件套必然折行）。
   // 版本是全局 store 里的「当前工作版本」，重置时一并回到「全部版本」——
   // 它在面板里就是一个可见条件，留着不清会让「重置」看起来只做了一半。
-  const quickActive = [!!keyword, !!priority, !!versionFilter, !!tagFilter, followedOnly]
+  const quickActive = [!!keyword, !!priority, !!versionFilter, !!tagFilter, followedOnly,
+    !!caseTypeFilter, !!methodFilter]
     .filter(Boolean).length;
   const resetQuick = (): void => {
     setKwDraft(""); setKeyword("");
     setPriority(undefined); setGvVersion(null);
     setTagDraft(""); setTagFilter(""); setFollowedOnly(false);
+    setCaseTypeFilter(undefined); setMethodFilter(undefined);
     setCurrent(1);
   };
   // D268：脑图是模块树 + 便签 + 用例叶的另一个视图，不改列表面板。
@@ -633,6 +776,13 @@ function CasesList() {
   const [copyModule, setCopyModule] = useState("__same__");
   const [copySuffix, setCopySuffix] = useState("（副本）");
   const [copyBusy, setCopyBusy] = useState(false);
+  // 0125：批量关联需求（平台级联）/ 批量删除 / 批量依赖图。
+  const [demandOpen, setDemandOpen] = useState(false);
+  const [demandPlatformB, setDemandPlatformB] = useState<string | undefined>();
+  const [demandIdB, setDemandIdB] = useState("");
+  const [demandNameB, setDemandNameB] = useState("");
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchGraphOpen, setBatchGraphOpen] = useState(false);
   // D550：行内「复制」复用批量复制的弹窗与提交，只把目标行换成单条 id；null = 批量态。
   const [copyOne, setCopyOne] = useState<CaseRow | null>(null);
   // D552：批量移动到模块（端点 functional_case_batch_move，D676 已落地；全有或全无，
@@ -685,20 +835,23 @@ function CasesList() {
   type FcQuery = {
     pid: string; moduleId: string | null; priority: string | undefined;
     keyword: string; tag: string; versionId: string | undefined;
+    caseType: string | undefined; method: string | undefined;
     inRecycled: boolean; followedOnly: boolean; filter: FilterDoc;
     current: number; pageSize: number;
   };
   const query = useMemo<FcQuery>(() => ({
     pid, moduleId: selected, priority, keyword, tag: tagFilter,
-    versionId: versionFilter, inRecycled, followedOnly, filter: advFilter,
+    versionId: versionFilter, caseType: caseTypeFilter, method: methodFilter,
+    inRecycled, followedOnly, filter: advFilter,
     current, pageSize,
-  }), [pid, selected, priority, keyword, tagFilter, versionFilter, inRecycled,
+  }), [pid, selected, priority, keyword, tagFilter, versionFilter,
+    caseTypeFilter, methodFilter, inRecycled,
     followedOnly, advFilter, current, pageSize]);
 
   const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: FcQuery) => ({
     project_id: axes.pid, module_id: axes.moduleId ?? undefined, priority: axes.priority,
     keyword: axes.keyword || undefined, tag: axes.tag || undefined,
-    version_id: axes.versionId,
+    version_id: axes.versionId, case_type: axes.caseType, method: axes.method,
     recycled: axes.inRecycled, current: currentArg, size: sizeArg,
     ...(axes.followedOnly ? { followed_by_me: true } : {}),
     ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
@@ -706,12 +859,14 @@ function CasesList() {
 
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, priority, keyword, tagFilter, versionFilter,
-    inRecycled, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+    caseTypeFilter, methodFilter, inRecycled, followedOnly,
+    isFilterEmpty(advFilter) ? null : advFilter]);
   /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——读**已提交**的筛选轴，
    *  与 `buildListQuery` 打的轴逐条对齐（草稿态的 kwDraft/tagDraft 不参与：输入框里没敲
    *  回车的那半截关键词不许替用户背锅，同 api 页 D47-b 口径）。 */
   const isFiltered = Boolean(selected) || Boolean(keyword) || Boolean(tagFilter)
-    || Boolean(priority) || Boolean(versionFilter) || followedOnly || !isFilterEmpty(advFilter);
+    || Boolean(priority) || Boolean(versionFilter) || followedOnly
+    || Boolean(caseTypeFilter) || Boolean(methodFilter) || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘的是 `isFiltered` 看过的那全部轴：摘一半会让按钮按下去表格还是空，
    *  那比没有按钮更糟。页码由 resetQuick 归 1；模块树选择一并回「全部」。 */
   const clearAllFilters = (): void => {
@@ -1071,6 +1226,44 @@ function CasesList() {
     } catch { /* toast 已由 client 出 */ } finally { setCopyBusy(false); }
   }
 
+  async function submitDemand(): Promise<void> {
+    if (!demandIdB.trim()) { message.warning("请填写需求编号"); return; }
+    if (demandPlatformB === "other" && !demandNameB.trim()) {
+      message.warning("需求平台选「其他」时请填写需求名称"); return;
+    }
+    setBatchBusy(true);
+    try {
+      const r = await functionalApi.batchUpdate({
+        project_id: pid, case_ids: selectedIds, demand_id_set: true,
+        demand_id: demandIdB.trim(), demand_platform: demandPlatformB ?? null,
+        demand_name: demandNameB.trim() || null,
+      });
+      message.success(`已为 ${r.affected} 条用例关联需求`);
+      setDemandOpen(false);
+      clearSel();
+      await reload();
+    } catch { /* toast 已由 client 出 */ } finally { setBatchBusy(false); }
+  }
+
+  async function submitBatchDelete(): Promise<void> {
+    setBatchDeleting(true);
+    try {
+      const r = await functionalApi.batchDelete(pid, selectedIds);
+      message.success(`已放入回收站 ${r.affected} 条`);
+      clearSel();
+      await reload();
+      await loadTree();
+    } catch { /* toast 已由 client 出 */ } finally { setBatchDeleting(false); }
+  }
+
+  async function exportSelectedXmind(): Promise<void> {
+    try {
+      downloadBlob(await functionalApi.exportXmind({
+        project_id: pid, ids: selectedIds.join(","),
+      }), "功能用例-所选.xmind");
+    } catch { /* toast 已由 client 出 */ }
+  }
+
   async function downloadTemplate(): Promise<void> {
     try {
       downloadBlob(await functionalApi.importTemplate(pid), "功能用例导入模板.xlsx");
@@ -1208,6 +1401,14 @@ function CasesList() {
         key: "export", label: "导出所选", testId: "fc-export-selected",
         onClick: () => void exportSelected(),
       }] : []),
+      ...(canRead ? [{
+        key: "export-xmind", label: "导出所选脑图", testId: "fc-export-selected-xmind",
+        onClick: () => void exportSelectedXmind(),
+      }] : []),
+      ...(canUpdate ? [{
+        key: "relate-demand", label: "关联需求", testId: "fc-batch-demand",
+        onClick: () => { setDemandPlatformB(undefined); setDemandIdB(""); setDemandNameB(""); setDemandOpen(true); },
+      }] : []),
       ...(canUpdate ? [{ key: "edit", label: "批量编辑", testId: "fc-batch-edit", onClick: openBatch }] : []),
       // D552：独立「移动到模块」把手（与批量编辑里的模块下拉不同：模块树层级可见、语义是移动）。
       ...(canUpdate ? [{
@@ -1219,6 +1420,23 @@ function CasesList() {
       ...(canAddPublicCase ? [{
         key: "add-lib", label: "批量加入公共库", testId: "fc-batch-add-lib",
         onClick: () => setBatchLibOpen(true),
+      }] : []),
+      ...(canRead ? [{
+        key: "graph", label: "生成依赖图", testId: "fc-batch-graph",
+        onClick: () => setBatchGraphOpen(true),
+      }] : []),
+      ...(canDelete ? [{
+        key: "delete", label: "批量删除", danger: true as const, separatorBefore: true,
+        testId: "fc-batch-delete",
+        onClick: () => {
+          Modal.confirm({
+            centered: true,
+            title: `把所选 ${selectedIds.length} 条用例放入回收站？`,
+            content: "软删，可恢复；彻底删除需在回收站逐字确认名称。已被计划挂着的用例会被拒绝。",
+            okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+            onOk: async () => { await submitBatchDelete(); },
+          });
+        },
       }] : []),
     ],
   };
@@ -1342,6 +1560,14 @@ function CasesList() {
                   我关注的
                 </Button>
               )}
+              <Select allowClear data-testid="fc-filter-case-type" placeholder="用例类型"
+                style={{ width: 120 }} value={caseTypeFilter}
+                onChange={(v) => { setCaseTypeFilter(v); setCurrent(1); }}
+                options={CASE_TYPE_OPTIONS} />
+              <Select allowClear data-testid="fc-filter-method" placeholder="执行方式"
+                style={{ width: 110 }} value={methodFilter}
+                onChange={(v) => { setMethodFilter(v); setCurrent(1); }}
+                options={METHOD_OPTIONS} />
             </>)}
             extra={(<>
               {/* 右段 = 影响数据的动作。2026-12-03：可见控件收到 7 个——统计/模板/导入导出
@@ -1503,6 +1729,17 @@ function CasesList() {
                 // 描边 Tag 一列排开时读者要先认色块，再读字，扫读反而慢。
                 <StatusDot tone={toneOfTagColor(CASE_STATUS_COLOR[v])}
                   testId={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</StatusDot>) },
+            // 0125：用例类型 / 执行方式（旧数据空 → 画「—」，不编默认值）
+            { title: "用例类型", key: "case_type", width: 100, defaultHidden: true, render: (_, r) => (
+              r.case_type
+                ? <Tag data-testid={"fc-case-type-" + r.id}>
+                    {(CASE_TYPE_OPTIONS.find((o) => o.value === r.case_type)?.label ?? r.case_type)}</Tag>
+                : <Typography.Text type="secondary" data-testid={"fc-case-type-" + r.id}>—</Typography.Text>) },
+            { title: "执行方式", key: "method", width: 100, defaultHidden: true, render: (_, r) => (
+              r.method
+                ? <Tag data-testid={"fc-method-" + r.id}>
+                    {(METHOD_OPTIONS.find((o) => o.value === r.method)?.label ?? r.method)}</Tag>
+                : <Typography.Text type="secondary" data-testid={"fc-method-" + r.id}>—</Typography.Text>) },
             // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
             { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
               r.version_name
@@ -1786,6 +2023,42 @@ function CasesList() {
             </Typography.Text>
           </Space>
         </ModalShell>
+
+        {/* 0125：批量关联需求（平台 + 需求编号/名称） */}
+        <ModalShell centered open={demandOpen} size="sm"
+          title={`关联需求（已选 ${selectedIds.length} 条用例）`}
+          okText="关联" cancelText="取消" okButtonProps={{ loading: batchBusy, "data-testid": "fc-demand-ok" }}
+          onCancel={() => setDemandOpen(false)} onOk={() => void submitDemand()}>
+          <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <div>
+              <Typography.Text type="secondary" className="tp-text-sm">需求平台</Typography.Text>
+              <Select data-testid="fc-demand-platform" allowClear style={{ width: "100%" }}
+                value={demandPlatformB} placeholder="选择需求平台（可留空）"
+                onChange={(v) => setDemandPlatformB(v ?? undefined)}
+                options={DEMAND_PLATFORM_OPTIONS} />
+            </div>
+            <div>
+              <Typography.Text type="secondary" className="tp-text-sm">需求编号（必填）</Typography.Text>
+              <Input data-testid="fc-demand-id" maxLength={120} value={demandIdB}
+                onChange={(e) => setDemandIdB(e.target.value)} placeholder="如 REQ-1234" />
+            </div>
+            {demandPlatformB === "other" && (
+              <div>
+                <Typography.Text type="secondary" className="tp-text-sm">需求名称（平台选「其他」时必填）</Typography.Text>
+                <Input data-testid="fc-demand-name" maxLength={255} value={demandNameB}
+                  onChange={(e) => setDemandNameB(e.target.value)} placeholder="需求名称" />
+              </div>
+            )}
+            <Typography.Text type="secondary" className="tp-text-sm">
+              只改所选正常用例的需求字段；回收站里的用例不参与。
+            </Typography.Text>
+          </Space>
+        </ModalShell>
+
+        {/* 0125：批量依赖图（后端按勾选 id 返回节点与边） */}
+        <RelationGraphDrawer open={batchGraphOpen} projectId={pid}
+          caseId={selectedIds[0] ?? ""} caseName={`所选用例（${selectedIds.length}）`}
+          caseIds={selectedIds} onClose={() => setBatchGraphOpen(false)} />
 
         {/* D236：统计——分组之和等于总数；范围跟随当前视图。 */}
         <ModalShell centered open={statsOpen} size="md" title="用例统计"

@@ -267,6 +267,11 @@ def _case_out(c: FunctionalCase, names: dict[str, str], custom: dict | None = No
         tags=split_tags(c.tags),
         version_id=c.version_id, version_name=version_name,
         demand_id=c.demand_id,
+        case_type=c.case_type, method=c.method,
+        test_id=c.test_id, other_test_name=c.other_test_name,
+        step_model=c.step_model, step_description=c.step_description,
+        expected_result=c.expected_result,
+        demand_platform=c.demand_platform, demand_name=c.demand_name,
         created_by=c.created_by, created_by_name=names.get(c.created_by or ""),
         updated_by=c.updated_by, updated_by_name=names.get(c.updated_by or ""),
         created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
@@ -547,6 +552,10 @@ async def functional_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResul
         stmt = stmt.where(func.find_in_set(payload.tag.strip(), FunctionalCase.tags) > 0)
     if payload.version_id:
         stmt = stmt.where(FunctionalCase.version_id == payload.version_id)
+    if payload.case_type:
+        stmt = stmt.where(FunctionalCase.case_type == payload.case_type)
+    if payload.method:
+        stmt = stmt.where(FunctionalCase.method == payload.method)
     if payload.followed_by_me:
         stmt = stmt.where(FunctionalCase.id.in_(select(FunctionalCaseFollower.case_id).where(
             FunctionalCaseFollower.user_id == ctx.user_id,
@@ -610,6 +619,13 @@ async def functional_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.
                        remark=payload.remark, case_status=payload.case_status,
                        owner_id=payload.owner_id, tags=join_tags(payload.tags),
                        demand_id=payload.demand_id,
+                       case_type=payload.case_type, method=payload.method,
+                       test_id=payload.test_id, other_test_name=payload.other_test_name,
+                       step_model=payload.step_model,
+                       step_description=payload.step_description,
+                       expected_result=payload.expected_result,
+                       demand_platform=payload.demand_platform,
+                       demand_name=payload.demand_name,
                        # 缺口⑥：首版 ref_id=id（同 MS createNewVersionOrNot 首版语义），
                        # is_latest=1（当前版本）。ref_id 在 flush 后回填（id 是 flush 才生成的）。
                        is_latest=1,
@@ -711,7 +727,8 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
     # （name/description/precondition/steps/remark 任一 *_set 或 name 非 None）。
     # 同版本内编辑（含空 version_id 视为默认版本）原地 update，不插行。
     # 插新行：新 UUID、继承 num/order/ref_id、旧行 is_latest=0、新行 is_latest=1。
-    _CONTENT_FIELDS = ("name", "description", "precondition", "steps", "remark")
+    _CONTENT_FIELDS = ("name", "description", "precondition", "steps", "remark",
+                       "step_description", "expected_result")
     _cross_version = (
         payload.version_id is not None
         and payload.version_id != c.version_id
@@ -740,6 +757,19 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
             ref_id=c.ref_id or c.id,  # 继承血缘键（首版 ref_id=id）
             is_latest=1,
             sort=c.sort, demand_id=c.demand_id,
+            case_type=payload.case_type if payload.case_type is not None else c.case_type,
+            method=payload.method if payload.method is not None else c.method,
+            test_id=payload.test_id if payload.test_id_set else c.test_id,
+            other_test_name=(payload.other_test_name if payload.other_test_name_set
+                             else c.other_test_name),
+            step_model=payload.step_model if payload.step_model is not None else c.step_model,
+            step_description=(payload.step_description if payload.step_description_set
+                              else c.step_description),
+            expected_result=(payload.expected_result if payload.expected_result_set
+                             else c.expected_result),
+            demand_platform=(payload.demand_platform if payload.demand_platform_set
+                             else c.demand_platform),
+            demand_name=payload.demand_name if payload.demand_name_set else c.demand_name,
             status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id,
         )
         # 旧行置非 latest（同 ref_id 血缘内唯一 latest）
@@ -838,6 +868,47 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
         if payload.demand_id != c.demand_id:
             changes.append({"field": "demand_id", "from": c.demand_id, "to": payload.demand_id})
         c.demand_id = payload.demand_id
+    # 0125：用例类型 / 执行方式 / 关联测试 / 步骤模型 / 需求平台级联。
+    if payload.case_type is not None and payload.case_type != c.case_type:
+        changes.append({"field": "case_type", "from": c.case_type, "to": payload.case_type})
+        c.case_type = payload.case_type
+    if payload.method is not None and payload.method != c.method:
+        changes.append({"field": "method", "from": c.method, "to": payload.method})
+        c.method = payload.method
+    if payload.test_id_set:
+        if (payload.test_id or None) != c.test_id:
+            changes.append({"field": "test_id", "from": c.test_id, "to": payload.test_id})
+        c.test_id = payload.test_id or None
+    if payload.other_test_name_set:
+        if (payload.other_test_name or None) != c.other_test_name:
+            changes.append({"field": "other_test_name", "from": c.other_test_name,
+                            "to": payload.other_test_name})
+        c.other_test_name = payload.other_test_name or None
+    if payload.step_model is not None and payload.step_model != c.step_model:
+        changes.append({"field": "step_model", "from": c.step_model, "to": payload.step_model})
+        c.step_model = payload.step_model
+    if payload.step_description_set:
+        if (payload.step_description or "") != (c.step_description or ""):
+            content_changed = True
+            changes.append({"field": "step_description", "from": c.step_description,
+                            "to": payload.step_description})
+        c.step_description = payload.step_description
+    if payload.expected_result_set:
+        if (payload.expected_result or "") != (c.expected_result or ""):
+            content_changed = True
+            changes.append({"field": "expected_result", "from": c.expected_result,
+                            "to": payload.expected_result})
+        c.expected_result = payload.expected_result
+    if payload.demand_platform_set:
+        if (payload.demand_platform or None) != c.demand_platform:
+            changes.append({"field": "demand_platform", "from": c.demand_platform,
+                            "to": payload.demand_platform})
+        c.demand_platform = payload.demand_platform or None
+    if payload.demand_name_set:
+        if (payload.demand_name or None) != c.demand_name:
+            changes.append({"field": "demand_name", "from": c.demand_name,
+                            "to": payload.demand_name})
+        c.demand_name = payload.demand_name or None
     if payload.template_id is not None or payload.custom_fields is not None:
         current = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
         target_tid = payload.template_id or c.template_id
@@ -1103,6 +1174,8 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
             c.module_id = payload.module_id
         if payload.demand_id_set:
             c.demand_id = payload.demand_id
+            c.demand_platform = payload.demand_platform or None
+            c.demand_name = payload.demand_name or None
         # D551：标签。tags_replace 给定时是「替换」（结果 = replace 集合，忽略 add/remove）；
         # 否则在每条用例自己的标签上做加/删（去重保序由 join_tags 统一收口，与单条 PATCH 同尺）。
         if payload.tags_set:
@@ -1172,6 +1245,11 @@ async def functional_case_batch_copy(payload: schemas.CaseBatchCopyIn,
             # 与责任人(D281)、项目版本(D295) 同一侧；原先记的「需求不随抄」把 A10 的
             # 用例版本轴当成了本仓真实存在的**项目**版本轴，台账 §122.1 已推翻。
             demand_id=src.demand_id,
+            case_type=src.case_type, method=src.method,
+            test_id=src.test_id, other_test_name=src.other_test_name,
+            step_model=src.step_model, step_description=src.step_description,
+            expected_result=src.expected_result,
+            demand_platform=src.demand_platform, demand_name=src.demand_name,
             status=STATUS_NORMAL,
             created_by=ctx.user_id, updated_by=ctx.user_id,
         )
@@ -2227,7 +2305,11 @@ async def functional_case_diff(payload: schemas.CaseDiffIn,
 
     _FIELDS = [
         ("name", "名称"), ("priority", "优先级"), ("case_status", "用例状态"),
-        ("steps", "步骤"), ("precondition", "前置条件"), ("remark", "备注"),
+        ("case_type", "用例类型"), ("method", "执行方式"),
+        ("step_model", "步骤模型"),
+        ("steps", "步骤"), ("step_description", "步骤描述"),
+        ("expected_result", "预期结果"),
+        ("precondition", "前置条件"), ("remark", "备注"),
     ]
     fields = []
     for key, label in _FIELDS:
@@ -2285,6 +2367,11 @@ async def functional_case_checkout(payload: schemas.CaseCheckoutIn,
         ref_id=old.ref_id or old.id,  # 继承血缘键
         is_latest=1,
         sort=old.sort, demand_id=old.demand_id,
+        case_type=old.case_type, method=old.method,
+        test_id=old.test_id, other_test_name=old.other_test_name,
+        step_model=old.step_model, step_description=old.step_description,
+        expected_result=old.expected_result,
+        demand_platform=old.demand_platform, demand_name=old.demand_name,
         status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id,
     )
     # 当前 latest 行让位（同 ref_id 血缘内唯一 latest）：检出的新行成为 latest，
@@ -2303,3 +2390,188 @@ async def functional_case_checkout(payload: schemas.CaseCheckoutIn,
     custom = (await _load_custom_values(ctx.db, [new_c.id])).get(new_c.id, {})
     vname = (await _version_names(ctx.db, payload.project_id, {new_c.version_id})).get(new_c.version_id or "")
     return _case_out(new_c, names, custom, vname)
+
+
+# ══════════ 0125：版本写操作（创建版本 / 置为最新 / 删除版本）══════════
+
+
+async def _lineage(db, project_id: str, ref_id: str) -> list[FunctionalCase]:
+    return list((await db.execute(
+        select(FunctionalCase).where(
+            FunctionalCase.project_id == project_id,
+            FunctionalCase.ref_id == ref_id,
+            FunctionalCase.status == STATUS_NORMAL,
+        ).order_by(FunctionalCase.created_at.asc(), FunctionalCase.id.asc())
+    )).scalars().all())
+
+
+@service(
+    perm="functional:case:create", effect="write", name="functional_case_version_create",
+    description="创建用例版本（以当前最新版本内容为快照新建一行，绑定到指定项目版本）",
+    http={"method": "POST", "path": "/functional-cases/{case_id}/versions", "tags": ["functional"]},
+    tool=False,
+)
+async def functional_case_version_create(payload: schemas.CaseVersionCreateIn,
+                                         ctx) -> schemas.CaseOut:
+    """对齐 MS TestCaseEdit.vue:1600-1615 + VersionCreateOtherInfoSelect：在用例的版本链上
+    新建一个版本行。内容从当前最新行快照复制（自定义字段随抄），num/ref_id 继承，
+    新行 is_latest=1、旧 latest 行让位。同一项目版本在血缘里已存在 → 409。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:create")
+    assert ctx.db is not None
+    c = await _case(ctx.db, payload.project_id, payload.case_id)
+    ref = c.ref_id or c.id
+    await assert_version(ctx.db, payload.project_id, payload.version_id)
+    rows = await _lineage(ctx.db, payload.project_id, ref)
+    if any(r.version_id == payload.version_id for r in rows):
+        raise ApiError("version_exists", "这条用例在该版本下已有版本行", 409,
+                       {"version_id": payload.version_id})
+    latest = next((r for r in rows if r.is_latest), c)
+    new_c = FunctionalCase(
+        id=new_id(), project_id=latest.project_id, num=latest.num,
+        module_id=latest.module_id, template_id=latest.template_id,
+        name=latest.name, priority=latest.priority, description=latest.description,
+        precondition=latest.precondition, steps=latest.steps, remark=latest.remark,
+        case_status=latest.case_status, owner_id=latest.owner_id, tags=latest.tags,
+        version_id=payload.version_id, ref_id=ref, is_latest=1,
+        sort=latest.sort, demand_id=latest.demand_id,
+        case_type=latest.case_type, method=latest.method,
+        test_id=latest.test_id, other_test_name=latest.other_test_name,
+        step_model=latest.step_model, step_description=latest.step_description,
+        expected_result=latest.expected_result,
+        demand_platform=latest.demand_platform, demand_name=latest.demand_name,
+        status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id,
+    )
+    for r in rows:
+        if r.is_latest:
+            r.is_latest = 0
+            r.updated_by = ctx.user_id
+    ctx.db.add(new_c)
+    await ctx.db.flush()
+    old_custom = (await _load_custom_values(ctx.db, [latest.id])).get(latest.id, {})
+    if old_custom:
+        await _replace_custom_values(ctx.db, new_c.id, new_c.project_id, old_custom)
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {new_c.created_by, new_c.updated_by, new_c.owner_id})
+    custom = (await _load_custom_values(ctx.db, [new_c.id])).get(new_c.id, {})
+    vname = (await _version_names(ctx.db, payload.project_id, {new_c.version_id})).get(new_c.version_id or "")
+    return _case_out(new_c, names, custom, vname)
+
+
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_set_latest",
+    description="把用例版本链里的某一行置为当前最新版本（is_latest 唯一）",
+    http={"method": "POST", "path": "/functional-cases/versions/set-latest", "tags": ["functional"]},
+    tool=False,
+)
+async def functional_case_set_latest(payload: schemas.CaseSetLatestIn,
+                                     ctx) -> schemas.CaseVersionsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    cur = await _case(ctx.db, payload.project_id, payload.case_id)
+    ref = cur.ref_id or cur.id
+    rows = await _lineage(ctx.db, payload.project_id, ref)
+    target = next((r for r in rows if r.id == payload.version_id), None)
+    if target is None:
+        raise ApiError("not_found", "版本不在该用例的版本链里", 404,
+                       {"version_id": payload.version_id})
+    for r in rows:
+        r.is_latest = 1 if r.id == target.id else 0
+    target.updated_by = ctx.user_id
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {r.created_by for r in rows})
+    vnames = await _version_names(ctx.db, payload.project_id, {r.version_id for r in rows})
+    return schemas.CaseVersionsOut(
+        ref_id=ref,
+        items=[schemas.CaseVersionRow(
+            id=r.id, num=r.num, name=r.name,
+            version_id=r.version_id, version_name=vnames.get(r.version_id or ""),
+            is_latest=bool(r.is_latest),
+            created_by=r.created_by, created_by_name=names.get(r.created_by or ""),
+            created_at=schemas.iso(r.created_at), updated_at=schemas.iso(r.updated_at),
+        ) for r in rows],
+    )
+
+
+@service(
+    perm="functional:case:delete", effect="destructive", name="functional_case_version_delete",
+    description="删除一个历史版本行（不能删当前最新版本；至少保留一个版本）",
+    http={"method": "POST", "path": "/functional-cases/versions/delete", "tags": ["functional"]},
+    tool=False,
+)
+async def functional_case_version_delete(payload: schemas.CaseVersionDeleteIn,
+                                         ctx) -> schemas.CaseBatchOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:delete")
+    assert ctx.db is not None
+    cur = await _case(ctx.db, payload.project_id, payload.case_id)
+    ref = cur.ref_id or cur.id
+    rows = await _lineage(ctx.db, payload.project_id, ref)
+    target = next((r for r in rows if r.id == payload.version_id), None)
+    if target is None:
+        raise ApiError("not_found", "版本不在该用例的版本链里", 404,
+                       {"version_id": payload.version_id})
+    if len(rows) <= 1:
+        raise ApiError("last_version", "至少保留一个版本；删除整条用例请用回收站", 409,
+                       {"version_id": target.id})
+    if target.is_latest:
+        raise ApiError("latest_version", "不能删除当前最新版本，请先把其他版本置为最新", 409,
+                       {"version_id": target.id})
+    pref = (await plan_refs(ctx, payload.project_id, "functional_case", [target.id])).get(target.id)
+    if pref:
+        raise plan_blocked(pref, action="删除版本", subject_id=target.id)
+    await _purge_one(ctx.db, target, ctx)
+    await ctx.db.commit()
+    return schemas.CaseBatchOut(ok=True, affected=1)
+
+
+# ══════════ 0125：批量依赖图（按勾选 id 生成）══════════
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_graph",
+    description="按用例 id 集合生成依赖关系图（节点 + 边；含与集合外用例的直连边节点）",
+    http={"method": "POST", "path": "/functional-cases/graph", "tags": ["functional"]},
+    tool=False,
+)
+async def functional_case_graph(payload: schemas.CaseGraphIn, ctx) -> schemas.CaseGraphOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    wanted = list(dict.fromkeys(payload.case_ids))
+    rows = (await ctx.db.execute(select(FunctionalCase).where(
+        FunctionalCase.project_id == payload.project_id,
+        FunctionalCase.id.in_(wanted),
+        FunctionalCase.status == STATUS_NORMAL,
+    ))).scalars().all()
+    found = {r.id for r in rows}
+    if len(found) != len(wanted):
+        missing = [i for i in wanted if i not in found]
+        raise ApiError("not_found", "有用例不存在或已回收", 404, {"case_ids": missing})
+    rels = (await ctx.db.execute(select(FunctionalCaseRelation).where(
+        FunctionalCaseRelation.project_id == payload.project_id,
+        (FunctionalCaseRelation.from_case_id.in_(wanted))
+        | (FunctionalCaseRelation.to_case_id.in_(wanted)),
+    ))).scalars().all()
+    node_ids = set(wanted)
+    for r in rels:
+        node_ids.add(r.from_case_id)
+        node_ids.add(r.to_case_id)
+    extra = [i for i in node_ids if i not in found]
+    nodes_by_id = {r.id: r for r in rows}
+    if extra:
+        more = (await ctx.db.execute(select(FunctionalCase).where(
+            FunctionalCase.project_id == payload.project_id,
+            FunctionalCase.id.in_(extra),
+            FunctionalCase.status == STATUS_NORMAL,
+        ))).scalars().all()
+        for r in more:
+            nodes_by_id[r.id] = r
+    nodes = [schemas.CaseGraphNode(
+        id=r.id, num=r.num, name=r.name, priority=r.priority, module_id=r.module_id,
+    ) for r in sorted(nodes_by_id.values(), key=lambda x: (x.num, x.id))]
+    edges = [schemas.CaseGraphEdge(
+        source=r.from_case_id, target=r.to_case_id, relation_type=r.relation_type,
+    ) for r in rels if r.from_case_id in nodes_by_id and r.to_case_id in nodes_by_id]
+    return schemas.CaseGraphOut(nodes=nodes, edges=edges)

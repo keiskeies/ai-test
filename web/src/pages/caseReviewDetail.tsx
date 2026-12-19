@@ -12,11 +12,11 @@ import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
-import { functionalApi, type CaseRow, type MinderCase } from "../api/functional";
+import { functionalApi, type CaseRow, type FunctionalModuleNode, type MinderCase } from "../api/functional";
 import {
-  ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, reviewApi,
+  ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, REVIEW_STAGE_META, REVIEW_STAGE_OPTIONS, reviewApi,
   type ReviewCaseRow, type ReviewDistribution, type ReviewMinderCase, type ReviewMinderTree,
-  type ReviewResultRow,
+  type ReviewModuleNode, type ReviewReport, type ReviewResultRow,
 } from "../api/review";
 import { useAppEnabled } from "../shared/projectApps";
 import CaseMindmap from "../api/CaseMindmap";
@@ -34,9 +34,20 @@ import { SkeletonDetail } from "../ui/Skeleton";
 // 批量结论（批量没有「这一条的用例内容」可看，队列也不成立），所以两个都在。
 import ReviewWorkbench from "./caseReview/ReviewWorkbench";
 import ReviewCaseComments from "../ui/ReviewCaseComments";
+import { CreateReviewModal } from "./caseReviews";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 type Action = "suggestion" | "pass" | "fail";
+type SortBy = "sort" | "num" | "name" | "updated_at" | "result";
+
+function flattenFunctionalModules(nodes: FunctionalModuleNode[], depth = 0): { value: string; label: string }[] {
+  const out: { value: string; label: string }[] = [];
+  for (const n of nodes) {
+    out.push({ value: n.id, label: "　".repeat(depth) + n.name });
+    out.push(...flattenFunctionalModules(n.children ?? [], depth + 1));
+  }
+  return out;
+}
 
 function SubmitModal({ open, title, busy, onClose, onSubmit }: {
   open: boolean;
@@ -102,6 +113,21 @@ function Detail({ id }: { id: string }) {
   const [total, setTotal] = useState<number | null>(null);
   const [resultFilter, setResultFilter] = useState<string | undefined>();
   const [todoOnly, setTodoOnly] = useState(false);
+  // 0125：评审用例列表的关键词 / 模块树 / 排序（后端 review_case_list 已支持）
+  const [kwDraft, setKwDraft] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [moduleFilter, setModuleFilter] = useState<string | undefined>();
+  const [moduleTree, setModuleTree] = useState<FunctionalModuleNode[]>([]);
+  const [sortBy, setSortBy] = useState<SortBy>("sort");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+  // 0125：编辑评审 / 阶段流转 / 评审报告 / 批量取消关联
+  const [editOpen, setEditOpen] = useState(false);
+  const [editModules, setEditModules] = useState<ReviewModuleNode[]>([]);
+  const [stageBusy, setStageBusy] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [report, setReport] = useState<ReviewReport | null>(null);
+  const [reportErr, setReportErr] = useState<string | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   // D398：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   const [selAll, setSelAll] = useState(false);
@@ -132,10 +158,15 @@ function Detail({ id }: { id: string }) {
   /** D398：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
   const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
     project_id: pid, review_id: id, result: resultFilter,
-    todo_only: todoOnly || undefined, current: currentArg, size: sizeArg,
-  }), [pid, id, resultFilter, todoOnly]);
+    todo_only: todoOnly || undefined,
+    keyword: keyword || undefined,
+    module_id: moduleFilter && moduleFilter !== "__unfiled__" ? moduleFilter : undefined,
+    unfiled_only: moduleFilter === "__unfiled__" ? true : undefined,
+    sort_by: sortBy, sort_order: sortOrder,
+    current: currentArg, size: sizeArg,
+  }), [pid, id, resultFilter, todoOnly, keyword, moduleFilter, sortBy, sortOrder]);
   /** 筛选指纹：全选只对「按下全选时的那套条件」负责；筛选变化即退出。 */
-  const filterSig = JSON.stringify([pid, id, resultFilter, todoOnly]);
+  const filterSig = JSON.stringify([pid, id, resultFilter, todoOnly, keyword, moduleFilter, sortBy, sortOrder]);
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -315,6 +346,57 @@ function Detail({ id }: { id: string }) {
     } catch { /* toast */ } finally { setBusy(false); }
   }
 
+  /** 0125：打开编辑评审前才拉评审模块树（不在挂载时多发请求）。 */
+  async function openEdit(): Promise<void> {
+    setEditOpen(true);
+    try {
+      const t = await reviewApi.tree(pid);
+      setEditModules(t.tree);
+    } catch { setEditModules([]); }
+  }
+
+  async function changeStage(next: string): Promise<void> {
+    setStageBusy(true);
+    try {
+      const out = await reviewApi.setStage(pid, id, next);
+      setReview((prev) => (prev ? { ...prev, ...out } : prev));
+      message.success("评审阶段已更新");
+      await load();
+    } catch { /* toast */ } finally { setStageBusy(false); }
+  }
+
+  async function openReport(): Promise<void> {
+    setReportOpen(true);
+    setReportBusy(true); setReportErr(null);
+    try { setReport(await reviewApi.report(pid, id)); }
+    catch (e) { setReport(null); setReportErr(e instanceof ApiErr ? e.message : "评审报告没取到，请重试"); }
+    finally { setReportBusy(false); }
+  }
+
+  async function loadModuleTree(): Promise<void> {
+    try {
+      const t = await functionalApi.tree(pid);
+      setModuleTree(t.tree);
+    } catch { setModuleTree([]); }
+  }
+
+  function batchUnlink(): void {
+    if (selected.length === 0) return;
+    Modal.confirm({
+      centered: true,
+      title: "从评审移除选中的 " + selected.length + " 条用例？",
+      content: "这些用例在此评审里的评审人、结论历史与评论会一起删除。",
+      okText: "取消关联", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "review-batch-unlink-ok" },
+      onOk: async () => {
+        await reviewApi.batchDisassociate(pid, id, selected);
+        message.success("已取消关联 " + selected.length + " 条用例");
+        clearSel();
+        await load();
+      },
+    });
+  }
+
   useEffect(() => {
     if (!minderOn) { setMinder(null); return; }
     let dead = false;
@@ -348,6 +430,11 @@ function Detail({ id }: { id: string }) {
       message="评审详情没取到" description={err ?? "评审不存在"} />;
   }
   const sm = REVIEW_STATUS_META[review.status] ?? { label: review.status, color: "default" };
+  const stageCode = review.stage || (review.status === "completed" ? "completed"
+    : review.status === "in_review" ? "underway" : "prepare");
+  const stageMeta = REVIEW_STAGE_META[stageCode] ?? { label: stageCode, color: "default" };
+  const listFiltered = resultFilter !== undefined || todoOnly || Boolean(keyword)
+    || Boolean(moduleFilter);
 
   // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
   // 脑图视图没有行菜单，所以只在列表视图挂（与原来「批量条只在 !showMind 出现」同口径）。
@@ -386,6 +473,11 @@ function Detail({ id }: { id: string }) {
               } catch { /* toast */ }
             },
           },
+          {
+            key: "unlink", label: "批量取消关联", danger: true as const,
+            separatorBefore: true, testId: "review-batch-unlink",
+            onClick: () => batchUnlink(),
+          },
         ] : []),
       ],
     };
@@ -409,6 +501,19 @@ function Detail({ id }: { id: string }) {
         <Button type="primary" data-testid="review-detail-start" loading={busy}
           onClick={() => void startReview()}>开始评审</Button>
       )}
+      {/* 0125：评审编辑与生命周期流转（MS Prepare/Underway/Completed/Finished/Archived）。 */}
+      {canUpdate && (
+        <Button data-testid="review-detail-edit" onClick={() => void openEdit()}>编辑</Button>
+      )}
+      {canUpdate && (
+        <Select data-testid="review-detail-stage" style={{ width: 120 }}
+          loading={stageBusy} disabled={stageBusy || stageCode === "archived"}
+          value={stageCode} onChange={(v) => void changeStage(v)}
+          options={REVIEW_STAGE_OPTIONS} />
+      )}
+      {/* 0125：评审报告（读时聚合，含评审人分布与逐条结论）。 */}
+      <Button data-testid="review-detail-report" loading={reportBusy}
+        onClick={() => void openReport()}>评审报告</Button>
       {/* F-6 逐条评审：从第一条待评审进工作台。三个前提缺一不可——
           · 有结论写位（缺位不渲染，本仓口径不是置灰）；
           · 这一页取到了行（rows 为空 = 队列不成立，按钮点了没反应就是假门）。
@@ -424,6 +529,7 @@ function Detail({ id }: { id: string }) {
         <Space align="center" size={12} wrap>
           <Typography.Title level={4} style={{ margin: 0 }} data-testid="review-detail-title">{review.name}</Typography.Title>
           <Tag color={sm.color}>{sm.label}</Tag>
+          <Tag color={stageMeta.color} data-testid="review-detail-stage-tag">{stageMeta.label}</Tag>
           <Tag>{review.pass_rule === "multiple" ? "多人通过" : "单人通过"}</Tag>
           {review.tags?.map((t) => <Tag key={t} data-testid="review-detail-tag">{t}</Tag>)}
           <Typography.Text type="secondary" className="tp-text-sm">
@@ -492,6 +598,33 @@ function Detail({ id }: { id: string }) {
             value={todoOnly ? "todo" : undefined}
             options={[{ value: "todo", label: "我的待办" }]}
             onChange={(v) => { setTodoOnly(v === "todo"); setCurrent(1); }} />
+          {!showMind && (<>
+            <Input.Search data-testid="review-case-filter-keyword" allowClear
+              placeholder="用例名称/编号" style={{ width: 180 }} value={kwDraft}
+              onChange={(e) => setKwDraft(e.target.value)}
+              onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+            <Select data-testid="review-case-filter-module" allowClear showSearch
+              optionFilterProp="label" placeholder="模块筛选" style={{ width: 160 }}
+              value={moduleFilter}
+              onOpenChange={(o) => { if (o && moduleTree.length === 0) void loadModuleTree(); }}
+              onChange={(v) => { setModuleFilter(v); setCurrent(1); }}
+              options={[
+                { value: "__unfiled__", label: "未分类" },
+                ...flattenFunctionalModules(moduleTree),
+              ]} />
+            <Select data-testid="review-case-sort-by" style={{ width: 120 }}
+              value={sortBy} onChange={(v) => { setSortBy(v as SortBy); setCurrent(1); }}
+              options={[
+                { value: "sort", label: "默认排序" },
+                { value: "num", label: "按编号" },
+                { value: "name", label: "按名称" },
+                { value: "updated_at", label: "按更新时间" },
+                { value: "result", label: "按结论" },
+              ]} />
+            <Select data-testid="review-case-sort-order" style={{ width: 90 }}
+              value={sortOrder} onChange={(v) => { setSortOrder(v as "asc" | "desc"); setCurrent(1); }}
+              options={[{ value: "asc", label: "升序" }, { value: "desc", label: "降序" }]} />
+          </>)}
         </Space>
         {!showMind && <BatchMenuProvider value={reviewDetailBatchMenu}>
         <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
@@ -512,8 +645,8 @@ function Detail({ id }: { id: string }) {
             ),
           }}
           locale={{ emptyText: <EmptyState
-            variant={resultFilter !== undefined || todoOnly ? "filtered" : "first"}
-            title={resultFilter !== undefined || todoOnly
+            variant={listFiltered ? "filtered" : "first"}
+            title={listFiltered
               ? "当前筛选（结论 / 我的待办）下没有用例" : "评审里还没有用例"} /> }}
           columns={[
             { title: "用例", key: "name", render: (_, r) => (
@@ -602,6 +735,14 @@ function Detail({ id }: { id: string }) {
           所以 onClosed（任何关闭路径都会响）补一次 load()。 */}
       <ReviewWorkbench open={workbench !== null} projectId={pid} reviewId={id}
         queue={rows} startIndex={workbench?.start ?? 0}
+        pageInfo={{
+          current, pageSize, total,
+          fetchPage: async (p: number) => {
+            const r = await reviewApi.cases(buildListQuery(pageSize, p));
+            return { items: r.items, total: r.total ?? null };
+          },
+        }}
+        meId={user?.id ?? ""} canComment={canComment}
         onResult={(r) => setRows((xs) => xs.map((x) => (x.case_id === r.case_id ? r : x)))}
         onOpenCase={(cid) => nav("/functional/cases/" + cid)}
         onClose={() => setWorkbench(null)}
@@ -668,6 +809,86 @@ function Detail({ id }: { id: string }) {
           <ReviewCaseComments projectId={pid} reviewId={id} caseId={commentsRow.case_id}
             meId={user?.id ?? ""} canWrite={canComment} />
         )}
+      </ModalShell>
+
+      {/* 0125：编辑评审（复用列表页的评审表单弹窗；编辑态不拉用例候选，评审人回填自分布）。 */}
+      <CreateReviewModal open={editOpen} projectId={pid} modules={editModules} members={members}
+        editing={editOpen ? review : null}
+        onClose={() => setEditOpen(false)}
+        onSaved={() => { void load(); }} />
+
+      {/* 0125：评审报告（read 时聚合）。分母为 0 时通过率画「—」而不是 0%。 */}
+      <ModalShell open={reportOpen} onCancel={() => setReportOpen(false)} centered size="lg"
+        title="评审报告" data-testid="review-report-modal"
+        footer={[
+          <Button key="close" data-testid="review-report-close" onClick={() => setReportOpen(false)}>关闭</Button>,
+        ]}>
+        {reportBusy ? (
+          <Typography.Text type="secondary" data-testid="review-report-loading">报告生成中…</Typography.Text>
+        ) : reportErr ? (
+          <EmptyState variant="error" compact testId="review-report-error" title={reportErr}
+            primary={<Button size="small" data-testid="review-report-retry"
+              onClick={() => void openReport()}>重试</Button>} />
+        ) : report ? (
+          <div data-testid="review-report">
+            <Space size={8} wrap style={{ marginBottom: 10 }}>
+              <Typography.Text strong data-testid="review-report-name">{report.review_name}</Typography.Text>
+              <Tag>编号 {report.num}</Tag>
+              <Tag color={(REVIEW_STAGE_META[report.stage] ?? { color: "default" }).color}>
+                {(REVIEW_STAGE_META[report.stage] ?? { label: report.stage }).label}
+              </Tag>
+              <Tag>{report.pass_rule === "multiple" ? "多人通过" : "单人通过"}</Tag>
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="review-report-rate">
+                {report.case_count === 0 ? "通过率 —（暂无关联用例）" : "通过率 " + report.pass_rate + "%"}
+              </Typography.Text>
+            </Space>
+            <Space size={16} wrap style={{ marginBottom: 12 }} data-testid="review-report-summary">
+              <Typography.Text>用例 {report.case_count} 条</Typography.Text>
+              <Typography.Text>通过 {report.pass_count} 条</Typography.Text>
+              <Typography.Text>不通过 {report.fail_count} 条</Typography.Text>
+              <Typography.Text>待评审 {report.pending_count} 条</Typography.Text>
+              <Typography.Text type="secondary">已出结论 {report.resolved_count} 条</Typography.Text>
+              <Typography.Text type="secondary">生成于 {fmtTime(report.generated_at) ?? "—"}</Typography.Text>
+            </Space>
+            <Typography.Title level={5}>评审人结果</Typography.Title>
+            <Table rowKey="user_id" size="small" pagination={false} dataSource={report.reviewer_results}
+              locale={{ emptyText: <EmptyState variant="first" compact title="当前没有分派评审人" /> }}
+              columns={[
+                { title: "评审人", key: "u", render: (_, x) => x.name ?? x.user_id },
+                { title: "分派", dataIndex: "assigned", width: 80 },
+                { title: "通过", dataIndex: "pass_count", width: 80 },
+                { title: "不通过", dataIndex: "fail_count", width: 80 },
+                { title: "待评审", dataIndex: "pending_count", width: 80 },
+              ]} />
+            <Typography.Title level={5} style={{ marginTop: 14 }}>逐条结论</Typography.Title>
+            <Table rowKey="case_id" size="small" pagination={false} dataSource={report.cases}
+              locale={{ emptyText: <EmptyState variant="first" compact title="评审里还没有用例" /> }}
+              columns={[
+                { title: "用例", key: "name", render: (_, x) => x.num + " " + x.name },
+                { title: "结论", dataIndex: "result", width: 100, render: (v: string) => {
+                  const m = RESULT_META[v] ?? { label: v, color: "default" };
+                  return <Tag color={m.color}>{m.label}</Tag>;
+                } },
+                { title: "评审人", key: "reviewers", width: 160, render: (_, x) => (
+                  x.reviewers.length
+                    ? x.reviewers.map((u) => <Tag key={u.user_id}>{u.name ?? u.user_id}</Tag>)
+                    : <Typography.Text type="secondary">未分派</Typography.Text>
+                ) },
+                { title: "意见历史", key: "results", render: (_, x) => (
+                  x.results.length === 0
+                    ? <Typography.Text type="secondary">—</Typography.Text>
+                    : <Space direction="vertical" size={2}>
+                        {x.results.map((r, i) => (
+                          <Typography.Text key={i} className="tp-text-sm">
+                            {r.user_name ?? r.user_id} · {ACTION_LABEL[r.action] ?? r.action}
+                            {r.comment ? "：" + r.comment : ""}
+                          </Typography.Text>
+                        ))}
+                      </Space>
+                ) },
+              ]} />
+          </div>
+        ) : null}
       </ModalShell>
     </DetailPage>
   );
