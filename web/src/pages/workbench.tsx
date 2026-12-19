@@ -36,6 +36,7 @@ import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall
 import { trendDensity, trendSparseNote, TREND_CALIBER_TIP } from "./workbenchTrendRules";
 import { tpv } from "../theme";
 import { STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
+import { statusMeta } from "../api/defect";
 import type { TrendPoint } from "./workbenchTrend";
 import ModalShell from "../ui/ModalShell";
 
@@ -76,6 +77,25 @@ export interface WorkbenchStats {
   // D227 我的待办：待我执行（计划内指派给我、尚无结论的功能用例）+ 待我评审（我是评审人
   // 且名下有 pending 用例的评审）。total 是全部，列表至多 10 条——卡上读数与列表长度
   // 不一致时必须能说出「另有 N 条」。可选：老后端/老桩没有这一段时按空待办渲染。
+  // 0137：我的仪表盘 8 项计数卡（按权限置灰/可下钻）+ 创建分布与本周新增。
+  // 独立于 contribution——D238 的键集被既有测试逐键钉死，新数据单独成段。
+  dashboard?: {
+    cards: Array<{
+      key: string; label: string; bucket: string; perm: string;
+      allowed: boolean; total: number | null;
+    }>;
+  };
+  creation?: {
+    week_start: string | null;
+    types: Array<{
+      key: string; label: string; total: number; mine: number;
+      mine_week: number; unrecorded: number;
+    }>;
+    mine_total: number;
+    mine_week_total: number;
+    defect_status_counts: Record<string, number>;
+  };
+  // 0137 我的待办：性能测试桶（可选，老后端/夹具缺省按 0 / [] 渲染）。
   todos?: {
     my_execution_total: number;
     my_executions: Array<{
@@ -84,6 +104,11 @@ export interface WorkbenchStats {
     }>;
     my_review_total: number;
     my_reviews: Array<{ review_id: string; review_name: string; num: number }>;
+    todo_perf_case_total?: number;
+    todo_perf_cases?: Array<{
+      case_id: string; case_name: string; status: string | null;
+      report_count?: number; latest_report_id?: string | null;
+    }>;
   };
   // D238 我的关注与创建；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 性能用例）。
   // 四类的判据是「这张表真有一列 created_by 且建时真写了值」，证据抄在
@@ -137,6 +162,24 @@ const EMPTY_TODOS: NonNullable<WorkbenchStats["todos"]> = {
 
 /** 「没有读数」的画法：null（无有效分母 / 没取到）→「-」，绝不画 0% 或 0。 */
 const NO_DATA = "-";
+
+/**
+ * 仪表盘计数卡 → 待办桶落点（0137）。有桶名的桶走 shared/homeDrilldown 的统一写端；
+ * 0137 新增的 perf_case 桶还没登记进 shared TodoBucket（那份文件不归本线改），
+ * 在这里集中拼一次，等 shared 登记后替换成 todoDrillHref 即可（NEEDS SHARED）。
+ */
+const DASH_BUCKETS = ["exec", "review", "case", "plan", "defect",
+  "api_def", "api_case", "scenario"] as const;
+type DashBucket = (typeof DASH_BUCKETS)[number];
+
+function dashDrillHref(bucket: string): string {
+  if (bucket === "perf_case") return "/workbench/todo?bucket=perf_case";
+  if ((DASH_BUCKETS as readonly string[]).includes(bucket)) {
+    return todoDrillHref(bucket as DashBucket);
+  }
+  // 后端给了前端不认识的桶：回待办首页，不给一条点了白点的链接。
+  return "/workbench/todo";
+}
 
 /** 通过率展示：null（无有效分母）→「-」，绝不画 0%。 */
 export function fmtRate(rate: number | null | undefined): string {
@@ -426,6 +469,72 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
         </Typography.Text>
         </div>
       )}
+
+      {/* 0137：我的仪表盘 8 项计数卡（对齐 MS MyDashboardCard：按权限置灰、按桶下钻）。
+          卡上的数来自后端 dashboard.cards（与待办桶同源谓词），前端不自己数。
+          无权限的卡画「-」且点击无效——不渲染假 0，也不跳到一个 403 的列表。 */}
+      {st?.dashboard?.cards?.length ? (
+        <SectionCard title="我的仪表盘" className="mt-16" testId="wb-dash"
+          desc="八项待办计数，按模块查看权限展示：有权限的卡点进去就是对应待办清单，无权限的置灰不显示数字。">
+          <div className="tp-statstrip" data-testid="wb-dash-cards">
+            {st.dashboard.cards.map((c) => {
+              const allowed = c.allowed && c.total != null;
+              return (
+                <div key={c.key} data-testid={"wb-dash-card-" + c.key}
+                  data-allowed={allowed ? "true" : "false"}
+                  style={{ cursor: allowed ? "pointer" : "not-allowed", opacity: allowed ? 1 : 0.5 }}
+                  onClick={() => { if (allowed) nav(dashDrillHref(c.bucket)); }}>
+                  <StatBlock label={c.label} size="sm" testId={"wb-dash-count-" + c.key}
+                    value={allowed ? c.total : NO_DATA}
+                    hint={allowed ? "查看待办" : "无查看权限"} />
+                </div>
+              );
+            })}
+          </div>
+        </SectionCard>
+      ) : null}
+
+      {/* 0137：我创建的分布 + 本周新增（对齐 MS MyCaseCard / MyFlawCard）。
+          unrecorded = created_by 没记录（接口/UI 三张表 0137 才补列）——单列不归任何人。 */}
+      {st?.creation && st.creation.types?.length ? (
+        <SectionCard title="我创建的分布与本周新增" className="mt-16" testId="wb-creation"
+          desc="按七类资产分别列出我创建的数量与本周新增；本周从周一 00:00 起算。没记创建人的行不归到任何人名下。">
+          <div data-testid="wb-creation-summary">
+            <Space wrap size={16}>
+              <StatBlock label="我创建合计" size="md" testId="wb-creation-total"
+                value={st.creation.mine_total} hint="七类里有创建人记录且是我建的行之和" />
+              <StatBlock label="本周新增" size="md" testId="wb-creation-week"
+                value={st.creation.mine_week_total}
+                hint={st.creation.week_start ? "周一 00:00（Asia/Shanghai）起" : undefined} />
+            </Space>
+            <div className="tp-statstrip" data-testid="wb-creation-types">
+              {st.creation.types.map((t) => (
+                <StatBlock key={t.key} label={t.label} size="sm" testId={"wb-creation-type-" + t.key}
+                  value={t.mine}
+                  hint={`项目共 ${t.total} · 本周 +${t.mine_week}`
+                    + (t.unrecorded > 0 ? ` · 未记创建人 ${t.unrecorded}` : "")} />
+              ))}
+            </div>
+            {st.creation.types.filter((t) => t.unrecorded > 0).length > 0 && (
+              <div data-testid="wb-creation-unrecorded">
+                {st.creation.types.filter((t) => t.unrecorded > 0).map((t) => (
+                  <Tag key={t.key} data-testid={"wb-creation-unrecorded-" + t.key}>
+                    {t.label}：未记创建人 {t.unrecorded} 条
+                  </Tag>
+                ))}
+              </div>
+            )}
+            {Object.keys(st.creation.defect_status_counts).length > 0 && (
+              <Space wrap size={6} data-testid="wb-creation-defect-status" style={{ marginTop: 8 }}>
+                <Typography.Text type="secondary" className="tp-text-sm">我创建的缺陷状态：</Typography.Text>
+                {Object.entries(st.creation.defect_status_counts).map(([k, n]) => (
+                  <Tag key={k} color={statusMeta(k).color}>{statusMeta(k).label} {n}</Tag>
+                ))}
+              </Space>
+            )}
+          </div>
+        </SectionCard>
+      ) : null}
 
       {st && totalAssets === 0 && (
         <SectionCard title="三步开始" className="mt-16" testId="wb-onboard"

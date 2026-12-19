@@ -36,9 +36,47 @@ import { fmtTime } from "../shared/timefmt";
 import { fmtCount, NO_DATA } from "../shared/numfmt";
 import {
   PROJECT_FETCH_MAX_PAGES, PROJECT_PAGE_SIZE, projectsApi,
-  type ProjectRow, type RecycleProjectRow,
+  type ProjectMemberRow, type ProjectProfileInput, type ProjectRow, type RecycleProjectRow,
 } from "../api/projects";
+import {
+  ISSUE_PLATFORMS, projectMetaApi,
+  type IssueTemplateItem, type TemplateItem,
+} from "../api/projectMeta";
 import { orgApi, type OrgItem } from "../api/org";
+
+// 0137：项目扩展配置表单（平台/模板/第三方单号）。新建与编辑共用一张表单模型；
+// 模板下拉只在编辑时可用（新建那一刻项目还没有自己的模板）。
+type ProfileForm = {
+  platform: string;
+  thirdParty: boolean;
+  tapdId: string;
+  azureDevopsId: string;
+  azureFilterId: string;
+  caseTemplateId: string | null;
+  issueTemplateId: string | null;
+  apiTemplateId: string | null;
+};
+const EMPTY_PROFILE_FORM: ProfileForm = {
+  platform: "Local", thirdParty: false, tapdId: "", azureDevopsId: "", azureFilterId: "",
+  caseTemplateId: null, issueTemplateId: null, apiTemplateId: null,
+};
+function toProfileInput(projectId: string, f: ProfileForm): ProjectProfileInput {
+  return {
+    project_id: projectId,
+    platform: f.platform || null,
+    case_template_id: f.caseTemplateId,
+    issue_template_id: f.issueTemplateId,
+    api_template_id: f.apiTemplateId,
+    third_party_template: f.thirdParty,
+    tapd_id: f.tapdId.trim() || null,
+    azure_devops_id: f.azureDevopsId.trim() || null,
+    azure_filter_id: f.azureFilterId.trim() || null,
+  };
+}
+function profileDirty(f: ProfileForm): boolean {
+  return f.platform !== EMPTY_PROFILE_FORM.platform || f.thirdParty
+    || f.tapdId.trim() !== "" || f.azureDevopsId.trim() !== "" || f.azureFilterId.trim() !== "";
+}
 
 // 呈现用的角色人话名：镜像 backend/app/modules/iam/roles.py 的 ROLE_NAMES（内置角色表可被
 // 编辑，这里只是 my_role 列的展示兜底——权限判定永远走 my_perms，不从这里推）。
@@ -95,6 +133,25 @@ export default function ProjectsPage() {
   // 初始 state 从 query 读，保证首帧就是开着的（不等 effect 补一跳，避免闪烁）。
   const [sp, setSp] = useSearchParams();
   const [createOpen, setCreateOpen] = useState(() => sp.get("create") === "1");
+  // 0137：项目首页「编辑项目」→ /projects?edit=<id>。首帧记下 id，等列表到货后按
+  // project:update 权限打开编辑弹窗，再消费掉 query（同 create=1 的 replace 口径）。
+  const [pendingEditId, setPendingEditId] = useState<string | null>(() => sp.get("edit"));
+  useEffect(() => {
+    if (!pendingEditId) return;
+    const row = rows.find((r) => r.id === pendingEditId);
+    if (!row) return;
+    if (can(patternsForProject(row, isSysAdmin), "project:update")) {
+      setRenameTarget(row);
+      setRenameName(row.name);
+      setRenameDesc(row.description ?? "");
+    }
+    setPendingEditId(null);
+    setSp((prev) => {
+      const n = new URLSearchParams(prev);
+      n.delete("edit");
+      return n;
+    }, { replace: true });
+  }, [pendingEditId, rows, isSysAdmin, setSp]);
   useEffect(() => {
     if (sp.get("create") !== "1") return;
     // 只在挂载时清一次：sp 故意不进依赖，否则清完再触发本 effect 是空转，
@@ -117,6 +174,20 @@ export default function ProjectsPage() {
   const [renameTarget, setRenameTarget] = useState<ProjectRow | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renameDesc, setRenameDesc] = useState("");
+  // 0137：新建/编辑的扩展配置字段与编辑模板候选。
+  const [newForm, setNewForm] = useState<ProfileForm>(EMPTY_PROFILE_FORM);
+  const [editForm, setEditForm] = useState<ProfileForm>(EMPTY_PROFILE_FORM);
+  const [editTemplatesLoading, setEditTemplatesLoading] = useState(false);
+  const [caseTemplates, setCaseTemplates] = useState<TemplateItem[]>([]);
+  const [apiTemplates, setApiTemplates] = useState<TemplateItem[]>([]);
+  const [issueTemplates, setIssueTemplates] = useState<IssueTemplateItem[]>([]);
+  // 0137：成员弹窗（只读列表；管理入口仍在项目设置，由系统线负责）。
+  const [membersTarget, setMembersTarget] = useState<ProjectRow | null>(null);
+  const [members, setMembers] = useState<ProjectMemberRow[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersFailed, setMembersFailed] = useState(false);
+  const patchNewForm = (p: Partial<ProfileForm>) => setNewForm((prev) => ({ ...prev, ...p }));
+  const patchEditForm = (p: Partial<ProfileForm>) => setEditForm((prev) => ({ ...prev, ...p }));
   const [deleteTarget, setDeleteTarget] = useState<ProjectRow | null>(null);
   const [recycleOpen, setRecycleOpen] = useState(false);
   const [recycleRows, setRecycleRows] = useState<RecycleProjectRow[]>([]);
@@ -164,6 +235,66 @@ export default function ProjectsPage() {
     if (createOpen) void loadOrgs();
   }, [createOpen, loadOrgs]);
 
+  // 0137：打开新建弹窗时复位扩展字段（上一次填写不残留到下一次）。
+  useEffect(() => {
+    if (createOpen) setNewForm(EMPTY_PROFILE_FORM);
+  }, [createOpen]);
+
+  // 0137：打开编辑弹窗时拉项目扩展配置 + 三类模板候选。失败一律按「没有字段/没有候选」呈现，
+  // 不拦项目本身的改名/改描述；模板候选为空时对应下拉不渲染（不给空下拉的假选项）。
+  useEffect(() => {
+    if (!renameTarget) return;
+    const pid = renameTarget.id;
+    let alive = true;
+    setEditForm(EMPTY_PROFILE_FORM);
+    setCaseTemplates([]); setApiTemplates([]); setIssueTemplates([]);
+    setEditTemplatesLoading(true);
+    projectsApi.getProfile(pid)
+      .then((p) => {
+        if (!alive) return;
+        if (!p || typeof p !== "object" || !("project_id" in p)) return;
+        setEditForm({
+          platform: p.platform ?? "Local",
+          thirdParty: Boolean(p.third_party_template),
+          tapdId: p.tapd_id ?? "",
+          azureDevopsId: p.azure_devops_id ?? "",
+          azureFilterId: p.azure_filter_id ?? "",
+          caseTemplateId: p.case_template_id ?? null,
+          issueTemplateId: p.issue_template_id ?? null,
+          apiTemplateId: p.api_template_id ?? null,
+        });
+      })
+      .catch(() => { /* 读不到配置 = 按默认值展示；保存时后端仍会校验 */ });
+    Promise.allSettled([
+      projectMetaApi.templates(pid, "functional"),
+      projectMetaApi.templates(pid, "api"),
+      projectMetaApi.issueTemplates(pid),
+    ]).then(([c, a, i]) => {
+      if (!alive) return;
+      const pickT = (r: PromiseSettledResult<{ items: TemplateItem[] }>) =>
+        r.status === "fulfilled" && r.value && Array.isArray(r.value.items) ? r.value.items : [];
+      const pickI = (r: PromiseSettledResult<{ items: IssueTemplateItem[] }>) =>
+        r.status === "fulfilled" && r.value && Array.isArray(r.value.items) ? r.value.items : [];
+      setCaseTemplates(pickT(c));
+      setApiTemplates(pickT(a));
+      setIssueTemplates(pickI(i));
+    }).finally(() => { if (alive) setEditTemplatesLoading(false); });
+    return () => { alive = false; };
+  }, [renameTarget?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 0137：成员弹窗打开时拉成员（只读）。失败显形，不画假空态。
+  useEffect(() => {
+    if (!membersTarget) return;
+    const pid = membersTarget.id;
+    let alive = true;
+    setMembers([]); setMembersFailed(false); setMembersLoading(true);
+    projectsApi.members(pid)
+      .then((r) => { if (alive) setMembers(Array.isArray(r?.items) ? r.items : []); })
+      .catch(() => { if (alive) { setMembers([]); setMembersFailed(true); } })
+      .finally(() => { if (alive) setMembersLoading(false); });
+    return () => { alive = false; };
+  }, [membersTarget?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const shown = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return rows.filter((r) => {
@@ -207,6 +338,8 @@ export default function ProjectsPage() {
     setBusy(true);
     try {
       await projectsApi.update(renameTarget.id, { name: renameName.trim(), description: renameDesc });
+      // 0137：扩展配置随后端 project_profile 一并保存（失败不静默：弹窗留着可重试）。
+      await projectsApi.saveProfile(toProfileInput(renameTarget.id, editForm));
       message.success("已保存"); setRenameTarget(null); void load();
     } catch { /* client 已 toast，弹窗留在原地 */ } finally { setBusy(false); }
   };
@@ -214,10 +347,20 @@ export default function ProjectsPage() {
     if (!newName.trim()) return;
     setBusy(true);
     try {
-      await projectsApi.create({ name: newName.trim(), description: newDesc || null,
+      const created = await projectsApi.create({ name: newName.trim(), description: newDesc || null,
         organization_id: newOrg });
+      // 0137：只在用户真的改了扩展字段时才 PUT（平台默认 Local 且其余为空 = 与后端默认等价，
+      // 不制造一次无意义的写请求）。模板字段在新建时不可选，留 null。
+      if (profileDirty(newForm) && created && typeof created === "object" && "id" in created && created.id) {
+        try {
+          await projectsApi.saveProfile(toProfileInput(created.id, newForm));
+        } catch {
+          // 项目已经建出来了：不能假装整体失败，也不能吞掉配置没存上的事实。
+          message.warning("项目已创建，但平台/第三方配置未保存，请进项目的编辑弹窗补存");
+        }
+      }
       message.success("项目已创建"); setCreateOpen(false); setNewName(""); setNewDesc("");
-      setNewOrg(null); void load();
+      setNewOrg(null); setNewForm(EMPTY_PROFILE_FORM); void load();
     } catch { /* 重名 409 的文案由信封 message 弹出，弹窗留着改名字 */ } finally { setBusy(false); }
   };
   const softDelete = async (name: string) => {
@@ -307,7 +450,12 @@ export default function ProjectsPage() {
       const canUpdate = can(pats, "project:update");
       const canDelete = can(pats, "project:delete");
       const items = [
-        ...(canUpdate ? [{ key: "rename", label: "重命名", testId: `proj-rename-${r.id}`,
+        // 0137：成员弹窗（只读）与环境配置入口；无 env:config:read 不渲染环境入口。
+        { key: "members", label: "成员", testId: `proj-members-${r.id}`,
+          onClick: () => setMembersTarget(r) },
+        ...(can(pats, "env:config:read") ? [{ key: "env", label: "环境配置", testId: `proj-env-${r.id}`,
+          onClick: () => nav("/environments") }] : []),
+        ...(canUpdate ? [{ key: "rename", label: "编辑 / 重命名", testId: `proj-rename-${r.id}`,
           onClick: () => { setRenameTarget(r); setRenameName(r.name); setRenameDesc(r.description ?? ""); } }] : []),
         ...(canUpdate ? [{ key: "archive", testId: `proj-archive-${r.id}`,
           label: r.archived ? "取消归档" : "归档",
@@ -362,6 +510,44 @@ export default function ProjectsPage() {
       );
     } },
   ];
+
+  // 0137：平台 / 第三方单号字段（新建与编辑同一套控件，testid 前缀区分）。
+  const profileFields = (form: ProfileForm, patch: (p: Partial<ProfileForm>) => void, prefix: string) => (
+    <>
+      <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+        <Typography.Text className="tp-text-sm" type="secondary">缺陷平台（问题模板平台）</Typography.Text>
+        <Select data-testid={`${prefix}-platform-select`} style={{ width: "100%", marginTop: 4 }}
+          value={form.platform} onChange={(v: string) => patch({ platform: v, issueTemplateId: null })}
+          options={ISSUE_PLATFORMS.map((p) => ({ value: p.value, label: p.label }))} />
+      </div>
+      {form.platform === "Tapd" && (
+        <Input data-testid={`${prefix}-tapd-input`} style={{ marginTop: "var(--tp-gap-sm)" }}
+          value={form.tapdId} maxLength={200}
+          onChange={(e) => patch({ tapdId: e.target.value })}
+          placeholder="TAPD 项目 ID（可选，最多 200 字）" />
+      )}
+      {form.platform === "AzureDevops" && (
+        <>
+          <Input data-testid={`${prefix}-azure-devops-input`} style={{ marginTop: "var(--tp-gap-sm)" }}
+            value={form.azureDevopsId} maxLength={200}
+            onChange={(e) => patch({ azureDevopsId: e.target.value })}
+            placeholder="Azure DevOps 项目 ID（可选，最多 200 字）" />
+          <Input data-testid={`${prefix}-azure-filter-input`} style={{ marginTop: "var(--tp-gap-sm)" }}
+            value={form.azureFilterId} maxLength={200}
+            onChange={(e) => patch({ azureFilterId: e.target.value })}
+            placeholder="Azure DevOps 过滤条件（可选，最多 200 字）" />
+        </>
+      )}
+      <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+        <Checkbox data-testid={`${prefix}-third-party`} checked={form.thirdParty}
+          onChange={(e) => patch({ thirdParty: e.target.checked })}>
+          使用第三方模板（关闭时用项目内模板）
+        </Checkbox>
+      </div>
+    </>
+  );
+
+  const platformIssueTemplates = issueTemplates.filter((t) => t.platform === editForm.platform);
 
   return (
     <div data-testid="page-projects" className="tp-fill-stack">
@@ -445,9 +631,11 @@ export default function ProjectsPage() {
           style={{ marginTop: "var(--tp-gap-sm)", marginBottom: 0 }}>
           用例编号模板在项目内按需生成：创建后进入项目的「设置 → 模板」为各场景设置默认模板即可。
         </Typography.Paragraph>
+        {/* 0137：平台/第三方单号可在新建时填，创建成功后写入 project_profile。 */}
+        {profileFields(newForm, patchNewForm, "create")}
       </ModalShell>
 
-      <ModalShell size="sm" open={renameTarget != null} title={`重命名「${renameTarget?.name ?? ""}」`}
+      <ModalShell size="sm" open={renameTarget != null} title={`编辑项目「${renameTarget?.name ?? ""}」`}
         data-testid="rename-project-modal" onCancel={() => setRenameTarget(null)}
         footer={(
           <div style={{ display: "flex", gap: "var(--tp-gap-sm)", justifyContent: "flex-end" }}>
@@ -460,6 +648,100 @@ export default function ProjectsPage() {
           placeholder="项目名称（全局唯一，不能与回收站外的项目重名）" />
         <Input.TextArea data-testid="rename-desc-input" style={{ marginTop: "var(--tp-gap-sm)" }} rows={2}
           value={renameDesc} onChange={(e) => setRenameDesc(e.target.value)} placeholder="描述（可选）" />
+        {profileFields(editForm, patchEditForm, "edit")}
+        {/* 0137：模板关联（功能用例 / 接口 / 缺陷平台模板）。候选取不到或为空就不画下拉，
+            不摆一个选不了的空列表；具体模板在项目设置的模板管理里创建。 */}
+        <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+          {editTemplatesLoading ? (
+            <Typography.Text type="secondary" className="tp-text-sm">模板候选取数中…</Typography.Text>
+          ) : (
+            <>
+              <div>
+                <Typography.Text className="tp-text-sm" type="secondary">功能用例模板（可选）</Typography.Text>
+                {caseTemplates.length > 0 ? (
+                  <Select data-testid="edit-case-template-select" style={{ width: "100%", marginTop: 4 }}
+                    allowClear placeholder="不指定（用项目默认）" value={editForm.caseTemplateId ?? undefined}
+                    onChange={(v?: string) => patchEditForm({ caseTemplateId: v ?? null })}
+                    options={caseTemplates.map((t) => ({
+                      value: t.id, label: t.name + (t.is_default ? "（默认）" : ""),
+                    }))} />
+                ) : (
+                  <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 0 }}>
+                    还没有功能用例模板可选。
+                  </Typography.Paragraph>
+                )}
+              </div>
+              <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+                <Typography.Text className="tp-text-sm" type="secondary">接口模板（可选）</Typography.Text>
+                {apiTemplates.length > 0 ? (
+                  <Select data-testid="edit-api-template-select" style={{ width: "100%", marginTop: 4 }}
+                    allowClear placeholder="不指定（用项目默认）" value={editForm.apiTemplateId ?? undefined}
+                    onChange={(v?: string) => patchEditForm({ apiTemplateId: v ?? null })}
+                    options={apiTemplates.map((t) => ({
+                      value: t.id, label: t.name + (t.is_default ? "（默认）" : ""),
+                    }))} />
+                ) : (
+                  <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 0 }}>
+                    还没有接口模板可选。
+                  </Typography.Paragraph>
+                )}
+              </div>
+              <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+                <Typography.Text className="tp-text-sm" type="secondary">
+                  缺陷模板（{editForm.platform}，可选）
+                </Typography.Text>
+                {platformIssueTemplates.length > 0 ? (
+                  <Select data-testid="edit-issue-template-select" style={{ width: "100%", marginTop: 4 }}
+                    allowClear placeholder="不指定" value={editForm.issueTemplateId ?? undefined}
+                    onChange={(v?: string) => patchEditForm({ issueTemplateId: v ?? null })}
+                    options={platformIssueTemplates.map((t) => ({ value: t.id, label: t.name }))} />
+                ) : (
+                  <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 0 }}>
+                    该平台下没有缺陷模板可选。
+                  </Typography.Paragraph>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </ModalShell>
+
+      {/* 0137：成员弹窗（只读列表）。成员增删改仍在项目设置 → 项目成员，由系统线负责。 */}
+      <ModalShell size="sm" open={membersTarget != null}
+        title={`项目成员「${membersTarget?.name ?? ""}」`} data-testid="project-members-modal"
+        onCancel={() => setMembersTarget(null)}
+        footer={(
+          <div style={{ display: "flex", gap: "var(--tp-gap-sm)", justifyContent: "flex-end" }}>
+            <Button data-testid="project-members-go-settings" onClick={() => nav("/settings")}>打开项目设置</Button>
+            <Button type="primary" data-testid="project-members-close"
+              onClick={() => setMembersTarget(null)}>关闭</Button>
+          </div>
+        )}>
+        {membersLoading ? (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="project-members-loading">
+            成员读取中…
+          </Typography.Text>
+        ) : membersFailed ? (
+          <Typography.Text type="danger" className="tp-text-sm" data-testid="project-members-error">
+            成员列表没取到，不是项目没有成员。
+          </Typography.Text>
+        ) : members.length === 0 ? (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="project-members-empty">
+            成员列表为空。
+          </Typography.Text>
+        ) : (
+          <div data-testid="project-members-list">
+            {members.map((m) => (
+              <div key={m.user_id} data-testid={"project-member-" + m.user_id}
+                style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "4px 0" }}>
+                <span>
+                  {m.name}（{m.account}）
+                </span>
+                <Tag>{ROLE_NAMES[m.role_code] ?? m.role_code}</Tag>
+              </div>
+            ))}
+          </div>
+        )}
       </ModalShell>
 
       <ConfirmNameModal open={deleteTarget != null} danger target={deleteTarget} testId="proj-delete-modal"

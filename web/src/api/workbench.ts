@@ -10,7 +10,7 @@
 // 在后端吃**同一份 Select**（todo_queries.py / follow_queries.py）。所以页面拿到什么数
 // 就画什么数——**前端绝不自己拼过滤条件**，「计数与对应列表一致」由后端谓词同源保证，
 // 前端多算一步就是引入第二把尺子。
-import { get } from "./client";
+import { get, post } from "./client";
 
 export type TodoExecItem = {
   plan_id: string; plan_name: string; link_id: string; case_id: string;
@@ -31,6 +31,11 @@ export type TodoApiDefItem = {
 };
 export type TodoApiCaseItem = { case_id: string; case_name: string; status: string | null };
 export type TodoScenarioItem = { scenario_id: string; scenario_name: string; status: string | null };
+// 0137：性能测试待办桶 + 报告链接字段（report_count / latest_report_id，无报告 = 0 / null）。
+export type TodoPerfCaseItem = {
+  case_id: string; case_name: string; status: string | null;
+  report_count?: number; latest_report_id?: string | null;
+};
 
 export type WorkbenchTodoPage = {
   my_execution_total: number; my_executions: TodoExecItem[];
@@ -42,6 +47,8 @@ export type WorkbenchTodoPage = {
   todo_api_def_total: number; todo_api_defs: TodoApiDefItem[];
   todo_api_case_total: number; todo_api_cases: TodoApiCaseItem[];
   todo_scenario_total: number; todo_scenarios: TodoScenarioItem[];
+  // 0137：性能测试待办桶（可选：老夹具没有这一段时按 0 渲染）。
+  todo_perf_case_total?: number; todo_perf_cases?: TodoPerfCaseItem[];
   page: number; size: number;
 };
 
@@ -80,6 +87,7 @@ export type FocusApiCaseItem = {
 export type FocusPerfCaseItem = {
   case_id: string; case_name: string;
   case_status: string | null; followed_at: string | null;
+  report_count?: number; latest_report_id?: string | null;
 };
 
 export type WorkbenchFocusPage = {
@@ -113,6 +121,13 @@ export type CreatedScenarioItem = {
 export type CreatedPerfCaseItem = {
   case_id: string; case_name: string;
   case_status: string | null; created_at: string | null;
+  report_count?: number; latest_report_id?: string | null;
+};
+
+// 0137：创建人覆盖汇总（七类；与 /workbench-stats 的 creation.types 同源）。
+export type CreatedTypeCount = {
+  key: string; label: string; total: number; mine: number;
+  mine_week: number; unrecorded: number;
 };
 
 export type WorkbenchCreatedPage = {
@@ -121,17 +136,45 @@ export type WorkbenchCreatedPage = {
   // D612：四桶共用同一对 page/size（这一页是「按桶翻页」，不是「四桶各翻一遍」）。
   scenario_total: number; scenarios: CreatedScenarioItem[];
   perf_case_total: number; perf_cases: CreatedPerfCaseItem[];
+  creator_summary?: CreatedTypeCount[];
   page: number; size: number;
 };
 
-export type WorkbenchListQuery = { project_id: string; page: number; size: number };
+export type WorkbenchListQuery = {
+  project_id: string; page: number; size: number;
+  // 0137：版本筛选（只作用于有版本列的资产类型；计划/缺陷/评审无版本列不受影响）。
+  version_id?: string | null;
+};
 
 function qs(q: WorkbenchListQuery): string {
   const sp = new URLSearchParams({
     project_id: q.project_id, page: String(q.page), size: String(q.size),
   });
+  if (q.version_id) sp.set("version_id", q.version_id);
   return sp.toString();
 }
+
+// 0137：项目侧栏（当前用户可见项目）与待办忽略。
+export type WorkbenchProjectItem = {
+  id: string; name: string; archived: boolean; current: boolean;
+};
+
+export const workbenchMetaApi = {
+  projects: (projectId: string) =>
+    get<{ items: WorkbenchProjectItem[] }>(
+      "/workbench-projects?project_id=" + encodeURIComponent(projectId), { silent: true }),
+  ignore: (projectId: string, bucket: string, subjectIds: string[]) =>
+    post<{ bucket: string; ignored: number; already_ignored: number }>(
+      "/workbench-ignore", { project_id: projectId, bucket, subject_ids: subjectIds }),
+};
+
+// 版本下拉选项（只列 open；项目关闭版本管理时后端回空数组 = 不画版本控件）。
+export type VersionOption = { id: string; name: string; latest: boolean };
+export const workbenchVersionApi = {
+  options: (projectId: string) =>
+    get<VersionOption[]>("/project-version-options?project_id=" + encodeURIComponent(projectId),
+      { silent: true }),
+};
 
 // silent：三页各自把失败渲染成页面内的诚实空态/说明行（workbench.tsx 同族口径），
 // toast 会把同一句话再说一遍。

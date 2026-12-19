@@ -16,11 +16,12 @@
 // 用户拿贡献卡的 3 对这里的 47 不会对不上。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
 import { statusMeta } from "../api/defect";
@@ -70,13 +71,16 @@ export default function WorkbenchCreationPage() {
   }, [setSp]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
+  const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchCreatedPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 0137：版本候选（全站唯一一份）；关闭版本管理时回空 = 不画下拉。
+  const versionOpts = useVersionOptionsFetch(project?.id);
 
   const query = useMemo(
-    () => ({ project_id: project?.id ?? "", page, size }),
-    [project?.id, page, size],
+    () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
+    [project?.id, page, size, versionId],
   );
 
   const load = useCallback(async () => {
@@ -93,6 +97,8 @@ export default function WorkbenchCreationPage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [tab]);
+  // 换项目清版本筛选并回第 1 页。
+  useEffect(() => { setPage(1); setVersionId(undefined); }, [project?.id]);
 
   const total = data ? BUCKET_TOTAL[tab](data) : null;
 
@@ -130,6 +136,21 @@ export default function WorkbenchCreationPage() {
         )}
         <div className="tp-fill-body">
           <Card size="small" className="tp-listpanel">
+            {versionOpts.length > 0 && (
+              <div data-testid="creation-version-filter"
+                style={{ padding: "12px 16px 0", display: "flex", gap: 8, alignItems: "center" }}>
+                <Typography.Text type="secondary" className="tp-text-sm">版本</Typography.Text>
+                <Select size="small" data-testid="creation-version-select" allowClear
+                  placeholder="全部版本" value={versionId} style={{ minWidth: 140 }}
+                  options={versionOpts.map((v) => ({
+                    value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                  }))}
+                  onChange={(v?: string) => { setVersionId(v ?? undefined); setPage(1); }} />
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  只作用于有版本列的功能用例、场景与压测用例。
+                </Typography.Text>
+              </div>
+            )}
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
               <StatBlock label="功能用例" size="md" testId="creation-total-case"
                 value={data ? data.case_total : NO_DATA}
@@ -141,6 +162,19 @@ export default function WorkbenchCreationPage() {
                 value={data ? data.defect_total_7d : NO_DATA}
                 hint="工作台贡献卡上的就是这个数" />
             </div>
+            {/* 0137：七类创建人覆盖汇总（含 0137 才补 created_by 列的接口定义/接口用例/UI 用例）。
+                后端老版本不返回 creator_summary 时整块不渲染，不拿假 0 占位。 */}
+            {data?.creator_summary?.length ? (
+              <div data-testid="creation-creator-summary" className="tp-statstrip"
+                style={{ padding: "8px 16px 0" }}>
+                {data.creator_summary.map((t) => (
+                  <StatBlock key={t.key} label={t.label} size="sm"
+                    testId={"creation-summary-" + t.key} value={t.mine}
+                    hint={`我创建 · 项目共 ${t.total} · 本周 +${t.mine_week}`
+                      + (t.unrecorded > 0 ? ` · 未记创建人 ${t.unrecorded}` : "")} />
+                ))}
+              </div>
+            ) : null}
             <Tabs data-testid="creation-tabs" activeKey={tab} onChange={(k) => setTab(k as Tab)}
               style={{ padding: "0 16px" }}
               items={CREATED_TABS.map((k) => ({ key: k, label: CREATED_TAB_LABEL[k] }))} />
@@ -240,6 +274,16 @@ export default function WorkbenchCreationPage() {
                       <Typography.Text type="secondary" className="tp-text-sm">
                         {fmtTime(v, { seconds: false }) ?? "—"}
                       </Typography.Text>
+                    ) },
+                  // 0137：报告链接（若有运行过）。压测用例本身仍不链详情（没有 /performance-cases/:id）。
+                  { title: "报告", width: 140,
+                    render: (_: unknown, r: { case_id: string; report_count?: number; latest_report_id?: string | null }) => (
+                      r.latest_report_id ? (
+                        <Typography.Link data-testid={"creation-perf-report-" + r.case_id}
+                          onClick={() => nav("/performance-reports/" + r.latest_report_id)}>
+                          最新报告{r.report_count ? `（共 ${r.report_count} 份）` : ""}
+                        </Typography.Link>
+                      ) : <Typography.Text type="secondary" className="tp-text-sm">暂无报告</Typography.Text>
                     ) },
                 ]} />
             )}

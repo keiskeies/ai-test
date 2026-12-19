@@ -15,7 +15,7 @@
 //   archived 拦（update_project 注释：不然归档进去就再也出不来）。
 // 软删逐字确认（confirm_name 必须全等，后端 409 name_mismatch）：前端把「输入全等才可提交」
 // 做在按钮禁用上，但**不许**据此省掉输入框——后端的逐字校验是门禁，前端只是把失败提前。
-import { get, patch, post } from "./client";
+import { get, patch, post, put } from "./client";
 
 /** ProjectOut 的前端镜像（iam/schemas.py:197-228，逐字段核对）。 */
 export interface ProjectRow {
@@ -43,6 +43,48 @@ export interface RecycleProjectRow {
   deleted_by: string | null;
   deleted_by_name: string | null;
   my_role: string | null;
+}
+
+/** 0137：项目扩展配置（project_meta/project_profile）。新建/编辑表单的平台/模板/第三方单号等字段。
+ *  与 ProjectOut 分表存放：ProjectOut 是既有 IAM 出参，不往里塞未声明字段。 */
+export interface ProjectProfile {
+  project_id: string;
+  platform: string | null;
+  case_template_id: string | null;
+  issue_template_id: string | null;
+  api_template_id: string | null;
+  third_party_template: boolean;
+  tapd_id: string | null;
+  azure_devops_id: string | null;
+  azure_filter_id: string | null;
+  issue_config: Record<string, unknown> | null;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface ProjectProfileInput {
+  project_id: string;
+  platform?: string | null;
+  case_template_id?: string | null;
+  issue_template_id?: string | null;
+  api_template_id?: string | null;
+  third_party_template?: boolean;
+  tapd_id?: string | null;
+  azure_devops_id?: string | null;
+  azure_filter_id?: string | null;
+  issue_config?: Record<string, unknown> | null;
+}
+
+/** 成员行镜像（iam/schemas.py MemberOut 的最小读面；只读展示，管理在项目设置里）。 */
+export interface ProjectMemberRow {
+  id: string;
+  project_id: string;
+  user_id: string;
+  role_code: string;
+  account: string;
+  name: string;
+  email: string | null;
+  phone?: string | null;
 }
 
 export interface ProjectPage {
@@ -99,6 +141,15 @@ export const projectsApi = {
   },
 
   get: (projectId: string) => get<ProjectRow>("/projects/" + enc(projectId)),
+
+  /** 0137：扩展配置读写（project_meta /project-profile；不存在时后端回默认空值）。 */
+  getProfile: (projectId: string) =>
+    get<ProjectProfile>("/project-profile?project_id=" + enc(projectId), { silent: true }),
+  saveProfile: (body: ProjectProfileInput) => put<ProjectProfile>("/project-profile", body),
+
+  /** 0137：成员列表只读（管理入口在项目设置 → 项目成员，由系统线负责）。 */
+  members: (projectId: string) =>
+    get<{ items: ProjectMemberRow[] }>("/projects/" + enc(projectId) + "/members", { silent: true }),
 
   /** organization_id 可选（D269）：未选 = 后端落默认组织；显式选了非成员组织后端 403。 */
   create: (body: { name: string; description?: string | null; organization_id?: string | null }) =>

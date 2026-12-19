@@ -446,3 +446,35 @@ class NumConfigSetIn(BaseModel):
     prefix: str | None = Field(default=None, max_length=32)
     start_num: int = Field(default=100001, ge=1)
     step: int = Field(default=1, ge=1)
+
+
+# ── 项目信息/项目管理字段（0137，对齐 MS EditProject.vue）──
+
+class ProjectProfileIn(BaseModel):
+    """项目信息/项目管理字段（全可空；空 = 不绑定，不编默认）。"""
+
+    project_id: str
+    platform: str | None = Field(default=None, pattern=_ISSUE_PLATFORM_PATTERN)
+    case_template_id: str | None = Field(default=None, max_length=36)
+    issue_template_id: str | None = Field(default=None, max_length=36)
+    api_template_id: str | None = Field(default=None, max_length=36)
+    third_party_template: bool = False
+    tapd_id: str | None = Field(default=None, max_length=200)
+    azure_devops_id: str | None = Field(default=None, max_length=200)
+    azure_filter_id: str | None = Field(default=None, max_length=200)
+    issue_config: dict[str, Any] | None = None
+
+
+class ProjectProfileOut(BaseModel):
+    project_id: str
+    platform: str | None = None
+    case_template_id: str | None = None
+    issue_template_id: str | None = None
+    api_template_id: str | None = None
+    third_party_template: bool = False
+    tapd_id: str | None = None
+    azure_devops_id: str | None = None
+    azure_filter_id: str | None = None
+    issue_config: dict[str, Any] | None = None
+    updated_by: str | None = None
+    updated_at: str | None = None

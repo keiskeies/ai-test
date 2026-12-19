@@ -8,37 +8,64 @@
 //
 // D614：待办补六桶（用例/计划/缺陷/接口定义/接口用例/场景），与原有两桶（待我执行/待我评审）
 // 共八桶。每桶一条 Select 住 todo_queries，本页只翻当页。性能桶判 P2 不做（台账 E 265）。
+// 0137：性能桶补上（第九桶 perf_case），并接入忽略、状态变更、版本筛选、项目侧栏与报告链接。
 //
 // 诚实口径：请求失败时各读数画「-」而不是 0（「没取到」≠「没有待办」，workbench.tsx
 // 的钉死口径同族）；空态分清「真没有」与「没取到」。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Card, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
-import { workbenchListApi, type WorkbenchTodoPage } from "../api/workbench";
+import {
+  workbenchListApi, workbenchMetaApi,
+  type WorkbenchProjectItem, type WorkbenchTodoPage,
+} from "../api/workbench";
 import { todoDrillHref } from "../shared/homeDrilldown";
+import { CASE_STATUS_OPTIONS, functionalApi } from "../api/functional";
+import { allowedStatuses, defectApi, statusMeta } from "../api/defect";
 
-type Tab = "exec" | "review" | "case" | "plan" | "defect" | "api_def" | "api_case" | "scenario";
+type Tab = "exec" | "review" | "case" | "plan" | "defect" | "api_def" | "api_case" | "scenario" | "perf_case";
 
 // D617：待办 8 桶的下钻入口（工作台待办卡 → /workbench/todo?bucket=<桶>）。
 // 写端统一走 shared/homeDrilldown 的 todoDrillHref（不许手拼 '?bucket='）。
 // 枚举与下面 Tab 联合同源：改 Tab 必须同步改 todoDrillHref 的入参类型。
-const BUCKETS: Tab[] = ["exec", "review", "case", "plan", "defect", "api_def", "api_case", "scenario"];
+// 0137：perf_case 还没登记进 shared 的 TodoBucket（不归本线改），它的落点单独拼一次。
+const BUCKETS: Tab[] = ["exec", "review", "case", "plan", "defect", "api_def", "api_case", "scenario", "perf_case"];
+const PERF_BUCKET_HREF = "/workbench/todo?bucket=perf_case";
 
 function isBucket(s: string | null): s is Tab {
   return s !== null && (BUCKETS as string[]).includes(s);
+}
+
+// 0137：可「忽略」的桶（与后端 workbench/services.py IGNORABLE_BUCKETS 逐字一致）。
+// 待我执行 / 待我评审是别人指派来的工作，不提供忽略——只隐藏自己的，不假装别人没派。
+const IGNORABLE: Tab[] = ["case", "plan", "defect", "api_def", "api_case", "scenario", "perf_case"];
+const ROW_ID_FIELD: Partial<Record<Tab, string>> = {
+  case: "case_id", plan: "plan_id", defect: "defect_id", api_def: "definition_id",
+  api_case: "case_id", scenario: "scenario_id", perf_case: "case_id",
+};
+
+/** 从行里取出用于忽略/勾选的业务 id（后端主语 id 列，各桶命名不同）。 */
+function rowSubjectId(t: Tab, row: unknown): string | null {
+  const field = ROW_ID_FIELD[t];
+  if (!field || row == null) return null;
+  const v = (row as Record<string, unknown>)[field];
+  return typeof v === "string" && v ? v : null;
 }
 
 /** 「没取到」的画法：null →「-」，绝不画 0（与 workbench.tsx 的 NO_DATA 同尺）。 */
 const NO_DATA = "-";
 
 export default function WorkbenchTodoPage() {
-  const { project } = useAuth();
+  const { project, setProject, user } = useAuth();
   const nav = useNavigate();
   // D617 写法 B：URL 当唯一真相。?bucket= 是 8 桶的进场口径——首帧读它定 tab，
   // 之后点页签/换桶都写回 URL（setSp），页签已开着再点另一个桶也生效（首屏快照写法
@@ -56,13 +83,35 @@ export default function WorkbenchTodoPage() {
   }, [setSp]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
+  const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchTodoPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 0137：忽略所选 / 项目侧栏。
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [ignoring, setIgnoring] = useState(false);
+  const [projects, setProjects] = useState<WorkbenchProjectItem[]>([]);
+
+  const perms = patternsForProject(project, user?.is_system_admin);
+  const canIgnore = can(perms, "workbench:update");
+  const canEditCase = can(perms, "functional:case:update");
+  const canEditDefect = can(perms, "defect:defect:update");
+  // 版本候选走全站唯一一份（shared/versionOptions）：启用版本管理关闭后自动回空 = 不画下拉。
+  const versionOpts = useVersionOptionsFetch(project?.id);
+
+  // 项目侧栏：当前用户可见项目（当前项目置前/标 current）。失败一律当没有侧栏，不挡主列表。
+  useEffect(() => {
+    if (!project?.id) { setProjects([]); return; }
+    let alive = true;
+    workbenchMetaApi.projects(project.id)
+      .then((r) => { if (alive) setProjects(Array.isArray(r?.items) ? r.items : []); })
+      .catch(() => { if (alive) setProjects([]); });
+    return () => { alive = false; };
+  }, [project?.id]);
 
   const query = useMemo(
-    () => ({ project_id: project?.id ?? "", page, size }),
-    [project?.id, page, size],
+    () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
+    [project?.id, page, size, versionId],
   );
 
   const load = useCallback(async () => {
@@ -81,6 +130,10 @@ export default function WorkbenchTodoPage() {
   useEffect(() => { void load(); }, [load]);
   // 换页签回第 1 页：停在第 3 页换桶，落的是另一桶无关的切片（listPagination 注释③同 hazard）。
   useEffect(() => { setPage(1); }, [tab]);
+  // 换桶 / 刷新列表后清空勾选：上一桶的 id 不该被当成这一桶的忽略对象。
+  useEffect(() => { setSelectedKeys([]); }, [tab, data]);
+  // 换项目回第 1 页，并清掉上一项目的版本筛选（版本 id 不属于新项目）。
+  useEffect(() => { setPage(1); setVersionId(undefined); }, [project?.id]);
 
   const bucketTotal = (t: Tab): number | null => {
     if (!data) return null;
@@ -91,9 +144,63 @@ export default function WorkbenchTodoPage() {
     if (t === "defect") return data.todo_defect_total;
     if (t === "api_def") return data.todo_api_def_total;
     if (t === "api_case") return data.todo_api_case_total;
+    if (t === "perf_case") return data.todo_perf_case_total ?? null;
     return data.todo_scenario_total;
   };
   const total = bucketTotal(tab);
+
+  const ignoreIds = useCallback(async (ids: string[]) => {
+    if (!project || ids.length === 0 || !IGNORABLE.includes(tab)) return;
+    setIgnoring(true);
+    try {
+      const r = await workbenchMetaApi.ignore(project.id, tab, ids);
+      message.success(`已忽略 ${r.ignored} 条`
+        + (r.already_ignored > 0 ? `（另有 ${r.already_ignored} 条此前已忽略）` : ""));
+      setSelectedKeys([]);
+      await load();
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "忽略失败");
+    } finally { setIgnoring(false); }
+  }, [project, tab, load]);
+
+  const updateCaseStatus = useCallback(async (id: string, next: string) => {
+    if (!project) return;
+    try {
+      await functionalApi.updateCase(id, { project_id: project.id, case_status: next });
+      message.success("用例状态已更新");
+      await load();
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "用例状态更新失败");
+    }
+  }, [project, load]);
+
+  const updateDefectStatus = useCallback(async (id: string, next: string) => {
+    if (!project) return;
+    try {
+      await defectApi.update(id, { project_id: project.id, status: next });
+      message.success("缺陷状态已更新");
+      await load();
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "缺陷状态更新失败");
+    }
+  }, [project, load]);
+
+  // 每桶表格的行勾选：只有可忽略桶 + 有 workbench:update 才出现。
+  const rowSel = canIgnore && IGNORABLE.includes(tab) ? {
+    selectedRowKeys: selectedKeys,
+    onChange: (keys: Key[]) => setSelectedKeys(keys.map(String)),
+  } : undefined;
+  // 行操作列：忽略（只对自己的待办生效）。
+  const opCol = (t: Tab) => (IGNORABLE.includes(t) && canIgnore ? [{
+    title: "操作", key: "__op", width: 84,
+    render: (_: unknown, r: unknown) => {
+      const id = rowSubjectId(t, r);
+      return id ? (
+        <Typography.Link data-testid={"todos-ignore-" + id} disabled={ignoring}
+          onClick={() => void ignoreIds([id])}>忽略</Typography.Link>
+      ) : null;
+    },
+  }] : []);
 
   // 这个空态有意不挂把手（D417 棘轮账上的一条，理由写在这）：待办由**别人**指派，
   // 「没有待你的活」不是本页能解决的问题——造一个「去计划里指派自己」的钮是把管理动作
@@ -103,6 +210,7 @@ export default function WorkbenchTodoPage() {
     case: "待你处理的功能用例", plan: "待你处理的计划",
     defect: "待你处理的缺陷", api_def: "待你处理的接口",
     api_case: "待你处理的接口用例", scenario: "待你处理的场景",
+    perf_case: "待你处理的压测用例",
   };
   const bucketDesc: Record<Tab, string> = {
     exec: "计划里把功能用例指派给你、且还没人记录结论时，会出现在这里。",
@@ -113,6 +221,7 @@ export default function WorkbenchTodoPage() {
     api_def: "你负责、且还是草稿态的接口定义。",
     api_case: "你负责、且没被回收的接口用例。",
     scenario: "你负责、且没被回收的场景。",
+    perf_case: "你创建、且状态正常的压测用例（忽略过的只对你自己隐藏）。",
   };
   const emptyFor = (what: Tab) => (
     <EmptyState testId="todos-empty" variant={err ? "error" : "first"}
@@ -125,13 +234,13 @@ export default function WorkbenchTodoPage() {
   // （上面那个 useEffect）跟着 URL 换 tab，闭环成立。不传 onClick（StatBlock 不认，传了会被静默丢弃）。
   const statProps = (t: Tab, label: string, testId: string, hint: string) => ({
     label, size: "md" as const, testId, value: bucketTotal(t) ?? NO_DATA, hint,
-    to: todoDrillHref(t),
+    to: t === "perf_case" ? PERF_BUCKET_HREF : todoDrillHref(t),
   });
 
   return (
     <div className="tp-fill-stack" data-testid="page-wb-todos">
       <PageHead title="我的待办"
-        desc="待我执行＝计划里指派给我、还没有人工结论的功能用例；待我评审＝我是评审人且名下有未出结论的用例；其余六桶按「我负责 / 我创建且未完结」如实带出。数字与工作台待办卡同源。" />
+        desc="待我执行＝计划里指派给我、还没有人工结论的功能用例；待我评审＝我是评审人且名下有未出结论的用例；其余七桶按「我负责 / 我创建且未完结」如实带出。数字与工作台待办卡同源。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="todos-error"
@@ -140,6 +249,44 @@ export default function WorkbenchTodoPage() {
         )}
         <div className="tp-fill-body">
           <Card size="small" className="tp-listpanel">
+            {(projects.length > 1 || versionOpts.length > 0) && (
+              <div data-testid="todos-filters"
+                style={{ padding: "12px 16px 0", display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                {projects.length > 1 && (
+                  <Space size={6}>
+                    <Typography.Text type="secondary" className="tp-text-sm">项目</Typography.Text>
+                    <Select size="small" data-testid="todos-project-select" value={project?.id}
+                      style={{ minWidth: 160 }}
+                      options={projects.map((p) => ({
+                        value: p.id,
+                        label: p.archived ? p.name + "（已归档）" : p.name,
+                      }))}
+                      onChange={(pid: string) => {
+                        if (pid === project?.id) return;
+                        const p = projects.find((x) => x.id === pid);
+                        if (!p) return;
+                        // 只带最小项目信息切换；权限位由后端按新项目重算（不把旧项目 my_perms 带过去）。
+                        setProject({
+                          id: p.id, name: p.name, description: null,
+                          status: p.archived ? "archived" : "normal",
+                          my_role: project?.my_role ?? "MEMBER",
+                        });
+                      }} />
+                  </Space>
+                )}
+                {versionOpts.length > 0 && (
+                  <Space size={6}>
+                    <Typography.Text type="secondary" className="tp-text-sm">版本</Typography.Text>
+                    <Select size="small" data-testid="todos-version-select" allowClear
+                      placeholder="全部版本" value={versionId} style={{ minWidth: 140 }}
+                      options={versionOpts.map((v) => ({
+                        value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                      }))}
+                      onChange={(v?: string) => { setVersionId(v ?? undefined); setPage(1); }} />
+                  </Space>
+                )}
+              </div>
+            )}
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("exec", "待我执行", "todos-total-exec", "计划内指派给我、尚无结论的功能用例")} />
               <StatBlock {...statProps("review", "待我评审", "todos-total-review", "我是评审人、名下有未出结论的用例")} />
@@ -149,6 +296,7 @@ export default function WorkbenchTodoPage() {
               <StatBlock {...statProps("api_def", "待处理接口", "todos-total-api-def", "我负责且草稿态")} />
               <StatBlock {...statProps("api_case", "待处理接口用例", "todos-total-api-case", "我负责且未回收")} />
               <StatBlock {...statProps("scenario", "待处理场景", "todos-total-scenario", "我负责且未回收")} />
+              <StatBlock {...statProps("perf_case", "待处理压测用例", "todos-total-perf-case", "我创建且状态正常的压测用例")} />
             </div>
             <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
               style={{ padding: "0 16px" }}
@@ -161,7 +309,22 @@ export default function WorkbenchTodoPage() {
                 { key: "api_def", label: `接口${data ? " " + data.todo_api_def_total : ""}` },
                 { key: "api_case", label: `接口用例${data ? " " + data.todo_api_case_total : ""}` },
                 { key: "scenario", label: `场景${data ? " " + data.todo_scenario_total : ""}` },
+                { key: "perf_case", label: `压测${data && data.todo_perf_case_total != null ? " " + data.todo_perf_case_total : ""}` },
               ]} />
+            {canIgnore && IGNORABLE.includes(tab) && (
+              <div data-testid="todos-batch-bar" style={{ padding: "0 16px 8px" }}>
+                <Space size={8} wrap>
+                  <Button size="small" data-testid="todos-batch-ignore" loading={ignoring}
+                    disabled={selectedKeys.length === 0}
+                    onClick={() => void ignoreIds(selectedKeys)}>
+                    忽略所选{selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ""}
+                  </Button>
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    忽略后这一条不再出现在你的待办计数与列表里（只对你生效，不改数据本身）。
+                  </Typography.Text>
+                </Space>
+              </div>
+            )}
             {tab === "exec" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="link_id" loading={loading}
                 dataSource={data?.my_executions ?? []} pagination={false}
@@ -201,6 +364,7 @@ export default function WorkbenchTodoPage() {
             {tab === "case" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
                 dataSource={data?.todo_cases ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("case") }}
                 columns={[
                   { title: "用例", dataIndex: "case_name",
@@ -211,14 +375,25 @@ export default function WorkbenchTodoPage() {
                         {r.num != null && <Tag>#{r.num}</Tag>}
                       </Space>
                     ) },
-                  { title: "状态", dataIndex: "case_status", width: 110,
-                    render: (v: string | null) => (v == null ? <Tag>—</Tag> :
-                      <Tag color={v === "completed" ? "green" : "blue"}>{v === "prepare" ? "准备中" : v === "underway" ? "进行中" : v === "completed" ? "已完成" : v}</Tag>) },
+                  { title: "状态", dataIndex: "case_status", width: 180,
+                    render: (v: string | null, r) => (
+                      <Space size={6} wrap>
+                        {v == null ? <Tag>—</Tag> :
+                          <Tag color={v === "completed" ? "green" : "blue"}>{v === "prepare" ? "准备中" : v === "underway" ? "进行中" : v === "completed" ? "已完成" : v}</Tag>}
+                        {canEditCase && v != null && (
+                          <Select size="small" data-testid={"todos-status-case-" + r.case_id}
+                            value={v} style={{ width: 92 }} options={CASE_STATUS_OPTIONS}
+                            onChange={(nv: string) => void updateCaseStatus(r.case_id, nv)} />
+                        )}
+                      </Space>
+                    ) },
+                  ...opCol("case"),
                 ]} />
             )}
             {tab === "plan" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="plan_id" loading={loading}
                 dataSource={data?.todo_plans ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("plan") }}
                 columns={[
                   { title: "计划", dataIndex: "plan_name",
@@ -226,11 +401,13 @@ export default function WorkbenchTodoPage() {
                       <Typography.Link data-testid={"todos-open-plan-" + r.plan_id}
                         onClick={() => nav("/plans/" + r.plan_id)} strong>{v}</Typography.Link>
                     ) },
+                  ...opCol("plan"),
                 ]} />
             )}
             {tab === "defect" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="defect_id" loading={loading}
                 dataSource={data?.todo_defects ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("defect") }}
                 columns={[
                   { title: "缺陷", dataIndex: "title",
@@ -241,14 +418,26 @@ export default function WorkbenchTodoPage() {
                         {r.num != null && <Tag>#{r.num}</Tag>}
                       </Space>
                     ) },
-                  { title: "状态", dataIndex: "status", width: 110,
-                    render: (v: string | null) => (v == null ? <Tag>—</Tag> :
-                      <Tag color={v === "closed" || v === "rejected" ? "default" : v === "resolved" ? "green" : "blue"}>{v}</Tag>) },
+                  { title: "状态", dataIndex: "status", width: 180,
+                    render: (v: string | null, r) => (
+                      <Space size={6} wrap>
+                        {v == null ? <Tag>—</Tag> :
+                          <Tag color={v === "closed" || v === "rejected" ? "default" : v === "resolved" ? "green" : "blue"}>{v}</Tag>}
+                        {canEditDefect && v != null && (
+                          <Select size="small" data-testid={"todos-status-defect-" + r.defect_id}
+                            value={v} style={{ width: 92 }}
+                            options={allowedStatuses(v).map((s) => ({ value: s, label: statusMeta(s).label }))}
+                            onChange={(nv: string) => void updateDefectStatus(r.defect_id, nv)} />
+                        )}
+                      </Space>
+                    ) },
+                  ...opCol("defect"),
                 ]} />
             )}
             {tab === "api_def" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="definition_id" loading={loading}
                 dataSource={data?.todo_api_defs ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("api_def") }}
                 columns={[
                   { title: "接口", dataIndex: "definition_name",
@@ -259,11 +448,13 @@ export default function WorkbenchTodoPage() {
                   { title: "状态", dataIndex: "status", width: 110,
                     render: (v: string | null) => (v == null ? <Tag>—</Tag> :
                       <Tag color={v === "complete" ? "green" : "blue"}>{v === "draft" ? "草稿" : v === "complete" ? "已完成" : v}</Tag>) },
+                  ...opCol("api_def"),
                 ]} />
             )}
             {tab === "api_case" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
                 dataSource={data?.todo_api_cases ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("api_case") }}
                 columns={[
                   { title: "接口用例", dataIndex: "case_name",
@@ -274,11 +465,13 @@ export default function WorkbenchTodoPage() {
                   { title: "状态", dataIndex: "status", width: 110,
                     render: (v: string | null) => (v == null ? <Tag>—</Tag> :
                       <Tag color={v === "normal" ? "green" : "orange"}>{v === "normal" ? "正常" : v === "recycled" ? "回收站" : v}</Tag>) },
+                  ...opCol("api_case"),
                 ]} />
             )}
             {tab === "scenario" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="scenario_id" loading={loading}
                 dataSource={data?.todo_scenarios ?? []} pagination={false}
+                rowSelection={rowSel}
                 locale={{ emptyText: emptyFor("scenario") }}
                 columns={[
                   { title: "场景", dataIndex: "scenario_name",
@@ -289,6 +482,33 @@ export default function WorkbenchTodoPage() {
                   { title: "状态", dataIndex: "status", width: 110,
                     render: (v: string | null) => (v == null ? <Tag>—</Tag> :
                       <Tag color={v === "normal" ? "green" : "orange"}>{v === "normal" ? "正常" : v === "recycled" ? "回收站" : v}</Tag>) },
+                  ...opCol("scenario"),
+                ]} />
+            )}
+            {tab === "perf_case" && (
+              <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
+                dataSource={data?.todo_perf_cases ?? []} pagination={false}
+                rowSelection={rowSel}
+                locale={{ emptyText: emptyFor("perf_case") }}
+                columns={[
+                  { title: "压测用例", dataIndex: "case_name",
+                    render: (v: string, r) => (
+                      <Typography.Link data-testid={"todos-open-perf-case-" + r.case_id}
+                        onClick={() => nav("/performance-cases")} strong>{v}</Typography.Link>
+                    ) },
+                  { title: "状态", dataIndex: "status", width: 110,
+                    render: (v: string | null) => (v == null ? <Tag>—</Tag> :
+                      <Tag color={v === "normal" ? "green" : "orange"}>{v === "normal" ? "正常" : v === "recycled" ? "回收站" : v}</Tag>) },
+                  { title: "报告", width: 150,
+                    render: (_: unknown, r) => (
+                      r.latest_report_id ? (
+                        <Typography.Link data-testid={"todos-perf-report-" + r.case_id}
+                          onClick={() => nav("/performance-reports/" + r.latest_report_id)}>
+                          最新报告{r.report_count ? `（共 ${r.report_count} 份）` : ""}
+                        </Typography.Link>
+                      ) : <Typography.Text type="secondary" className="tp-text-sm">暂无报告</Typography.Text>
+                    ) },
+                  ...opCol("perf_case"),
                 ]} />
             )}
             <div className="tp-cardfoot">

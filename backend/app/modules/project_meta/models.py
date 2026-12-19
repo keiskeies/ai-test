@@ -155,3 +155,37 @@ class ProjectNumConfig(TimestampMixin, Base):
     prefix: Mapped[str | None] = mapped_column(String(32), nullable=True)
     start_num: Mapped[int] = mapped_column(Integer, nullable=False, default=100001)
     step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class ProjectProfile(ProjectScopedMixin, TimestampMixin, Base):
+    """项目信息/项目管理字段（0137，对齐 MS EditProject.vue）。
+
+    与 Project 表分开的理由：这些字段是项目元数据/模板关联（缺陷平台、三类模板、TAPD/Azure
+    项目 ID、平台扩展配置），归属 project_meta 域；Project 本体仍归 iam。project_id 唯一，
+    无行 = 存量项目没配过（各字段按空读，不编默认模板/默认值）。
+
+    - platform：第三方缺陷平台词表（schemas.ISSUE_PLATFORMS；NULL/空 = 未选）。
+    - case_template_id → ProjectTemplate(scene=functional)；api_template_id →
+      ProjectTemplate(scene=api)；issue_template_id → ProjectIssueTemplate（平台须与 platform 一致）。
+    - third_party_template：MS「使用第三方模板」勾选，True 时本地 issue_template_id 可不填。
+    - tapd_id / azure_devops_id / azure_filter_id：外部平台项目标识（校验连通性的能力在
+      缺陷平台集成侧，这里只存标识；不编「已校验」状态）。
+    - issue_config：平台扩展配置（MS ProjectPlatformConfig 的 JSON 落点，可空）。
+    """
+
+    __tablename__ = "project_profile"
+    __table_args__ = (UniqueConstraint("project_id", name="uq_project_profile_project"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    platform: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    case_template_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    issue_template_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    api_template_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    third_party_template: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0")
+    tapd_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    azure_devops_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    azure_filter_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    issue_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

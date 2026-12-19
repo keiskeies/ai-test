@@ -71,13 +71,14 @@ def followed_plan_src(project_id: str, user_id: str) -> Select:
     )
 
 
-def followed_case_src(project_id: str, user_id: str) -> Select:
+def followed_case_src(project_id: str, user_id: str, *, version_id: str | None = None) -> Select:
     """我关注的功能用例：列 = (case_id, case_name, num, status, followed_at)。
 
     不过滤 status=recycled：贡献卡计的是关注行数（回收站用例的关注行还在表里），
     列表若滤掉就成了「计数 5、列表 4」。回收态由 items 的 status 列如实带出。
+    version_id（0137）传入时叠在 FunctionalCase.version_id 上（版本选择列）。
     """
-    return (
+    stmt = (
         select(FunctionalCaseFollower.case_id, FunctionalCase.name, FunctionalCase.num,
                FunctionalCase.status, FunctionalCaseFollower.created_at)
         .outerjoin(FunctionalCase, FunctionalCase.id == FunctionalCaseFollower.case_id)
@@ -85,6 +86,9 @@ def followed_case_src(project_id: str, user_id: str) -> Select:
                FunctionalCaseFollower.user_id == user_id)
         .order_by(FunctionalCaseFollower.created_at.desc(), FunctionalCaseFollower.case_id)
     )
+    if version_id:
+        stmt = stmt.where(FunctionalCase.version_id == version_id)
+    return stmt
 
 
 def followed_defect_src(project_id: str, user_id: str) -> Select:
@@ -99,14 +103,24 @@ def followed_defect_src(project_id: str, user_id: str) -> Select:
 
 
 
-def created_case_src(project_id: str, user_id: str) -> Select:
-    """我创建的功能用例（normal，D238 口径）：列 = (id, name, num, priority, created_at)。"""
+def created_case_src(project_id: str, user_id: str, *, version_id: str | None = None,
+                     since: datetime | None = None) -> Select:
+    """我创建的功能用例（normal，D238 口径）：列 = (id, name, num, priority, created_at)。
+
+    `since`（0137）给「本周新增」用：同一份源叠 created_at >= since，与缺陷的 since 参数同形。
+    version_id 叠在 FunctionalCase.version_id 上（只影响列表端点，不影响贡献卡计数）。
+    """
+    conds = [FunctionalCase.project_id == project_id,
+             FunctionalCase.created_by == user_id,
+             FunctionalCase.status == FUNCTIONAL_STATUS_NORMAL]
+    if version_id:
+        conds.append(FunctionalCase.version_id == version_id)
+    if since is not None:
+        conds.append(FunctionalCase.created_at >= since)
     return (
         select(FunctionalCase.id, FunctionalCase.name, FunctionalCase.num,
                FunctionalCase.priority, FunctionalCase.created_at)
-        .where(FunctionalCase.project_id == project_id,
-               FunctionalCase.created_by == user_id,
-               FunctionalCase.status == FUNCTIONAL_STATUS_NORMAL)
+        .where(*conds)
         .order_by(FunctionalCase.created_at.desc(), FunctionalCase.id)
     )
 
@@ -128,7 +142,8 @@ def created_defect_src(project_id: str, user_id: str, *, since: datetime | None 
     )
 
 
-def created_scenario_src(project_id: str, user_id: str) -> Select:
+def created_scenario_src(project_id: str, user_id: str, *, version_id: str | None = None,
+                         since: datetime | None = None) -> Select:
     """我创建的场景（D612）：列 = (id, name, status, created_at)。
 
     判据 = created_by == 我 AND status == normal。两列都是真列：scenario/models.py:69
@@ -137,18 +152,24 @@ def created_scenario_src(project_id: str, user_id: str) -> Select:
     created_by=ctx.user_id 与 updated_by，所以这不是「有列没人填」的死列。
 
     回收态必须滤掉：与功能用例同一条纪律（回收站里的不算「我创建的资产」，否则回收一条
-    再重建会让同一个名字在两处各算一次）。
+    再重建会让同一个名字在两处各算一次）。version_id / since（0137）按需叠加。
     """
+    conds = [Scenario.project_id == project_id,
+             Scenario.created_by == user_id,
+             Scenario.status == SCENARIO_STATUS_NORMAL]
+    if version_id:
+        conds.append(Scenario.version_id == version_id)
+    if since is not None:
+        conds.append(Scenario.created_at >= since)
     return (
         select(Scenario.id, Scenario.name, Scenario.status, Scenario.created_at)
-        .where(Scenario.project_id == project_id,
-               Scenario.created_by == user_id,
-               Scenario.status == SCENARIO_STATUS_NORMAL)
+        .where(*conds)
         .order_by(Scenario.created_at.desc(), Scenario.id)
     )
 
 
-def created_perf_case_src(project_id: str, user_id: str) -> Select:
+def created_perf_case_src(project_id: str, user_id: str, *, version_id: str | None = None,
+                          since: datetime | None = None) -> Select:
     """我创建的性能用例（D612）：列 = (id, name, status, created_at)。
 
     判据 = created_by == 我 AND status == normal。performance/models.py:51 的
@@ -161,18 +182,24 @@ def created_perf_case_src(project_id: str, user_id: str) -> Select:
     注意别拿 PerfRun 的 created_by（models.py:128）冒充：那是**执行/报告**的创建者，
     问的是「谁建的用例」，不是「谁跑的」。
     """
+    conds = [PerfCase.project_id == project_id,
+             PerfCase.created_by == user_id,
+             PerfCase.status == PERF_STATUS_NORMAL]
+    if version_id:
+        conds.append(PerfCase.version_id == version_id)
+    if since is not None:
+        conds.append(PerfCase.created_at >= since)
     return (
         select(PerfCase.id, PerfCase.name, PerfCase.status, PerfCase.created_at)
-        .where(PerfCase.project_id == project_id,
-               PerfCase.created_by == user_id,
-               PerfCase.status == PERF_STATUS_NORMAL)
+        .where(*conds)
         .order_by(PerfCase.created_at.desc(), PerfCase.id)
     )
 
 
-def followed_scenario_src(project_id: str, user_id: str) -> Select:
-    """我关注的场景：列 = (scenario_id, name, status, followed_at)。"""
-    return (
+def followed_scenario_src(project_id: str, user_id: str, *,
+                          version_id: str | None = None) -> Select:
+    """我关注的场景：列 = (scenario_id, name, status, followed_at)。version_id 同功能用例。"""
+    stmt = (
         select(ScenarioFollower.scenario_id, Scenario.name, Scenario.status,
                ScenarioFollower.created_at)
         .outerjoin(Scenario, Scenario.id == ScenarioFollower.scenario_id)
@@ -180,6 +207,9 @@ def followed_scenario_src(project_id: str, user_id: str) -> Select:
                ScenarioFollower.user_id == user_id)
         .order_by(ScenarioFollower.created_at.desc(), ScenarioFollower.scenario_id)
     )
+    if version_id:
+        stmt = stmt.where(Scenario.version_id == version_id)
+    return stmt
 
 
 def followed_review_src(project_id: str, user_id: str) -> Select:
@@ -197,9 +227,10 @@ def followed_review_src(project_id: str, user_id: str) -> Select:
     )
 
 
-def followed_api_definition_src(project_id: str, user_id: str) -> Select:
+def followed_api_definition_src(project_id: str, user_id: str, *,
+                                version_id: str | None = None) -> Select:
     """我关注的接口定义：列 = (definition_id, name, status, followed_at)。"""
-    return (
+    stmt = (
         select(ApiDefinitionFollower.definition_id, ApiDefinition.name,
                ApiDefinition.status, ApiDefinitionFollower.created_at)
         .outerjoin(ApiDefinition, ApiDefinition.id == ApiDefinitionFollower.definition_id)
@@ -208,11 +239,15 @@ def followed_api_definition_src(project_id: str, user_id: str) -> Select:
         .order_by(ApiDefinitionFollower.created_at.desc(),
                   ApiDefinitionFollower.definition_id)
     )
+    if version_id:
+        stmt = stmt.where(ApiDefinition.version_id == version_id)
+    return stmt
 
 
-def followed_api_case_src(project_id: str, user_id: str) -> Select:
+def followed_api_case_src(project_id: str, user_id: str, *,
+                          version_id: str | None = None) -> Select:
     """我关注的接口用例：列 = (case_id, name, status, followed_at)。"""
-    return (
+    stmt = (
         select(ApiCaseFollower.case_id, ApiCase.name, ApiCase.status,
                ApiCaseFollower.created_at)
         .outerjoin(ApiCase, ApiCase.id == ApiCaseFollower.case_id)
@@ -220,16 +255,20 @@ def followed_api_case_src(project_id: str, user_id: str) -> Select:
                ApiCaseFollower.user_id == user_id)
         .order_by(ApiCaseFollower.created_at.desc(), ApiCaseFollower.case_id)
     )
+    if version_id:
+        stmt = stmt.where(ApiCase.version_id == version_id)
+    return stmt
 
 
-def followed_perf_case_src(project_id: str, user_id: str) -> Select:
+def followed_perf_case_src(project_id: str, user_id: str, *,
+                           version_id: str | None = None) -> Select:
     """我关注的压测用例（D601，台账 gap-E :76）：列 = (case_id, name, status, followed_at)。
 
     不过滤 recycled：与 followed_case_src 同一条纪律——计数吃关注表行数，列表对回收对象
     **不过滤**，回收站里的关注行还挂在计数里，列表若滤掉就成了「计数 5、列表 4」。
     回收态由 items 的 status 列如实带出（本页只标 Tag 不藏行）。
     """
-    return (
+    stmt = (
         select(PerfCaseFollower.case_id, PerfCase.name, PerfCase.status,
                PerfCaseFollower.created_at)
         .outerjoin(PerfCase, PerfCase.id == PerfCaseFollower.case_id)
@@ -237,3 +276,6 @@ def followed_perf_case_src(project_id: str, user_id: str) -> Select:
                PerfCaseFollower.user_id == user_id)
         .order_by(PerfCaseFollower.created_at.desc(), PerfCaseFollower.case_id)
     )
+    if version_id:
+        stmt = stmt.where(PerfCase.version_id == version_id)
+    return stmt

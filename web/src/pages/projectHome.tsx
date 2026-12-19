@@ -27,7 +27,7 @@ import { can, patternsForProject } from "../auth/perms";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { fmtTime } from "../shared/timefmt";
-import { NO_DATA } from "../shared/numfmt";
+import { fmtCount, NO_DATA } from "../shared/numfmt";
 import { trendDensity, trendSparseNote, TREND_CALIBER_TIP } from "./workbenchTrendRules";
 import { STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import type { WorkbenchStats } from "./workbench";
@@ -47,6 +47,11 @@ const ASSET_TYPE_NAMES: Record<string, string> = {
   api_definition: "接口", api_case: "用例", scenario: "场景", ui_case: "UI 用例", adb_case: "ADB",
 };
 const ASSET_TYPE_ORDER = ["api_definition", "api_case", "scenario", "ui_case", "adb_case"];
+// 与 projects.tsx 同一张展示兜底表（权限判定仍走 my_perms，不从这里推）。
+const ROLE_NAMES: Record<string, string> = {
+  SYSTEM_ADMIN: "系统管理员", PROJECT_ADMIN: "项目管理员", MEMBER: "测试工程师", READONLY: "只读",
+};
+
 // 与 workbench.tsx:246 同表：只有这两类在本仓有可跳转的详情页；未知类型画纯文本不给死链。
 const EDIT_ROUTES: Record<string, string> = { scenario: "/scene/", ui_case: "/ui/cases/" };
 
@@ -190,6 +195,62 @@ export default function ProjectHomePage() {
           <Alert type="warning" showIcon style={{ marginBottom: "var(--tp-gap-md)" }} data-testid="ph-archived-banner"
             message="项目已归档：只读态。新建/编辑会被后端 ensure_project_writable 拦下；回项目列表可取消归档。" />
         )}
+
+        {/* 0137：项目摘要 + 快捷入口（对照 MS ProjectHome.vue）。数据全部来自已取回的
+            GET /projects/{id}（不额外发请求，额度/数字不编）。 */}
+        <Section title="项目摘要">
+          <div data-testid="ph-summary">
+            <Space size={8} wrap style={{ marginBottom: "var(--tp-gap-sm)" }}>
+              <Typography.Text strong data-testid="ph-summary-name">{p.name}</Typography.Text>
+              {p.archived && <Tag data-testid="ph-summary-archived">已归档</Tag>}
+              {can(perms, "project:update") && (
+                <Button size="small" data-testid="ph-edit-project"
+                  onClick={() => nav(`/projects?edit=${encodeURIComponent(p.id)}`)}>编辑项目</Button>
+              )}
+            </Space>
+            <Typography.Paragraph data-testid="ph-summary-desc"
+              type={p.description ? undefined : "secondary"}
+              style={{ marginBottom: "var(--tp-gap-sm)" }}>
+              {p.description ?? "这个项目还没有填写描述。"}
+            </Typography.Paragraph>
+            <Space size={16} wrap data-testid="ph-summary-facts">
+              <Typography.Text type="secondary" className="tp-text-sm">
+                创建人：<Typography.Text data-testid="ph-summary-creator">{p.created_by_name ?? NO_DATA}</Typography.Text>
+              </Typography.Text>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                成员数：<Typography.Text data-testid="ph-summary-members">{fmtCount(p.member_count)}</Typography.Text>
+              </Typography.Text>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                我的角色：<Typography.Text data-testid="ph-summary-role">
+                  {p.my_role ? (ROLE_NAMES[p.my_role] ?? p.my_role) : NO_DATA}
+                </Typography.Text>
+              </Typography.Text>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                项目 ID：<Typography.Text code data-testid="ph-summary-id">{p.id}</Typography.Text>
+              </Typography.Text>
+            </Space>
+          </div>
+        </Section>
+
+        <Section title="快捷入口" tip="只列当前角色有读取权限的入口；无权限的入口不渲染。">
+          <Space size={8} wrap data-testid="ph-quick-entries">
+            {([
+              ["cases", "功能用例", "/functional/cases", "functional:case:read"],
+              ["api", "接口测试", "/api", "api:def:read"],
+              ["scene", "场景编排", "/scene", "scenario:read"],
+              ["plans", "测试计划", "/plans", "testplan:plan:read"],
+              ["defects", "缺陷", "/defects", "defect:defect:read"],
+              ["environments", "环境配置", "/environments", "env:config:read"],
+              ["versions", "版本管理", "/project-versions", "project:version:read"],
+              ["settings", "项目设置", "/settings", ""],
+            ] as const).map(([key, label, to, perm]) => (
+              (perm === "" || can(perms, perm)) ? (
+                <Button key={key} size="small" data-testid={"ph-quick-" + key}
+                  onClick={() => nav(to)}>{label}</Button>
+              ) : null
+            ))}
+          </Space>
+        </Section>
 
         <Section title="近 7 天执行与通过率" tip="通过率口径与工作台一致：null（无有效分母）画「-」，不画 0%。">
           {!canStats ? (

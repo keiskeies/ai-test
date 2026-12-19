@@ -33,15 +33,25 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import Boolean, DateTime, String, cast, column, func, select, table
 
+from app.core.db import new_id
+from app.core.errors import ApiError
+from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
 from app.modules.adb_test.models import AdbCase
 from app.modules.api_test.models import ApiCase, ApiDefinition
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
+from app.modules.performance.models import PerfRun
 from app.modules.scenario.models import Scenario
 from app.modules.ui_test.models import UiCase, UiScenario
+from app.modules.workbench.dashboard_queries import (
+    CreatedTypeCount,
+    created_type_counts,
+    my_defect_status_counts,
+    week_start_utc,
+)
 from app.modules.workbench.follow_queries import (
     created_case_src,
     created_defect_src,
@@ -56,6 +66,7 @@ from app.modules.workbench.follow_queries import (
     followed_review_src,
     followed_scenario_src,
 )
+from app.modules.workbench.models import WorkbenchIgnoredItem
 from app.modules.workbench.todo_queries import (
     exec_todo_src,
     review_todo_src,
@@ -63,6 +74,7 @@ from app.modules.workbench.todo_queries import (
     todo_api_def_src,
     todo_case_src,
     todo_defect_src,
+    todo_perf_case_src,
     todo_plan_src,
     todo_scenario_src,
 )
@@ -182,6 +194,51 @@ class TodoScenarioItem(BaseModel):
     status: str | None = None
 
 
+class TodoPerfCaseItem(BaseModel):
+    """待我处理的压测用例（0137）：我创建、未回收。
+
+    report_count / latest_report_id 是「报告链接」所需字段：压测用例在列表里没有独立详情页，
+    MS 的 PerformanceTableList 用 reportCount 链接到该用例的报告列表；本仓报告路由是
+    `/performance-reports/:runId`，所以给最新一份报告的 id（没有报告 = None，不编一个）。
+    """
+    case_id: str
+    case_name: str
+    status: str | None = None
+    report_count: int = 0
+    latest_report_id: str | None = None
+
+
+class WorkbenchDashboardCard(BaseModel):
+    """「我的仪表盘」8 项计数卡之一（对齐 MS MyDashboardCard.vue）。
+
+    allowed=False 表示缺该卡的内容权限位：total 一律 None（前端置灰不画数），
+    不拿 0 冒充「没有待办」。bucket 是 /workbench/todo?bucket= 的落点（perf_case 为 0137 新桶）。
+    """
+    key: str
+    label: str
+    bucket: str
+    perm: str
+    allowed: bool = True
+    total: int | None = None
+
+
+class WorkbenchDashboard(BaseModel):
+    cards: list[WorkbenchDashboardCard] = Field(default_factory=list)
+
+
+class CreationSummary(BaseModel):
+    """我创建的分布 + 本周新增（对齐 MS MyCaseCard / MyFlawCard）。
+
+    types 逐类给 total/mine/mine_week/unrecorded（unrecorded = created_by 没记录，不归任何人）；
+    defect_status_counts 是我创建的非回收缺陷按状态计数（饼图数据源）。
+    """
+    week_start: str | None = None
+    types: list[CreatedTypeCount] = Field(default_factory=list)
+    mine_total: int = 0
+    mine_week_total: int = 0
+    defect_status_counts: dict[str, int] = Field(default_factory=dict)
+
+
 class WorkbenchTodos(BaseModel):
     """工作台「我的待办」（D227）：两桶各自 total + 至多 10 条。
 
@@ -207,6 +264,9 @@ class WorkbenchTodos(BaseModel):
     todo_api_cases: list[TodoApiCaseItem] = Field(default_factory=list)
     todo_scenario_total: int = 0
     todo_scenarios: list[TodoScenarioItem] = Field(default_factory=list)
+    # 0137：性能测试待办桶（我创建、未回收的压测用例）。谓词住 todo_queries，计数与列表同源。
+    todo_perf_case_total: int = 0
+    todo_perf_cases: list[TodoPerfCaseItem] = Field(default_factory=list)
 
 
 class WorkbenchContribution(BaseModel):
@@ -257,6 +317,10 @@ class WorkbenchStatsOut(BaseModel):
     todos: WorkbenchTodos = Field(default_factory=WorkbenchTodos)
     # D238：我的关注与创建（只含本仓有创建者列的两种；口径见类 docstring）
     contribution: WorkbenchContribution = Field(default_factory=WorkbenchContribution)
+    # 0137：我的仪表盘 8 项计数卡（按权限置灰/可下钻）+ 创建分布与本周新增。
+    # 独立于 contribution——contribution 的既有键集被 D238 测试逐键钉死，不往里加键。
+    dashboard: WorkbenchDashboard = Field(default_factory=WorkbenchDashboard)
+    creation: CreationSummary = Field(default_factory=CreationSummary)
 
 
 # ——————— 7.1（G18）：三张列表页端点。计数与 stats 的对应数字吃 todo_queries /
@@ -265,6 +329,9 @@ class WorkbenchStatsOut(BaseModel):
 
 class WorkbenchTodosIn(BaseModel):
     project_id: str
+    # 0137：版本选择（只作用于有 version_id 列的类型：功能用例/接口定义/接口用例/场景/
+    # 压测用例；计划/缺陷/评审没有版本列，不受它影响——见各源谓词 docstring）。
+    version_id: str | None = None
     page: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=100)
 
@@ -293,12 +360,15 @@ class WorkbenchTodoPageOut(BaseModel):
     todo_api_cases: list[TodoApiCaseItem] = Field(default_factory=list)
     todo_scenario_total: int = 0
     todo_scenarios: list[TodoScenarioItem] = Field(default_factory=list)
+    todo_perf_case_total: int = 0
+    todo_perf_cases: list[TodoPerfCaseItem] = Field(default_factory=list)
     page: int = 1
     size: int = 20
 
 
 class WorkbenchFocusIn(BaseModel):
     project_id: str
+    version_id: str | None = None
     page: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=100)
 
@@ -360,6 +430,9 @@ class FocusPerfCaseItem(BaseModel):
     case_name: str
     case_status: str | None = None  # normal / recycled / None
     followed_at: str | None = None
+    # 0137：报告链接字段（同 TodoPerfCaseItem；无报告 = 0 / None）。
+    report_count: int = 0
+    latest_report_id: str | None = None
 
 
 class WorkbenchFocusOut(BaseModel):
@@ -393,6 +466,7 @@ class WorkbenchFocusOut(BaseModel):
 
 class WorkbenchCreatedIn(BaseModel):
     project_id: str
+    version_id: str | None = None
     page: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=100)
 
@@ -425,6 +499,8 @@ class CreatedPerfCaseItem(BaseModel):
     case_name: str
     case_status: str | None = None
     created_at: str | None = None
+    report_count: int = 0
+    latest_report_id: str | None = None
 
 
 class WorkbenchCreatedOut(BaseModel):
@@ -450,6 +526,9 @@ class WorkbenchCreatedOut(BaseModel):
     scenarios: list[CreatedScenarioItem] = Field(default_factory=list)
     perf_case_total: int = 0
     perf_cases: list[CreatedPerfCaseItem] = Field(default_factory=list)
+    # 0137：创建人覆盖汇总（七类 total/mine/mine_week/unrecorded）——与 stats 的 creation.types
+    # 同源（dashboard_queries.created_type_counts），不另算一份。
+    creator_summary: list[CreatedTypeCount] = Field(default_factory=list)
     page: int = 1
     size: int = 20
 
@@ -460,6 +539,39 @@ def _rate(pass_sum: int, total_sum: int, skip_sum: int) -> float | None:
     if denom <= 0:
         return None
     return float(pass_sum / denom)
+
+
+async def _perf_report_map(db, case_ids: list[str]) -> dict[str, tuple[int, str | None]]:
+    """压测用例 → (报告数, 最新报告 id)。没有报告的用例不进 map（前端画「—」而不是 0 条链接）。
+
+    报告 = perf_run 行；最新 = created_at desc, id desc 的第一条（与报告列表同序）。
+    """
+    ids = [i for i in dict.fromkeys(case_ids) if i]
+    if not ids:
+        return {}
+    rows = (await db.execute(
+        select(PerfRun.case_id, PerfRun.id)
+        .where(PerfRun.case_id.in_(ids))
+        .order_by(PerfRun.created_at.desc(), PerfRun.id.desc())
+    )).all()
+    out: dict[str, tuple[int, str | None]] = {}
+    latest: dict[str, str] = {}
+    for cid, rid in rows:
+        latest.setdefault(cid, rid)
+        prev = out.get(cid)
+        out[cid] = ((prev[0] if prev else 0) + 1, latest[cid])
+    return out
+
+
+async def _attach_perf_reports(db, items) -> None:
+    """给 TodoPerfCaseItem / FocusPerfCaseItem / CreatedPerfCaseItem 补报告字段（就地填）。"""
+    if not items:
+        return
+    rmap = await _perf_report_map(db, [getattr(it, "case_id", "") for it in items])
+    for it in items:
+        n, rid = rmap.get(it.case_id, (0, None))
+        it.report_count = n
+        it.latest_report_id = rid
 
 
 @service(
@@ -615,6 +727,11 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
     scenario_total, todo_scenarios = await _todo_bucket(
         todo_scenario_src(pid, ctx.user_id),
         lambda r: TodoScenarioItem(scenario_id=r[0], scenario_name=r[1], status=r[2]))
+    # 0137：性能测试待办桶（我创建、未回收的压测用例；谓词与 /workbench-todos 同源）。
+    perf_total, todo_perf_cases = await _todo_bucket(
+        todo_perf_case_src(pid, ctx.user_id),
+        lambda r: TodoPerfCaseItem(case_id=r[0], case_name=r[1], status=r[2]))
+    await _attach_perf_reports(db, todo_perf_cases)
 
     # D238 + D612：我创建（四桶）+ 我关注（计划/功能用例/缺陷三张表）。
     # 谓词住在 follow_queries（7.1 收口）：/workbench-focus 与 /workbench-created
@@ -633,6 +750,39 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
     followed_case = await _src_count(followed_case_src(pid, ctx.user_id))
     followed_defect = await _src_count(followed_defect_src(pid, ctx.user_id))
 
+    # —— 0137：我的仪表盘 8 项计数卡（对齐 MS MyDashboardCard：按权限置灰、按桶下钻） ——
+    # 卡上的数与 todos 同一份 Select（不另算）；缺内容权限位时 allowed=False 且 total=None
+    # （置灰不画数——0 会被读成「没有待办」）。
+    card_defs = (
+        ("track_case", "功能用例", "case", "functional:case:read", case_total),
+        ("track_plan", "计划", "plan", "testplan:plan:read", plan_total),
+        ("track_review", "用例评审", "review", "review:review:read", review_total),
+        ("track_issue", "缺陷", "defect", "defect:defect:read", defect_total),
+        ("api_definition", "接口定义", "api_def", "api:def:read", api_def_total),
+        ("api_case", "接口用例", "api_case", "api:case:read", api_case_total),
+        ("api_automation", "场景", "scenario", "scenario:read", scenario_total),
+        ("performance", "性能测试", "perf_case", "performance:case:read", perf_total),
+    )
+    dashboard = WorkbenchDashboard(cards=[
+        WorkbenchDashboardCard(
+            key=key, label=label, bucket=bucket, perm=perm,
+            allowed=match_perm(ctx.perms, perm),
+            total=(total if match_perm(ctx.perms, perm) else None),
+        )
+        for key, label, bucket, perm, total in card_defs
+    ])
+
+    # —— 0137：我创建的分布与本周新增（七类；接口/UI 的 created_by 为 0137 补列） ——
+    week_start = week_start_utc(now)
+    type_counts = await created_type_counts(db, pid, ctx.user_id, week_start)
+    creation = CreationSummary(
+        week_start=week_start.isoformat(),
+        types=type_counts,
+        mine_total=sum(t.mine for t in type_counts),
+        mine_week_total=sum(t.mine_week for t in type_counts),
+        defect_status_counts=await my_defect_status_counts(db, pid, ctx.user_id),
+    )
+
     return WorkbenchStatsOut(
         window={"days": DEFAULT_WINDOW_DAYS, "since": since.isoformat(), "until": now.isoformat()},
         assets=assets, runs_7d=runs_7d, pass_rate=_rate(p_sum, t_sum, s_sum),
@@ -646,13 +796,16 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
             todo_defect_total=defect_total, todo_defects=todo_defects,
             todo_api_def_total=api_def_total, todo_api_defs=todo_api_defs,
             todo_api_case_total=api_case_total, todo_api_cases=todo_api_cases,
-            todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios),
+            todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios,
+            todo_perf_case_total=perf_total, todo_perf_cases=todo_perf_cases),
         contribution=WorkbenchContribution(
             functional_case_created=fc_created, defect_created_7d=defect_created,
             scenario_created=scenario_created, perf_case_created=perf_case_created,
             followed_plan=followed_plan, followed_functional_case=followed_case,
             followed_defect=followed_defect,
             followed_total=followed_plan + followed_case + followed_defect),
+        dashboard=dashboard,
+        creation=creation,
     )
 
 
@@ -669,8 +822,9 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
     assert ctx.db is not None
     db = ctx.db
     offset = (payload.page - 1) * payload.size
+    vid = payload.version_id
 
-    exec_src = exec_todo_src(payload.project_id, ctx.user_id)
+    exec_src = exec_todo_src(payload.project_id, ctx.user_id, version_id=vid)
     exec_total = int((await db.execute(
         select(func.count()).select_from(exec_src.subquery()))).scalar_one())
     exec_rows = (await db.execute(exec_src.offset(offset).limit(payload.size))).all()
@@ -688,7 +842,7 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
         return total, [mk(r) for r in rows]
 
     case_total, todo_cases = await _todo_page(
-        todo_case_src(payload.project_id, ctx.user_id),
+        todo_case_src(payload.project_id, ctx.user_id, version_id=vid),
         lambda r: TodoCaseItem(case_id=r[0], case_name=r[1], num=r[2], case_status=r[3]))
     plan_total, todo_plans = await _todo_page(
         todo_plan_src(payload.project_id, ctx.user_id),
@@ -697,14 +851,19 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
         todo_defect_src(payload.project_id, ctx.user_id),
         lambda r: TodoDefectItem(defect_id=r[0], title=r[1], num=r[2], status=r[3]))
     api_def_total, todo_api_defs = await _todo_page(
-        todo_api_def_src(payload.project_id, ctx.user_id),
+        todo_api_def_src(payload.project_id, ctx.user_id, version_id=vid),
         lambda r: TodoApiDefItem(definition_id=r[0], definition_name=r[1], status=r[2]))
     api_case_total, todo_api_cases = await _todo_page(
-        todo_api_case_src(payload.project_id, ctx.user_id),
+        todo_api_case_src(payload.project_id, ctx.user_id, version_id=vid),
         lambda r: TodoApiCaseItem(case_id=r[0], case_name=r[1], status=r[2]))
     scenario_total, todo_scenarios = await _todo_page(
-        todo_scenario_src(payload.project_id, ctx.user_id),
+        todo_scenario_src(payload.project_id, ctx.user_id, version_id=vid),
         lambda r: TodoScenarioItem(scenario_id=r[0], scenario_name=r[1], status=r[2]))
+    # 0137：性能测试桶（与 stats 同源）；补报告链接字段。
+    perf_total, todo_perf_cases = await _todo_page(
+        todo_perf_case_src(payload.project_id, ctx.user_id, version_id=vid),
+        lambda r: TodoPerfCaseItem(case_id=r[0], case_name=r[1], status=r[2]))
+    await _attach_perf_reports(db, todo_perf_cases)
 
     return WorkbenchTodoPageOut(
         my_execution_total=exec_total,
@@ -720,6 +879,7 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
         todo_api_def_total=api_def_total, todo_api_defs=todo_api_defs,
         todo_api_case_total=api_case_total, todo_api_cases=todo_api_cases,
         todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios,
+        todo_perf_case_total=perf_total, todo_perf_cases=todo_perf_cases,
         page=payload.page, size=payload.size,
     )
 
@@ -738,6 +898,7 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
     assert ctx.db is not None
     db = ctx.db
     offset = (payload.page - 1) * payload.size
+    vid = payload.version_id
 
     async def _page(src):
         total = int((await db.execute(
@@ -746,19 +907,26 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
         return total, rows
 
     plan_total, plan_rows = await _page(followed_plan_src(payload.project_id, ctx.user_id))
-    case_total, case_rows = await _page(followed_case_src(payload.project_id, ctx.user_id))
+    case_total, case_rows = await _page(
+        followed_case_src(payload.project_id, ctx.user_id, version_id=vid))
     defect_total, defect_rows = await _page(followed_defect_src(payload.project_id, ctx.user_id))
     scenario_total, scenario_rows = await _page(
-        followed_scenario_src(payload.project_id, ctx.user_id))
+        followed_scenario_src(payload.project_id, ctx.user_id, version_id=vid))
     review_total, review_rows = await _page(
         followed_review_src(payload.project_id, ctx.user_id))
     api_def_total, api_def_rows = await _page(
-        followed_api_definition_src(payload.project_id, ctx.user_id))
+        followed_api_definition_src(payload.project_id, ctx.user_id, version_id=vid))
     api_case_total, api_case_rows = await _page(
-        followed_api_case_src(payload.project_id, ctx.user_id))
+        followed_api_case_src(payload.project_id, ctx.user_id, version_id=vid))
     # D601：压测用例桶与 stats 的 contribution 同源谓词（follow_queries 同一条 Select）。
     perf_case_total, perf_case_rows = await _page(
-        followed_perf_case_src(payload.project_id, ctx.user_id))
+        followed_perf_case_src(payload.project_id, ctx.user_id, version_id=vid))
+    perf_case_items = [
+        FocusPerfCaseItem(case_id=r[0], case_name=r[1] or "",
+                          case_status=r[2], followed_at=iso_dt(r[3]))
+        for r in perf_case_rows
+    ]
+    await _attach_perf_reports(db, perf_case_items)
 
     return WorkbenchFocusOut(
         plan_total=plan_total,
@@ -786,9 +954,7 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
                                     case_status=r[2], followed_at=iso_dt(r[3]))
                    for r in api_case_rows],
         perf_case_total=perf_case_total,
-        perf_cases=[FocusPerfCaseItem(case_id=r[0], case_name=r[1] or "",
-                                      case_status=r[2], followed_at=iso_dt(r[3]))
-                    for r in perf_case_rows],
+        perf_cases=perf_case_items,
         followed_total=(plan_total + case_total + defect_total + scenario_total
                         + review_total + api_def_total + api_case_total
                         + perf_case_total),
@@ -813,6 +979,7 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
     db = ctx.db
     since = window_start_utc(datetime.now(UTC))
     offset = (payload.page - 1) * payload.size
+    vid = payload.version_id
 
     async def _page(src):
         total = int((await db.execute(
@@ -820,7 +987,8 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
         rows = (await db.execute(src.offset(offset).limit(payload.size))).all()
         return total, rows
 
-    case_total, case_rows = await _page(created_case_src(payload.project_id, ctx.user_id))
+    case_total, case_rows = await _page(
+        created_case_src(payload.project_id, ctx.user_id, version_id=vid))
     # 全部与近 7 天是同一份源叠一枚 since——与 stats 的 defect_created_7d 逐字同一调用形状。
     defect_total, defect_rows = await _page(created_defect_src(payload.project_id, ctx.user_id))
     defect_total_7d = int((await db.execute(select(func.count()).select_from(
@@ -828,9 +996,18 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
     # D612 两桶：谓词与 stats 的 contribution.scenario_created / perf_case_created 逐字同一
     # 调用（都不叠 since），所以「卡上 N」与「点进来看见 N 条」结构上必然相等。
     scenario_total, scenario_rows = await _page(
-        created_scenario_src(payload.project_id, ctx.user_id))
+        created_scenario_src(payload.project_id, ctx.user_id, version_id=vid))
     perf_case_total, perf_case_rows = await _page(
-        created_perf_case_src(payload.project_id, ctx.user_id))
+        created_perf_case_src(payload.project_id, ctx.user_id, version_id=vid))
+    perf_case_items = [
+        CreatedPerfCaseItem(case_id=r[0], case_name=r[1],
+                            case_status=r[2], created_at=iso_dt(r[3]))
+        for r in perf_case_rows
+    ]
+    await _attach_perf_reports(db, perf_case_items)
+    week_start = week_start_utc(datetime.now(UTC))
+    creator_summary = await created_type_counts(
+        db, payload.project_id, ctx.user_id, week_start)
 
     return WorkbenchCreatedOut(
         case_total=case_total,
@@ -847,8 +1024,116 @@ async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
                                        scenario_status=r[2], created_at=iso_dt(r[3]))
                    for r in scenario_rows],
         perf_case_total=perf_case_total,
-        perf_cases=[CreatedPerfCaseItem(case_id=r[0], case_name=r[1],
-                                        case_status=r[2], created_at=iso_dt(r[3]))
-                    for r in perf_case_rows],
+        perf_cases=perf_case_items,
+        creator_summary=creator_summary,
         page=payload.page, size=payload.size,
     )
+
+
+# ——————— 0137：待办忽略 + 项目侧栏（项目切换） ———————
+
+# 可忽略的待办桶（我创建/负责的对象桶；exec/review 是别人派给我的活，不提供忽略）。
+IGNORABLE_BUCKETS: tuple[str, ...] = (
+    "case", "plan", "defect", "api_def", "api_case", "scenario", "perf_case")
+
+# 项目侧栏用表名反射（不 import iam.models——同 panels.model_usage 的表名 join 口径）。
+PROJECT_TBL = table(
+    "project",
+    column("id", String(36)), column("name", String(200)),
+    column("archived", Boolean()), column("deleted_at", DateTime()),
+    column("created_at", DateTime()),
+)
+PROJECT_MEMBER_TBL = table(
+    "project_member", column("project_id", String(36)), column("user_id", String(36)))
+
+
+class WorkbenchIgnoreIn(BaseModel):
+    project_id: str
+    bucket: str
+    subject_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class WorkbenchIgnoreOut(BaseModel):
+    bucket: str
+    ignored: int = 0
+    already_ignored: int = 0
+
+
+@service(
+    perm="workbench:update", effect="write", name="workbench_ignore",
+    description="工作台待办批量忽略（0137）：把指定桶里的若干条从当前用户待办隐藏（幂等）；"
+                "被忽略对象本身不动，只从该用户待办计数与列表消失",
+    http={"method": "POST", "path": "/workbench-ignore", "tags": ["workbench"]},
+    resident=False,
+)
+async def workbench_ignore(payload: WorkbenchIgnoreIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("workbench:update")
+    if payload.bucket not in IGNORABLE_BUCKETS:
+        raise ApiError("validation_failed", "该桶不支持忽略", 422, {"bucket": payload.bucket})
+    assert ctx.db is not None
+    db = ctx.db
+    ids = [i for i in dict.fromkeys(payload.subject_ids) if i]
+    if not ids:
+        raise ApiError("validation_failed", "subject_ids 不能为空", 422)
+    existing = set((await db.execute(
+        select(WorkbenchIgnoredItem.subject_id).where(
+            WorkbenchIgnoredItem.project_id == payload.project_id,
+            WorkbenchIgnoredItem.user_id == ctx.user_id,
+            WorkbenchIgnoredItem.bucket == payload.bucket,
+            WorkbenchIgnoredItem.subject_id.in_(ids),
+        )
+    )).scalars().all())
+    added = 0
+    for sid in ids:
+        if sid in existing:
+            continue
+        db.add(WorkbenchIgnoredItem(id=new_id(), project_id=payload.project_id,
+                                    user_id=ctx.user_id, bucket=payload.bucket,
+                                    subject_id=sid))
+        added += 1
+    await db.commit()
+    return WorkbenchIgnoreOut(bucket=payload.bucket, ignored=added,
+                              already_ignored=len(ids) - added)
+
+
+class WorkbenchProjectsIn(BaseModel):
+    # 侧栏总是挂在某个项目页里：project_id 必填，既定「当前」标记也走项目成员门。
+    project_id: str
+
+
+class WorkbenchProjectItem(BaseModel):
+    id: str
+    name: str
+    archived: bool = False
+    current: bool = False
+
+
+class WorkbenchProjectsOut(BaseModel):
+    items: list[WorkbenchProjectItem] = Field(default_factory=list)
+
+
+@service(
+    perm="workbench:read", effect="read", name="workbench_projects",
+    description="工作台项目侧栏（0137）：当前用户可见的活项目（系统管理员=全部；成员=所在项目），"
+                "标注 current；最多 200 条（与工作台项目墙同尺）",
+    http={"method": "GET", "path": "/workbench-projects", "tags": ["workbench"]},
+    resident=False,
+)
+async def workbench_projects(payload: WorkbenchProjectsIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("workbench:read")
+    assert ctx.db is not None
+    db = ctx.db
+    stmt = (select(PROJECT_TBL.c.id, PROJECT_TBL.c.name, PROJECT_TBL.c.archived)
+            .where(PROJECT_TBL.c.deleted_at.is_(None)))
+    if not ctx.is_system_admin:
+        stmt = (stmt.join(PROJECT_MEMBER_TBL,
+                          PROJECT_MEMBER_TBL.c.project_id == PROJECT_TBL.c.id)
+                .where(PROJECT_MEMBER_TBL.c.user_id == ctx.user_id))
+    stmt = stmt.order_by(PROJECT_TBL.c.created_at.desc(), PROJECT_TBL.c.id.desc()).limit(200)
+    rows = (await db.execute(stmt)).all()
+    return WorkbenchProjectsOut(items=[
+        WorkbenchProjectItem(id=i, name=n, archived=bool(a), current=(i == payload.project_id))
+        for i, n, a in rows
+    ])

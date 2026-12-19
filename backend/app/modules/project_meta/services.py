@@ -17,6 +17,7 @@ from __future__ import annotations
 from sqlalchemy import column, func, select, table, text
 from sqlalchemy import delete as sa_delete
 
+from app.core.db import new_id
 from app.core.errors import ApiError, OkOut
 from app.core.service import ensure_project_access, service
 from app.modules.project_meta import schemas
@@ -25,6 +26,7 @@ from app.modules.project_meta.models import (
     ProjectCustomFieldOption,
     ProjectIssueTemplate,
     ProjectNumConfig,
+    ProjectProfile,
     ProjectTemplate,
     ProjectTemplateField,
 )
@@ -1147,3 +1149,102 @@ async def project_custom_field_delete(payload: schemas.CustomFieldDeleteIn, ctx)
     await ctx.db.delete(f)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+# ══════════════════ 0137：项目信息/项目管理字段 ══════════════════
+
+def _profile_out(row: ProjectProfile | None, project_id: str) -> schemas.ProjectProfileOut:
+    if row is None:
+        return schemas.ProjectProfileOut(project_id=project_id)
+    return schemas.ProjectProfileOut(
+        project_id=row.project_id, platform=row.platform,
+        case_template_id=row.case_template_id, issue_template_id=row.issue_template_id,
+        api_template_id=row.api_template_id,
+        third_party_template=bool(row.third_party_template),
+        tapd_id=row.tapd_id, azure_devops_id=row.azure_devops_id,
+        azure_filter_id=row.azure_filter_id, issue_config=row.issue_config,
+        updated_by=row.updated_by, updated_at=schemas.iso(row.updated_at),
+    )
+
+
+async def _validate_profile_templates(db, payload: schemas.ProjectProfileIn) -> None:
+    """模板关联校验：必须属于本项目且场景/平台对得上（不静默留悬空 id）。"""
+    if payload.case_template_id:
+        row = (await db.execute(select(ProjectTemplate).where(
+            ProjectTemplate.id == payload.case_template_id,
+            ProjectTemplate.project_id == payload.project_id))).scalar_one_or_none()
+        if row is None:
+            raise ApiError("not_found", "用例模板不存在", 404,
+                           {"case_template_id": payload.case_template_id})
+        if row.scene != "functional":
+            raise ApiError("template_scene_mismatch", "用例模板必须是功能用例场景", 422,
+                           {"template_id": row.id, "scene": row.scene})
+    if payload.api_template_id:
+        row = (await db.execute(select(ProjectTemplate).where(
+            ProjectTemplate.id == payload.api_template_id,
+            ProjectTemplate.project_id == payload.project_id))).scalar_one_or_none()
+        if row is None:
+            raise ApiError("not_found", "接口模板不存在", 404,
+                           {"api_template_id": payload.api_template_id})
+        if row.scene != "api":
+            raise ApiError("template_scene_mismatch", "接口模板必须是接口场景", 422,
+                           {"template_id": row.id, "scene": row.scene})
+    if payload.issue_template_id:
+        row = (await db.execute(select(ProjectIssueTemplate).where(
+            ProjectIssueTemplate.id == payload.issue_template_id,
+            ProjectIssueTemplate.project_id == payload.project_id))).scalar_one_or_none()
+        if row is None:
+            raise ApiError("not_found", "问题模板不存在", 404,
+                           {"issue_template_id": payload.issue_template_id})
+        if payload.platform and row.platform != payload.platform:
+            raise ApiError("template_platform_mismatch", "问题模板平台与所选平台不一致", 422,
+                           {"template_id": row.id, "template_platform": row.platform,
+                            "platform": payload.platform})
+
+
+@service(
+    perm="project:template:read", effect="read", name="project_profile_get",
+    description="读项目信息/项目管理字段（0137；无行 = 存量项目没配过，各字段按空回，不编默认）",
+    http={"method": "GET", "path": "/project-profile", "tags": ["project_meta"]},
+    resident=False,
+)
+async def project_profile_get(payload: schemas.ProjectProfileIn, ctx) -> schemas.ProjectProfileOut:
+    # 入参用同一个 ProjectProfileIn 只为少造一个只有 project_id 的壳；读路径只用 project_id。
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:read")
+    assert ctx.db is not None
+    row = (await ctx.db.execute(select(ProjectProfile).where(
+        ProjectProfile.project_id == payload.project_id))).scalar_one_or_none()
+    return _profile_out(row, payload.project_id)
+
+
+@service(
+    perm="project:update", effect="write", name="project_profile_save",
+    description="写项目信息/项目管理字段（0137；upsert；模板必须属于本项目且场景/平台匹配）",
+    http={"method": "PUT", "path": "/project-profile", "tags": ["project_meta"]},
+    resident=False,
+)
+async def project_profile_save(payload: schemas.ProjectProfileIn,
+                               ctx) -> schemas.ProjectProfileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:update")
+    assert ctx.db is not None
+    await _validate_profile_templates(ctx.db, payload)
+    row = (await ctx.db.execute(select(ProjectProfile).where(
+        ProjectProfile.project_id == payload.project_id))).scalar_one_or_none()
+    if row is None:
+        row = ProjectProfile(id=new_id(), project_id=payload.project_id)
+        ctx.db.add(row)
+    row.platform = payload.platform or None
+    row.case_template_id = payload.case_template_id or None
+    row.issue_template_id = payload.issue_template_id or None
+    row.api_template_id = payload.api_template_id or None
+    row.third_party_template = bool(payload.third_party_template)
+    row.tapd_id = (payload.tapd_id or "").strip() or None
+    row.azure_devops_id = (payload.azure_devops_id or "").strip() or None
+    row.azure_filter_id = (payload.azure_filter_id or "").strip() or None
+    row.issue_config = payload.issue_config
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    await ctx.db.refresh(row)
+    return _profile_out(row, payload.project_id)

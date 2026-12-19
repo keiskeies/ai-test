@@ -15,11 +15,12 @@
 // 缺位不渲染按钮（无权限的按钮不渲染，不是置灰）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, post } from "../api/client";
@@ -40,6 +41,9 @@ function isBucket(s: string | null): s is Tab {
 
 const NO_DATA = "-";
 
+// 0137：只有带 version_id 列的资产桶吃版本筛选；计划/缺陷/评审没有版本列，后端对它们忽略该入参。
+const VERSIONED_BUCKETS: Tab[] = ["case", "scenario", "api_def", "api_case", "perf_case"];
+
 export default function WorkbenchFocusPage() {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -58,13 +62,16 @@ export default function WorkbenchFocusPage() {
   }, [urlBucket, tab]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
+  const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchFocusPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 0137：版本候选走全站唯一一份（关闭版本管理后回空 = 不画下拉）。
+  const versionOpts = useVersionOptionsFetch(project?.id);
 
   const query = useMemo(
-    () => ({ project_id: project?.id ?? "", page, size }),
-    [project?.id, page, size],
+    () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
+    [project?.id, page, size, versionId],
   );
 
   const load = useCallback(async () => {
@@ -81,6 +88,8 @@ export default function WorkbenchFocusPage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [tab]);
+  // 换项目清掉版本筛选并回第 1 页（版本 id 不属于新项目）。
+  useEffect(() => { setPage(1); setVersionId(undefined); }, [project?.id]);
 
   // 手点页签也把选择回写 URL（replace: true 不塞历史记录：页签来回点不是「导航」，
   // 返回键该回到进本页之前，而不是在七个桶之间倒退）。与 workbenchTodo 的 pickTab 同形。
@@ -190,6 +199,18 @@ export default function WorkbenchFocusPage() {
         )}
         <div className="tp-fill-body">
           <Card size="small" className="tp-listpanel">
+            {versionOpts.length > 0 && VERSIONED_BUCKETS.includes(tab) && (
+              <div data-testid="focus-version-filter"
+                style={{ padding: "12px 16px 0", display: "flex", gap: 8, alignItems: "center" }}>
+                <Typography.Text type="secondary" className="tp-text-sm">版本</Typography.Text>
+                <Select size="small" data-testid="focus-version-select" allowClear
+                  placeholder="全部版本" value={versionId} style={{ minWidth: 140 }}
+                  options={versionOpts.map((v) => ({
+                    value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                  }))}
+                  onChange={(v?: string) => { setVersionId(v ?? undefined); setPage(1); }} />
+              </div>
+            )}
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("plan", "关注计划", "focus-total-plan")} />
               <StatBlock {...statProps("case", "关注用例", "focus-total-case")} />
@@ -370,6 +391,16 @@ export default function WorkbenchFocusPage() {
                       ? <Tag>已不存在</Tag>
                       : v === "recycled" ? <Tag color="orange">回收站</Tag>
                         : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
+                  // 0137：压测报告链接（后端 _attach_perf_reports 带的最近一份报告）。
+                  { title: "报告", width: 130,
+                    render: (_: unknown, r) => (
+                      r.latest_report_id ? (
+                        <Typography.Link data-testid={"focus-perf-report-" + r.case_id}
+                          onClick={() => nav("/performance-reports/" + r.latest_report_id)}>
+                          最新报告{r.report_count ? `（共 ${r.report_count} 份）` : ""}
+                        </Typography.Link>
+                      ) : <Typography.Text type="secondary" className="tp-text-sm">暂无报告</Typography.Text>
+                    ) },
                   { title: "操作", key: "ops", width: 100,
                     render: (_, r) => unfollowBtn("perf_case", r.case_id) },
                 ]} />
