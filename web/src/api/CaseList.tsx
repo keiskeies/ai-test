@@ -1,4 +1,4 @@
-﻿// 接口详情里的用例列表（§11.4.5）：继承 + 按键覆盖 + 数据集绑定 + 单用例调试。
+// 接口详情里的用例列表（§11.4.5）：继承 + 按键覆盖 + 数据集绑定 + 单用例调试。
 //
 // 覆盖层只在「用户真动过」时才提交：打开新建即完全继承（overlay=null），
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
@@ -30,6 +30,10 @@ import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
 import { useRowDeepLink } from "../shared/deepLink";
 import ModalShell from "../ui/ModalShell";
+import EditorField from "../ui/EditorField";
+// D685：批量编辑弹窗的「所属版本」候选。与 ApiCaseView 同一份真相（shared/versionOptions），
+// 各拉各的会让「关掉版本管理」之后两处下拉分成两半。
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import type { ColumnsType } from "antd/es/table";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
@@ -39,6 +43,12 @@ import ReferencesDrawer from "../ui/ReferencesDrawer";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+
+// D685：批量编辑的三态哨兵（与 ApiCaseView.tsx:101-102 逐字镜像）。「不改动」是显式 KEEP，
+// 版本另给 CLEAR（解绑）——用 undefined 兼职「清除」会误改 N 行的版本。
+// ApiCase 无 tags 列，故只有优先级/可见性/版本三项，没有标签两项。
+const KEEP = "__keep__";
+const CLEAR = "__clear__";
 
 // D508：用例列表列设置面板的列描述（顺序即面板顺序）。操作列不进面板——它带着回收/
 // 彻底删除的出口，收起来会把出口弄丢。defaultHidden 与 caseColumns 的列定义逐项同值。
@@ -300,6 +310,13 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   // 要显示看的是谁，拿 id 回当前页的 rows 里查名字是第二次真相（翻过页后就查不到了）。
   const [refsRow, setRefsRow] = useState<CaseRow | null>(null);
   const [purging, setPurging] = useState(false);
+  // D685：批量编辑（镜像 ApiCaseView 的三态哨兵）。三项各自独立，「不改动」是显式 KEEP。
+  const [editOpen, setEditOpen] = useState(false);
+  const [editPrio, setEditPrio] = useState<string>(KEEP);
+  const [editPublic, setEditPublic] = useState<string>(KEEP);
+  const [editVersion, setEditVersion] = useState<string>(KEEP);
+  const [editBusy, setEditBusy] = useState(false);
+  const versionOpts = useVersionOptionsFetch(def.project_id);
   // 回收 409「被场景引用」的拦截态（D86）：非空即弹窗，force 成功后清空
   const [blocked, setBlocked] = useState<{ case: CaseRow; details: ScenarioBlockDetails } | null>(null);
   const [blocking, setBlocking] = useState(false);
@@ -985,9 +1002,42 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     } catch { /* toast；失败原因由 client 统一弹出 */ } finally { setRunning(null); }
   }
 
+  // D685：批量编辑提交。三项各自独立三态，只把「真动过」的键放进 body；全没动就本地拦
+  // （后端 empty_update 会 422，但那一屏用户看不到「哪里没填」，本地先挡一次并说清楚）。
+  async function submitEdit(): Promise<void> {
+    const body: Record<string, unknown> = { project_id: def.project_id, case_ids: selected };
+    if (editPrio !== KEEP) body.priority = editPrio;
+    if (editPublic !== KEEP) body.project_public = editPublic === "public";
+    if (editVersion !== KEEP) {
+      body.version_set = true;
+      body.version_id = editVersion === CLEAR ? null : editVersion;
+    }
+    // ≤2 是因为 body 必含 project_id + case_ids 两键；只剩这两键 = 一项都没改。
+    if (Object.keys(body).length <= 2) {
+      message.warning("至少改一项：优先级、可见性或所属版本");
+      return;
+    }
+    setEditBusy(true);
+    try {
+      const r = await post<{ ok: boolean; affected: number }>("/api-cases/batch-update", body);
+      message.success("已更新 " + r.affected + " 条用例");
+      setEditOpen(false);
+      clearSel();
+      await load();
+      onChanged?.();
+    } catch { /* client 已 toast */ }
+    finally { setEditBusy(false); }
+  }
+
   const inherited = (def.request?.assertions ?? []) as { type: string; path?: string }[];
   // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
-  // 正常视图 [批量执行/批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+  // 正常视图 [批量执行/批量编辑/批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+  //
+  // D685 门逻辑改动（业主已批）：正常视图的菜单不再整体挂在 canDelete 上，改成「任一动作
+  // 可画就画」——canRun→批量执行、canUpdate→批量编辑、canDelete→批量回收，三者皆无才不画。
+  // 理由：后端 api_case_batch_update 只守 api:case:update，与 api:case:delete 无关；旧写法
+  // 会让「有 update 位、没有 delete 位」的成员（非删除权限成员）勾了行也没有菜单入口，
+  // 等于把批量编辑藏了起来。动作顺序按「安全 → 中性 → 可恢复 → 不可逆」：执行 → 编辑 → 回收。
   const caseBatchMenu: BatchMenuSpec | null = selected.length === 0 ? null : inRecycled
     ? (!canUpdate ? null : {
       count: selected.length,
@@ -999,7 +1049,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         { key: "restore", label: "批量恢复", testId: "case-batch-restore", onClick: batchRestore },
       ],
     })
-    : (!canDelete ? null : {
+    : (canRun || canUpdate || canDelete) ? {
       count: selected.length,
       scope: selAll ? "all" : "page",
       onClear: clearSel,
@@ -1009,10 +1059,19 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         ...(canRun ? [{
           key: "run", label: "批量执行", testId: "case-batch-run", onClick: batchRun,
         }] : []),
-        { key: "del", label: "批量回收", danger: true as const, testId: "case-batch-delete",
-          onClick: batchRemove },
+        ...(canUpdate ? [{
+          key: "edit", label: "批量编辑", testId: "case-batch-edit",
+          onClick: () => {
+            setEditPrio(KEEP); setEditPublic(KEEP); setEditVersion(KEEP);
+            setEditOpen(true);
+          },
+        }] : []),
+        ...(canDelete ? [{
+          key: "del", label: "批量回收", danger: true as const, testId: "case-batch-delete",
+          onClick: batchRemove,
+        }] : []),
       ],
-    });
+    } : null;
   // D508：列设置 + 表宽账（规范「首屏可见列（含勾选列与操作列）≤ 8」）。
   // defaultHidden 必须同时写在 CASE_COL_CHOICES 与下面的列定义上：面板按 choices 算勾选，
   // applyColumnPrefs 按列上的 defaultHidden 过滤，漏一处就是「面板说隐藏、表格里还在」。
@@ -1542,6 +1601,44 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
         objectType="api_case" objectId={refsRow?.id ?? ""} projectId={def.project_id}
         objectName={refsRow?.name} />
+
+      {/* D685：批量编辑（镜像 ApiCaseView.tsx:364-400 的弹窗）。三项各自独立三态，
+          「不改动」是显式 KEEP，版本额外有 CLEAR（解绑）——用 undefined 兼职「清除」
+          会误改 N 行的版本。ApiCase 无 tags 列，故没有标签两项。 */}
+      <ModalShell centered open={editOpen} title={"批量编辑 " + selected.length + " 条用例"}
+        okText="应用" cancelText="取消" confirmLoading={editBusy} destroyOnHidden size="sm"
+        okButtonProps={{ "data-testid": "case-edit-ok" }}
+        onOk={() => void submitEdit()} onCancel={() => setEditOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只改你动过的那几项，其余保持各用例原值；全有或全无，预检不过整批都不改。
+        </Typography.Paragraph>
+        <EditorField label="优先级">
+          <Select data-testid="case-edit-priority" style={{ width: "100%" }} value={editPrio}
+            onChange={setEditPrio}
+            options={[
+              { value: KEEP, label: "不改动" },
+              ...PRIORITIES.map((p) => ({ value: p, label: p })),
+            ]} />
+        </EditorField>
+        <EditorField label="可见性">
+          <Select data-testid="case-edit-public" style={{ width: "100%" }} value={editPublic}
+            onChange={setEditPublic}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: "public", label: "项目内公开" },
+              { value: "private", label: "仅负责人可见" },
+            ]} />
+        </EditorField>
+        <EditorField label="所属版本">
+          <Select data-testid="case-edit-version" style={{ width: "100%" }} value={editVersion}
+            onChange={setEditVersion}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: CLEAR, label: "解除版本绑定" },
+              ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
+            ]} />
+        </EditorField>
+      </ModalShell>
     </div>
   );
 }
