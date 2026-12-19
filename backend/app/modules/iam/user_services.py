@@ -26,6 +26,8 @@ USER_LIST_FILTER = ListViewFilter(
         "email": FieldDecl(User.email, "text", "邮箱"),
         "is_system_admin": FieldDecl(User.is_system_admin, "bool", "平台管理员", nullable=False),
         "status": FieldDecl(User.status, "enum", "状态", nullable=False),
+        # D691（缺口 S5）：来源可搜——词表同 models.py:134（local/ldap/cas/oidc/oauth2）。
+        "source": FieldDecl(User.source, "enum", "来源", nullable=False),
         "created_at": FieldDecl(User.created_at, "time", "创建时间", nullable=False),
     },
 )

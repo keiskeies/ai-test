@@ -53,7 +53,8 @@ async def test_filter_meta_registers_user(client, make_user) -> None:
     assert "user" in body["supported_view_types"]
     assert body["view_label"] == "平台用户"
     fields = {f["field"] for f in body["fields"]}
-    assert fields == {"account", "name", "email", "is_system_admin", "status", "created_at"}
+    # D691：来源列加入可搜字段（0116 认证源四列之一）。
+    assert fields == {"account", "name", "email", "is_system_admin", "status", "created_at", "source"}
     assert not ({"password_hash", "prefs", "id"} & fields)
     by_field = {f["field"]: f for f in body["fields"]}
     assert by_field["is_system_admin"]["kind"] == "bool"

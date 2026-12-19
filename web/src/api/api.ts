@@ -200,6 +200,8 @@ export interface UserRow {
   email: string | null;
   is_system_admin: boolean;
   status: string;
+  // D691（缺口 S5）：用户来源，词表见 shared/userSourceVocab.ts（local/ldap/cas/oidc/oauth2）。
+  source?: string;
 }
 
 export interface AuditRow {

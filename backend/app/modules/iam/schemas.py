@@ -19,6 +19,9 @@ class UserOut(BaseModel):
     email: str | None = None
     is_system_admin: bool = False
     status: str = "active"
+    # D691（缺口 S5）：用户来源（0116 认证源四列之一）。词表 local/ldap/cas/oidc/oauth2
+    # = 认证提供者注册表键 + local。模型默认 local，存量行已回填，这里直读 ORM 行即带出。
+    source: str = "local"
     # D171：模型经 TimestampMixin（core/db.py:57）一直带着 created_at，出参此前没吐。
     # 本文件用 model_validate 直读 ORM 行，所以这里声明 datetime（读回即 tz-aware UTC，
     # JSON 层序列化成带偏移的 ISO）——与他模块 `str | None` + 构造点 iso() 同口径。

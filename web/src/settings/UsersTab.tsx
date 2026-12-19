@@ -1,4 +1,4 @@
-﻿// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
+// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
 // 重置密码是「管理员设新密码」而不是「看回旧密码」：后端只存哈希，所以这里必须写清楚
 // 明文不会留在平台上，靠线下转交——不写这句话，管理员会以为系统里有地方能查。
 // D171：编辑弹窗带 name/email/password 三项（user_update 本就收 UserUpdateIn 三字段）；
@@ -18,6 +18,7 @@ import { workspaceApi, type WorkspaceRole } from "../api/workspaces";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { Page, UserRow } from "../api/api";
+import { sourceMeta } from "../shared/userSourceVocab";
 import { fmtTime } from "../shared/timefmt";
 import UserImportWizard from "./UserImportWizard";
 import UserBatchAddModal, {
@@ -41,6 +42,8 @@ const USER_COL_CHOICES: ColumnChoice[] = [
   { key: "created", label: "创建时间" },
   { key: "admin", label: "类型" },
   { key: "status", label: "状态" },
+  // D691（缺口 S5）：来源是 P2 元信息，默认收起（首屏 ≤8 纪律，AGENTS §6）。
+  { key: "source", label: "来源", defaultHidden: true },
 ];
 
 // 高级搜索候选：状态与类型直接用页面渲染词表（启用/停用、平台管理员/普通用户）。
@@ -285,7 +288,8 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
 
   // D244：key 与 USER_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
-  const cols: ColumnsType<UserRowOut> = [
+  // D691：AdminTable 列类型（带 defaultHidden/hideInSetting），让来源列能默认收起。
+  const cols: Array<ColumnsType<UserRowOut>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
     { title: "账号", key: "account", dataIndex: "account", render: (v: string) => (
       <Typography.Text data-testid="user-account">{v}</Typography.Text>) },
     { title: "姓名", key: "name", dataIndex: "name" },
@@ -297,6 +301,11 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     { title: "状态", key: "status", dataIndex: "status", width: 88, render: (v: string) => (
       <Tag data-testid="user-status" color={v === "active" ? "green" : "red"}
         >{v === "active" ? "启用" : "停用"}</Tag>) },
+    // D691（缺口 S5）：来源列。词表 shared/userSourceVocab.ts，查不到原样出码。
+    { title: "来源", key: "source", dataIndex: "source", width: 96, defaultHidden: true, render: (v: string | undefined) => {
+      const m = sourceMeta(v);
+      return <Tag data-testid="user-source" color={m.color}>{m.label}</Tag>;
+    } },
     // 2026-12-03 §3：编辑 + 启停收成「编辑 + ⋯」。启停是有后果的方向性动作（停用即挡登录），
     // 收进菜单并把确认框单独起一层；三句确认文案逐字搬过去，不改一个字。
     { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: UserRow) => (

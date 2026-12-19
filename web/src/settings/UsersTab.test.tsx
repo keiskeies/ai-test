@@ -779,7 +779,8 @@ describe("D244 高级搜索 + 列设置（三件套铺到平台用户）", () =>
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["账号", "姓名", "邮箱", "创建时间", "类型", "状态"]);
+    // D691：来源列加入候选（默认收起，但列设置面板仍列出全部候选供勾选）。
+    expect(labels).toEqual(["账号", "姓名", "邮箱", "创建时间", "类型", "状态", "来源"]);
     fireEvent.click(boxes[labels.indexOf("邮箱")]);
     await waitFor(() => expect(thead()).not.toContain("邮箱"));
     expect(thead()).toContain("创建时间");
