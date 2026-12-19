@@ -55,6 +55,7 @@ class TrackBugOut(BaseModel):
     state: SectionState = Field(default_factory=_default_state)
     total: int = 0                 # 未回收缺陷总数（recycled=False，项目全域）
     unclosed: int = 0             # 未结：status 不在 DEFECT_END_STATUSES
+    residual_rate: float | None = None  # 遗留率＝unclosed/total（MS 测试计划遗留缺陷统计的率维度）；分母 0 → None（无率可画，非 0%）
     by_status: dict[str, int] = Field(default_factory=dict)
     # 词表三档：DEFECT_STATUSES 固定列出 + 词表外实见值另起（同 workbench 缺陷统计轴：词表改过、存量行不改）
     statuses: list[str] = Field(default_factory=list)

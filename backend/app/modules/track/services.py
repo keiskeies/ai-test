@@ -118,6 +118,8 @@ async def track_bug(payload: schemas.TrackIn, ctx) -> BaseModel:
             Defect.project_id == pid, Defect.recycled.is_(False), Defect.created_at >= since
         )
     )).scalar_one())
+    # 遗留率＝未结/总数（对位 MS 测试计划遗留缺陷统计的「遗留率」维度）；复用 _rate：分母 0 ⇒ None。
+    out.residual_rate = _rate(out.unclosed, out.total)
     return out
 
 

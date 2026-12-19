@@ -121,6 +121,8 @@ async def test_track_bug_counts_and_this_week(client, session, make_user) -> Non
     # 词表三档：本例实见值全在词表内 ⇒ statuses 恒等于 DEFECT_STATUSES
     assert body["statuses"] == list(DEFECT_STATUSES), body
     assert body["this_week"] == 4, body             # b1/b2/b3/b4 近 7 天；b6(40 天前)不算
+    # 遗留率＝unclosed/total＝3/5（对位 MS 测试计划遗留缺陷统计的率维度）
+    assert body["residual_rate"] == 0.6, body
     # 假缺口：不画「每计划 bug」（note 明示无该数据源）
     assert "每计划" in body["note"], body
 
@@ -257,6 +259,6 @@ def test_false_gap_pins_no_plan_bug_no_failure_times() -> None:
     assert set(track_schemas.TrackFailedOut().model_fields) == {"state", "total", "items", "note"}
     # ③ 缺陷计数 out-shape 无「每计划」维度（total 是项目全域，不按 plan 分桶）。
     assert set(track_schemas.TrackBugOut().model_fields) == {
-        "state", "total", "unclosed", "by_status", "statuses", "this_week", "note"}
+        "state", "total", "unclosed", "residual_rate", "by_status", "statuses", "this_week", "note"}
     # 词表终态集合钉住（unclosed 的判据＝status ∉ 此集合；抄错就红）
     assert DEFECT_END_STATUSES == frozenset({"closed", "rejected"})

@@ -19,6 +19,7 @@ export interface TrackBugOut {
   state: TrackSectionState;
   total: number;                          // 未回收缺陷总数（recycled=False）
   unclosed: number;                      // 未结（status 不在缺陷终态词表）
+  residual_rate: number | null;           // 遗留率＝unclosed/total（0-1）；分母 0 ⇒ null（画「—」，非 0%）
   by_status: Record<string, number>;
   statuses: string[];                    // 词表：DEFECT_STATUSES + 词表外实见值（存量行不改）
   this_week: number;                     // 本周新建（项目全域，**不带** created_by 过滤）

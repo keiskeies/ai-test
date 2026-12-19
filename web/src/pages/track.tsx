@@ -151,6 +151,8 @@ function TrackBody() {
                 <div className="tp-statstrip" data-testid="tk-bug-strip">
                   <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total" />
                   <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed" />
+                  <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
+                    unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
                   <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
                 </div>
                 {bug.statuses.length > 0 && (

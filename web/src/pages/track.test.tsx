@@ -31,6 +31,7 @@ function resp(status: number, json: unknown): Response {
 
 function okBug() {
   return { state: { ok: true }, total: 12, unclosed: 5,
+    residual_rate: 5 / 12,
     by_status: { open: 3, "in-progress": 2 },
     statuses: ["open", "in-progress"], this_week: 2, note: "项目全域" };
 }
@@ -152,6 +153,8 @@ describe("测试管理首页统计消费链", () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("tk-bug-total")).toBeTruthy());
     expect(screen.getByTestId("tk-bug-total").textContent).toContain("12");
+    // 遗留率＝5/12≈41.7%（rateText 一位小数百分比；testid tk-bug-residual）
+    expect(screen.getByTestId("tk-bug-residual").textContent).toContain("41.7");
     await waitFor(() => expect(screen.getByTestId("tk-relevance-api_case")).toBeTruthy());
     expect(screen.getByTestId("tk-relevance-api_case").textContent).toContain("40");
     await waitFor(() => expect(screen.getByTestId("tk-failed-table")).toBeTruthy());
