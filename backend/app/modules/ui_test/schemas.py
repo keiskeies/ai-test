@@ -107,6 +107,18 @@ class UiModulePurgeOut(BaseModel):
     detached_cases: int = 0
 
 
+class UiModuleSortIn(BaseModel):
+    """同级模块排序（0134）：ids 的先后即这些兄弟节点的新顺序。
+    全有或全无：任一 id 不在本项目正常集合里、或不在同一父级下 → 404/422 整批不动。"""
+
+    project_id: str
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class UiModuleSortOut(BaseModel):
+    updated: int = 0
+
+
 # ══════════════════════════════ UI 套件（0094 / G04，计划 3.1）══════════════════
 class UiSuiteCreateIn(BaseModel):
     project_id: str
@@ -274,6 +286,8 @@ class UiScenarioCreateIn(BaseModel):
     env_id: str | None = None
     owner_id: str | None = None
     project_public: bool = True
+    # 0134：标签（字符串数组）。缺省/None = 不打标签。
+    tags: list[str] | None = Field(default=None, max_length=30)
 
 
 class UiScenarioUpdateIn(BaseModel):
@@ -299,6 +313,9 @@ class UiScenarioUpdateIn(BaseModel):
     owner_id: str | None = None
     owner_set: bool = False
     project_public: bool | None = None
+    # 0134：标签（None=不改；tags_set=True + null = 清空为 NULL）
+    tags: list[str] | None = Field(default=None, max_length=30)
+    tags_set: bool = False
 
 
 class UiScenarioGetIn(BaseModel):
@@ -341,12 +358,24 @@ class UiScenarioOut(BaseModel):
     updated_at: str | None = None
     # 打开老场景就看见问题，不必等保存 422（UiCaseOut.issues / scenario_get 同手感）。
     issues: list[dict[str, Any]] = Field(default_factory=list)
+    # 0134：标签（NULL = 没打过，与 [] 两态可分辨）。
+    tags: list[str] | None = None
 
 
 class UiScenarioListIn(BaseModel):
     project_id: str
     module_id: str | None = None
     unfiled_only: bool = False
+    # ── 0134：多条件筛选 + 服务端页码分页（MS 场景列表条件轴）──
+    # 关键词只打 name；priority/enabled/owner_id/tag 与模块轴并行 AND；
+    # current 缺省 = 兼容旧的全量拉取（items 仍回全部正常场景）；给了 current 就按页回。
+    keyword: str | None = Field(default=None, max_length=200)
+    priority: str | None = Field(default=None, pattern=_PRIORITY_PATTERN)
+    enabled: bool | None = None
+    owner_id: str | None = None
+    tag: str | None = Field(default=None, max_length=64)
+    current: int | None = Field(default=None, ge=1)
+    size: int = Field(default=50, ge=1, le=200)
     # 回收站是**附加数组**不是视图切换（照 UiSuiteListIn.include_recycled 同形）：
     # 场景列表一次全量回 {items, recycled}，树侧栏/执行编排要同时拿两摞。场景是
     # 本地小表量级（一期无服务端分页），整表拉取与套件页同口径；将来要分页再照
@@ -357,6 +386,9 @@ class UiScenarioListIn(BaseModel):
 class UiScenarioListOut(BaseModel):
     items: list[UiScenarioOut] = Field(default_factory=list)
     recycled: list[UiScenarioOut] = Field(default_factory=list)
+    # current 分页模式下回：当前筛选条件下的正常场景总数（「共 N 条」的唯一来源）。
+    # current 缺省（旧全量模式）时为 None——不拿 len(items) 冒充总数（旧客户端不读它）。
+    total: int | None = None
 
 
 class UiScenarioPurgeIn(BaseModel):
@@ -386,6 +418,38 @@ class UiScenarioBatchMoveIn(BaseModel):
 
 class UiScenarioBatchMoveOut(BaseModel):
     moved: int = 0
+
+
+class UiScenarioVersionOut(BaseModel):
+    id: str
+    version_no: int
+    action: str = "save"
+    snapshot: dict[str, Any] = Field(default_factory=dict)
+    created_by: str | None = None
+    created_by_name: str | None = None
+    created_at: str | None = None
+
+
+class UiScenarioVersionsIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+class UiScenarioVersionsOut(BaseModel):
+    items: list[UiScenarioVersionOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class UiScenarioVersionDeleteIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    version_no: int = Field(ge=1)
+
+
+class UiScenarioRestoreVersionIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    version_no: int = Field(ge=1)
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════
 class UiElementCreateIn(BaseModel):
     project_id: str
@@ -536,6 +600,8 @@ class UiCaseCreateIn(BaseModel):
     # 备注不进执行路径，留在前端草稿里。NULL=从未配过 vs {}=配过且清空，两态在 Out 上可分辨。
     variables: dict[str, str] | None = None
     suite_id: str | None = None
+    # 0134：标签（字符串数组）。缺省/None = 不打标签。
+    tags: list[str] | None = Field(default=None, max_length=30)
 
 
 class UiCaseUpdateIn(BaseModel):
@@ -561,6 +627,9 @@ class UiCaseUpdateIn(BaseModel):
     variables_set: bool = False
     suite_id: str | None = None
     suite_set: bool = False
+    # 0134：标签（None=不改；tags_set=True + null = 清空为 NULL）
+    tags: list[str] | None = Field(default=None, max_length=30)
+    tags_set: bool = False
 
 
 class UiCaseGetIn(BaseModel):
@@ -818,6 +887,8 @@ class UiCaseOut(BaseModel):
     # ——详情页编辑器的名字来自它自己的下拉数据源，不给同一张表开两条回填路。
     env_name: str | None = None
     suite_name: str | None = None
+    # 0134：标签（NULL = 没打过，与 [] 两态可分辨）。
+    tags: list[str] | None = None
 
 
 class UiCaseReferencesIn(BaseModel):
@@ -991,6 +1062,7 @@ class UiCaseImportEntry(BaseModel):
     browser: str | None = Field(default=None, pattern=_BROWSER_PATTERN)
     performance_mode: bool = False
     variables: dict[str, str] | None = None
+    tags: list[str] | None = Field(default=None, max_length=30)
 
 
 class UiCaseImportIn(BaseModel):
@@ -1163,4 +1235,125 @@ class UiElementImportCommitOut(BaseModel):
     names: list[str] = Field(default_factory=list)
     renamed: list[dict[str, str]] = Field(default_factory=list)
     cleared_modules: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+# ══════════════════════ 0134：元素操作日志 / 版本回滚 / 批量编辑复制 / Excel ══════════════════════
+class UiElementLogOut(BaseModel):
+    id: str
+    element_id: str
+    version_no: int
+    action: str
+    snapshot: dict[str, Any] | None = None
+    actor_id: str | None = None
+    actor_name: str | None = None
+    created_at: str | None = None
+
+
+class UiElementLogsIn(BaseModel):
+    project_id: str
+    element_id: str
+
+
+class UiElementLogsOut(BaseModel):
+    items: list[UiElementLogOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class UiElementRestoreVersionIn(BaseModel):
+    project_id: str
+    element_id: str
+    version_no: int = Field(ge=1)
+
+
+class UiElementBatchUpdateIn(BaseModel):
+    """批量编辑元素（0134）。字段子集 = 定位器/备注/模块/可见性；与单条 PATCH 同门：
+    改定位器（type 或 value 真变了）对任一被引用元素 → 409 referenced_by_case 整批不动。
+    全有或全无：任一 id 不在本项目正常集合里 → 404 整批不动。至少传一个字段，否则 422。"""
+
+    project_id: str
+    element_ids: list[str] = Field(min_length=1, max_length=500)
+    locator_type: str | None = Field(default=None, pattern=_LOCATOR_PATTERN)
+    locator: str | None = Field(default=None, min_length=1, max_length=500)
+    comment: str | None = Field(default=None, max_length=500)
+    comment_set: bool = False
+    module_id: str | None = None
+    module_set: bool = False
+    project_public: bool | None = None
+
+
+class UiElementBatchUpdateOut(BaseModel):
+    updated: int
+
+
+class UiElementBatchCopyIn(BaseModel):
+    """批量复制元素（0134）：副本名在服务端统一加后缀并自动避让重名；三态落点同
+    UiCaseBatchCopyIn（module_set 声明位）。全有或全无：任一 id 不可见/回收 → 404。"""
+
+    project_id: str
+    element_ids: list[str] = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiElementBatchCopyOut(BaseModel):
+    copied: int
+    element_ids: list[str] = Field(default_factory=list)
+    names: list[str] = Field(default_factory=list)
+
+
+class UiExcelFileOut(BaseModel):
+    """xlsx 文件载体（JSON + base64，D686 场景 zip 导出的同一手法：multipart/流式响应
+    走不了 @service 注册表投影）。media_type 后端给死；前端 base64→Uint8Array 落盘。"""
+
+    filename: str
+    media_type: str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    content: str
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiElementExcelTemplateIn(BaseModel):
+    project_id: str
+
+
+class UiElementExcelExportIn(BaseModel):
+    project_id: str
+    element_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class UiElementExcelImportIn(BaseModel):
+    """Excel 导入（预览与提交共用同一份入参，字段与 .xlsx 表头一一对应）。"""
+
+    project_id: str
+    filename: str = Field(default="elements.xlsx", max_length=200)
+    content: str = Field(min_length=1, max_length=8_000_000,
+                         description="base64(.xlsx 字节)")
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiElementExcelPreviewItem(BaseModel):
+    index: int
+    element_id: str | None = None
+    action: str                        # "update" | "create"
+    name: str
+    target_name: str
+    changes: list[str] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+
+
+class UiElementExcelPreviewOut(BaseModel):
+    total: int = 0
+    update_count: int = 0
+    create_count: int = 0
+    invalid_count: int = 0
+    items: list[UiElementExcelPreviewItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiElementExcelCommitOut(BaseModel):
+    updated: int = 0
+    created: int = 0
+    element_ids: list[str] = Field(default_factory=list)
+    names: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)

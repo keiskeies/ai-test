@@ -48,9 +48,11 @@ import { toModNode as toMod } from "../shared/moduleTree";
 import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
 import type {
-  UiElementImportBody, UiElementImportEntry, UiElementImportPreviewItem,
-  UiElementImportPreviewOut,
+  UiElementExcelPreviewItem, UiElementExcelPreviewOut, UiElementImportBody,
+  UiElementImportEntry, UiElementImportPreviewItem, UiElementImportPreviewOut,
+  UiElementLogItem,
 } from "../api/ui";
+import { ELEMENT_TYPES } from "../ui/commands";
 import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useServerList } from "../shared/useServerList";
@@ -63,19 +65,50 @@ import EditorField from "../ui/EditorField";
 
 type Row = UiElementListRow;
 
-// 定位方式词表 = 后端 ELEMENT_TYPES 全集（id/css/xpath/text/name，R100：§4.4 表 5 个，
-// 第 6 种待业主点名 D2）。这里逐一对色，**不留词表外的键**——多一个 `test_id` 之类
-// 的键就是给界面挂一个后端给不出的类型，读代码的人会以为它存在。
+// 定位方式词表 = 后端 ELEMENT_TYPES 全集（0134 补齐 12 种：MS 11 种 + 本地 text）。
+// 颜色只给词表里的类型（按 ELEMENT_TYPES 过滤），**不留词表外的键**——多一个
+// `test_id` 之类的键就是给界面挂一个后端给不出的类型。下拉候选直接从 ELEMENT_TYPES
+// 长出来，不再是手抄的第二份（旧代码从 LOCATOR_COLOR 的键反推，追加 7 种时漏在这里
+// 会让下拉只剩 5 种——本轮一并收口）。
 const LOCATOR_COLOR: Record<string, string> = {
   id: "green", css: "blue", xpath: "purple", text: "cyan", name: "orange",
+  class_name: "geekblue", tag_name: "magenta", link_text: "volcano",
+  partial_link_text: "gold", label: "lime", value: "red", index: "default",
 };
-const LOCATOR_OPTIONS = Object.keys(LOCATOR_COLOR).map((t) => ({ value: t, label: t }));
+const LOCATOR_OPTIONS = ELEMENT_TYPES.map((t) => ({ value: t, label: t }));
 
 // P0-1 导入向导的两个保留字与上限（与 uiCases.tsx 的 IMPORT_KEEP / UI_CASE_IMPORT_MAX 同款）：
 // IMPORT_KEEP = 「按文件里写的落」（整键不发）；上限 200 = 后端 UiElementImportIn.elements 的
 // max_length，本地先拦是省一趟必然 422 的往返，不是拿它当校验器。
 const IMPORT_KEEP = "__keep__";
 const UI_ELEMENT_IMPORT_MAX = 200;
+
+/** 0134：File → base64（去掉 data: 前缀）。Excel 导入走 JSON+base64 载体（D686 同法：
+ *  multipart 走不了 @service 注册表投影）。 */
+async function fileToBase64(f: File): Promise<string> {
+  const buf = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) {
+    bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/** base64 → Blob 并落盘（下载 Excel 用；文件名以后端回执为准）。 */
+function downloadBase64File(filename: string, mediaType: string, content: string): void {
+  const bin = atob(content);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  downloadBlob(new Blob([bytes], { type: mediaType }), filename);
+}
+
+/** 元素日志 action 的中文标签（词表唯一出处；查不到原样输出原码，不编中文）。 */
+const ELEMENT_LOG_ACTION: Record<string, string> = {
+  create: "新建", update: "编辑", copy: "复制", delete: "放入回收站", restore: "恢复",
+  purge: "彻底删除", import: "JSON 导入", batch_edit: "批量编辑", batch_copy: "批量复制",
+  excel_import: "Excel 导入", restore_version: "版本回滚",
+};
 
 // D220：列设置面板（正常视图五列）。回收站专属的「删除人/删除时间」不进面板——它们只在
 // 回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
@@ -374,6 +407,125 @@ function ElementsWorkbench() {
     finally { setCopying(false); }
   }
 
+  // ── 0134：编辑时的模块（移动元素）/ 批量编辑 / 批量复制 / Excel / 历史 ──
+  const [eModule, setEModule] = useState<string>("__unfiled__");
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [beType, setBeType] = useState<string>("");
+  const [beLocator, setBeLocator] = useState("");
+  const [beComment, setBeComment] = useState("");
+  const [beModule, setBeModule] = useState<string>("");
+  const [bePublic, setBePublic] = useState<string>("");
+  const [batchCopyOpen, setBatchCopyOpen] = useState(false);
+  const [bcModule, setBcModule] = useState<string>(COPY_FOLLOW);
+  const [excelOpen, setExcelOpen] = useState(false);
+  const [excelB64, setExcelB64] = useState("");
+  const [excelFileName, setExcelFileName] = useState("");
+  const [excelPreview, setExcelPreview] = useState<UiElementExcelPreviewOut | null>(null);
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [logsFor, setLogsFor] = useState<Row | null>(null);
+  const [logs, setLogs] = useState<UiElementLogItem[] | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const moduleOptions = [
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+
+  function openEditModule(r: Row): void { setEModule(r.module_id ?? "__unfiled__"); }
+
+  async function submitExcelPreview(content: string, filename: string): Promise<void> {
+    setExcelBusy(true);
+    setExcelFileName(filename);
+    setExcelB64(content);
+    setExcelPreview(null);
+    try {
+      setExcelPreview(await uiApi.previewElementsExcel(pid, content, filename));
+    } catch { /* toast 已由 client 弹（格式坏 422 原话） */ } finally { setExcelBusy(false); }
+  }
+  async function submitExcelCommit(): Promise<void> {
+    if (!excelPreview || !excelB64) return;
+    setExcelBusy(true);
+    try {
+      const out = await uiApi.commitElementsExcel(pid, excelB64, excelFileName);
+      setExcelOpen(false); setExcelPreview(null); setExcelB64(""); setExcelFileName("");
+      message.success("Excel 已导入：更新 " + out.updated + " 条，新增 " + out.created + " 条");
+      await reload();
+    } catch { /* 422 整批拒绝原话已由 client 弹；弹窗留在原地换文件 */ }
+    finally { setExcelBusy(false); }
+  }
+  async function downloadExcelTemplate(): Promise<void> {
+    try {
+      const out = await uiApi.elementExcelTemplate(pid);
+      downloadBase64File(out.filename, out.media_type, out.content);
+      message.success("模板已下载");
+    } catch { /* toast */ }
+  }
+  async function exportExcel(ids: string[] | null): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await uiApi.exportElementsExcel(pid, ids ?? undefined);
+      downloadBase64File(out.filename, out.media_type, out.content);
+      message.success(out.notes[0] ?? "Excel 已导出");
+    } catch { /* toast */ } finally { setExporting(false); }
+  }
+  async function submitBatchEdit(): Promise<void> {
+    const body: Record<string, unknown> = {
+      project_id: pid, element_ids: pickedRows.map((r) => r.id),
+    };
+    if (beType) body.locator_type = beType;
+    if (beLocator.trim()) body.locator = beLocator.trim();
+    if (beComment.trim()) { body.comment = beComment.trim(); body.comment_set = true; }
+    if (beModule) {
+      body.module_set = true;
+      body.module_id = beModule === "__unfiled__" ? null : beModule;
+    }
+    if (bePublic) body.project_public = bePublic === "public";
+    if (Object.keys(body).length === 2) { message.warning("至少要改一个字段"); return; }
+    setBatchBusy(true);
+    try {
+      const out = await uiApi.batchUpdateElements(body);
+      message.success("已更新 " + out.updated + " 条元素");
+      setBatchEditOpen(false); setBeType(""); setBeLocator(""); setBeComment("");
+      setBeModule(""); setBePublic("");
+      sel.clear();
+      await reload();
+    } catch { /* 409/404 原话已由 client 弹 */ } finally { setBatchBusy(false); }
+  }
+  async function submitBatchCopy(): Promise<void> {
+    const body: Record<string, unknown> = {
+      project_id: pid, element_ids: pickedRows.map((r) => r.id),
+    };
+    if (bcModule !== COPY_FOLLOW) {
+      body.module_set = true;
+      body.module_id = bcModule === "__unfiled__" ? null : bcModule;
+    }
+    setBatchBusy(true);
+    try {
+      const out = await uiApi.batchCopyElements(body);
+      message.success("已复制 " + out.copied + " 条元素");
+      setBatchCopyOpen(false); setBcModule(COPY_FOLLOW);
+      sel.clear();
+      await reload();
+    } catch { /* toast */ } finally { setBatchBusy(false); }
+  }
+  async function openLogs(r: Row): Promise<void> {
+    setLogsFor(r); setLogs(null); setLogsError(null);
+    try {
+      const out = await uiApi.elementLogs(pid, r.id);
+      setLogs(out.items);
+    } catch (e) {
+      setLogsError(e instanceof Error ? e.message : "历史加载失败");
+    }
+  }
+  async function rollbackElement(r: Row, versionNo: number): Promise<void> {
+    try {
+      await uiApi.restoreElementVersion(pid, r.id, versionNo);
+      message.success("已回滚到 v" + versionNo);
+      await reload();
+      const out = await uiApi.elementLogs(pid, r.id);
+      setLogs(out.items);
+    } catch { /* 409 原话已由 client 弹 */ }
+  }
+
   // —— P0-1 导出（镜像 uiCases.tsx 的 exportCasesByIds）：ids 传了 → 只导这几条（批量菜单
   // 「导出所选 JSON」）；不传 → 后端全量口径（顶栏「全量导出」）。两个入口各自如实命名，
   // 绝不让「勾了 3 条点导出」悄悄变全量。条数只认回执 out.exported（服务端数出来的），
@@ -498,6 +650,7 @@ function ElementsWorkbench() {
   function openEdit(r: Row): void {
     setEditing(r); setEName(r.name); setEType(r.locator_type); setELocator(r.locator);
     setEComment(r.comment ?? ""); setEPublic(r.project_public);
+    openEditModule(r);
   }
 
   async function submitEdit(): Promise<void> {
@@ -515,6 +668,9 @@ function ElementsWorkbench() {
     const cm = eComment.trim();
     if (cm !== (editing.comment ?? "")) body.comment = cm;
     if (ePublic !== editing.project_public) body.project_public = ePublic;
+    // 0134：模块移动（module_set 声明位：null=未分类 / 真 id / 不变则不发）
+    const curMod = eModule === "__unfiled__" ? null : eModule;
+    if (curMod !== (editing.module_id ?? null)) { body.module_set = true; body.module_id = curMod; }
     if (Object.keys(body).length === 1) { message.info("没有改动可保存"); return; }
     setBusy(true);
     try {
@@ -646,11 +802,13 @@ function ElementsWorkbench() {
   // 各自管住的东西。清单法让两条口径同时成立：≥2 个必合并，恰 1 个不套空菜单。
   // 顺序按 §3.1 的「查看 → 修改 → 危险」：编辑（改）→ 复制（造）→ 回收（危险，置底）。
   function normalRowOps(r: Row) {
-    type Item = { key: "edit" | "copy" | "del"; label: string; testId: string;
+    type Item = { key: "edit" | "copy" | "del" | "logs"; label: string; testId: string;
       danger?: boolean; onClick: () => void };
     const items: Item[] = [
       ...(canUpdate ? [{ key: "edit" as const, label: "编辑", testId: "ui-element-edit",
         onClick: () => openEdit(r) }] : []),
+      ...(canRead ? [{ key: "logs" as const, label: "历史", testId: "ui-element-logs",
+        onClick: () => void openLogs(r) }] : []),
       // 复制走 canCreate（后端 ui_element_copy 的 ctx.require 就是这枚位）。挂 update 上
       // 会同时造出两种错位：有更新位的人看得见按钮、点了 403；有创建位的人看不见按钮。
       ...(canCreate ? [{ key: "copy" as const, label: "复制", testId: "ui-element-copy",
@@ -801,6 +959,7 @@ function ElementsWorkbench() {
             onChanged={() => void reload()}
             canManage={canModDelete} canCreate={canModCreate}
             apiBase="/ui-modules" allLabel="全部元素" noun="元素"
+            allowMove allowSort
             // 树与列表在同一把 Promise.all 里（fetchPage），失败时两边一起停：
             // 不传给树的话，回收站视图会在「没取到」时画一句「回收站是空的」。
             loadError={loadError}
@@ -849,10 +1008,15 @@ function ElementsWorkbench() {
               <Dropdown trigger={["click"]} menu={{
                 items: [
                   ...(canCreate
-                    ? [{ key: "import", label: <span data-testid="ui-element-import">导入</span> }] : []),
+                    ? [{ key: "import", label: <span data-testid="ui-element-import">导入 JSON</span> }] : []),
                   ...(canRead
                     ? [{ key: "export",
-                        label: <span data-testid="ui-element-export">全量导出（不受筛选影响）</span> }] : []),
+                        label: <span data-testid="ui-element-export">全量导出 JSON（不受筛选影响）</span> }] : []),
+                  ...(canRead
+                    ? [{ key: "excel-template", label: <span data-testid="ui-element-excel-template">下载 Excel 模板</span> },
+                        { key: "excel-export", label: <span data-testid="ui-element-excel-export">全量导出 Excel（不受筛选影响）</span> }] : []),
+                  ...(canCreate
+                    ? [{ key: "excel-import", label: <span data-testid="ui-element-excel-import">从 Excel 导入（ID 存在则更新）</span> }] : []),
                 ],
                 onClick: ({ key }) => {
                   if (key === "import") setImportOpen(true);
@@ -860,6 +1024,9 @@ function ElementsWorkbench() {
                   // 关键词/高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
                   // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
                   if (key === "export") void exportElementsByIds(null);
+                  if (key === "excel-template") void downloadExcelTemplate();
+                  if (key === "excel-export") void exportExcel(null);
+                  if (key === "excel-import") { setExcelOpen(true); setExcelPreview(null); setExcelB64(""); }
                 },
               }}>
                 <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
@@ -929,6 +1096,14 @@ function ElementsWorkbench() {
           dragSort={canUpdate && !shownRecycled && rows.length > 1
             ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
           batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, [
+            ...(!shownRecycled && canUpdate
+              ? [{ key: "batch-edit", label: "批量编辑", testId: "ui-element-batch-edit",
+                  onClick: () => setBatchEditOpen(true) }]
+              : []),
+            ...(!shownRecycled && canCreate
+              ? [{ key: "batch-copy", label: "批量复制", testId: "ui-element-batch-copy",
+                  onClick: () => { setBcModule(COPY_FOLLOW); setBatchCopyOpen(true); } }]
+              : []),
             ...(canDelete ? (shownRecycled
               ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "ui-element-batch-purge", onClick: batchPurge }]
               : [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }])
@@ -937,7 +1112,9 @@ function ElementsWorkbench() {
             // 读位都没有的人（只读都算不得）不摆导出，勾选列照常出现但菜单里只剩删除/取消。
             ...(canRead
               ? [{ key: "export-json", label: "导出所选（JSON）", testId: "ui-element-batch-export-json",
-                  onClick: () => void exportElementsByIds(pickedRows.map((r) => r.id)) }]
+                  onClick: () => void exportElementsByIds(pickedRows.map((r) => r.id)) },
+                 { key: "export-excel", label: "导出所选（Excel）", testId: "ui-element-batch-export-excel",
+                  onClick: () => void exportExcel(pickedRows.map((r) => r.id)) }]
               : []),
           ], "ui-element-batch-bar", batchBusy)}
           rowSelection={sel.rowSelection}
@@ -1044,6 +1221,10 @@ function ElementsWorkbench() {
             onChange={(e) => setELocator(e.target.value)} />
           <Input.TextArea data-testid="ui-element-edit-comment" maxLength={500} rows={2} value={eComment}
             placeholder="备注（可选）" onChange={(e) => setEComment(e.target.value)} />
+          <EditorField label="所属模块">
+            <Select data-testid="ui-element-edit-module" style={{ width: "100%" }}
+              value={eModule} onChange={setEModule} options={moduleOptions} />
+          </EditorField>
           <Space>
             <Switch data-testid="ui-element-edit-public" checked={ePublic} onChange={setEPublic}
               size="small" />
@@ -1241,6 +1422,169 @@ function ElementsWorkbench() {
               ]} />
           </>
         )}
+      </ModalShell>
+
+      {/* 0134：Excel 导入（JSON+base64 载体；预览逐行判定 更新/新增/问题 → 提交才落库）。
+          与 JSON 导入是两条路：JSON 导入恒新增，Excel 导入按「ID 存在→更新」执行。 */}
+      <ModalShell centered open={excelOpen} size="lg" title="从 Excel 导入 UI 元素"
+        desc="ID 命中本项目现有元素→更新；ID 为空或查不到→新增；有问题行整批拒绝，一条不写。"
+        cancelText="关闭" onCancel={() => { setExcelOpen(false); setExcelPreview(null); }}
+        footer={excelPreview === null ? (
+          <Button data-testid="ui-element-excel-close"
+            onClick={() => { setExcelOpen(false); setExcelPreview(null); }}>关闭</Button>
+        ) : (
+          <>
+            <Button data-testid="ui-element-excel-back" onClick={() => setExcelPreview(null)}>上一步</Button>
+            <Button type="primary" data-testid="ui-element-excel-commit" loading={excelBusy}
+              disabled={excelPreview.invalid_count > 0}
+              onClick={() => void submitExcelCommit()}>
+              提交导入（更新 {excelPreview.update_count} · 新增 {excelPreview.create_count}）
+            </Button>
+          </>
+        )}>
+        {!excelPreview ? (
+          <Space direction="vertical" style={{ width: "100%" }} size={12}>
+            <Input type="file" accept=".xlsx" data-testid="ui-element-excel-file"
+              disabled={excelBusy}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                void fileToBase64(f).then((b64) => submitExcelPreview(b64, f.name))
+                  .catch(() => message.error("读取文件失败"));
+              }} />
+            {excelBusy && <Typography.Text type="secondary">正在解析表格…</Typography.Text>}
+            <Typography.Text type="secondary" className="tp-text-sm">
+              只吃 .xlsx；表头固定为 ID / 名称 / 定位类型 / 定位表达式 / 备注 / 所属模块路径 / 项目内公开。
+              没有模板可先在「更多」里下载 Excel 模板。
+            </Typography.Text>
+          </Space>
+        ) : (
+          <>
+            <Typography.Text data-testid="ui-element-excel-counts" className="tp-text-sm">
+              共 {excelPreview.total} 行：更新 {excelPreview.update_count} · 新增 {excelPreview.create_count}
+              {excelPreview.invalid_count > 0 ? " · 有问题 " + excelPreview.invalid_count + " 行" : ""}
+            </Typography.Text>
+            {excelPreview.notes.length > 0 && (
+              <Alert type="info" showIcon style={{ margin: "8px 0" }} data-testid="ui-element-excel-notes"
+                message={excelPreview.notes.join("；")} />
+            )}
+            <Table size="small" rowKey={(r) => String(r.index)} pagination={false}
+              dataSource={excelPreview.items} scroll={{ y: 280 }}
+              columns={[
+                { title: "行", dataIndex: "index", width: 50,
+                  render: (v: number) => v + 1 },
+                { title: "动作", dataIndex: "action", width: 70,
+                  render: (v: string) => (v === "update" ? <Tag color="blue">更新</Tag> : <Tag>新增</Tag>) },
+                { title: "名称", dataIndex: "name", ellipsis: true },
+                { title: "导入后叫什么", dataIndex: "target_name", ellipsis: true,
+                  render: (v: string, r: UiElementExcelPreviewItem) => (v === r.name
+                    ? <Typography.Text type="secondary">不变</Typography.Text> : v) },
+                { title: "判定", key: "verdict", render: (_: unknown, r: UiElementExcelPreviewItem) => (
+                  <span data-testid={"ui-element-excel-verdict-" + r.index}>
+                    {r.changes.map((c, i) => <Typography.Text key={i} className="tp-text-sm"
+                      style={{ display: "block" }}>{c}</Typography.Text>)}
+                    {r.issues.map((c, i) => <Typography.Text key={i} type="danger" className="tp-text-sm"
+                      style={{ display: "block" }}>{c}</Typography.Text>)}
+                  </span>
+                ) },
+              ]} />
+          </>
+        )}
+      </ModalShell>
+
+      {/* 0134：批量编辑（至少改一个字段；改定位器被引用 409 整批不动，错误原话由 client 弹） */}
+      <Modal centered open={batchEditOpen} title={"批量编辑 " + pickedRows.length + " 条元素"}
+        okText="保存" cancelText="取消" confirmLoading={batchBusy} destroyOnHidden
+        data-testid="ui-element-batch-edit-modal"
+        okButtonProps={{ "data-testid": "ui-element-batch-edit-ok" }}
+        onOk={() => void submitBatchEdit()} onCancel={() => setBatchEditOpen(false)}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <EditorField label="定位类型（留空不改）">
+            <Select data-testid="ui-element-batch-edit-type" allowClear style={{ width: "100%" }}
+              value={beType || undefined} onChange={(v) => setBeType(v ?? "")}
+              options={LOCATOR_OPTIONS} placeholder="不改" />
+          </EditorField>
+          <EditorField label="定位表达式（留空不改）">
+            <Input data-testid="ui-element-batch-edit-locator" maxLength={500} value={beLocator}
+              placeholder="留空 = 不改" onChange={(e) => setBeLocator(e.target.value)} />
+          </EditorField>
+          <EditorField label="备注（留空不改）">
+            <Input data-testid="ui-element-batch-edit-comment" maxLength={500} value={beComment}
+              placeholder="留空 = 不改" onChange={(e) => setBeComment(e.target.value)} />
+          </EditorField>
+          <EditorField label="所属模块（不选不改）">
+            <Select data-testid="ui-element-batch-edit-module" allowClear style={{ width: "100%" }}
+              value={beModule || undefined} onChange={(v) => setBeModule(v ?? "")}
+              options={moduleOptions} placeholder="不改" />
+          </EditorField>
+          <EditorField label="项目内公开（不选不改）">
+            <Select data-testid="ui-element-batch-edit-public" allowClear style={{ width: "100%" }}
+              value={bePublic || undefined} onChange={(v) => setBePublic(v ?? "")}
+              options={[{ value: "public", label: "公开" }, { value: "private", label: "仅自己与管理员可见" }]}
+              placeholder="不改" />
+          </EditorField>
+        </Space>
+      </Modal>
+
+      {/* 0134：批量复制（副本名自动避让重名；落点三态同单条复制） */}
+      <Modal centered open={batchCopyOpen} title={"批量复制 " + pickedRows.length + " 条元素"}
+        okText="复制" cancelText="取消" confirmLoading={batchBusy} destroyOnHidden
+        data-testid="ui-element-batch-copy-modal"
+        okButtonProps={{ "data-testid": "ui-element-batch-copy-ok" }}
+        onOk={() => void submitBatchCopy()} onCancel={() => setBatchCopyOpen(false)}>
+        <EditorField label="副本落到哪个模块">
+          <Select data-testid="ui-element-batch-copy-module" style={{ width: "100%" }}
+            value={bcModule} onChange={setBcModule}
+            options={[{ value: COPY_FOLLOW, label: "跟随源所在模块" }, ...moduleOptions]} />
+        </EditorField>
+      </Modal>
+
+      {/* 0134：元素历史（操作日志 + 版本快照；可回滚到任意一版） */}
+      <ModalShell centered open={logsFor !== null} size="lg"
+        title={"元素历史 · " + (logsFor?.name ?? "")} cancelText="关闭"
+        onCancel={() => setLogsFor(null)}
+        footer={<Button data-testid="ui-element-logs-close" onClick={() => setLogsFor(null)}>关闭</Button>}>
+        <div data-testid="ui-element-logs">
+          {logsError && <Alert type="error" showIcon message={logsError} style={{ marginBottom: 8 }} />}
+          {logs === null && !logsError ? <Typography.Text>正在加载历史…</Typography.Text> : null}
+          {logs !== null && logs.length === 0 ? (
+            <Typography.Text type="secondary" data-testid="ui-element-logs-empty">
+              还没有操作日志
+            </Typography.Text>
+          ) : null}
+          {logs !== null && logs.length > 0 && (
+            <Table<UiElementLogItem> size="small" rowKey="id" pagination={false}
+              dataSource={logs} data-testid="ui-element-logs-table"
+              columns={[
+                { title: "版本", dataIndex: "version_no", width: 70,
+                  render: (v: number) => <Tag color="blue">v{v}</Tag> },
+                { title: "动作", dataIndex: "action", width: 120,
+                  render: (v: string) => ELEMENT_LOG_ACTION[v] ?? v },
+                { title: "操作人", dataIndex: "actor_name", width: 120,
+                  render: (v: string | null) => v || "—" },
+                { title: "时间", dataIndex: "created_at", width: 170,
+                  render: (v: string | null) => fmtTime(v) || "—" },
+                { title: "定位器", key: "loc", render: (_: unknown, r: UiElementLogItem) => {
+                  const snap = r.snapshot ?? {};
+                  return (
+                    <Typography.Text type="secondary" className="tp-text-sm">
+                      {String(snap.name ?? "")} · {String(snap.locator_type ?? "")}:{String(snap.locator ?? "")}
+                    </Typography.Text>
+                  );
+                } },
+                { title: "操作", key: "ops", width: 90, render: (_: unknown, r: UiElementLogItem) => (
+                  canUpdate && logsFor && logs && r.version_no !== logs[0].version_no ? (
+                    <Button size="small" type="link" danger
+                      data-testid={"ui-element-rollback-" + r.version_no}
+                      onClick={() => void rollbackElement(logsFor, r.version_no)}>
+                      回滚
+                    </Button>
+                  ) : null
+                ) },
+              ]} />
+          )}
+        </div>
       </ModalShell>
     </>
   );

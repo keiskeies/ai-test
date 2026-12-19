@@ -9,15 +9,17 @@ export type PerfHomeSectionState = {
   detail: string | null;           // 人话说明（点名缺哪一位）
 };
 
+export type PerfHomeCalendarDay = { day: string; count: number };
+
 export type PerfHomeCases = {
   state: PerfHomeSectionState;
   total: number;
   recycled: number;
   jmx: number;
+  /** 0134：测试创建热力图（近 28 天按 created_at UTC 日计数，只含有创建的日）。 */
+  created_calendar?: PerfHomeCalendarDay[];
   note: string;
 };
-
-export type PerfHomeCalendarDay = { day: string; count: number };
 
 export type PerfHomeReports = {
   state: PerfHomeSectionState;
@@ -34,10 +36,22 @@ export type PerfHomeRunning = {
   note: string;
 };
 
+export type PerfHomeScheduleItem = {
+  id: string;
+  name: string;
+  subject_id: string;
+  cron: string;
+  enabled: boolean;
+  updated_at: string | null;
+  next_run_at: string | null;
+};
+
 export type PerfHomeSchedules = {
   state: PerfHomeSectionState;
   total: number;
   enabled: number;
+  /** 0134：定时任务明细（最多 20 条，按更新时间倒序）。 */
+  items?: PerfHomeScheduleItem[];
   note: string;
 };
 
@@ -46,6 +60,8 @@ export type PerfHomeRecentCase = {
   id: string;
   name: string;
   updated_at: string | null;
+  status?: string;
+  source?: string;
 };
 
 /** D618：最近一条压测报告。case_name 是生成时的快照名，改名后不回溯（与报告列表同尺）。 */
@@ -54,6 +70,8 @@ export type PerfHomeRecentRun = {
   case_name: string;
   status: string;
   created_at: string | null;
+  trigger_source?: string | null;
+  created_by_name?: string | null;
 };
 
 export type PerfHomeRecentCasesBlock = {

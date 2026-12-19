@@ -10,7 +10,10 @@ import type { Page } from "./api";
 
 type TaskOut = components["schemas"]["TaskOut"];
 type TaskUpdateBody = components["schemas"]["schedule_task_update_body"];
-type ListQuery = operations["get_schedule_task_list_api_v1_schedule_tasks_get"]["parameters"]["query"];
+// 手写补齐 filter：后端 TaskListIn 支持高级搜索条件组（schedule/schemas.py:34），
+// 生成物尚未收录该查询键；不改 schema.d.ts，按仓内手写层镜像约定扩展。 
+type ListQuery = operations["get_schedule_task_list_api_v1_schedule_tasks_get"]["parameters"]["query"]
+  & { filter?: string | null };
 
 const enc = encodeURIComponent;
 

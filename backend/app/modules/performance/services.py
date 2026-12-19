@@ -281,7 +281,9 @@ async def _enqueue_perf_case(db, c: PerfCase, actor: dict, *, transport: Any = N
                   # 定时腿在 schedule.service._precreate_perf_run 里自己写 schedule——两个
                   # 投递点各写自己那一档，不在这里靠调用方传参（传参就能传错，而这条腿
                   # 只有一个调用方，来源是确定的）。
-                  trigger_source="manual")
+                  trigger_source="manual",
+                  # 0134：报告版本快照 = 投递时刻用例所属版本（之后用例换版本不回头改历史报告）。
+                  version_id=c.version_id)
     db.add(run)
     await db.commit()
     if mode == "celery":
@@ -335,6 +337,10 @@ async def _execute_claimed(run_id: str, *, actor: dict | None, transport: Any, m
             r.ended_at = datetime.now(UTC)
             await db.commit()
             return
+        # 0134：定时任务预建的 queued 行走 raw SQL（不写 version_id），开跑时补抄用例版本；
+        # 手工投递的行已在建行时写好，这里只在缺失时兜底，不覆盖已有快照。
+        if r.version_id is None:
+            r.version_id = c.version_id
         r.status = "running"
         # D604：开跑时刻。这一行与 status=running 同一次 commit —— 分成两次写会让
         # 「running 但 started_at 为空」成为可能，而那个中间态在列表里读不出来是
@@ -377,6 +383,9 @@ async def _finish_run(db, r: PerfRun, c: PerfCase, metrics: dict[str, Any]) -> N
     r.duration_seconds = int(metrics.get("duration_seconds") or c.duration_seconds)
     r.concurrency = int(metrics.get("concurrency") or c.concurrency)
     r.error_message = metrics["error_message"]
+    # 0134：兜底补版本快照（老 queued 行、替身 metrics 路径都走这里收口）。
+    if r.version_id is None:
+        r.version_id = c.version_id
     # D604：结束时刻。error 行也要有——失败的那次跑「什么时候结束的」照样要问得出来。
     # 与终态指标同一次 commit（本函数末尾统一 commit），不产生「终态但无结束时刻」的中间态。
     r.ended_at = datetime.now(UTC)
@@ -1896,6 +1905,9 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
                            "触发方式筛选只支持：" + "、".join(sorted(PERF_RUN_TRIGGERS)),
                            422, {"allowed": sorted(PERF_RUN_TRIGGERS)})
         stmt = stmt.where(PerfRun.trigger_source == payload.trigger_source)
+    # 0134：按报告版本筛。NULL（存量/未知版本）不匹配任何具体版本，与触发方式的 NULL 同口径。
+    if payload.version_id:
+        stmt = stmt.where(PerfRun.version_id == payload.version_id)
     # D604：排序轴下推 + 复合键集游标。原实现固定 `order_by(PerfRun.id)` + 单列游标；
     # 换成用户选的轴之后**游标必须跟着换**，否则第二页的谓词还是「id > 上页末位 id」，
     # 而 ORDER BY 已经是别的列——那是「翻页错位」的教科书写法（同页重复行 / 整段跳过）。
@@ -1927,10 +1939,14 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
     rows = rows[:size]
     nxt = (encode_cursor(json.dumps(_run_cursor_key(rows[-1], key_names), ensure_ascii=False))
            if has_more and rows else None)
-    return Page(items=[_run_out(r) for r in rows], next_cursor=nxt, total=total)
+    vnames = await version_names(ctx.db, payload.project_id,
+                                 {r.version_id for r in rows if r.version_id})
+    return Page(items=[_run_out(r, version_name=vnames.get(r.version_id or "")) for r in rows],
+                next_cursor=nxt, total=total)
 
 
-def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.PerfRunOut:
+def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None,
+             version_name: str | None = None) -> schemas.PerfRunOut:
     return schemas.PerfRunOut(
         id=r.id, project_id=r.project_id, case_id=r.case_id, case_name=r.case_name,
         name=r.name,
@@ -1947,6 +1963,8 @@ def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.
         started_at=schemas.iso(r.started_at), ended_at=schemas.iso(r.ended_at),
         # D593 前置：触发方式原样出（NULL 就是 NULL，不在这里兜成 manual）。
         trigger_source=r.trigger_source,
+        # 0134：版本快照与人话名（查不到名 → None，不编版本名）。
+        version_id=r.version_id, version_name=version_name,
         samples=[] if samples is None else [schemas.PerfSampleOut(
             id=s.id, run_id=s.run_id, second=s.second, requests=s.requests,
             success=s.success, failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms,
@@ -1973,7 +1991,9 @@ async def perf_report_get(payload: schemas.PerfRunGetIn, ctx) -> schemas.PerfRun
     samples = (await ctx.db.execute(
         select(PerfRunSample).where(PerfRunSample.run_id == r.id).        order_by(PerfRunSample.second)
     )).scalars().all()
-    return _run_out(r, list(samples))
+    vnames = await version_names(ctx.db, payload.project_id,
+                                 {r.version_id} if r.version_id else set())
+    return _run_out(r, list(samples), version_name=vnames.get(r.version_id or ""))
 
 
 @service(

@@ -39,7 +39,7 @@ from app.core.service import ensure_project_access, service
 from app.modules.ui_test import schemas
 from app.modules.ui_test.case_services import _check_elements, _check_variables, _issues_for
 from app.modules.ui_test.element_services import _user_names
-from app.modules.ui_test.models import STATUS_RECYCLED, UiScenario
+from app.modules.ui_test.models import STATUS_RECYCLED, UiScenario, UiScenarioVersion
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
@@ -101,7 +101,34 @@ def _scenario_out(s: UiScenario, issues: list[dict] | None = None,
         updated_by=s.updated_by, updated_by_name=updated_by_name,
         created_at=schemas.iso(s.created_at), updated_at=schemas.iso(s.updated_at),
         issues=issues if issues is not None else _issues_for(s.steps),
+        tags=s.tags,
     )
+
+
+def _scenario_snapshot(s: UiScenario) -> dict[str, Any]:
+    """版本快照：场景可编辑字段副本（与 UiScenarioUpdateIn 的可写字段同表）。"""
+    return {
+        "name": s.name,
+        "priority": s.priority,
+        "enabled": bool(s.enabled),
+        "steps": copy.deepcopy(s.steps if isinstance(s.steps, list) else []),
+        "variables": copy.deepcopy(s.variables) if isinstance(s.variables, dict) else s.variables,
+        "environment_json": (copy.deepcopy(s.environment_json)
+                             if isinstance(s.environment_json, dict) else s.environment_json),
+        "env_id": s.env_id,
+        "module_id": s.module_id,
+        "project_public": s.project_public,
+        "tags": copy.deepcopy(s.tags) if isinstance(s.tags, list) else s.tags,
+    }
+
+
+def _save_scenario_version(db, ctx, s: UiScenario, action: str) -> None:
+    """落一份场景版本快照（0134）。调用方负责 flush（新建行拿到 id）与 commit。"""
+    db.add(UiScenarioVersion(
+        project_id=s.project_id, scenario_id=s.id, version_no=s.version,
+        action=action, snapshot=_scenario_snapshot(s),
+        created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
+    ))
 
 
 @service(
@@ -130,19 +157,40 @@ async def ui_scenario_list(payload: schemas.UiScenarioListIn, ctx) -> schemas.Ui
         stmt = stmt.where(UiScenario.module_id.is_(None))
     elif payload.module_id:
         stmt = stmt.where(UiScenario.module_id == payload.module_id)
+    # 0134：多条件筛选（与模块轴并行 AND）。关键词只打 name（strip 后进 LIKE，空白=不筛）。
+    if payload.keyword and payload.keyword.strip():
+        from app.shared.filters import _like
+        stmt = stmt.where(UiScenario.name.like(f"%{_like(payload.keyword.strip())}%", escape="\\"))
+    if payload.priority:
+        stmt = stmt.where(UiScenario.priority == payload.priority)
+    if payload.enabled is not None:
+        stmt = stmt.where(UiScenario.enabled == (1 if payload.enabled else 0))
+    if payload.owner_id:
+        stmt = stmt.where(UiScenario.owner_id == payload.owner_id)
     stmt = stmt.order_by(UiScenario.updated_at.desc(), UiScenario.id)
     rows = (await ctx.db.execute(stmt)).scalars().all()
+    if payload.tag and payload.tag.strip():
+        want = payload.tag.strip()
+        rows = [r for r in rows if isinstance(r.tags, list) and want in r.tags]
     names = await _user_names(ctx.db, {s.updated_by for s in rows if s.updated_by})
     items: list[schemas.UiScenarioOut] = []
     recycled: list[schemas.UiScenarioOut] = []
     for s in rows:
         row = _scenario_out(s, issues=[], updated_by_name=names.get(s.updated_by or ""))
         (recycled if s.status == STATUS_RECYCLED else items).append(row)
+    # 0134：current 缺省 = 旧全量模式（形状/行为与 0110 逐字兼容，total=None）；
+    # 给了 current 就按页回：total 是当前筛选下正常场景总数（「共 N 条」唯一来源）。
+    total: int | None = None
+    if payload.current is not None:
+        total = len(items)
+        start = (payload.current - 1) * payload.size
+        items = items[start:start + payload.size]
     return schemas.UiScenarioListOut(
         # items 恒为正常场景、recycled 仅在 include_recycled=true 时给（回收站是**附加**
         # 数组不是切换视图，与 ui_suite_list / ui_module_tree 的 tree+recycled 形状同构）。
         items=items,
         recycled=recycled if payload.include_recycled else [],
+        total=total,
     )
 
 
@@ -180,8 +228,11 @@ async def ui_scenario_create(payload: schemas.UiScenarioCreateIn, ctx) -> schema
                    steps=list(payload.steps or []), variables=payload.variables,
                    environment_json=payload.environment_json, env_id=payload.env_id,
                    owner_id=payload.owner_id or ctx.user_id, project_public=payload.project_public,
-                   step_count=count, version=1, updated_by=ctx.user_id)
+                   step_count=count, version=1, updated_by=ctx.user_id,
+                   tags=list(payload.tags) if payload.tags is not None else None)
     ctx.db.add(s)
+    await ctx.db.flush()
+    _save_scenario_version(ctx.db, ctx, s, "create")
     await ctx.db.commit()
     return _scenario_out(s, issues=[])
 
@@ -268,11 +319,21 @@ async def ui_scenario_update(payload: schemas.UiScenarioUpdateIn, ctx) -> schema
         touched = True
     if payload.project_public is not None:
         s.project_public = payload.project_public
+    # 0134：标签（tags_set=True + null = 清空为 NULL，与 [] 两态可分辨；
+    # 传了非空数组即使没带声明位也按覆盖处理，与 MS 的 tags 整体替换语义一致）。
+    tags_touched = payload.tags_set or payload.tags is not None
+    if tags_touched:
+        new_tags = list(payload.tags) if payload.tags is not None else None
+        if new_tags != s.tags:
+            s.tags = new_tags
+            touched = True
     # 内容版本号：任何真改动 +1（models.UiScenario.version 注释原话「保存 +1」）。
     # 只改 project_public 这类元数据不 +1——它不是「场景内容」。
     if touched:
         s.version += 1
     s.updated_by = ctx.user_id
+    if touched:
+        _save_scenario_version(ctx.db, ctx, s, "save")
     await ctx.db.commit()
     return _scenario_out(s)
 
@@ -410,8 +471,11 @@ async def ui_scenario_copy(payload: schemas.UiScenarioCopyIn,
                                      if isinstance(src.environment_json, dict) else src.environment_json),
                    env_id=src.env_id, owner_id=ctx.user_id,
                    project_public=src.project_public, step_count=count, version=1,
-                   updated_by=ctx.user_id)
+                   updated_by=ctx.user_id,
+                   tags=copy.deepcopy(src.tags) if isinstance(src.tags, list) else src.tags)
     ctx.db.add(s)
+    await ctx.db.flush()
+    _save_scenario_version(ctx.db, ctx, s, "copy")
     await ctx.db.commit()
     return _scenario_out(s, issues=[])
 
@@ -449,3 +513,118 @@ async def ui_scenario_batch_move(payload: schemas.UiScenarioBatchMoveIn,
         r.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.UiScenarioBatchMoveOut(moved=len(rows))
+
+
+# ══════════════════════════ 0134：UI 场景版本历史 / 回滚 / 删除版本 ══════════════════════════
+def _version_out(v: UiScenarioVersion) -> schemas.UiScenarioVersionOut:
+    return schemas.UiScenarioVersionOut(
+        id=v.id, version_no=v.version_no, action=v.action,
+        snapshot=dict(v.snapshot or {}), created_by=v.created_by,
+        created_by_name=v.created_by_name, created_at=schemas.iso(v.created_at))
+
+
+@service(
+    perm="ui:scenario:read", effect="read", name="ui_scenario_versions",
+    description="UI 场景版本历史（快照按 version_no 倒序；每次创建/保存/复制/回滚落一份）",
+    http={"method": "GET", "path": "/ui-scenarios/{scenario_id}/versions", "tags": ["ui"]},
+    tool=False,
+)
+async def ui_scenario_versions(payload: schemas.UiScenarioVersionsIn,
+                               ctx) -> schemas.UiScenarioVersionsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:read")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    rows = (await ctx.db.execute(
+        select(UiScenarioVersion).where(
+            UiScenarioVersion.project_id == payload.project_id,
+            UiScenarioVersion.scenario_id == payload.scenario_id)
+        .order_by(UiScenarioVersion.version_no.desc(), UiScenarioVersion.created_at.desc())
+    )).scalars().all()
+    return schemas.UiScenarioVersionsOut(items=[_version_out(v) for v in rows],
+                                         total=len(rows))
+
+
+@service(
+    perm="ui:scenario:update", effect="write", name="ui_scenario_version_delete",
+    description="删除一条 UI 场景历史版本快照（只删这条历史，不动场景当前内容）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/versions/delete",
+          "tags": ["ui"]},
+    tool=False,
+)
+async def ui_scenario_version_delete(payload: schemas.UiScenarioVersionDeleteIn,
+                                     ctx) -> schemas.OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:update")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    v = (await ctx.db.execute(select(UiScenarioVersion).where(
+        UiScenarioVersion.project_id == payload.project_id,
+        UiScenarioVersion.scenario_id == payload.scenario_id,
+        UiScenarioVersion.version_no == payload.version_no))).scalars().first()
+    if v is None:
+        raise ApiError("not_found", "没有这一版快照", 404,
+                       {"scenario_id": payload.scenario_id, "version_no": payload.version_no})
+    await ctx.db.delete(v)
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="ui:scenario:update", effect="write", name="ui_scenario_restore_version",
+    description="把 UI 场景回滚到指定版本快照（重过协议门/元素引用门/重名门，version +1，"
+                "回滚本身落一条 restore_version 快照，不抹历史）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/restore-version",
+          "tags": ["ui"]},
+    tool=False,
+)
+async def ui_scenario_restore_version(payload: schemas.UiScenarioRestoreVersionIn,
+                                      ctx) -> schemas.UiScenarioOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:update")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在（在回收站，请先恢复）", 404,
+                       {"scenario_id": s.id})
+    v = (await ctx.db.execute(select(UiScenarioVersion).where(
+        UiScenarioVersion.project_id == payload.project_id,
+        UiScenarioVersion.scenario_id == payload.scenario_id,
+        UiScenarioVersion.version_no == payload.version_no))).scalars().first()
+    if v is None or not isinstance(v.snapshot, dict):
+        raise ApiError("not_found", "没有这一版快照", 404,
+                       {"scenario_id": payload.scenario_id, "version_no": payload.version_no})
+    snap = v.snapshot
+    new_name = str(snap.get("name") or s.name)
+    if new_name != s.name:
+        await _name_dup(ctx.db, payload.project_id, new_name, exclude=s.id)
+    new_steps = snap.get("steps") if isinstance(snap.get("steps"), list) else None
+    count = await _gate(ctx.db, payload.project_id, new_steps)
+    new_vars = snap.get("variables")
+    if isinstance(new_vars, dict):
+        _check_variables(new_vars)
+    mod_id = snap.get("module_id")
+    if mod_id is not None:
+        await _ui_module(ctx.db, payload.project_id, mod_id)
+    s.name = new_name
+    if snap.get("priority"):
+        s.priority = str(snap["priority"])
+    s.enabled = 1 if snap.get("enabled", True) else 0
+    s.steps = list(new_steps or [])
+    s.step_count = count
+    s.variables = new_vars if isinstance(new_vars, dict) or new_vars is None else s.variables
+    env_json = snap.get("environment_json")
+    s.environment_json = env_json if isinstance(env_json, dict) or env_json is None         else s.environment_json
+    s.env_id = snap.get("env_id")
+    s.module_id = mod_id
+    s.project_public = bool(snap.get("project_public", s.project_public))
+    tags = snap.get("tags")
+    s.tags = list(tags) if isinstance(tags, list) else None
+    s.version += 1
+    s.updated_by = ctx.user_id
+    _save_scenario_version(ctx.db, ctx, s, "restore_version")
+    await ctx.db.commit()
+    return _scenario_out(s)

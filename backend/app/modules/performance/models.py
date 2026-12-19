@@ -215,6 +215,9 @@ class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
     # 「手动跑的」——定时夜跑报告和人手点的报告，出异常时第一反应不一样，两句话不许合并。
     # 列名不叫 trigger：那是 MySQL 保留字（见 0122 迁移注释）。
     trigger_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # ── 0134 报告版本快照（性能报告列表的版本列/版本筛选）：执行时抄用例的 version_id。
+    # 可空零回填：存量 run 当时没记过（NULL 是「不知道」，不冒充某个版本）。
+    version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
 class PerfRunSample(ProjectScopedMixin, TimestampMixin, Base):

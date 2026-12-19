@@ -20,7 +20,7 @@
 // - 「导入 JSON」：本页客户端解析后走既有 create 接口落库（后端无独立场景导入端点）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Switch, Tooltip, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -57,6 +57,8 @@ import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { assetPriorityColumn, assetUpdatedColumn } from "../ui/assetColumns";
 import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
+import ListFooter from "../ui/ListFooter";
+import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
 import type { Page } from "../api/api";
@@ -76,6 +78,7 @@ const UI_SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "owner", label: "负责人", defaultHidden: true },
   { key: "last", label: "最近结果" },
   { key: "upd", label: "更新时间", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
 ];
 
 const COPY_FOLLOW = "__follow__";
@@ -94,6 +97,7 @@ type BaseSnap = {
   moduleId: string | null;
   envId: string | null;
   variablesJson: string;
+  tagsJson: string;
 };
 
 function rowsFromVars(v: Record<string, string> | null): VarRow[] {
@@ -148,6 +152,7 @@ function ScenariosWorkbench() {
   const canDebug = can(perms, "ui:scenario:debug");
   const canEnvManage = can(perms, "env:config:update");
   const canEnvCreate = can(perms, "env:config:create");
+  const canSchedule = can(perms, "schedule:task:read") || can(perms, "schedule:task:create");
 
   const [items, setItems] = useState<Row[]>([]);
   const [recycled, setRecycled] = useState<Row[]>([]);
@@ -157,9 +162,20 @@ function ScenariosWorkbench() {
   // D180：视图模板读 shownRecycled——只在取数成功那一刻跟行一起翻，失败不翻。
   const [shownRecycled, setShownRecycled] = useState(false);
   const inRecycledRef = useRef(false);
-  // 场景是本地小表（一次全量、无服务端分页），关键词就地过滤即可；
-  // 「共 N 个」报的是**当前这一摞**的全量，筛后行不配报「共」。
+  // 0134：多条件筛选 + 服务端页码分页（current/size；total 只认服务端）。
+  // 关键词仍保留本地二次过滤（同一把尺），mock/旧后端没下推时结果不变。
   const [kw, setKw] = useState("");
+  const [fPrio, setFPrio] = useState<string | null>(null);
+  const [fEnabled, setFEnabled] = useState<boolean | null>(null);
+  const [fTag, setFTag] = useState("");
+  const [current, setCurrent] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState<number | null>(null);
+  // 0134：版本历史弹窗 / 行内定时任务抽屉的目标行
+  const [versionsFor, setVersionsFor] = useState<Row | null>(null);
+  const [versions, setVersions] = useState<{ version_no: number; action: string; created_at: string | null; created_by_name: string | null }[] | null>(null);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [scheduleRow, setScheduleRow] = useState<Row | null>(null);
 
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
   // 不静默把 uuid 当名字摊出去——同 uiCases.tsx:437 的口径。
@@ -180,15 +196,23 @@ function ScenariosWorkbench() {
     setLoadError(null);
     try {
       // include_recycled 恒取 true：回收站与正常列表一次拿齐（与套件页同形）。
-      const r = await uiScenarioApi.list(pid, true);
+      // 0134：服务端分页 + 多条件筛选（page 变化才重新请求；筛选一变由 patch 回第 1 页）。
+      const r = await uiScenarioApi.list(pid, {
+        includeRecycled: true, current, size: pageSize,
+        keyword: kw.trim() || undefined,
+        priority: fPrio ?? undefined,
+        enabled: fEnabled === null ? undefined : fEnabled,
+        tag: fTag.trim() || undefined,
+      });
       setItems(r.items ?? []);
       setRecycled(r.recycled ?? []);
+      setTotal(typeof r.total === "number" ? r.total : null);
       setShownRecycled(inRecycledRef.current);
     } catch (e) {
-      setItems([]); setRecycled([]);
+      setItems([]); setRecycled([]); setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "场景列表没取到（网络或后端故障）");
     } finally { setLoading(false); }
-  }, [pid]);
+  }, [pid, kw, fPrio, fEnabled, fTag, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
@@ -229,13 +253,32 @@ function ScenariosWorkbench() {
     void load();
   }
 
-  const isFiltered = kw.trim() !== "";
+  const isFiltered = kw.trim() !== ""
+    || fPrio !== null || fEnabled !== null || fTag.trim() !== "";
   const rows = useMemo(() => {
     const src = shownRecycled ? recycled : items;
     const q = kw.trim().toLowerCase();
-    if (!q) return src;
-    return src.filter((r) => r.name.toLowerCase().includes(q));
-  }, [shownRecycled, items, recycled, kw]);
+    const tag = fTag.trim();
+    return src.filter((r) => {
+      if (q && !r.name.toLowerCase().includes(q)) return false;
+      if (fPrio !== null && r.priority !== fPrio) return false;
+      if (fEnabled !== null && r.enabled !== fEnabled) return false;
+      if (tag && !(Array.isArray(r.tags) && r.tags.includes(tag))) return false;
+      return true;
+    });
+  }, [shownRecycled, items, recycled, kw, fPrio, fEnabled, fTag]);
+  /** 筛选变化统一切回第 1 页（停在第 7 页改筛选会落在新条件下无关切片）。 */
+  function patchFilters(p: { kw?: string; prio?: string | null; enabled?: boolean | null; tag?: string }): void {
+    if ("kw" in p) setKw(p.kw!);
+    if ("prio" in p) setFPrio(p.prio!);
+    if ("enabled" in p) setFEnabled(p.enabled!);
+    if ("tag" in p) setFTag(p.tag!);
+    setCurrent(1);
+  }
+  function clearScenarioFilters(): void {
+    setKw(""); setFPrio(null); setFEnabled(null); setFTag("");
+    setCurrent(1);
+  }
 
   // 勾选列全站统一（ui/useRowSelect.tsx）。场景有「执行 / 放入回收站 / 恢复」三个真动作，
   // 回收站视图与正常视图各给自己的那个；无权限位的人退化为导出所选。
@@ -259,9 +302,10 @@ function ScenariosWorkbench() {
   const [form, setForm] = useState<FormOpen>(null);
   const [fName, setFName] = useState("");
   const [fPriority, setFPriority] = useState("P2");
-  const [fEnabled, setFEnabled] = useState(true);
+  const [fFormEnabled, setFormEnabled] = useState(true);
   const [fModuleId, setFModuleId] = useState<string | null>(null);
   const [fEnvId, setFEnvId] = useState<string | null>(null);
+  const [fTagsText, setFTagsText] = useState("");
   const [steps, setSteps] = useState<UiCommand[]>([]);
   const [varsRows, setVarsRows] = useState<VarRow[]>([]);
   const [varsTouched, setVarsTouched] = useState(false);
@@ -297,14 +341,15 @@ function ScenariosWorkbench() {
       moduleId: r.module_id ?? null,
       envId: r.env_id ?? null,
       variablesJson: JSON.stringify(r.variables ?? null),
+      tagsJson: JSON.stringify(r.tags ?? null),
     });
   }
 
   function openNew(pre?: { name?: string; priority?: string; enabled?: boolean; steps?: UiCommand[]; vars?: VarRow[] }): void {
     openSeq.current += 1;
     setFName(pre?.name ?? ""); setFPriority(pre?.priority ?? "P2");
-    setFEnabled(pre?.enabled ?? true);
-    setFModuleId(null); setFEnvId(null);
+    setFormEnabled(pre?.enabled ?? true);
+    setFModuleId(null); setFEnvId(null); setFTagsText("");
     setSteps(pre?.steps ?? []);
     setVarsRows(pre?.vars ?? []);
     setVarsTouched(pre?.vars !== undefined);
@@ -315,8 +360,9 @@ function ScenariosWorkbench() {
   function openEdit(r: Row): void {
     const seq = openSeq.current + 1;
     openSeq.current = seq;
-    setFName(r.name); setFPriority(r.priority); setFEnabled(r.enabled);
+    setFName(r.name); setFPriority(r.priority); setFormEnabled(r.enabled);
     setFModuleId(r.module_id ?? null); setFEnvId(r.env_id ?? null);
+    setFTagsText((r.tags ?? []).join(", "));
     setSteps(asCommands(r.steps));
     setVarsRows(rowsFromVars(r.variables));
     setVarsTouched(false);
@@ -328,8 +374,9 @@ function ScenariosWorkbench() {
       try {
         const full = await uiScenarioApi.get(pid, r.id);
         if (openSeq.current !== seq) return;
-        setFName(full.name); setFPriority(full.priority); setFEnabled(full.enabled);
+        setFName(full.name); setFPriority(full.priority); setFormEnabled(full.enabled);
         setFModuleId(full.module_id ?? null); setFEnvId(full.env_id ?? null);
+        setFTagsText((full.tags ?? []).join(", "));
         setSteps(asCommands(full.steps));
         setVarsRows(rowsFromVars(full.variables));
         setVarsTouched(false);
@@ -372,11 +419,13 @@ function ScenariosWorkbench() {
     setSaveIssues(null);
     try {
       if (form.mode === "new") {
+        const tagsArr = fTagsText.split(",").map((t) => t.trim()).filter(Boolean);
         const body: Parameters<typeof uiScenarioApi.create>[0] = {
-          project_id: pid, name: v, priority: fPriority, enabled: fEnabled,
+          project_id: pid, name: v, priority: fPriority, enabled: fFormEnabled,
           steps: steps as unknown as Array<Record<string, unknown>>,
           module_id: fModuleId, env_id: fEnvId,
           variables: varsTouched ? varsObj : null,
+          tags: tagsArr.length ? tagsArr : null,
         };
         await uiScenarioApi.create(body);
         message.success("场景已创建");
@@ -387,7 +436,7 @@ function ScenariosWorkbench() {
           const body: Parameters<typeof uiScenarioApi.update>[1] = { project_id: pid };
           if (v !== b.name) body.name = v;
           if (fPriority !== b.priority) body.priority = fPriority;
-          if (fEnabled !== b.enabled) body.enabled = fEnabled;
+          if (fFormEnabled !== b.enabled) body.enabled = fFormEnabled;
           if (fModuleId !== b.moduleId) { body.module_id = fModuleId; body.module_set = true; }
           if (fEnvId !== b.envId) { body.env_id = fEnvId; body.env_set = true; }
           if (stepsJson !== b.stepsJson) {
@@ -398,12 +447,18 @@ function ScenariosWorkbench() {
             body.variables = varsJson === "null" ? null : varsObj;
             body.variables_set = true;
           }
+          const tagsArr = fTagsText.split(",").map((t) => t.trim()).filter(Boolean);
+          if (JSON.stringify(tagsArr) !== b.tagsJson) {
+            body.tags = tagsArr.length ? tagsArr : null;
+            body.tags_set = true;
+          }
           return body;
         };
         const snap: BaseSnap = base ?? {
           name: r.name, priority: r.priority, enabled: r.enabled,
           stepsJson: JSON.stringify(asCommands(r.steps)), moduleId: r.module_id ?? null,
           envId: r.env_id ?? null, variablesJson: JSON.stringify(r.variables ?? null),
+          tagsJson: JSON.stringify(r.tags ?? []),
         };
         const body = build(snap);
         // 一个字段都没改就不发这个 PATCH：空 body 的请求「收了、什么都没做」。
@@ -421,6 +476,36 @@ function ScenariosWorkbench() {
     } finally { setBusy(false); }
   }
 
+  // 0134：场景版本历史（快照按 version_no 倒序；可回滚/删历史快照）。
+  async function loadVersions(r: Row): Promise<void> {
+    setVersionsError(null);
+    try {
+      const out = await uiScenarioApi.versions(pid, r.id);
+      setVersions(out.items ?? []);
+    } catch (e) {
+      setVersionsError(e instanceof Error ? e.message : "版本历史加载失败");
+    }
+  }
+  async function openVersions(r: Row): Promise<void> {
+    setVersionsFor(r); setVersions(null);
+    await loadVersions(r);
+  }
+  async function restoreVersion(r: Row, versionNo: number): Promise<void> {
+    try {
+      await uiScenarioApi.restoreVersion(pid, r.id, versionNo);
+      message.success("已回滚到 v" + versionNo);
+      await loadVersions(r);
+      await load();
+    } catch { /* 409/422 原话已由 client 弹 */ }
+  }
+  async function deleteVersion(r: Row, versionNo: number): Promise<void> {
+    try {
+      await uiScenarioApi.deleteVersion(pid, r.id, versionNo);
+      message.success("历史版本 v" + versionNo + " 已删除");
+      await loadVersions(r);
+    } catch { /* toast */ }
+  }
+
   // 场景 JSON 导出（单条，浏览器下载；形状就是导入端认的那份 {name,priority,enabled,steps,variables}）。
   async function exportOne(r: Row): Promise<void> {
     try {
@@ -428,6 +513,7 @@ function ScenariosWorkbench() {
       const data = {
         name: full.name, priority: full.priority, enabled: full.enabled,
         steps: full.steps ?? [], variables: full.variables ?? null,
+        tags: full.tags ?? null,
       };
       downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
         safeFileName(full.name) + ".json");
@@ -701,6 +787,12 @@ function ScenariosWorkbench() {
               // 保存期就被 §7.2 门拦（validateCommands empty_steps），这里只是如实回显。
               <span data-testid={"ui-scenario-steps-" + r.id}>{v}</span>
             ) },
+            { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_, r: Row) => (
+              // 0134：标签（NULL = 没打过）；列默认收起，不挤占首屏 7 列预算。
+              (r.tags ?? []).length === 0
+                ? <Typography.Text type="secondary">—</Typography.Text>
+                : (r.tags ?? []).map((t) => <Tag key={t} data-testid={"ui-scenario-tag-" + t}>{t}</Tag>)
+            ) },
             { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
               <span>{ownerLabel(r.owner_id, members)}</span>) },
             { title: "最近结果", key: "last", width: 110, render: (_, r) => {
@@ -758,6 +850,11 @@ function ScenariosWorkbench() {
                         onClick: () => openCopy(r) }] : []),
                       { key: "export", label: "导出 JSON", testId: "ui-scenario-row-export-" + r.id,
                         onClick: () => void exportOne(r) },
+                      { key: "versions", label: "版本历史", testId: "ui-scenario-row-versions-" + r.id,
+                        onClick: () => void openVersions(r) },
+                      ...(canSchedule ? [{ key: "schedule", label: "定时任务",
+                        testId: "ui-scenario-row-schedule-" + r.id,
+                        onClick: () => setScheduleRow(r) }] : []),
                       ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
                         separatorBefore: canUpdate || canRun || canDebug || canCreate, testId: "ui-scenario-delete",
                         onClick: () => void removeOne(r) }] : []),
@@ -797,8 +894,19 @@ function ScenariosWorkbench() {
               </>
             )}
           </>)}>
-          <Input.Search data-testid="ui-scenario-search" allowClear style={{ width: 220 }}
-            placeholder="搜场景名" value={kw} onChange={(e) => setKw(e.target.value)} />
+          <Input.Search data-testid="ui-scenario-search" allowClear style={{ width: 180 }}
+            placeholder="搜场景名" value={kw} onChange={(e) => patchFilters({ kw: e.target.value })} />
+          <Select data-testid="ui-scenario-filter-priority" allowClear placeholder="优先级"
+            style={{ width: 100 }} value={fPrio ?? undefined}
+            onChange={(v) => patchFilters({ prio: (v as string | undefined) ?? null })}
+            options={PRIO_VALUES.map((p) => ({ value: p, label: p }))} />
+          <Select data-testid="ui-scenario-filter-enabled" allowClear placeholder="启用"
+            style={{ width: 100 }} value={fEnabled === null ? undefined : String(fEnabled)}
+            onChange={(v) => patchFilters({ enabled: v === undefined ? null : v === "true" })}
+            options={[{ value: "true", label: "启用" }, { value: "false", label: "停用" }]} />
+          <Input data-testid="ui-scenario-filter-tag" allowClear placeholder="标签"
+            style={{ width: 120 }} value={fTag}
+            onChange={(e) => patchFilters({ tag: e.target.value })} />
         </FilterBar>
       )}>
         {/* 刻意不给 ×：空态与脚注都读 loadError，关掉这条会把「场景没取到」
@@ -847,7 +955,7 @@ function ScenariosWorkbench() {
               desc={shownRecycled
                 ? "场景放入回收站后可恢复或彻底删除；这里没有别的动作。" : undefined}
               primary={shownRecycled ? undefined : isFiltered ? (
-                <Button size="small" data-testid="ui-scenario-empty-clear" onClick={() => setKw("")}>清除筛选</Button>
+                <Button size="small" data-testid="ui-scenario-empty-clear" onClick={clearScenarioFilters}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new-empty"
                   onClick={() => openNew()}>新建场景</Button>
@@ -855,6 +963,15 @@ function ScenariosWorkbench() {
           ) }}
           columns={applyColumnPrefs(allCols, colPref)}
         />
+        {total !== null && !shownRecycled ? (
+          <ListFooter current={current} pageSize={pageSize} total={total}
+            onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }}
+            note={<Typography.Text type="secondary" className="tp-text-sm">
+              {loadError ? "计数不作数（列表没取到）"
+                : isFiltered ? `共 ${total} 条（当前筛选）` : `未回收共 ${total} 个`}
+              {" · 步骤数是命令序列长度；回收站里的行不再可执行"}
+            </Typography.Text>} />
+        ) : (
         <div className="tp-panel-foot">
           <Typography.Text type="secondary" className="tp-text-sm">
             {loadError ? "计数不作数（列表没取到）"
@@ -864,6 +981,7 @@ function ScenariosWorkbench() {
             {" · 步骤数是命令序列长度；回收站里的行不再可执行"}
           </Typography.Text>
         </div>
+        )}
       </ListPanel>
 
       {/* 新建 / 编辑场景共用一扇窗：字段一样，只是初值与提交的请求不同。
@@ -888,8 +1006,8 @@ function ScenariosWorkbench() {
             </Space>
             <Space size={6}>
               <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
-              <Switch size="small" checked={fEnabled} data-testid="ui-scenario-form-enabled"
-                onChange={setFEnabled} />
+              <Switch size="small" checked={fFormEnabled} data-testid="ui-scenario-form-enabled"
+                onChange={setFormEnabled} />
             </Space>
             {form?.mode === "edit" && (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-scenario-form-version">
@@ -909,6 +1027,12 @@ function ScenariosWorkbench() {
               <EnvSelect projectId={pid} value={fEnvId} onChange={(v) => setFEnvId(v ?? null)}
                 canManage={canEnvManage} canCreate={canEnvCreate} headersApply={false}
                 testId="ui-scenario-form-env" manageTestId="ui-scenario-form-env-manage" />
+            </Space>
+            <Space size={6}>
+              <Typography.Text type="secondary" className="tp-text-sm">标签</Typography.Text>
+              <Input data-testid="ui-scenario-form-tags" style={{ width: 200 }} value={fTagsText}
+                placeholder="逗号分隔，如 冒烟, 回归"
+                onChange={(e) => setFTagsText(e.target.value)} />
             </Space>
           </Space>
           <div data-testid="ui-scenario-form-vars">
@@ -999,6 +1123,63 @@ function ScenariosWorkbench() {
             onPressEnter={() => { if (purgeName === (purge?.name ?? "\u0000")) void submitPurge(); }} />
         </Space>
       </ModalShell>
+
+      {/* 0134：版本历史（快照列表 + 回滚 + 删除历史快照） */}
+      <ModalShell centered open={versionsFor !== null} size="lg"
+        title={"版本历史 · " + (versionsFor?.name ?? "")} cancelText="关闭"
+        data-testid="ui-scenario-versions-modal"
+        onCancel={() => { setVersionsFor(null); setVersions(null); }}
+        footer={<Button data-testid="ui-scenario-versions-close"
+          onClick={() => { setVersionsFor(null); setVersions(null); }}>关闭</Button>}>
+        <div data-testid="ui-scenario-versions">
+          {versionsError && <Alert type="error" showIcon message={versionsError} />}
+          {versions === null && !versionsError && <Typography.Text>正在加载版本历史…</Typography.Text>}
+          {versions !== null && versions.length === 0 && (
+            <Typography.Text type="secondary" data-testid="ui-scenario-versions-empty">
+              还没有版本快照：创建、保存或复制场景后会自动落一份
+            </Typography.Text>
+          )}
+          {versions !== null && versions.length > 0 && (
+            <Table size="small" rowKey="version_no" pagination={false}
+              dataSource={versions} data-testid="ui-scenario-versions-table"
+              columns={[
+                { title: "版本", dataIndex: "version_no", width: 80,
+                  render: (v: number) => <Tag color="blue">v{v}</Tag> },
+                { title: "动作", dataIndex: "action", width: 150 },
+                { title: "操作人", dataIndex: "created_by_name", width: 130,
+                  render: (v: string | null) => v || "—" },
+                { title: "时间", dataIndex: "created_at", width: 170,
+                  render: (v: string | null) => fmtTime(v) || "—" },
+                { title: "操作", key: "ops", width: 160, render: (_: unknown, v: {
+                  version_no: number }) => (
+                  canUpdate && versionsFor ? (
+                    <Space size={4}>
+                      <Button size="small" type="link"
+                        data-testid={"ui-scenario-version-restore-" + v.version_no}
+                        onClick={() => {
+                          Modal.confirm({
+                            title: "回滚到 v" + v.version_no + "？",
+                            content: "会用该版本快照覆盖当前场景内容（版本号 +1），并重过协议/元素/重名门。",
+                            okText: "回滚", cancelText: "取消",
+                            onOk: () => restoreVersion(versionsFor, v.version_no),
+                          });
+                        }}>回滚</Button>
+                      <Button size="small" type="link" danger
+                        data-testid={"ui-scenario-version-delete-" + v.version_no}
+                        onClick={() => void deleteVersion(versionsFor, v.version_no)}>删除</Button>
+                    </Space>
+                  ) : null
+                ) },
+              ]} />
+          )}
+        </div>
+      </ModalShell>
+
+      {/* 0134：行内定时任务（主体类型 ui_scenario 与对象定死；抽屉自拉候选） */}
+      <ScheduleTaskDrawer open={scheduleRow !== null} editing={null} projectId={pid}
+        lockedSubject={{ type: "ui_scenario", subjectId: scheduleRow?.id ?? null }}
+        onClose={() => setScheduleRow(null)}
+        onSaved={() => setScheduleRow(null)} />
 
       {dbgOpen && (
         <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}

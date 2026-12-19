@@ -5,7 +5,7 @@
 // G07 起本页只有两个写口：**新建**走 PerfCreateTabs 四来源页签（手动 / 从接口用例转换 /
 // 从场景创建 / 导入 JMX），**编辑**走本页原来的弹窗。原弹窗的"新建"那一档已删——同一件事
 // 留两条路径，用户无法判断哪条是正门，两个表单也会各自漂移。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 // D600：创建人筛选要画人名，而列表行只带 created_by（用户 id）——成员表是名字的来源。
 // 三态（加载中/拉挂/就绪）用 shared/ownerName 的 MemberLookup，别在本页另写一份。
@@ -26,6 +26,7 @@ import ReferencesDrawer from "../ui/ReferencesDrawer";
 // D598：行内「定时任务」入口——与定时任务管理页共用 ui/ScheduleTaskDrawer.tsx（lockedSubject
 // 形态：主体类型 perf_case 与对象定死，抽屉自拉候选名单）。
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
+import InlineSchedule, { type InlineScheduleHandle } from "./performance/InlineSchedule";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
@@ -259,6 +260,9 @@ function Workbench() {
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
+  const canSchedCreate = can(perms, "schedule:task:create");
+  const canSchedUpdate = can(perms, "schedule:task:update");
+  const canSchedRead = can(perms, "schedule:task:read");
   const [editing, setEditing] = useState<PerfCase | null>(null);
   // 0129：编辑弹窗三段页签（基本配置默认激活，既有 perf-form-* 仍在首屏）；
   // 负载/高级配置用受控 state，只有真的改过（dirty）才把整键发进 PATCH，
@@ -278,6 +282,9 @@ function Workbench() {
   const [refsRow, setRefsRow] = useState<PerfCase | null>(null);
   // D598：行内定时任务抽屉的目标行（null = 关）。open 只认它是否为空，不另设布尔。
   const [scheduleRow, setScheduleRow] = useState<PerfCase | null>(null);
+  // 0134：编辑弹窗「定时配置」内联表单（保存用例时一起提交定时任务创建/更新）。
+  const inlineSchedRef = useRef<InlineScheduleHandle>(null);
+  const bootEditRef = useRef(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -498,6 +505,22 @@ function Workbench() {
     setEditing(c);
   }
 
+  // 0134：/?edit=<id> 直达编辑（性能首页「最近用例」与首页定时明细的链接落点）。
+  // 只认首次进入：之后用户关掉弹窗不再被 URL 强行重开；同一 id 刷新后不再触发。
+  useEffect(() => {
+    const id = sp.get("edit");
+    if (!id || bootEditRef.current || !pid) return;
+    bootEditRef.current = true;
+    let alive = true;
+    void (async () => {
+      try {
+        const c = await perfApi.get(id, pid);
+        if (alive) setEditing(c);
+      } catch { /* client 已 toast；允许后续手动重试 */ if (alive) bootEditRef.current = false; }
+    })();
+    return () => { alive = false; };
+  }, [sp, pid]);
+
   /** 两个脚部按钮（保存 / 保存并执行）共用的那一条提交路径（F-16 ②）。
    *
    * 参数化而不是复制一份「保存并执行」：先例是 functionalCases.tsx:242 的
@@ -557,7 +580,10 @@ function Workbench() {
           ...(advDirty ? { advanced_config: advCfg, advanced_config_set: true } : {}),
         };
         await perfApi.update(target.id, payload);
-        message.success("已保存");
+        // 0134：内联定时配置随用例保存一起落地（未开启则不触碰定时任务）。
+        const sr = await inlineSchedRef.current?.commit(target.id, d.name);
+        if (sr && !sr.ok) message.warning("用例已保存，但定时配置未保存：" + (sr.error ?? "未知原因"));
+        else message.success("已保存");
       }
       setEditing(null);
       void reload();
@@ -1216,6 +1242,17 @@ function Workbench() {
               children: (
                 <AdvancedConfigEditor value={advCfg} testId="perf-adv"
                   onChange={(v) => { setAdvCfg(v); setAdvDirty(true); }} />
+              ),
+            },
+            {
+              // 0134：内联定时配置（cron/启停/通知渠道）。forceRender 保证切页签不丢草稿、
+              // 保存时 ref 始终已挂载；已有定时任务在打开弹窗时读取回填。
+              key: "schedule", label: "定时配置", forceRender: true,
+              children: (
+                <InlineSchedule ref={inlineSchedRef} projectId={pid}
+                  subjectId={editing?.id ?? null}
+                  canRead={canSchedRead} canCreate={canSchedCreate} canUpdate={canSchedUpdate}
+                  testIdPrefix="perf-inline" />
               ),
             },
           ]} />

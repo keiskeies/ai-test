@@ -43,6 +43,8 @@ export type UiElementListRow = UiElementOut & { updated_by_name?: string | null 
 export type UiCaseListRow = UiCaseOut & UiCaseSceneFields & {
   updated_by_name?: string | null;
   env_name?: string | null;
+  /** 0134：标签（NULL = 没打过，与 [] 两态可分辨）。生成物缺此字段，手写补形状。 */
+  tags?: string[] | null;
 };
 
 // G04 场景字段（browser / performance_mode / variables / suite_id + 回填的 suite_name）：
@@ -52,7 +54,10 @@ export type UiCaseListRow = UiCaseOut & UiCaseSceneFields & {
 // （type-only import，两文件无运行期依赖，不产生环）；Optional 是因为生成物半边同样不知
 // 道它们的存在——消费端要把「后端没给」与「后端给了 null」分开谈时，得先看字段在不在。
 export type UiCaseSceneFields = Partial<CaseSceneState> & { suite_name?: string | null };
-export type UiCaseDetailRow = UiCaseOut & UiCaseSceneFields & { updated_by_name?: string | null };
+export type UiCaseDetailRow = UiCaseOut & UiCaseSceneFields & {
+  updated_by_name?: string | null;
+  tags?: string[] | null;
+};
 
 const enc = encodeURIComponent;
 
@@ -229,7 +234,88 @@ export interface UiElementImportCommitOut {
   notes: string[];
 }
 
+// ── 0134：元素操作日志 / 版本回滚 / 批量编辑复制 / Excel（手写镜像后端 schemas）──
+export interface UiElementLogItem {
+  id: string;
+  element_id: string;
+  version_no: number;
+  action: string;
+  snapshot: Record<string, unknown> | null;
+  actor_id: string | null;
+  actor_name: string | null;
+  created_at: string | null;
+}
+export interface UiElementLogsOut { items: UiElementLogItem[]; total: number }
+export interface UiExcelFileOut {
+  filename: string;
+  media_type: string;
+  content: string;
+  notes: string[];
+}
+export interface UiElementExcelPreviewItem {
+  index: number;
+  element_id: string | null;
+  action: "update" | "create";
+  name: string;
+  target_name: string;
+  changes: string[];
+  issues: string[];
+}
+export interface UiElementExcelPreviewOut {
+  total: number;
+  update_count: number;
+  create_count: number;
+  invalid_count: number;
+  items: UiElementExcelPreviewItem[];
+  notes: string[];
+}
+export interface UiElementExcelCommitOut {
+  updated: number;
+  created: number;
+  element_ids: string[];
+  names: string[];
+  notes: string[];
+}
+
 export const uiApi = {
+  /** 0134：元素操作日志 + 版本快照（按版本号倒序）。 */
+  elementLogs: (projectId: string, elementId: string) =>
+    get<UiElementLogsOut>("/ui-elements/" + enc(elementId) + "/logs?" +
+      qs({ project_id: projectId }), { silent: true }),
+
+  /** 0134：回滚元素到指定版本快照（复用更新门：重名/引用硬拦）。 */
+  restoreElementVersion: (projectId: string, elementId: string, versionNo: number) =>
+    post<UiElementOut>("/ui-elements/" + enc(elementId) + "/restore-version",
+      { project_id: projectId, version_no: versionNo }),
+
+  /** 0134：批量编辑元素（定位类型/表达式/备注/模块/可见性；至少一个字段）。 */
+  batchUpdateElements: (body: Record<string, unknown>) =>
+    post<{ updated: number }>("/ui-elements/batch-update", body),
+
+  /** 0134：批量复制元素（副本名服务端自动避让；三态落点 module_set）。 */
+  batchCopyElements: (body: Record<string, unknown>) =>
+    post<{ copied: number; element_ids: string[]; names: string[] }>(
+      "/ui-elements/batch-copy", body),
+
+  /** 0134：下载元素 Excel 模板（base64 xlsx）。 */
+  elementExcelTemplate: (projectId: string) =>
+    post<UiExcelFileOut>("/ui-elements/excel-template", { project_id: projectId }),
+
+  /** 0134：导出元素 Excel（ids 省略 = 全量可见非回收）。 */
+  exportElementsExcel: (projectId: string, elementIds?: string[]) =>
+    post<UiExcelFileOut>("/ui-elements/excel-export",
+      { project_id: projectId, ...(elementIds ? { element_ids: elementIds } : {}) }),
+
+  /** 0134：Excel 导入预览（只读；逐行判定更新/新增与问题）。 */
+  previewElementsExcel: (projectId: string, content: string, filename: string) =>
+    post<UiElementExcelPreviewOut>("/ui-elements/excel-import-preview",
+      { project_id: projectId, content, filename }),
+
+  /** 0134：Excel 导入提交（有问题行整批 422，一条不写）。 */
+  commitElementsExcel: (projectId: string, content: string, filename: string) =>
+    post<UiElementExcelCommitOut>("/ui-elements/excel-import-commit",
+      { project_id: projectId, content, filename }),
+
   /** 元素列表（recycled=true 只看回收站；used_by=未回收 UI 用例引用数，与删除拦截同源；
    *  页码模式带 current+size，与 cursor 互斥；
    *  updated_by_name 见上方 UiElementListRow 注释——回收站「删除人」列读它）。
@@ -374,6 +460,14 @@ export const uiApi = {
     post<{ updated: number }>("/ui-cases/batch-update", body),
 
   /**
+   * 0134：当前页 UI 用例的「定时」批量投影（POST /ui-cases/schedule-batch）。
+   * 只读投影，一页一次请求；subject_type=ui_case 在 schedule 白名单内，有定时即出数。
+   */
+  caseScheduleBatch: (projectId: string, caseIds: string[]) =>
+    post<{ items: { case_id: string; schedule_total: number; schedule_enabled: number; cron: string | null }[] }>(
+      "/ui-cases/schedule-batch", { project_id: projectId, case_ids: caseIds }),
+
+  /**
    * D679 导出 UI 用例为快照 JSON（读类动作，后端函数体零写库）。
    * `caseIds` 省略 = 项目内全部非回收**且对调用者可见**的用例（后端 UiCaseExportIn 的
    * case_ids 缺省语义），所以这一腿**整键不发**而不是发空数组——空数组会被读成
@@ -420,4 +514,8 @@ export const uiApi = {
   moduleTree: (projectId: string, includeRecycled = false) =>
     get<{ tree: UiModuleNode[]; recycled: UiModuleNode[] }>(
       "/ui-modules?" + qs({ project_id: projectId, include_recycled: includeRecycled })),
+
+  /** 0134：同级模块排序（ids 的先后即同一父级下兄弟节点的新顺序）。 */
+  sortModules: (projectId: string, ids: string[]) =>
+    post<{ updated: number }>("/ui-modules/sort", { project_id: projectId, ids }),
 };

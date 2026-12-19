@@ -24,9 +24,12 @@ passed/failed/error 三值，**没有 running 态**，所以这里如实回 runn
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+from celery import Celery
+from celery.schedules import crontab
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import column, func, select, table, text
 
 from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
@@ -48,6 +51,36 @@ WEEK_SECONDS = 7 * 24 * 3600
 # **不是**列表页首屏数（列表页是 20）——首页答「刚才动过什么」，列表页答「全部」，
 # 两者条数本就不同尺，各自在 note 里说明。
 RECENT_LIMIT = 5
+# 首页定时任务明细表最多画 20 行 = 列表页默认页大小（ListPager 档位表 20/50/100）：
+# 首页是「一眼看完」的摘要，超过一页就应该去 /schedules 看全量。
+HOME_SCHEDULE_LIMIT = 20
+# 与 schedule/cron.py 的 DISPLAY_TZ 同值（§3.4-6 展示时区口径）。就地重述不 import：
+# 契约 1 禁止 performance import schedule（schedule 是别的模块）。
+_DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
+# crontab 的 tz 解析需要一个 app 上下文；显式桩（不接 broker），口径同 schedule/cron.py。
+_CRON_APP = Celery("testpilot-perf-home-cron")
+_CRON_APP.conf.timezone = "UTC"
+# app_user 表名反射取人名（契约 1 禁 import iam；与 element_services.APP_USER 同法）。
+APP_USER = table("app_user", column("id"), column("name"))
+
+
+def _next_run_iso(cron: str, base: datetime) -> str | None:
+    """下次触发时刻（ISO，Shanghai 日历）；cron 坏了/段数不对 → None（不拖垮首页）。
+
+    算法逐句照 schedule/cron.py 的 next_fire_times：5 段按关键字映射（位置参数序与标准
+    段序不同，celery 会静默错排），取 remaining_delta 的 start + ffwd。
+    """
+    parts = (cron or "").split()
+    if len(parts) != 5:
+        return None
+    minute, hour, dom, month, dow = parts
+    try:
+        c = crontab(minute=minute, hour=hour, day_of_month=dom, month_of_year=month,
+                    day_of_week=dow, app=_CRON_APP)
+        start, ends_in, _now = c.remaining_delta(base if base.tzinfo else base.replace(tzinfo=UTC))
+        return (start + ends_in).astimezone(_DISPLAY_TZ).isoformat()
+    except Exception:  # noqa: BLE001 — 坏 cron 在首页只降级为「下次执行不可算」
+        return None
 
 
 def _default_state() -> PerfHomeSectionState:
@@ -71,6 +104,8 @@ class PerfHomeCasesOut(BaseModel):
     total: int = 0                  # 在库用例（normal），谓词同 /performance-cases 列表
     recycled: int = 0               # 回收站（列表 recycled=true 那条轴）
     jmx: int = 0                    # source='jmx' 的用例（0095 三态之一，E1 导入后才有数）
+    # 0134：贡献热力图（按 perf_case.created_at 的 UTC 日计数，近 28 天，只含有创建的日）。
+    created_calendar: list[PerfHomeCalendarDay] = Field(default_factory=list)
     note: str = ("总数谓词同用例列表：项目内 normal + 可见性；不含回收站。"
                  "perf_case 没有 owner 列，可见性尺 = 管理员全见 / 其余只看 project_public 行")
 
@@ -97,28 +132,48 @@ class PerfHomeRunningOut(BaseModel):
                  "没有 running 态可列——这里不画 0（0 也是编的）")
 
 
+class PerfHomeScheduleItem(BaseModel):
+    """首页定时任务明细一行（0134，对齐 MS 性能首页 ScheduleList）。"""
+
+    id: str
+    name: str
+    subject_id: str
+    cron: str
+    enabled: bool = False
+    updated_at: str | None = None
+    # 下次执行时刻（ISO，Shanghai 日历）；停用/坏 cron/算不出 → None（不编时间）
+    next_run_at: str | None = None
+
+
 class PerfHomeSchedulesOut(BaseModel):
     state: PerfHomeSectionState = Field(default_factory=_default_state)
     total: int = 0                  # 绑定性能用例的定时任务（含停用）
     enabled: int = 0                # 启用中（schedules 列表 enabled=1 轴）
-    note: str = "表名 SQL 读 schedule_task（契约 1），谓词同定时列表按 perf_case 主体筛选"
+    # 0134：明细表（按更新时间倒序最多 HOME_SCHEDULE_LIMIT 条；总数仍看 total）
+    items: list[PerfHomeScheduleItem] = Field(default_factory=list)
+    note: str = ("表名 SQL 读 schedule_task（契约 1），谓词同定时列表按 perf_case 主体筛选；"
+                 "明细按更新时间倒序取前 20 条，启停开关写走定时任务端点，本页只读")
 
 
 class PerfHomeRecentCase(BaseModel):
-    """D618：最近更新的压测用例一行。"""
+    """D618：最近更新的压测用例一行。0134：补状态与来源（MS 列表列）。"""
 
     id: str
     name: str
     updated_at: str | None = None
+    status: str = "normal"
+    source: str = "request"
 
 
 class PerfHomeRecentRun(BaseModel):
-    """D618：最近生成的压测报告一行。"""
+    """D618：最近生成的压测报告一行。0134：补触发方式与创建人（MS 列表列）。"""
 
     id: str
     case_name: str
     status: str
     created_at: str | None = None
+    trigger_source: str | None = None
+    created_by_name: str | None = None
 
 
 class PerfHomeRecentCasesOut(BaseModel):
@@ -202,6 +257,17 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
         out.cases.total = await _count("normal")
         out.cases.recycled = await _count("recycled")
         out.cases.jmx = await _count("normal", jmx=True)
+        # 0134：测试创建热力图（近 CALENDAR_DAYS 天，UTC 日切，只回有创建的日）。
+        cal_since_c = (datetime.now(UTC).replace(tzinfo=None)
+                       .replace(hour=0, minute=0, second=0, microsecond=0)
+                       - timedelta(days=CALENDAR_DAYS - 1))
+        made_rows = (await db.execute(
+            select(func.date(PerfCase.created_at), func.count()).where(
+                PerfCase.project_id == pid, PerfCase.created_at >= cal_since_c,
+                _case_visible(ctx))
+            .group_by(func.date(PerfCase.created_at)))).all()
+        out.cases.created_calendar = [PerfHomeCalendarDay(day=str(d), count=int(n))
+                                      for d, n in sorted(made_rows, key=lambda x: str(x[0]))]
 
     # ── 段② 报告概览 + 日历（进门位已保证 performance:report:read）──
     rows = (await db.execute(
@@ -240,13 +306,29 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
         if row is not None:
             out.schedules.total = int(row[0])
             out.schedules.enabled = int(row[1])
+        sched_rows = (await db.execute(text(
+            "SELECT id, name, subject_id, cron, enabled, updated_at FROM schedule_task "
+            "WHERE project_id = :p AND subject_type = 'perf_case' "
+            "ORDER BY updated_at DESC, id DESC LIMIT :lim"),
+            {"p": pid, "lim": HOME_SCHEDULE_LIMIT})).all()
+        now = datetime.now(UTC)
+        for sr in sched_rows:
+            upd = sr[5]
+            upd_iso = _iso(upd) if isinstance(upd, datetime) else (str(upd) if upd else None)
+            out.schedules.items.append(PerfHomeScheduleItem(
+                id=str(sr[0]), name=str(sr[1] or ""), subject_id=str(sr[2] or ""),
+                cron=str(sr[3] or ""), enabled=bool(sr[4]),
+                updated_at=upd_iso,
+                next_run_at=(_next_run_iso(str(sr[3] or ""), now) if bool(sr[4]) else None),
+            ))
 
     # ── D618 段⑤ 最近用例（与段①同权限位，同一把尺上的最近一段）──
     # 谓词照段①：project + status='normal' + 可见性。只是排序换成 updated_at 倒序、
     # 裁到 RECENT_LIMIT。**不另起一把尺**——首页两处说同一个数集才对。
     if match_perm(ctx.perms, "performance:case:read"):
         cs = (await db.execute(
-            select(PerfCase.id, PerfCase.name, PerfCase.updated_at)
+            select(PerfCase.id, PerfCase.name, PerfCase.updated_at, PerfCase.status,
+                   PerfCase.source)
             .where(PerfCase.project_id == pid, PerfCase.status == "normal",
                    _case_visible(ctx))
             # updated_at 倒序 + id 兜底：同秒内 created 的行 updated_at 相同，
@@ -255,17 +337,24 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
             .limit(RECENT_LIMIT)
         )).all()
         out.recent_cases.items = [PerfHomeRecentCase(
-            id=r[0], name=r[1], updated_at=_iso(r[2])) for r in cs]
+            id=r[0], name=r[1], updated_at=_iso(r[2]),
+            status=str(r[3] or "normal"), source=str(r[4] or "request")) for r in cs]
     else:
         out.recent_cases.state = _no_perm("performance:case:read")
 
     # ── D618 段⑥ 最近报告（进门位已保证 report:read，无需再判）──
     rs = (await db.execute(
-        select(PerfRun.id, PerfRun.case_name, PerfRun.status, PerfRun.created_at)
+        select(PerfRun.id, PerfRun.case_name, PerfRun.status, PerfRun.created_at,
+               PerfRun.trigger_source, PerfRun.created_by)
         .where(PerfRun.project_id == pid)
         .order_by(PerfRun.created_at.desc(), PerfRun.id.desc())
         .limit(RECENT_LIMIT)
     )).all()
+    U = APP_USER
+    uids = sorted({r[5] for r in rs if r[5]})
+    names = ({u[0]: u[1] for u in (await db.execute(
+        select(U.c.id, U.c.name).where(U.c.id.in_(uids)))).all()} if uids else {})
     out.recent_runs.items = [PerfHomeRecentRun(
-        id=r[0], case_name=r[1] or "", status=str(r[2]), created_at=_iso(r[3])) for r in rs]
+        id=r[0], case_name=r[1] or "", status=str(r[2]), created_at=_iso(r[3]),
+        trigger_source=r[4], created_by_name=names.get(r[5] or "")) for r in rs]
     return out

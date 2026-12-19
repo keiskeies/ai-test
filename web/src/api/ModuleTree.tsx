@@ -14,8 +14,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Dropdown, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
-  DeleteOutlined, EditOutlined, FolderClosedOutlined, MoreOutlined,
-  PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, FolderClosedOutlined,
+  MoreOutlined, PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
 } from "../ui/icons";
 import { patch, post } from "../api/client";
 import { purgeDetachedClauses, type PurgeReceipt } from "../shared/moduleTree";
@@ -96,6 +96,53 @@ interface Props {
   protocol?: string | null;
   protocolOptions?: { value: string; label: string; enabled: boolean; batch: string }[];
   onProtocolChange?: (v: string | null) => void;
+  /** 0134：模块移动（改父级，PATCH parent_id）与同级排序（POST {apiBase}/sort）。
+   *  默认关——只有后端真有 /sort 与业务确需的两棵树（UI 模块树）打开，老调用方零变化。 */
+  allowMove?: boolean;
+  allowSort?: boolean;
+}
+
+/** 树内按父级找兄弟（排序用）：返回兄弟数组与命中下标；找不到 = null。 */
+function siblingsOf(ns: ModNode[], id: string): { sibs: ModNode[]; idx: number } | null {
+  const walk = (list: ModNode[]): { sibs: ModNode[]; idx: number } | null => {
+    const i = list.findIndex((n) => n.id === id);
+    if (i >= 0) return { sibs: list, idx: i };
+    for (const n of list) {
+      const hit = walk(n.children);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(ns);
+}
+
+/** 树 → 下拉候选（全路径 A / B），跳过 exclude 节点的整棵子树（移动时不能选自己/子孙）。 */
+function parentOptions(ns: ModNode[], excludeId: string | null): { value: string; label: string }[] {
+  const skip = new Set<string>();
+  const collect = (n: ModNode): void => { skip.add(n.id); n.children.forEach(collect); };
+  const find = (list: ModNode[]): ModNode | null => {
+    for (const n of list) {
+      if (n.id === excludeId) return n;
+      const hit = find(n.children);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  if (excludeId) {
+    const hit = find(ns);
+    if (hit) collect(hit);
+  }
+  const out: { value: string; label: string }[] = [{ value: "__root__", label: "根目录" }];
+  const walk = (list: ModNode[], prefix: string): void => {
+    for (const n of list) {
+      if (skip.has(n.id)) continue;
+      const label = prefix ? prefix + " / " + n.name : n.name;
+      out.push({ value: n.id, label });
+      walk(n.children, label);
+    }
+  };
+  walk(ns, "");
+  return out;
 }
 
 type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: string; id?: string };
@@ -142,6 +189,9 @@ export default function ModuleTree(p: Props) {
   const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
+  // 0134：移动模块（选父级 → PATCH parent_id）
+  const [move, setMove] = useState<{ id: string; name: string; parent: string | null } | null>(null);
+  const [moveTo, setMoveTo] = useState("__root__");
   // 展开态受控：`defaultExpandAll` 只在**首次挂载**生效，而本组件的 treeData 是父组件
   // 异步 load 后才到货的（首帧 nodes=[]）——那一下 defaultExpandAll 展开的是空树，
   // 数据一到全折叠，子模块根本看不见（D303 落测试时实测）。null = 用户还没动过，
@@ -194,6 +244,33 @@ export default function ModuleTree(p: Props) {
     } catch { /* toast */ }
   }
 
+  async function submitMove(): Promise<void> {
+    if (!move) return;
+    const parentId = moveTo === "__root__" ? null : moveTo;
+    if (parentId === (move.parent ?? "__root__")) { setMove(null); return; }
+    try {
+      await patch(base + "/" + move.id, { project_id: p.projectId, parent_id: parentId });
+      message.success("模块已移动");
+      setMove(null);
+      p.onChanged();
+    } catch { /* toast 已由 client 弹（成环 400 / 重名 409 原话） */ }
+  }
+
+  /** 0134：同级上移/下移一位（POST {base}/sort：ids 的先后即新顺序）。 */
+  async function shiftSibling(id: string, dir: -1 | 1): Promise<void> {
+    const hit = siblingsOf(nodes, id);
+    if (!hit) return;
+    const next = hit.idx + dir;
+    if (next < 0 || next >= hit.sibs.length) return;
+    const ids = hit.sibs.map((n) => n.id);
+    ids.splice(next, 0, ids.splice(hit.idx, 1)[0]);
+    try {
+      await post(base + "/sort", { project_id: p.projectId, ids });
+      message.success("顺序已保存");
+      p.onChanged();
+    } catch { /* toast */ }
+  }
+
   async function submitPurge(): Promise<void> {
     if (!purge) return;
     setPurging(true);
@@ -235,6 +312,31 @@ export default function ModuleTree(p: Props) {
   /** 行内动作：MS 的三枚图标（重命名 / 新建子模块 / 删除），只在悬停时显形。 */
   const rowActions = (m: ModNode): ReactNode => (
     <span className="tp-modtree-actions" onClick={(e) => e.stopPropagation()}>
+      {p.allowSort && p.canManage && !p.inRecycled && (
+        <Tooltip title="上移">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"上移-" + m.name}
+            data-testid={"module-up-" + m.name} icon={<ArrowUpOutlined />}
+            onClick={(e) => { e.stopPropagation(); void shiftSibling(m.id, -1); }} />
+        </Tooltip>
+      )}
+      {p.allowSort && p.canManage && !p.inRecycled && (
+        <Tooltip title="下移">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"下移-" + m.name}
+            data-testid={"module-down-" + m.name} icon={<ArrowDownOutlined />}
+            onClick={(e) => { e.stopPropagation(); void shiftSibling(m.id, 1); }} />
+        </Tooltip>
+      )}
+      {p.allowMove && p.canManage && !p.inRecycled && (
+        <Tooltip title="移动到">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"移动-" + m.name}
+            data-testid={"module-move-" + m.name} icon={<MoreOutlined />}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMove({ id: m.id, name: m.name, parent: m.parent_id });
+              setMoveTo(m.parent_id ?? "__root__");
+            }} />
+        </Tooltip>
+      )}
       {p.canManage && (
         <Tooltip title="重命名">
           <Button className="tp-modtree-act" type="text" size="small" aria-label={"重命名-" + m.name}
@@ -506,6 +608,16 @@ export default function ModuleTree(p: Props) {
         <Input data-testid="module-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </ModalShell>
+
+      {/* 0134：移动模块（改父级；成环 400 / 同层级重名 409 原话由 client 弹） */}
+      <Modal centered open={move !== null} title={"移动模块「" + (move?.name ?? "") + "」"}
+        okText="移动" cancelText="取消" destroyOnHidden
+        okButtonProps={{ "data-testid": "module-move-ok" }}
+        onOk={() => void submitMove()} onCancel={() => setMove(null)}>
+        <Select data-testid="module-move-parent" style={{ width: "100%" }}
+          showSearch optionFilterProp="label" value={moveTo} onChange={setMoveTo}
+          options={parentOptions(p.inRecycled ? p.recycled : p.tree, move?.id ?? null)} />
+      </Modal>
     </div>
   );
 }

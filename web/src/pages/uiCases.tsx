@@ -12,7 +12,7 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, MoreOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import EditorField from "../ui/EditorField";
@@ -70,6 +70,7 @@ import type { Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
 // F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
 import PlanPickerModal from "../ui/PlanPickerModal";
+import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 
 type Row = UiCaseListRow;
 
@@ -120,6 +121,10 @@ const UI_CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "suite", label: "所属套件" },
   { key: "owner", label: "负责人", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
+  // 0134：步骤数 / 标签 / 定时——首屏已顶格 8 列，三列一律 defaultHidden，列设置里勾得回来。
+  { key: "step", label: "步骤数", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
+  { key: "schedule", label: "定时", defaultHidden: true },
 ];
 
 // F-14 窄屏收列（口径同 api.tsx / scenes.tsx：那两个文件在 ≤1439 时各收 2 列，本站原先不收）。
@@ -200,6 +205,8 @@ function CasesList() {
   // 在树上只有「重命名」与拖拽入口时才是必需——本页树不提供拖拽，故不单独门）。
   const canModCreate = can(perms, "ui:module:create");
   const canModDelete = can(perms, "ui:module:delete");
+  // 0134：行级定时入口写门（与 ScheduleTaskDrawer 同尺：建/改任一即可）。
+  const canSchedule = can(perms, "schedule:task:read") || can(perms, "schedule:task:create");
   // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
   // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
@@ -214,6 +221,9 @@ function CasesList() {
   // D213：高级搜索条件 + 列偏好。条件与回收站/模块等顶层开关并行（后端同一个 WHERE）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_case", UI_CASE_COL_CHOICES.map((c) => c.key));
+  // 0134：行级定时抽屉的当前行；scheduleMap 是当前页的定时投影（POST /ui-cases/schedule-batch）。
+  const [scheduleRow, setScheduleRow] = useState<Row | null>(null);
+  const [scheduleMap, setScheduleMap] = useState<Record<string, { total: number; enabled: number; cron: string | null }>>({});
   // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
   const narrowCols = useNarrowColumns();
   // D303：模块树（/ui-modules 五端点早已落地，前端此前零使用——端点存在而界面没入口）。
@@ -369,6 +379,22 @@ function CasesList() {
       setShownRecycled(q.inRecycled);
     },
   });
+
+  // 0134：当前页定时投影（批量读，一页一次请求）。失败保持空表——列显示「无定时」之外
+  // 还有「未取到」态，不能用空表冒充「确实没定时」。
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
+  useEffect(() => {
+    if (!canRead || rows.length === 0) { setScheduleMap({}); setScheduleLoaded(false); return; }
+    let cancelled = false;
+    uiApi.caseScheduleBatch(pid, rows.map((r) => r.id)).then((res) => {
+      if (cancelled) return;
+      const m: Record<string, { total: number; enabled: number; cron: string | null }> = {};
+      for (const it of res.items) m[it.case_id] = { total: it.schedule_total, enabled: it.schedule_enabled, cron: it.cron ?? null };
+      setScheduleMap(m);
+      setScheduleLoaded(true);
+    }).catch(() => { if (!cancelled) { setScheduleMap({}); setScheduleLoaded(false); } });
+    return () => { cancelled = true; };
+  }, [canRead, pid, rows]);
 
   // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
   async function moveTo(fromId: string, toId: string): Promise<void> {
@@ -1000,6 +1026,29 @@ function CasesList() {
             {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
           </Typography.Text>) : <span>—</span>) },
     ] : []),
+    // 0134：步骤数 / 标签 / 定时（均 defaultHidden，见 UI_CASE_COL_CHOICES）。
+    { title: "步骤数", key: "step", width: 80, defaultHidden: true, render: (_, r) => (
+      <span data-testid={"ui-case-steps-" + r.id}>{r.step_count ?? 0}</span>) },
+    { title: "标签", key: "tags", width: 150, defaultHidden: true, render: (_, r) => {
+      const tags = r.tags ?? [];
+      if (tags.length === 0) return <Typography.Text type="secondary">未打标签</Typography.Text>;
+      return <span data-testid={"ui-case-tags-" + r.id} style={{ display: "inline-flex", flexWrap: "wrap", gap: 4 }}>
+        {tags.map((t) => <Tag key={t} data-testid={"ui-case-tag-" + r.id + "-" + t}>{t}</Tag>)}
+      </span>;
+    } },
+    { title: "定时", key: "schedule", width: 130, defaultHidden: true, render: (_, r) => {
+      const sch = scheduleMap[r.id];
+      if (!sch || sch.total === 0) {
+        return <Typography.Text type="secondary" data-testid={"ui-case-schedule-" + r.id}>
+          {scheduleLoaded ? "无定时" : "—"}</Typography.Text>;
+      }
+      const label = sch.cron ? sch.cron : (sch.enabled + "/" + sch.total + " 启用");
+      return <Tooltip title={"共 " + sch.total + " 条定时任务，启用 " + sch.enabled + " 条"}>
+        <span data-testid={"ui-case-schedule-" + r.id}>
+          <StatusDot tone={sch.enabled > 0 ? "ok" : "muted"}>{label}</StatusDot>
+        </span>
+      </Tooltip>;
+    } },
     // key 保持本站的 "priority"（场景/设备两站是 "prio"）：统一 key 会把已存进
     // localStorage 的列偏好（tp.listCols.ui_case）判成未知列，用户的收起设置静默失效。
     assetPriorityColumn<Row>({ key: "priority" }),
@@ -1064,6 +1113,9 @@ function CasesList() {
           // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
           // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
           // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+          // 0134：行级定时任务（ui_case 主体已在 schedule 白名单内），打开共用抽屉。
+          ...(canSchedule ? [{ key: "schedule", label: "定时任务", testId: "ui-case-row-schedule",
+            onClick: () => setScheduleRow(r) }] : []),
           { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
           // D678：复制走**创建位**（后端 ui_case_copy 的 ctx.require 就是 ui:case:create），
           // 且只在正常视图出现——回收行点复制后端回 404「UI 用例不存在（在回收站）」
@@ -1622,6 +1674,12 @@ function CasesList() {
 
       {/* F-11 添加到测试计划：每页挂一次。挂上之后必须**清选择 + reload**——
           不清选择的话用户下一次点批量会以为没挂上、再挂一遍，然后挨一句「已在计划中」。 */}
+      {/* 0134：行内定时任务——lockedSubject 锁定 ui_case；保存后刷新定时投影。 */}
+      <ScheduleTaskDrawer open={scheduleRow !== null} editing={null} projectId={pid}
+        lockedSubject={{ type: "ui_case", subjectId: scheduleRow?.id ?? null }}
+        onClose={() => setScheduleRow(null)}
+        onSaved={() => setScheduleRow(null)} />
+
       <PlanPickerModal open={planPickOpen} projectId={pid} perms={perms}
         subjectType="ui_case" subjectIds={selected} scope={selAll ? "all" : "page"}
         testId="ui-case-plan-pick"

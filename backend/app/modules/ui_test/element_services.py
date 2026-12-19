@@ -17,16 +17,29 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
+from io import BytesIO
 from typing import Any
 
+import openpyxl
+from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel
-from sqlalchemy import column, select, table
+from sqlalchemy import column, func, select, table
 
+from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.permissions import match_perm
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.ui_test import schemas
-from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement, UiModule
+from app.modules.ui_test.models import (
+    LOCATOR_TYPES,
+    STATUS_RECYCLED,
+    UiCase,
+    UiElement,
+    UiElementLog,
+    UiModule,
+)
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
@@ -121,6 +134,56 @@ async def _name_dup(db, project_id: str, name: str, exclude: str | None = None) 
         raise ApiError("conflict", "同名元素在回收站里占着名字：先恢复它，或者彻底删除它", 409,
                        {"name": name, "name_exists": True, "recycled": True})
     raise ApiError("conflict", "元素名已存在", 409, {"name": name, "name_exists": True})
+
+
+def _element_snapshot(e: UiElement) -> dict[str, Any]:
+    """版本/回滚用的元素可编辑字段副本（与 UiElementUpdateIn 的可写字段同表）。"""
+    return {
+        "name": e.name,
+        "locator_type": e.locator_type,
+        "locator": e.locator,
+        "comment": e.comment,
+        "module_id": e.module_id,
+        "project_public": e.project_public,
+    }
+
+
+async def _next_element_version(db, element_id: str) -> int:
+    v = (await db.execute(select(func.max(UiElementLog.version_no)).where(
+        UiElementLog.element_id == element_id))).scalar()
+    return int(v or 0) + 1
+
+
+async def _log_element(db, ctx, e: UiElement, action: str) -> None:
+    """落一条元素操作日志/版本快照（0134）。调用方负责 flush（拿到 id）与 commit。"""
+    db.add(UiElementLog(
+        project_id=e.project_id, element_id=e.id,
+        version_no=await _next_element_version(db, e.id),
+        action=action, snapshot=_element_snapshot(e),
+        actor_id=ctx.user_id, actor_name=ctx.user_name or ctx.user_id,
+    ))
+
+
+async def _module_paths(db, project_id: str) -> tuple[dict[str, str], dict[str, str | None]]:
+    """UI 模块 id → 全路径（A/B/C，仅正常节点）与反向 path → id（Excel 导入导出用）。"""
+    rows = (await db.execute(select(UiModule).where(
+        UiModule.project_id == project_id, UiModule.status != STATUS_RECYCLED))).scalars().all()
+    by_id = {m.id: (m.parent_id, m.name) for m in rows}
+
+    def path_of(mid: str | None) -> str:
+        parts: list[str] = []
+        seen: set[str] = set()
+        cur: str | None = mid
+        while cur and cur in by_id and cur not in seen:
+            seen.add(cur)
+            parent, name = by_id[cur]
+            parts.append(str(name))
+            cur = str(parent) if parent else None
+        return "/".join(reversed(parts))
+
+    paths = {mid: path_of(mid) for mid in by_id}
+    reverse = {v: k for k, v in paths.items()}
+    return paths, reverse
 
 
 async def _scan_element_refs(db, project_id: str,
@@ -274,6 +337,8 @@ async def ui_element_create(payload: schemas.UiElementCreateIn, ctx) -> schemas.
                   comment=payload.comment, owner_id=ctx.user_id,
                   project_public=payload.project_public, updated_by=ctx.user_id)
     ctx.db.add(e)
+    await ctx.db.flush()
+    await _log_element(ctx.db, ctx, e, "create")
     await ctx.db.commit()
     return _el_out(e)
 
@@ -337,6 +402,7 @@ async def ui_element_update(payload: schemas.UiElementUpdateIn, ctx) -> schemas.
     if payload.project_public is not None:
         e.project_public = payload.project_public
     e.updated_by = ctx.user_id
+    await _log_element(ctx.db, ctx, e, "update")
     await ctx.db.commit()
     return _el_out(e)
 
@@ -405,6 +471,8 @@ async def ui_element_copy(payload: schemas.UiElementCopyIn, ctx) -> schemas.UiEl
         sort=0,
     )
     ctx.db.add(cp)
+    await ctx.db.flush()
+    await _log_element(ctx.db, ctx, cp, "copy")
     await ctx.db.commit()
     return _el_out(cp, used_by=0)
 
@@ -450,6 +518,7 @@ async def ui_element_delete(payload: schemas.UiElementGetIn, ctx) -> BaseModel:
     # 而这条软删恰恰是 A 按的钮（「删除时间」靠 updated_at 的 onupdate 自动跟上了，
     # 操作者不跟就是半对半错，比全错更难查）。
     e.updated_by = ctx.user_id
+    await _log_element(ctx.db, ctx, e, "delete")
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
 
@@ -477,6 +546,7 @@ async def ui_element_restore(payload: schemas.UiElementGetIn, ctx) -> schemas.Ui
         raise ApiError("conflict", "回收期间这个名字已经被另一个元素占用：先处理它再恢复", 409,
                        {"name": e.name, "name_exists": True})
     e.status = "normal"
+    await _log_element(ctx.db, ctx, e, "restore")
     await ctx.db.commit()
     return _el_out(e)
 
@@ -507,6 +577,7 @@ async def ui_element_purge(payload: schemas.UiElementPurgeIn, ctx) -> BaseModel:
     if payload.confirm_name != e.name:
         raise ApiError("name_mismatch", "确认名称与元素名不一致，未删除", 409, {"element_id": e.id})
     await _guard_delete(ctx.db, ctx, payload.project_id, e, action="彻底删除后引用它的用例永久损坏")
+    await _log_element(ctx.db, ctx, e, "purge")
     await ctx.db.delete(e)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
@@ -728,6 +799,9 @@ async def ui_element_import_commit(payload: schemas.UiElementImportIn,
                    project_public=e.project_public, updated_by=ctx.user_id, sort=0)
         ctx.db.add(el)
         created.append(el)
+    await ctx.db.flush()
+    for el in created:
+        await _log_element(ctx.db, ctx, el, "import")
     await ctx.db.commit()  # 唯一的 commit 点
     notes: list[str] = []
     if renamed:
@@ -739,3 +813,568 @@ async def ui_element_import_commit(payload: schemas.UiElementImportIn,
         imported=len(created), element_ids=[el.id for el in created],
         names=[it.target_name for it in plan["items"]],
         renamed=renamed, cleared_modules=cleared_modules, notes=notes)
+
+
+# ═══════════════════════ 0134：元素操作日志 / 版本回滚 ═══════════════════════
+def _log_out(lg: UiElementLog) -> schemas.UiElementLogOut:
+    return schemas.UiElementLogOut(
+        id=lg.id, element_id=lg.element_id, version_no=lg.version_no, action=lg.action,
+        snapshot=lg.snapshot, actor_id=lg.actor_id, actor_name=lg.actor_name,
+        created_at=schemas.iso(lg.created_at),
+    )
+
+
+@service(
+    perm="ui:element:read", effect="read", name="ui_element_logs",
+    description="元素操作日志 + 版本快照（按版本号倒序；含 create/update/copy/delete/restore/purge/"
+                "import/batch_edit/excel_import/restore_version）",
+    http={"method": "GET", "path": "/ui-elements/{element_id}/logs", "tags": ["ui"]},
+    tool=False,
+)
+async def ui_element_logs(payload: schemas.UiElementLogsIn,
+                          ctx) -> schemas.UiElementLogsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:read")
+    assert ctx.db is not None
+    rows = (await ctx.db.execute(
+        select(UiElementLog).where(UiElementLog.project_id == payload.project_id,
+                                  UiElementLog.element_id == payload.element_id)
+        .order_by(UiElementLog.version_no.desc(), UiElementLog.id))).scalars().all()
+    if not rows:
+        # 没有任何日志时仍按既有口径校验元素存在性（不存在/不可见一律 404，不泄露存在性）
+        e = await _element(ctx.db, payload.project_id, payload.element_id)
+        assert_row_visible(e, ctx, what="元素不存在")
+    return schemas.UiElementLogsOut(items=[_log_out(lg) for lg in rows], total=len(rows))
+
+
+@service(
+    perm="ui:element:update", effect="write", name="ui_element_restore_version",
+    description="回滚元素到指定版本快照（复用更新的全部门：重名 409、改定位器被引用 409）；"
+                "回滚本身记一条 restore_version 新版本，不抹历史",
+    http={"method": "POST", "path": "/ui-elements/{element_id}/restore-version", "tags": ["ui"]},
+    tool=False,
+)
+async def ui_element_restore_version(payload: schemas.UiElementRestoreVersionIn,
+                                     ctx) -> schemas.UiElementOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:update")
+    assert ctx.db is not None
+    e = await _element(ctx.db, payload.project_id, payload.element_id)
+    assert_row_visible(e, ctx, what="元素不存在")
+    if e.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "元素不存在（在回收站，请先恢复）", 404, {"element_id": e.id})
+    lg = (await ctx.db.execute(select(UiElementLog).where(
+        UiElementLog.project_id == payload.project_id,
+        UiElementLog.element_id == payload.element_id,
+        UiElementLog.version_no == payload.version_no))).scalars().first()
+    if lg is None or not isinstance(lg.snapshot, dict):
+        raise ApiError("not_found", "没有这一版快照", 404,
+                       {"element_id": payload.element_id, "version_no": payload.version_no})
+    snap = lg.snapshot
+    new_name = str(snap.get("name") or e.name)
+    new_type = str(snap.get("locator_type") or e.locator_type)
+    new_loc = str(snap.get("locator") or e.locator)
+    changing_locator = new_type != e.locator_type or new_loc != e.locator
+    if changing_locator:
+        await _guard_delete(ctx.db, ctx, payload.project_id, e,
+                            action="回滚会改变定位器，引用它的用例会跟着改指向")
+    if new_name != e.name:
+        await _name_dup(ctx.db, payload.project_id, new_name, exclude=e.id)
+    mod_id = snap.get("module_id")
+    if mod_id is not None:
+        await _ui_module(ctx.db, payload.project_id, mod_id)
+    e.name = new_name
+    e.locator_type = new_type
+    e.locator = new_loc
+    e.comment = snap.get("comment")
+    e.module_id = mod_id
+    e.project_public = bool(snap.get("project_public", e.project_public))
+    e.updated_by = ctx.user_id
+    await _log_element(ctx.db, ctx, e, "restore_version")
+    await ctx.db.commit()
+    return _el_out(e)
+
+
+# ═══════════════════════ 0134：元素批量编辑 / 批量复制 ═══════════════════════
+async def _elements_for_batch(ctx, project_id: str, ids: list[str]) -> list[UiElement]:
+    """批量口的公共入口校验：去重保序 + 全有或全无（任一不存在/不可见/在回收站 → 404）。"""
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(ids))
+    rows = (await ctx.db.execute(select(UiElement).where(
+        UiElement.project_id == project_id,
+        UiElement.id.in_(uniq),
+        visible_clause(UiElement, ctx),
+        UiElement.status == "normal",
+    ))).scalars().all()
+    by_id = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in by_id]
+    if missing:
+        raise ApiError("not_found", "元素不存在、已回收或不可见：" + ", ".join(missing), 404,
+                       {"element_ids": missing})
+    return [by_id[i] for i in uniq]
+
+
+@service(
+    perm="ui:element:update", effect="write", name="ui_element_batch_update",
+    description="批量编辑元素（定位类型/定位表达式/备注/模块/可见性；改定位器对被引用元素 409 整批不动）",
+    http={"method": "POST", "path": "/ui-elements/batch-update", "tags": ["ui"]},
+    tool=False,
+)
+async def ui_element_batch_update(payload: schemas.UiElementBatchUpdateIn,
+                                  ctx) -> schemas.UiElementBatchUpdateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:update")
+    assert ctx.db is not None
+    if (payload.locator_type is None and payload.locator is None
+            and not payload.comment_set and not payload.module_set
+            and payload.project_public is None):
+        raise ApiError("validation_failed", "至少给出一个要改的字段", 422)
+    rows = await _elements_for_batch(ctx, payload.project_id, payload.element_ids)
+    if payload.module_set and payload.module_id is not None:
+        await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    if payload.locator_type is not None or payload.locator is not None:
+        loc_changers = [
+            e for e in rows
+            if (payload.locator_type is not None and payload.locator_type != e.locator_type)
+            or (payload.locator is not None and payload.locator != e.locator)
+        ]
+        for e in loc_changers:
+            await _guard_delete(ctx.db, ctx, payload.project_id, e,
+                                action="批量改定位器会让引用它的用例改指向")
+    for e in rows:
+        if payload.locator_type is not None:
+            e.locator_type = payload.locator_type
+        if payload.locator is not None:
+            e.locator = payload.locator
+        if payload.comment_set:
+            e.comment = payload.comment
+        if payload.module_set:
+            e.module_id = payload.module_id
+        if payload.project_public is not None:
+            e.project_public = payload.project_public
+        e.updated_by = ctx.user_id
+        await _log_element(ctx.db, ctx, e, "batch_edit")
+    await ctx.db.commit()
+    return schemas.UiElementBatchUpdateOut(updated=len(rows))
+
+
+def _copy_names_existing(rows: list[tuple[str, str | None]], base: str) -> str:
+    taken = {n for n, _ in rows}
+    name = base
+    n = 2
+    while name in taken:
+        name = base + " " + str(n)
+        n += 1
+    return name
+
+
+@service(
+    perm="ui:element:create", effect="write", name="ui_element_batch_copy",
+    description="批量复制元素（副本名自动避让重名；三态落点 module_set；全有或全无 404）",
+    http={"method": "POST", "path": "/ui-elements/batch-copy", "tags": ["ui"], "status": 201},
+    tool=False,
+)
+async def ui_element_batch_copy(payload: schemas.UiElementBatchCopyIn,
+                                ctx) -> schemas.UiElementBatchCopyOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui",
+                     adding=len(set(payload.element_ids)))
+    rows = await _elements_for_batch(ctx, payload.project_id, payload.element_ids)
+    if payload.module_set and payload.module_id is not None:
+        await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    taken = [(r[0], r[1]) for r in (await ctx.db.execute(select(
+        UiElement.name, UiElement.status).where(UiElement.project_id == payload.project_id))).all()]
+    created: list[UiElement] = []
+    for src in rows:
+        base = src.name + " - 副本"
+        name = _copy_names_existing(taken, base)
+        taken.append((name, "normal"))
+        cp = UiElement(
+            project_id=payload.project_id,
+            module_id=(payload.module_id if payload.module_set else src.module_id),
+            name=name, locator_type=src.locator_type, locator=src.locator,
+            comment=src.comment, owner_id=ctx.user_id, updated_by=ctx.user_id,
+            project_public=src.project_public, status="normal", sort=0,
+        )
+        ctx.db.add(cp)
+        created.append(cp)
+    await ctx.db.flush()
+    for cp in created:
+        await _log_element(ctx.db, ctx, cp, "batch_copy")
+    await ctx.db.commit()
+    return schemas.UiElementBatchCopyOut(copied=len(created),
+                                         element_ids=[c.id for c in created],
+                                         names=[c.name for c in created])
+
+
+# ═══════════════════════ 0134：元素 Excel 模板 / 导入更新 / 导出 ═══════════════════════
+_ELEMENT_XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# 表头 = 导出/模板/导入三处同一份（顺序即列顺序）。ID 列是更新开关：有且命中本项目现有元素
+# 则更新，空或查不到则新增（对齐 MS「如果导入的ID已存在，则更新元素 / 如果导入的ID为空或
+# ID不存在，则新增元素」）。模块用路径而不是 id：id 跨项目无意义，路径是人的语言。
+_ELEMENT_EXCEL_HEADERS = ("ID", "名称", "定位类型", "定位表达式", "备注", "所属模块路径", "项目内公开")
+_ELEMENT_EXCEL_MAX_ROWS = 500
+
+
+def _xlsx_cell(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def _element_xlsx_bytes(rows: list[list[Any]], *, template: bool) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "元素"
+    head_font = Font(bold=True)
+    fill = PatternFill("solid", fgColor="E8F0FE")
+    for c, h in enumerate(_ELEMENT_EXCEL_HEADERS, start=1):
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.font = head_font
+        cell.fill = fill
+    for r, row in enumerate(rows, start=2):
+        for c, v in enumerate(row, start=1):
+            ws.cell(row=r, column=c, value=v)
+    widths = [38, 24, 16, 40, 24, 28, 12]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    if template:
+        ws2 = wb.create_sheet("填写说明")
+        tips = [
+            "如果导入的ID已存在，则更新元素；如果导入的ID为空或ID不存在，则新增元素。",
+            "名称 / 定位类型 / 定位表达式 必填；定位类型取值：" + " / ".join(LOCATOR_TYPES),
+            "所属模块路径 写成 A/B 形式（空 = 未分类）；路径在本项目不存在时该行报错。",
+            "项目内公开 填 是/否（留空 = 新增为是、更新保持原值）。",
+            "更新行里 备注 / 所属模块路径 / 项目内公开 留空 = 保持原值。",
+            "被 UI 用例引用的元素更新定位类型或定位表达式会被拒绝（先解引用）。",
+            f"单次最多 {_ELEMENT_EXCEL_MAX_ROWS} 行数据。",
+        ]
+        for i, t in enumerate(tips, start=1):
+            ws2.cell(row=i, column=1, value=t)
+        ws2.column_dimensions["A"].width = 90
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _b64(data: str) -> bytes:
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ApiError("excel_invalid", "文件内容不是合法 base64", 422) from e
+
+
+def _parse_element_xlsx(raw: bytes) -> list[dict[str, Any]]:
+    """解析 .xlsx → [{row, id, name, locator_type, locator, comment, module_path, public_raw}]。
+    表头缺列/文件损坏 → 422 excel_invalid（整批拒绝）；行级校验留给 _element_excel_plan。"""
+    try:
+        wb = openpyxl.load_workbook(BytesIO(raw), read_only=True, data_only=True)
+    except Exception as e:  # noqa: BLE001 — openpyxl 抛的异常族不稳定，统一转 422
+        raise ApiError("excel_invalid", "无法解析 Excel 文件（不是合法 .xlsx？）", 422) from e
+    try:
+        ws = wb.worksheets[0]
+        it = ws.iter_rows(values_only=True)
+        header = next(it, None)
+        if header is None:
+            raise ApiError("excel_invalid", "Excel 是空表：第一行应为表头", 422)
+        names = [_xlsx_cell(v) for v in header]
+        idx = {h: names.index(h) for h in _ELEMENT_EXCEL_HEADERS if h in names}
+        for req in ("名称", "定位类型", "定位表达式"):
+            if req not in idx:
+                raise ApiError("excel_invalid", "Excel 缺少必需列「" + req + "」", 422,
+                               {"headers": names})
+        out: list[dict[str, Any]] = []
+
+        def cell(row: tuple, key: str) -> str:
+            if key not in idx:
+                return ""
+            i = idx[key]
+            return _xlsx_cell(row[i]) if i < len(row) else ""
+
+        for r, row in enumerate(it, start=2):
+            if row is None or all(_xlsx_cell(v) == "" for v in row):
+                continue
+            out.append({
+                "row": r,
+                "id": cell(row, "ID"),
+                "name": cell(row, "名称"),
+                "locator_type": cell(row, "定位类型"),
+                "locator": cell(row, "定位表达式"),
+                "comment": cell(row, "备注"),
+                "module_path": cell(row, "所属模块路径"),
+                "public_raw": cell(row, "项目内公开"),
+            })
+            if len(out) > _ELEMENT_EXCEL_MAX_ROWS:
+                raise ApiError("excel_invalid",
+                               f"单次最多导入 {_ELEMENT_EXCEL_MAX_ROWS} 行数据", 422,
+                               {"limit": _ELEMENT_EXCEL_MAX_ROWS})
+        return out
+    finally:
+        wb.close()
+
+
+def _parse_public(raw: str) -> bool | None:
+    """公开列 → True/False；留空 = None（新增按 True，更新保持原值）。不认识的词抛 ValueError。"""
+    v = raw.strip().lower()
+    if v == "":
+        return None
+    if v in ("是", "true", "1", "y", "yes"):
+        return True
+    if v in ("否", "false", "0", "n", "no"):
+        return False
+    raise ValueError(raw)
+
+
+async def _element_excel_plan(ctx, payload: schemas.UiElementExcelImportIn) -> dict[str, Any]:
+    """预览与提交共用的 Excel 判定段：纯读，零写库。"""
+    assert ctx.db is not None
+    parsed = _parse_element_xlsx(_b64(payload.content))
+    if not parsed:
+        raise ApiError("excel_invalid", "Excel 里没有数据行（只有表头）", 422)
+    _, path_to_id = await _module_paths(ctx.db, payload.project_id)
+    existing = (await ctx.db.execute(select(UiElement).where(
+        UiElement.project_id == payload.project_id))).scalars().all()
+    by_id = {e.id: e for e in existing}
+    by_name = {e.name: e for e in existing}
+    batch_names: set[str] = set()
+    # 预扫：哪些 update 行会改定位器（一次批量引用扫描，不逐行全表扫）
+    loc_change_ids: set[str] = set()
+    for p in parsed:
+        el = by_id.get(p["id"])
+        if el is not None and el.status == "normal":
+            if (p["locator_type"] and p["locator_type"] != el.locator_type) or (
+                    p["locator"] and p["locator"] != el.locator):
+                loc_change_ids.add(el.id)
+    refs = await _scan_element_refs(ctx.db, payload.project_id, loc_change_ids) \
+        if loc_change_ids else {}
+    items: list[schemas.UiElementExcelPreviewItem] = []
+    ops: list[dict[str, Any]] = []
+    for i, p in enumerate(parsed):
+        issues: list[str] = []
+        changes: list[str] = []
+        name = p["name"]
+        lt, loc = p["locator_type"], p["locator"]
+        if not name:
+            issues.append("名称不能为空")
+        elif len(name) > 200:
+            issues.append("名称超过 200 字符")
+        if lt and lt not in LOCATOR_TYPES:
+            issues.append("定位类型「" + lt + "」不在词表内（支持 " + " / ".join(LOCATOR_TYPES) + "）")
+        elif not lt:
+            issues.append("定位类型不能为空")
+        if not loc:
+            issues.append("定位表达式不能为空")
+        elif len(loc) > 500:
+            issues.append("定位表达式超过 500 字符")
+        if len(p["comment"]) > 500:
+            issues.append("备注超过 500 字符")
+        try:
+            pub = _parse_public(p["public_raw"])
+        except ValueError:
+            pub = None
+            issues.append("项目内公开只能是 是/否（收到「" + p["public_raw"] + "」）")
+        # 模块路径：空 = 未分类（新增）/ 保持原值（更新）；非空必须存在于正常模块树
+        if payload.module_set:
+            mod_id: str | None = payload.module_id
+        elif p["module_path"]:
+            mod_id = path_to_id.get(p["module_path"])
+            if mod_id is None:
+                issues.append("所属模块路径不存在：" + p["module_path"])
+        else:
+            mod_id = None
+        target = by_id.get(p["id"]) if p["id"] else None
+        if p["id"] and target is None:
+            changes.append("ID 不存在于本项目 → 按新增处理")
+        if target is not None and target.status == STATUS_RECYCLED:
+            issues.append("ID 指向的元素在回收站里：先恢复它，或清空文件里的 ID 改走新增")
+        if target is not None and target.status != STATUS_RECYCLED:
+            action = "update"
+            target_name = name or target.name
+            if target_name != target.name:
+                other = by_name.get(target_name)
+                if other is not None and other.id != target.id:
+                    issues.append("名称「" + target_name + "」与现有元素重复")
+                elif target_name != target.name:
+                    changes.append("名称")
+            if (lt and lt != target.locator_type) or (loc and loc != target.locator):
+                changes.append("定位类型/定位表达式")
+                n_ref = len(refs.get(target.id) or [])
+                if n_ref:
+                    issues.append("仍被 " + str(n_ref) + " 条 UI 用例引用：先解引用再改定位类型/表达式")
+            if p["comment"] and p["comment"] != (target.comment or ""):
+                changes.append("备注")
+            if mod_id is not None and mod_id != target.module_id:
+                changes.append("所属模块")
+            if pub is not None and pub != target.project_public:
+                changes.append("项目内公开")
+            ops.append({"row": p["row"], "target": target, "name": target_name,
+                        "locator_type": lt or target.locator_type,
+                        "locator": loc or target.locator,
+                        "comment": p["comment"] if p["comment"] else target.comment,
+                        "module_id": mod_id if (payload.module_set or p["module_path"])
+                        else target.module_id,
+                        "project_public": target.project_public if pub is None else pub})
+        else:
+            action = "create"
+            target_name = name
+            if name and (name in by_name or name in batch_names):
+                n = 1
+                while target_name in by_name or target_name in batch_names:
+                    target_name = _suffixed_element(name, _ELEMENT_IMPORT_SUFFIX
+                                                    if n == 1 else _ELEMENT_IMPORT_SUFFIX + " " + str(n))
+                    n += 1
+                changes.append("重名自动改名为「" + target_name + "」")
+            if target_name:
+                batch_names.add(target_name)
+            ops.append({"row": p["row"], "target": None, "name": target_name,
+                        "locator_type": lt, "locator": loc,
+                        "comment": p["comment"] or None,
+                        "module_id": mod_id,
+                        "project_public": True if pub is None else pub})
+        items.append(schemas.UiElementExcelPreviewItem(
+            index=i, element_id=(target.id if target is not None else None),
+            action=action, name=name, target_name=target_name,
+            changes=changes, issues=issues))
+    notes = [
+        "ID 命中本项目现有元素 → 更新该元素；ID 为空或查不到 → 新增元素。",
+        "更新行里 备注 / 所属模块路径 / 项目内公开 留空 = 保持原值。",
+        "提交前请确认预览清单里没有「问题」行：有问题的文件整批拒绝，一条不写。",
+    ]
+    return {"items": items, "ops": ops, "notes": notes,
+            "update_count": sum(1 for it in items if it.action == "update"),
+            "create_count": sum(1 for it in items if it.action == "create"),
+            "invalid_count": sum(1 for it in items if it.issues)}
+
+
+@service(
+    perm="ui:element:read", effect="read", name="ui_element_excel_template",
+    description="下载元素 Excel 导入模板（JSON + base64 xlsx；表头与导入解析同一份）",
+    http={"method": "POST", "path": "/ui-elements/excel-template", "tags": ["ui"]},
+    tool=False, resident=False,
+)
+async def ui_element_excel_template(payload: schemas.UiElementExcelTemplateIn,
+                                   ctx) -> schemas.UiExcelFileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:read")
+    raw = _element_xlsx_bytes([], template=True)
+    return schemas.UiExcelFileOut(
+        filename="ui-elements-template.xlsx", media_type=_ELEMENT_XLSX_MEDIA,
+        content=base64.b64encode(raw).decode("ascii"),
+        notes=["模板只有表头与填写说明；导入时按「ID 存在→更新 / 否→新增」判定"])
+
+
+@service(
+    perm="ui:element:read", effect="read", name="ui_element_excel_export",
+    description="导出元素为 Excel（JSON + base64 xlsx；勾选 ids 或全量，围栏=项目+可见+非回收）",
+    http={"method": "POST", "path": "/ui-elements/excel-export", "tags": ["ui"]},
+    tool=False,
+)
+async def ui_element_excel_export(payload: schemas.UiElementExcelExportIn,
+                                  ctx) -> schemas.UiExcelFileOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:read")
+    assert ctx.db is not None
+    stmt = select(UiElement).where(UiElement.project_id == payload.project_id,
+                                   visible_clause(UiElement, ctx),
+                                   UiElement.status != STATUS_RECYCLED)
+    if payload.element_ids is not None:
+        if len(set(payload.element_ids)) != len(payload.element_ids):
+            raise ApiError("validation_failed", "element_ids 含重复 id", 422)
+        stmt = stmt.where(UiElement.id.in_(payload.element_ids))
+    rows = (await ctx.db.execute(stmt.order_by(UiElement.id))).scalars().all()
+    if payload.element_ids is not None:
+        missing = sorted(set(payload.element_ids) - {r.id for r in rows})
+        if missing:
+            raise ApiError("not_found", "元素不存在、已回收或不可见：" + ", ".join(missing), 404,
+                           {"element_ids": missing})
+    paths, _ = await _module_paths(ctx.db, payload.project_id)
+    data: list[list[Any]] = []
+    for e in rows:
+        data.append([e.id, e.name, e.locator_type, e.locator, e.comment or "",
+                     paths.get(e.module_id or "", ""), "是" if e.project_public else "否"])
+    raw = _element_xlsx_bytes(data, template=False)
+    return schemas.UiExcelFileOut(
+        filename="ui-elements-" + str(len(rows)) + ".xlsx", media_type=_ELEMENT_XLSX_MEDIA,
+        content=base64.b64encode(raw).decode("ascii"),
+        notes=[f"导出 {len(rows)} 条元素（只读快照：ID 列可在导入时更新回本项目）"])
+
+
+@service(
+    perm="ui:element:create", effect="read", name="ui_element_excel_import_preview",
+    description="元素 Excel 导入预览（只读）：逐行判定 更新/新增、改名、问题清单",
+    http={"method": "POST", "path": "/ui-elements/excel-import-preview", "tags": ["ui"]},
+    tool=False, resident=False,
+)
+async def ui_element_excel_import_preview(payload: schemas.UiElementExcelImportIn,
+                                          ctx) -> schemas.UiElementExcelPreviewOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    plan = await _element_excel_plan(ctx, payload)
+    notes = list(plan["notes"])
+    if plan["invalid_count"]:
+        notes.append(str(plan["invalid_count"]) + " 行有问题：提交会被整批拒绝（一条不写），"
+                     "请先改文件重试")
+    return schemas.UiElementExcelPreviewOut(
+        total=len(plan["items"]), update_count=plan["update_count"],
+        create_count=plan["create_count"], invalid_count=plan["invalid_count"],
+        items=plan["items"], notes=notes)
+
+
+@service(
+    perm="ui:element:create", effect="write", name="ui_element_excel_import_commit",
+    description="元素 Excel 导入提交：ID 命中→更新、空/查不到→新增；有任意问题行整批 422",
+    http={"method": "POST", "path": "/ui-elements/excel-import-commit", "tags": ["ui"],
+          "status": 201},
+    tool=False, resident=False,
+)
+async def ui_element_excel_import_commit(payload: schemas.UiElementExcelImportIn,
+                                         ctx) -> schemas.UiElementExcelCommitOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    assert ctx.db is not None
+    plan = await _element_excel_plan(ctx, payload)
+    bad = [{"index": it.index, "row": plan["ops"][it.index]["row"], "issues": it.issues}
+           for it in plan["items"] if it.issues]
+    if bad:
+        raise ApiError("excel_import_invalid",
+                       "Excel 里有 " + str(len(bad)) + " 行需要先处理，整批未写入", 422,
+                       {"items": bad})
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui",
+                     adding=plan["create_count"])
+    updated = 0
+    created: list[UiElement] = []
+    result_ids: list[str] = []
+    for it, op in zip(plan["items"], plan["ops"], strict=True):
+        if it.action == "update":
+            e = op["target"]
+            e.name = op["name"]
+            e.locator_type = op["locator_type"]
+            e.locator = op["locator"]
+            e.comment = op["comment"]
+            e.module_id = op["module_id"]
+            e.project_public = op["project_public"]
+            e.updated_by = ctx.user_id
+            await _log_element(ctx.db, ctx, e, "excel_import")
+            updated += 1
+            result_ids.append(e.id)
+        else:
+            e = UiElement(id=new_id(), project_id=payload.project_id,
+                          module_id=op["module_id"],
+                          name=op["name"], locator_type=op["locator_type"],
+                          locator=op["locator"], comment=op["comment"],
+                          owner_id=ctx.user_id, project_public=op["project_public"],
+                          updated_by=ctx.user_id, sort=0)
+            ctx.db.add(e)
+            created.append(e)
+            result_ids.append(e.id)
+    await ctx.db.flush()
+    for e in created:
+        await _log_element(ctx.db, ctx, e, "excel_import")
+    await ctx.db.commit()
+    return schemas.UiElementExcelCommitOut(
+        updated=updated, created=len(created),
+        element_ids=result_ids,
+        names=[op["name"] for op in plan["ops"]],
+        notes=["更新 " + str(updated) + " 条，新增 " + str(len(created)) + " 条"])

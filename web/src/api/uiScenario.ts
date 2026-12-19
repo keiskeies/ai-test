@@ -42,12 +42,16 @@ export interface UiScenarioRow {
   updated_at: string | null;
   /** 打开老场景就看见问题，不必等保存 422（列表侧为省逐行校验恒 []，get 才有真值）。 */
   issues: Array<Record<string, unknown>>;
+  /** 0134：标签（NULL = 没打过，与 [] 两态可分辨）。 */
+  tags?: string[] | null;
 }
 
 export interface UiScenarioListOut {
   items: UiScenarioRow[];
   /** 仅 include_recycled=true 时非空：回收站是**附加数组**，不是视图切换（后端注释）。 */
   recycled: UiScenarioRow[];
+  /** 0134：current 分页模式下回的正常场景总数；旧全量模式 = null（不拿 items.length 冒充）。 */
+  total?: number | null;
 }
 
 export interface UiScenarioCreateBody {
@@ -64,6 +68,7 @@ export interface UiScenarioCreateBody {
   env_id?: string | null;
   owner_id?: string | null;
   project_public?: boolean;
+  tags?: string[] | null;
 }
 
 /** PATCH 语义：None/缺省 = 不改；可清空字段各配一个声明位（steps_set 等）。 */
@@ -85,6 +90,8 @@ export interface UiScenarioUpdateBody {
   owner_id?: string | null;
   owner_set?: boolean;
   project_public?: boolean | null;
+  tags?: string[] | null;
+  tags_set?: boolean;
 }
 
 /** 执行回执：单实体执行没有「名单」，所以没有 failed[]——投不出去就是整个请求 503。 */
@@ -103,11 +110,57 @@ function qs(o: Record<string, unknown>): string {
   return q.toString();
 }
 
+export interface UiScenarioVersion {
+  id: string;
+  version_no: number;
+  action: string;
+  snapshot: Record<string, unknown>;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+}
+
+export interface UiScenarioListQuery {
+  includeRecycled?: boolean;
+  current?: number;
+  size?: number;
+  keyword?: string;
+  priority?: string;
+  enabled?: boolean;
+  owner_id?: string;
+  tag?: string;
+}
+
 export const uiScenarioApi = {
   /** 场景列表（include_recycled 恒由调用方给；页面默认 true——回收站是附加数组，
-   *   一次请求拿两摞，与套件页同形。silent：取数失败由页面摊开说）。 */
-  list: (projectId: string, includeRecycled = false) =>
-    get<UiScenarioListOut>("/ui-scenarios?" + qs({ project_id: projectId, include_recycled: includeRecycled }), { silent: true }),
+   *   一次请求拿两摞，与套件页同形。silent：取数失败由页面摊开说）。
+   *   0134：支持 current/size 服务端分页与 keyword/priority/enabled/owner_id/tag 多条件筛选。 */
+  list: (projectId: string, arg: boolean | UiScenarioListQuery = false) => {
+    const q: UiScenarioListQuery = typeof arg === "boolean" ? { includeRecycled: arg } : arg;
+    return get<UiScenarioListOut>("/ui-scenarios?" + qs({
+      project_id: projectId,
+      include_recycled: q.includeRecycled ?? false,
+      current: q.current, size: q.size, keyword: q.keyword, priority: q.priority,
+      enabled: q.enabled === undefined ? undefined : (q.enabled ? "true" : "false"),
+      owner_id: q.owner_id, tag: q.tag,
+    }), { silent: true });
+  },
+
+  /** 0134：场景版本历史（快照按 version_no 倒序）。 */
+  versions: (projectId: string, scenarioId: string) =>
+    get<{ items: UiScenarioVersion[]; total: number }>(
+      "/ui-scenarios/" + enc(scenarioId) + "/versions?" + qs({ project_id: projectId }),
+      { silent: true }),
+
+  /** 0134：回滚到指定版本快照（重过协议门/元素门/重名门，version +1）。 */
+  restoreVersion: (projectId: string, scenarioId: string, versionNo: number) =>
+    post<UiScenarioRow>("/ui-scenarios/" + enc(scenarioId) + "/restore-version",
+      { project_id: projectId, version_no: versionNo }),
+
+  /** 0134：删除一条历史版本快照（不动当前内容）。 */
+  deleteVersion: (projectId: string, scenarioId: string, versionNo: number) =>
+    post<{ ok: boolean }>("/ui-scenarios/" + enc(scenarioId) + "/versions/delete",
+      { project_id: projectId, version_no: versionNo }),
 
   /** 新建场景（201；同项目重名含回收站墓碑 → 409，不静默改名；steps 过两道门 → 422）。 */
   create: (body: UiScenarioCreateBody) => post<UiScenarioRow>("/ui-scenarios", body),

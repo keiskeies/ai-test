@@ -157,6 +157,9 @@ export type PerfRun = {
   // 到点投的，null = 未知（加列前跑的存量行没记过）。三档里 null 是「没记」不是
   // 「第三种触发方式」，所以它既不进筛选下拉，也不在渲染时折进前两档任何一档。
   trigger_source?: "manual" | "schedule" | null;
+  /** 0134：执行时的用例版本快照；NULL = 存量 run 当时没记过（不冒充某个版本）。 */
+  version_id?: string | null;
+  version_name?: string | null;
   samples: PerfSample[];
 };
 
@@ -563,7 +566,8 @@ export const perfApi = {
   // 「当前筛选条件下」是不变量——每页都数就是每页多一条 COUNT(*) 换同一个数字。
   runs: (projectId: string, caseId?: string, cursor?: string, sort?: PerfRunSort,
          opts: { status?: string; created_by?: string; trigger_source?: string;
-                 since?: string; until?: string; keyword?: string; with_total?: boolean } = {}) =>
+                 since?: string; until?: string; keyword?: string; with_total?: boolean;
+                 version_id?: string } = {}) =>
     // with_total 只在要的时候才发这个键：qs 会把 false 转成字符串 "false"，而
     // Pydantic 的 bool 认 "false" 为**真**（非空字符串 → True），于是「不要 total」
     // 反而变成「要 total」，每页白多一条 COUNT(*)。发不发这个键就是唯一说得清的写法。
@@ -572,7 +576,7 @@ export const perfApi = {
       ...(opts.with_total ? { with_total: true } : {}),
       status: opts.status, created_by: opts.created_by,
       trigger_source: opts.trigger_source, since: opts.since, until: opts.until,
-      keyword: opts.keyword }), { silent: true }),
+      keyword: opts.keyword, version_id: opts.version_id }), { silent: true }),
 
   report: (runId: string, projectId: string) =>
     get<PerfRun>("/performance-reports/" + enc(runId) + "?project_id=" + enc(projectId)),

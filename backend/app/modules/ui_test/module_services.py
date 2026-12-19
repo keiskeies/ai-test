@@ -276,3 +276,34 @@ async def ui_module_purge(payload: schemas.UiModulePurgeIn, ctx) -> schemas.UiMo
     await ctx.db.commit()
     return schemas.UiModulePurgeOut(ok=True, purged_modules=len(rows),
                                     detached_elements=len(els), detached_cases=len(scs))
+
+
+@service(
+    perm="ui:module:update", effect="write", name="ui_module_sort",
+    description="同级 UI 模块排序（0134）：ids 的先后即同一父级下这些兄弟节点的新顺序；"
+                "全有或全无（任一不存在/不可见/不同父级 → 404/422 整批不动）",
+    http={"method": "POST", "path": "/ui-modules/sort", "tags": ["ui"], "status": 200},
+    tool=False,
+)
+async def ui_module_sort(payload: schemas.UiModuleSortIn, ctx) -> schemas.UiModuleSortOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:module:update")
+    assert ctx.db is not None
+    ids = list(dict.fromkeys(payload.ids))
+    rows = (await ctx.db.execute(select(UiModule).where(
+        UiModule.project_id == payload.project_id,
+        UiModule.id.in_(ids),
+        UiModule.status != STATUS_RECYCLED))).scalars().all()
+    by_id = {m.id: m for m in rows}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise ApiError("not_found", "UI 模块不存在或已回收：" + ", ".join(missing), 404,
+                       {"module_ids": missing})
+    parents = {by_id[i].parent_id for i in ids}
+    if len(parents) > 1:
+        raise ApiError("validation_failed", "只能在同一个父级下排序（跨父级请用移动）", 422,
+                       {"parent_ids": sorted(p or "" for p in parents)})
+    for idx, mid in enumerate(ids, start=1):
+        by_id[mid].sort = idx
+    await ctx.db.commit()
+    return schemas.UiModuleSortOut(updated=len(ids))

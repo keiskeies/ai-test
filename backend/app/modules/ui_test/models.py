@@ -9,12 +9,12 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, Boolean, DateTime, Integer, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
+from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
 PRIORITIES = ("P0", "P1", "P2", "P3")
 
@@ -143,6 +143,8 @@ class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     variables: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # 所属套件（ui_suite.id）。可空：套件是可选的分组，裸用例继续存在。
     suite_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 0134：标签（字符串数组）。NULL = 没打过标签，与 []（打过且清空）两态可分辨。
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class UiScenario(ProjectScopedMixin, TimestampMixin, Base):
@@ -182,6 +184,8 @@ class UiScenario(ProjectScopedMixin, TimestampMixin, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_run_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 0134：标签（字符串数组）。NULL = 没打过标签，与 []（打过且清空）两态可分辨。
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class UiReportMeta(ProjectScopedMixin, TimestampMixin, Base):
@@ -199,3 +203,48 @@ class UiReportMeta(ProjectScopedMixin, TimestampMixin, Base):
     run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class UiElementLog(ProjectScopedMixin, Base):
+    """元素操作日志 + 版本快照（0134）。
+
+    每次写操作落一行：version_no 按元素递增（1 起），snapshot 是操作后的可编辑字段副本
+    （name / locator_type / locator / comment / module_id / project_public）。`action` 词表：
+    create / update / copy / delete / restore / purge / import / batch_edit / batch_copy /
+    excel_import / restore_version。没有外键（全仓纪律）——彻底删除元素后日志保留为历史事实。
+    """
+
+    __tablename__ = "ui_element_log"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    element_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    actor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))
+
+
+class UiScenarioVersion(ProjectScopedMixin, Base):
+    """UI 场景版本快照（0134）。
+
+    version_no 与 ui_scenario.version 同号（每次保存 +1）；snapshot 是当时的可编辑字段副本
+    （name / priority / enabled / steps / variables / environment_json / env_id / module_id /
+    tags）。action 词表：create / save / copy / restore_version。无外键；场景彻底删除后快照
+    保留为历史事实（与 perf_case_version 同口径）。
+    """
+
+    __tablename__ = "ui_scenario_version"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    scenario_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False, default="save",
+                                        server_default="save")
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))

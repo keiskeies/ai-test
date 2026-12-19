@@ -611,6 +611,10 @@ class PerfRunOut(BaseModel):
     # D593 前置：触发方式 manual/schedule。NULL = 触发方式未知（0122 加列前跑的），
     # 前端画哨兵不猜——「定时跑的报告」与「人手点的报告」在排查时是两条路。
     trigger_source: str | None = None
+    # 0134：执行时的用例版本快照（0154 迁移加列）。NULL = 存量 run 当时没记过，
+    # 不冒充某个版本；version_name 是列表/详情补的人话（查不到或 NULL → None）。
+    version_id: str | None = None
+    version_name: str | None = None
     samples: list[PerfSampleOut] = []
 
 
@@ -644,6 +648,8 @@ class PerfRunListIn(BaseModel):
     # 因为把它们塞进 manual 或 schedule 任何一档都是编造；要单独看未知那一档得另给值，
     # 本批不做（MS 也没这个档位）。
     trigger_source: str | None = None
+    # 0134：按报告版本筛（version_id 精确匹配；存量 NULL 行不参与版本筛选）。
+    version_id: str | None = None
     # D602b：要不要在键集分页里一并回 total。默认 False —— 键集路径原本刻意不数
     # （core/errors.paginate_page:217「键集路径维持不数」），因为数一次就多一条
     # COUNT(*)；但本页要在页脚说「共 N 条」，而筛选改成服务端做之后前端手里

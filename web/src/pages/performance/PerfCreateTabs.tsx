@@ -13,7 +13,7 @@
 // 权限：四个入口都要 performance:case:create（父页按钮已经挡过一层，进来后不再重复要）；
 // 但「从接口用例转换」要额外能读 api:case:read、「从场景创建」要能读 scenario:read——
 // 读不到候选就没有可选项，这两处用 StateView kind="locked" 明说缺什么，不画空态。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Form, Input, InputNumber, Select, Space, Switch, Tabs, Tag,
   Typography, message,
@@ -33,6 +33,7 @@ import AdvancedConfigEditor, { advancedConfigFromCase } from "./AdvancedConfig";
 import JmxImport from "./JmxImport";
 // G08：失败样本策略词表（与 performanceCases.tsx 同一份前端标签源，不各抄一遍）。
 import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint } from "./onSampleError";
+import InlineSchedule, { type InlineScheduleHandle } from "./InlineSchedule";
 import type { OnSampleError } from "../../api/performance";
 
 // 与 performanceCases.tsx 同一组词表/默认值（那边冻结，这里同步一份；改一边忘了另一边
@@ -112,6 +113,8 @@ export default function PerfCreateTabs(props: {
   onCreated: (source: CreateSource) => void;
 }) {
   const { projectId: pid, permsCan, open, onClose, onCreated } = props;
+  // 0134：手动新建内联定时配置（默认不勾选；勾选后随用例创建一起创建定时任务）。
+  const inlineSchedRef = useRef<InlineScheduleHandle>(null);
   const [tab, setTab] = useState("manual");
   const [busy, setBusy] = useState(false);
 
@@ -227,8 +230,13 @@ export default function PerfCreateTabs(props: {
       ...(loadEnabled ? { load_config: manualLoad } : {}),
       ...(advEnabled ? { advanced_config: manualAdv } : {}),
     };
-    await perfApi.create(payload);
-    message.success("已创建性能用例");
+    const created = await perfApi.create(payload);
+    const sr = await inlineSchedRef.current?.commit(created.id, d.name);
+    if (sr && !sr.ok) {
+      message.warning("用例已创建，但定时配置未保存：" + (sr.error ?? "未知原因"));
+    } else {
+      message.success("已创建性能用例");
+    }
     return true;
   }
 
@@ -374,6 +382,13 @@ export default function PerfCreateTabs(props: {
         {advEnabled && (
           <AdvancedConfigEditor value={manualAdv} onChange={setManualAdv} testId="perf-new-adv" />
         )}
+        <div style={{ marginTop: 12 }}>
+          <InlineSchedule ref={inlineSchedRef} projectId={pid} subjectId={null}
+            canRead={permsCan("schedule:task:read")}
+            canCreate={permsCan("schedule:task:create")}
+            canUpdate={permsCan("schedule:task:update")}
+            testIdPrefix="perf-new" />
+        </div>
       </div>
     </div>
   );

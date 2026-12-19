@@ -204,6 +204,7 @@ def _case_out(c: UiCase, issues: list[dict] | None = None,
         browser=c.browser, performance_mode=bool(c.performance_mode),
         variables=c.variables, suite_id=c.suite_id,
         env_name=env_name, suite_name=suite_name,
+        tags=c.tags,
     )
 
 
@@ -544,7 +545,8 @@ async def ui_case_create(payload: schemas.UiCaseCreateIn, ctx) -> schemas.UiCase
                steps=list(payload.steps or []), env_id=payload.env_id, owner_id=ctx.user_id,
                project_public=payload.project_public, step_count=count, updated_by=ctx.user_id,
                browser=payload.browser, performance_mode=payload.performance_mode,
-               variables=payload.variables, suite_id=payload.suite_id)
+               variables=payload.variables, suite_id=payload.suite_id,
+               tags=list(payload.tags) if payload.tags is not None else None)
     ctx.db.add(c)
     await ctx.db.commit()
     return _case_out(c, issues=[])
@@ -622,6 +624,12 @@ async def ui_case_update(payload: schemas.UiCaseUpdateIn, ctx) -> schemas.UiCase
         c.steps = list(payload.steps or [])
     if payload.project_public is not None:
         c.project_public = payload.project_public
+    # 0134：标签（tags_set=True + null = 清空为 NULL，与 [] 两态可分辨；
+    # 传了非空数组即使没带声明位也按覆盖处理，与 MS 的 tags 整体替换语义一致）。
+    if payload.tags_set:
+        c.tags = list(payload.tags) if payload.tags is not None else None
+    elif payload.tags is not None:
+        c.tags = list(payload.tags)
     c.updated_by = ctx.user_id
     await ctx.db.commit()
     return _case_out(c, issues=[])
@@ -1063,7 +1071,8 @@ async def _clone_case(db, project_id: str, src: UiCase, *, name: str,
                step_count=count, updated_by=owner_id, browser=src.browser,
                performance_mode=src.performance_mode,
                variables=copy.deepcopy(src.variables) if isinstance(src.variables, dict) else src.variables,
-               suite_id=suite_id, sort=0)
+               suite_id=suite_id, sort=0,
+               tags=copy.deepcopy(src.tags) if isinstance(src.tags, list) else src.tags)
     db.add(c)
     # flush 而不是等 commit：副本 id 是 Python 侧默认值（app/core/db.new_id），不 flush
     # 就拿不到 id，批量回执的 case_ids 会是 None 列表。
@@ -1434,6 +1443,7 @@ def _ui_case_entry(c: UiCase) -> dict[str, Any]:
         "browser": c.browser,
         "performance_mode": bool(c.performance_mode),
         "variables": copy.deepcopy(c.variables) if isinstance(c.variables, dict) else c.variables,
+        "tags": copy.deepcopy(c.tags) if isinstance(c.tags, list) else c.tags,
         # 保存期同一口径的 validate（空 = 命令序列合法）。老用例可能带历史坏命令，
         # ui_case_get 用同一个函数暴露 live issues，导出保持一致；导入侧不信任它、重算。
         "validation": _issues_for(steps),
@@ -1735,7 +1745,8 @@ async def ui_case_import_commit(payload: schemas.UiCaseImportIn,
                    step_count=len(steps), updated_by=ctx.user_id, browser=e.browser,
                    performance_mode=e.performance_mode,
                    variables=copy.deepcopy(e.variables) if isinstance(e.variables, dict) else e.variables,
-                   suite_id=None if it.suite_cleared else e.suite_id, sort=0)
+                   suite_id=None if it.suite_cleared else e.suite_id, sort=0,
+                   tags=copy.deepcopy(e.tags) if isinstance(e.tags, list) else e.tags)
         ctx.db.add(c)
         created.append(c)
     await ctx.db.commit()  # 唯一的 commit 点：没走到这里 = 整批未落库

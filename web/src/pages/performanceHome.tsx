@@ -10,13 +10,14 @@
 // 空格是无执行的日（真话），不是缺数据（假 0 柱）。零图表库，纯 CSS 网格。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Button, Card, Spin, Tag, Typography } from "antd";
+import { Button, Card, Spin, Switch, Tag, Typography } from "antd";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { perfHomeApi, type PerfHome, type PerfHomeSectionState } from "../api/perfHome";
+import { rebindTask } from "../api/schedule";
 // D618：最近列表要显示时刻。用 shared/timefmt 的 fmtTime（它带仓内统一的展示时区口径），
 // 不在页面里 toLocaleString——那样同一份数据在不同浏览器会显示成不同时刻。
 import { fmtTime } from "../shared/timefmt";
@@ -29,6 +30,13 @@ function degradeText(failed: boolean, state: PerfHomeSectionState | undefined): 
 }
 
 const CALENDAR_DAYS = 28;
+
+/** 0134：最近报告的触发方式标签（与 performanceReports.tsx 的 TRIGGER_LABELS 同尺）。 */
+const TRIGGER_LABELS: Record<string, string> = { manual: "手动执行", schedule: "定时触发" };
+/** 0134：用例来源标签（同列表页 source 词表：request/jmx/scenario）。 */
+const CASE_SOURCE_LABELS: Record<string, string> = {
+  request: "手动配置", jmx: "JMX 导入", scenario: "场景同步",
+};
 
 /** 与后端 home_services 同尺的 UTC 日窗口：今天（UTC）往前含今天共 28 天，升序。
  *  按整天数减且不改动 UTC 时刻的时分秒以下部分，截出来的 YYYY-MM-DD 与服务端
@@ -49,6 +57,9 @@ function HomeBody() {
 
   const [data, setData] = useState<PerfHome | null>(null);
   const [failed, setFailed] = useState(false);
+  // 0134：定时明细里的启用开关（只影响 perf_home 的 schedule 段）。
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const canToggleSchedule = can(perms, "schedule:task:update");
 
   const load = useCallback(async () => {
     if (noGate) return;   // 没有进门位就不打请求：画一句说明，不拿 0 冒充实测
@@ -60,6 +71,14 @@ function HomeBody() {
     }
   }, [pid, noGate]);
   useEffect(() => { void load(); }, [load]);
+
+  async function toggleTask(id: string, next: boolean): Promise<void> {
+    setTogglingId(id);
+    try {
+      await rebindTask(id, { project_id: pid, enabled: next ? 1 : 0 });
+      await load();
+    } catch { /* toast 已在 client 弹 */ } finally { setTogglingId(null); }
+  }
 
   if (noGate) {
     return (
@@ -96,7 +115,37 @@ function HomeBody() {
               <StatBlock size="md" label="回收站" value={data.cases.recycled} testId="perf-home-cases-recycled" />
               <StatBlock size="md" label="JMX 导入" value={data.cases.jmx} testId="perf-home-cases-jmx" />
             </div>
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-cases-note">
+            {Array.isArray(data.cases.created_calendar) && (
+              data.cases.created_calendar.length === 0 ? (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-created-calendar-empty" style={{ display: "block", marginTop: 8 }}>
+                  近 28 天没有新建用例（这是测量结果，不是缺数据）
+                </Typography.Text>
+              ) : (
+                <div data-testid="perf-home-created-calendar" role="img" aria-label="近 28 天新建用例热力图"
+                  style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+                    gap: 4, marginTop: 12 }}>
+                  {(() => {
+                    const createdCounts = new Map(data.cases.created_calendar!.map((d) => [d.day, d.count]));
+                    return utcWindow(CALENDAR_DAYS).map((day) => {
+                      const n = createdCounts.get(day);
+                      return (
+                        <div key={day} data-testid={"perf-home-ccday-" + day}
+                          title={`${day}（UTC 日）：${n ? "新建 " + n + " 条" : "无新建"}`}
+                          style={{ borderRadius: "var(--tp-radius-sm)", padding: "4px 2px", textAlign: "center",
+                            background: n ? "rgba(82,196,26,0.12)" : "transparent",
+                            border: "1px solid var(--tp-split)" }}>
+                          <div className="tp-text-sm">{day.slice(8)}</div>
+                          {n ? <div data-testid={"perf-home-ccday-count-" + day}>{n}</div> : null}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              )
+            )}
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-cases-note"
+              style={{ display: "block", marginTop: 8 }}>
               {data.cases.note}
             </Typography.Text>
           </>
@@ -177,6 +226,48 @@ function HomeBody() {
               <StatBlock size="md" label="绑定性能用例的任务" value={data.schedules.total} testId="perf-home-sched-total" />
               <StatBlock size="md" label="启用中" value={data.schedules.enabled} testId="perf-home-sched-enabled" />
             </div>
+            {Array.isArray(data.schedules.items) && data.schedules.items.length > 0 && (
+              <div data-testid="perf-home-schedules-table" style={{ marginTop: 12 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) 110px 90px 150px 72px",
+                  gap: 8, padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                  <Typography.Text type="secondary" className="tp-text-sm">任务</Typography.Text>
+                  <Typography.Text type="secondary" className="tp-text-sm">cron</Typography.Text>
+                  <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+                  <Typography.Text type="secondary" className="tp-text-sm">下次执行</Typography.Text>
+                  <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                </div>
+                {data.schedules.items.map((it) => (
+                  <div key={it.id} data-testid={"perf-home-sched-row-" + it.id}
+                    style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) 110px 90px 150px 72px",
+                      gap: 8, padding: "4px 0", alignItems: "center",
+                      borderBottom: "1px solid var(--tp-split)" }}>
+                    <Typography.Link data-testid={"perf-home-sched-link-" + it.id}
+                      onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.subject_id))}>
+                      {it.name}
+                    </Typography.Link>
+                    <code data-testid={"perf-home-sched-cron-" + it.id}>{it.cron}</code>
+                    <span>
+                      {canToggleSchedule ? (
+                        <Switch size="small" checked={it.enabled}
+                          loading={togglingId === it.id}
+                          data-testid={"perf-home-sched-toggle-" + it.id}
+                          aria-label={(it.enabled ? "停用" : "启用") + "定时任务 " + it.name}
+                          onChange={(next) => void toggleTask(it.id, next)} />
+                      ) : (
+                        <Tag data-testid={"perf-home-sched-state-" + it.id}>{it.enabled ? "启用" : "停用"}</Tag>
+                      )}
+                    </span>
+                    <span data-testid={"perf-home-sched-next-" + it.id}>
+                      {it.enabled ? (it.next_run_at ? fmtTime(it.next_run_at) : "—") : "—"}
+                    </span>
+                    <Typography.Text type="secondary" className="tp-text-sm"
+                      data-testid={"perf-home-sched-upd-" + it.id}>
+                      {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                    </Typography.Text>
+                  </div>
+                ))}
+              </div>
+            )}
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-schedules-note">
               {data.schedules.note}
             </Typography.Text>
@@ -220,10 +311,20 @@ function HomeBody() {
                     <div key={it.id} data-testid={"perf-home-rc-" + it.id}
                       style={{ display: "flex", gap: 8, alignItems: "baseline",
                         padding: "3px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                      <Typography.Link onClick={() => nav("/performance-cases")}
+                      {/* 0134：直达编辑——用例页认 ?edit=<id>，自动拉详情并打开编辑弹窗。 */}
+                      <Typography.Link
+                        onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.id))}
                         data-testid={"perf-home-rc-link-" + it.id}>
                         {it.name || "（未命名）"}
                       </Typography.Link>
+                      {it.status === "recycled" && (
+                        <Tag data-testid={"perf-home-rc-status-" + it.id}>已回收</Tag>
+                      )}
+                      {it.source && (
+                        <Tag data-testid={"perf-home-rc-source-" + it.id}>
+                          {CASE_SOURCE_LABELS[it.source] ?? it.source}
+                        </Tag>
+                      )}
                       <Typography.Text type="secondary" className="tp-text-sm">
                         {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
                         {it.updated_at ? fmtTime(it.updated_at) : "—"}
@@ -280,6 +381,17 @@ function HomeBody() {
                         {it.case_name || "（用例已删除）"}
                       </Typography.Link>
                       <Tag data-testid={"perf-home-rr-status-" + it.id}>{it.status}</Tag>
+                      {it.trigger_source && (
+                        <Tag data-testid={"perf-home-rr-trigger-" + it.id}>
+                          {TRIGGER_LABELS[it.trigger_source] ?? it.trigger_source}
+                        </Tag>
+                      )}
+                      {it.created_by_name && (
+                        <Typography.Text type="secondary" className="tp-text-sm"
+                          data-testid={"perf-home-rr-by-" + it.id}>
+                          {it.created_by_name}
+                        </Typography.Text>
+                      )}
                       <Typography.Text type="secondary" className="tp-text-sm">
                         {it.created_at ? fmtTime(it.created_at) : "—"}
                       </Typography.Text>
