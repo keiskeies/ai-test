@@ -5,7 +5,7 @@ import copy
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import column, func, select, table, text
 
 from app.core.errors import ApiError, OkOut, Page, paginate
 from app.core.permissions import match_perm
@@ -16,7 +16,7 @@ from app.modules.env import schemas
 from app.modules.env.models import Environment, GlobalConfig
 from app.shared.env_scripts import check_scripts, scripts_config
 from app.shared.fake_error import FAKE_ERROR_DEFAULTS, config_flags
-from app.shared.object_change import record_change
+from app.shared.object_change import ObjectChange, record_change
 from app.shared.pairs import pair_problems
 
 # 删环境前要数引用的三张表：(表名, 读该域的权限位, 给人看的域名)。
@@ -291,6 +291,51 @@ async def env_list(payload: schemas.EnvListIn, ctx) -> ServiceResult:
     page = await paginate(ctx.db, stmt, cursor_col=Environment.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
     return Page(items=[_out(e) for e in page.items], next_cursor=page.next_cursor)
+
+
+@service(
+    perm="env:config:read", effect="read", name="env_history_list",
+    description="环境变更历史（0133）：按 seq 倒序返回 object_change 里该环境的流水（最新在前，上限 100 条并如实标 truncated）",
+    http={"method": "GET", "path": "/envs/{env_id}/history", "tags": ["env"]},
+    resident=False,
+)
+async def env_history_list(payload: schemas.EnvHistoryListIn, ctx) -> schemas.EnvHistoryListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("env:config:read")
+    assert ctx.db is not None
+    # 环境不存在/跨项目 → 404（与 env_update 同尺，不泄露存在性）
+    exists = (await ctx.db.execute(select(Environment.id).where(
+        Environment.id == payload.env_id,
+        Environment.project_id == payload.project_id))).first()
+    if exists is None:
+        raise ApiError("not_found", "环境不存在", 404, {"env_id": payload.env_id})
+    # 表名反射取操作人名（零横向 import iam.models；查不到人给 None，前端画「—」不拿 id 冒充）
+    APP_USER = table("app_user", column("id"), column("name"))
+    cap = 100
+    rows = (await ctx.db.execute(
+        select(ObjectChange).where(
+            ObjectChange.project_id == payload.project_id,
+            ObjectChange.object_type == "env",
+            ObjectChange.object_id == payload.env_id,
+        ).order_by(ObjectChange.seq.desc(), ObjectChange.id.desc()).limit(cap + 1)
+    )).scalars().all()
+    truncated = len(rows) > cap
+    rows = rows[:cap]
+    actor_ids = {r.actor_id for r in rows if r.actor_id}
+    names: dict[str, str] = {}
+    if actor_ids:
+        names = {str(r[0]): str(r[1]) for r in (await ctx.db.execute(
+            select(APP_USER.c.id, APP_USER.c.name).where(APP_USER.c.id.in_(sorted(actor_ids)))
+        )).all()}
+    return schemas.EnvHistoryListOut(
+        truncated=truncated,
+        items=[schemas.EnvHistoryRow(
+            id=r.id, seq=r.seq, action=r.action, entry=r.entry, actor_id=r.actor_id,
+            actor_name=names.get(r.actor_id) if r.actor_id else None,
+            changes=list(r.changes or []),
+            ts=(r.ts.isoformat() if r.ts is not None else None),
+        ) for r in rows],
+    )
 
 
 @service(

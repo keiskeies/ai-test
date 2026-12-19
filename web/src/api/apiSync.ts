@@ -36,6 +36,27 @@ export interface SyncReceipt {
   fired_at?: string | null;
 }
 
+/** = UrlAuth（0127 P0-5）：URL 拉取认证配置。出参不回显凭据，只回形状（见 SyncSourceRow.auth）。 */
+export interface UrlAuthBody {
+  headers?: Record<string, string> | null;
+  query?: Record<string, string> | null;
+  auth_type?: "none" | "basic" | "bearer";
+  username?: string | null;
+  password?: string | null;
+  token?: string | null;
+}
+
+/** 认证配置回显形状（SyncSourceOut.auth；无认证为 null）。 */
+export interface SyncSourceAuthEcho {
+  has_auth?: boolean;
+  auth_type?: string;
+  header_names?: string[];
+  query_names?: string[];
+}
+
+/** 导入模式（SyncSourceIn.import_mode 字面量）。 */
+export type SyncImportMode = "incrementalMerge" | "fullCoverage";
+
 /** = SyncSourceOut。注意：**没有 name 列**（models.py:56-76），url 就是这条源唯一的身份标签。 */
 export interface SyncSourceRow {
   id: string;
@@ -48,6 +69,11 @@ export interface SyncSourceRow {
   /** 后端 _iso() 产出 ISO 串；无值时是空串（_iso(None)=""），不是 null。 */
   created_at: string;
   updated_at: string;
+  /** 0127：认证形状回显 / 导入模式 / 覆盖模块 / 覆盖更新版本（旧后端缺键按默认兜底）。 */
+  auth?: SyncSourceAuthEcho | null;
+  import_mode?: string;
+  cover_module?: boolean;
+  update_version_id?: string | null;
 }
 
 /** = SyncSourceListOut：只有 items。这不是 Page——无 total、无 next_cursor，
@@ -56,12 +82,18 @@ export interface SyncSourceListShell {
   items: SyncSourceRow[];
 }
 
-/** = SyncSourceIn（url min1/max500；source 缺省 openapi3；module_id 可空）。 */
+/** = SyncSourceIn（url min1/max500；source 缺省 openapi3；module_id 可空）。
+ *  0127 新增 auth/import_mode/cover_module/update_version_id 均可缺省（省略 = 后端默认，
+ *  不把默认值塞进请求体——与既有四键请求体逐字兼容）。 */
 export interface SyncSourceCreateBody {
   project_id: string;
   url: string;
   source: string;
   module_id: string | null;
+  auth?: UrlAuthBody | null;
+  import_mode?: SyncImportMode;
+  cover_module?: boolean;
+  update_version_id?: string | null;
 }
 
 /**
@@ -75,6 +107,14 @@ export interface SyncSourceUpdateBody {
   url?: string;
   source?: string;
   module_id: string | null;
+  /** auth_set=true 才覆盖认证（auth=null 即清除认证）；不带 = 不动已有认证。 */
+  auth?: UrlAuthBody | null;
+  auth_set?: boolean;
+  import_mode?: SyncImportMode;
+  cover_module?: boolean;
+  /** update_version_set=true 才覆盖覆盖更新版本（null = 清空）。 */
+  update_version_id?: string | null;
+  update_version_set?: boolean;
 }
 
 /** = SyncRunIn / SyncSourceDeleteIn（同形：两键定位一条源）。 */

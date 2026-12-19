@@ -69,6 +69,12 @@ class ScenarioModulePurgeOut(BaseModel):
 class ScenarioCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
+    # 0133：基础信息描述 / 场景级公共请求头 / 共享 Cookie / 环境组绑定（均可缺省，
+    # 旧调用方一个字不改也照常创建——默认值 = 旧行为）。
+    description: str | None = Field(default=None, max_length=1000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    share_cookie: bool = False
+    env_group_id: str | None = None
     module_id: str | None = None
     priority: str = "P2"
     # D284：标签（去空白/去重保序，空 = 无标签；存法见 shared/tags.py）
@@ -102,6 +108,15 @@ class ScenarioUpdateIn(BaseModel):
     scenario_id: str
     version: int = Field(ge=1)  # 乐观锁：不匹配 → 409 conflict + current_version
     name: str | None = Field(default=None, min_length=1, max_length=200)
+    # 0133：基础信息编辑（对齐 MS 场景编辑器左栏）。description 走显式声明位
+    # （None = 不改、description_set=True + null/"" = 清空）；headers 同 variables 整体覆盖
+    # （None = 不改、{} = 清空）；share_cookie 用 bool | None（None = 不改）。
+    description: str | None = Field(default=None, max_length=1000)
+    description_set: bool = False
+    headers: dict[str, str] | None = None
+    share_cookie: bool | None = None
+    env_group_id: str | None = None
+    env_group_set: bool = False
     priority: str | None = None
     # D284：标签三态——None = 不改、[] = 清空、带值 = 覆盖（与 api/functional 同款）
     tags: list[str] | None = None
@@ -167,6 +182,12 @@ class ScenarioListIn(BaseModel):
     # filter（D214）：D47-a 高级搜索条件组（JSON 串，形状见 shared.filters）。
     # 与 module_id/module_ids/keyword/recycled 并行 AND；字段白名单见 SCENARIO_LIST_FILTER。
     filter: str | None = Field(default=None, description="高级搜索条件组（JSON）；白名单外字段 400")
+    # 0133：定时状态快捷筛选（对齐 MS 场景列表 schedule 筛选 open/close/unset）：
+    # enabled = 至少有一条启用中的定时任务；disabled = 有任务但没有启用的；none = 未配置任何任务。
+    # None = 不过滤。实现走 schedule_task 表名反射（契约 1 零横向 import）。
+    schedule_state: str | None = Field(
+        default=None, pattern="^(enabled|disabled|none)$",
+        description="定时状态筛选：enabled/disabled/none；None=不过滤")
 
 
 class ScenarioGetIn(BaseModel):
@@ -290,6 +311,12 @@ class ScenarioOut(BaseModel):
     project_id: str
     module_id: str | None = None
     name: str
+    # 0133：基础信息与执行配置字段（旧响应缺省时前端按「未填/未绑」渲染，不画假值）
+    description: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    share_cookie: bool = False
+    env_group_id: str | None = None
+    env_group_name: str | None = None
     status: str = "normal"
     priority: str = "P2"
     # D284：标签数组（空数组 = 无标签，不画假 0/假值）
@@ -328,6 +355,13 @@ class ScenarioOut(BaseModel):
     created_by_name: str | None = None
     env_name: str | None = None
     pass_rate: float | None = None  # 终态 passed/(passed+failed+error)；无终态 = None
+    # 0133：列表/详情的定时真相（对齐 MS 场景列表 cron/trigger/status 列）。走 schedule_task
+    # 表名反射一次补齐，不让前端逐行反查项目级分页列表。
+    # schedule_cron = 启用中任务的第一条 cron（多条按 id 升序取第一条）；没有启用的 = None；
+    # schedule_task_count = 该场景下全部任务数（含停用），用来区分「已停用」与「未配置」。
+    schedule_cron: str | None = None
+    schedule_enabled: bool = False
+    schedule_task_count: int = 0
     issues: list[dict[str, Any]] = []  # live issue（scenario_get 返回；create/update 时必为 []）
     produced: list[dict[str, str]] = []
 
@@ -517,9 +551,20 @@ class ScenarioBatchUpdateIn(ScenarioBatchIn):
     version_id: str | None = None
     version_set: bool = False
 
+    # 0133：批量编辑补优先级（对齐 MS 批量编辑属性；P0-P3 校验与单条同表）。
+    # module_id 仍走 scenario_batch_move、owner_id 仍无单条写入口（见类 docstring）。
+    priority: str | None = None
+
     # 标签增删（shared/tags 口径：去空白、去重保序、空 = None）
     tags_add: list[str] | None = None
     tags_remove: list[str] | None = None
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str | None) -> str | None:
+        if v is not None and v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
 
 
 class ScenarioBatchUpdateOut(BaseModel):
@@ -745,6 +790,11 @@ class ScenarioImportEntry(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     priority: str = "P2"
+    # 0133：基础信息与执行配置随导出/导入往返（旧文件没有这些键 = 默认，零变化）。
+    description: str | None = Field(default=None, max_length=1000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    share_cookie: bool = False
+    env_group_id: str | None = None
     # D284：标签随导出/导入往返（存法不变，仍是逗号串）
     tags: list[str] = Field(default_factory=list)
     module_id: str | None = None

@@ -91,6 +91,40 @@ function renderMetrics(r: ReportDetail): string {
     + body + "</table>";
 }
 
+/** 0133：指标图段（MS ApiReportExport 的指标图）：从 stats 的四段计数画横向占比条 +
+ *  图例计数（纯内联样式）。stats 缺失 / total≤0 如实画「无数据」；占比分母为 total，
+ *  分母 0 不画 0%（画 —）。 */
+function renderChart(r: ReportDetail): string {
+  const stats = (r.stats ?? {}) as Record<string, unknown>;
+  const num = (k: string): number => (typeof stats[k] === "number" ? (stats[k] as number) : 0);
+  const pass = num("pass"); const fail = num("fail"); const skip = num("skip"); const error = num("error");
+  const total = typeof stats.total === "number" ? Math.max(stats.total as number, pass + fail + skip + error) : pass + fail + skip + error;
+  const title = '<h2 style="margin:24px 0 12px;font-size:16px">指标图</h2>';
+  if (!r.stats || total <= 0) {
+    return title + '<div style="color:#8c8c8c;font-size:13px">无数据（本报告无通过/失败计数）</div>';
+  }
+  const segs: Array<[string, number, string]> = [
+    ["通过", pass, "#389e0d"], ["失败", fail, "#cf1322"],
+    ["跳过", skip, "#8c8c8c"], ["错误", error, "#a8071a"],
+  ];
+  const width = 680;
+  let x = 0;
+  const rects = segs.filter(([, v]) => v > 0).map(([label, v, color]) => {
+    const w = (v / total) * width;
+    const rect = '<rect x="' + x + '" y="0" width="' + w.toFixed(2) + '" height="18" fill="' + color + '"></rect>';
+    x += w;
+    return rect;
+  }).join("");
+  const legend = segs.map(([label, v, color]) =>
+    '<span style="display:inline-flex;align-items:center;margin-right:16px;font-size:13px">'
+    + '<span style="display:inline-block;width:10px;height:10px;background:' + color + ';margin-right:4px"></span>'
+    + esc(label) + " " + v + "</span>").join("");
+  return title
+    + '<div style="margin-bottom:8px"><svg width="' + width + '" height="18" viewBox="0 0 ' + width + ' 18" role="img">'
+    + rects + "</svg></div>"
+    + '<div style="font-size:13px">' + legend + "</div>";
+}
+
 /** 逐步骤明细段：每步一行（名称/类型/状态/耗时/尝试）。 */
 function renderSteps(r: ReportDetail): string {
   if (r.steps.length === 0) {
@@ -124,7 +158,7 @@ export function renderReportHtml(r: ReportDetail): string {
     + '<div style="max-width:960px;margin:0 auto">'
     + '<h1 style="margin:0 0 4px;font-size:20px">' + name + "</h1>"
     + '<div style="color:#8c8c8c;font-size:12px;margin-bottom:20px">由 TestPilot 报告详情导出 · ' + esc(fmtTime(r.finished_at ?? r.started_at) ?? "时间未知") + "</div>"
-    + renderOverview(r) + renderMetrics(r) + renderSteps(r)
+    + renderOverview(r) + renderChart(r) + renderMetrics(r) + renderSteps(r)
     + "</div></body></html>";
 }
 

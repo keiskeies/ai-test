@@ -141,3 +141,28 @@ class EnvOut(BaseModel):
     name: str
     position: int = 0
     config: dict[str, Any] | None = None
+
+
+# ── 0133：环境变更历史（读面；写侧由 env_update 里的 shared.object_change.record_change 落） ──
+class EnvHistoryListIn(BaseModel):
+    project_id: str
+    env_id: str
+
+
+class EnvHistoryRow(BaseModel):
+    """一条环境变更流水（object_change 原样投影；changes 的字段级前后值来自写侧脱敏快照）。"""
+
+    id: str
+    seq: int
+    action: str
+    entry: str
+    actor_id: str | None = None
+    actor_name: str | None = None
+    changes: list[dict[str, Any]] = []
+    ts: str | None = None
+
+
+class EnvHistoryListOut(BaseModel):
+    items: list[EnvHistoryRow] = []
+    # 上限 100 条（最新在前）；truncated=true 表示还有更早的流水没返回（不静默截断）。
+    truncated: bool = False

@@ -71,6 +71,11 @@ def _entry(s: Scenario) -> dict[str, Any]:
         # D284：标签随快照往返（形状 = ScenarioCreateIn.tags 数组）
         "tags": split_tags(s.tags),
         "module_id": s.module_id,
+        # 0133：基础信息与执行配置随备份往返（旧文件缺键 → 默认值，零变化）。
+        "description": s.description,
+        "headers": dict(s.headers or {}),
+        "share_cookie": bool(s.share_cookie),
+        "env_group_id": s.env_group_id,
         "step_graph": s.step_graph,
         "variables": dict(s.variables or {}),
         "var_types": dict(s.var_types or {}),

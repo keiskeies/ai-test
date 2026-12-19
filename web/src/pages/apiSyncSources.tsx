@@ -146,8 +146,27 @@ function moduleLabel(id: string | null, names: Map<string, string>): string {
   return names.get(id) ?? id.slice(0, 8) + "…";
 }
 
+/** 每行 key=value（只写 key = 空值）；空行忽略。 */
+function parsePairLines(text: string): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) return null;
+    out[line.slice(0, eq).trim()] = line.slice(eq + 1);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function pairsToLines(obj: Record<string, string> | null | undefined): string {
+  return Object.entries(obj ?? {}).map(([k, v]) => k + "=" + v).join("\n");
+}
+
 /** 新建/编辑抽屉。字段一一对应 SyncSourceIn / SyncSourceUpdateIn，零假字段：
- *  后端没有 name/enabled 列（models.py 的 ApiSyncSource），界面上也就不造这两个控件。 */
+ *  后端没有 name/enabled 列（models.py 的 ApiSyncSource），界面上也就不造这两个控件。
+ *  0133：接入 0127 后端已实现的认证 / 导入模式 / 覆盖模块 / 覆盖更新版本；默认值不塞进
+ *  请求体（省略 = 后端默认），与既有四键/五键请求体逐字兼容。 */
 function SourceDrawer(props: {
   open: boolean; editing: SyncSourceRow | null; projectId: string;
   moduleOptions: { value: string; label: string }[];
@@ -157,13 +176,67 @@ function SourceDrawer(props: {
   const [url, setUrl] = useState("");
   const [source, setSource] = useState("openapi3");
   const [moduleId, setModuleId] = useState<string | null>(null);
+  const [importMode, setImportMode] = useState<"incrementalMerge" | "fullCoverage">("incrementalMerge");
+  const [coverModule, setCoverModule] = useState(false);
+  const [versionId, setVersionId] = useState<string | null>(null);
+  const [versionOpts, setVersionOpts] = useState<{ id: string; name: string; latest?: boolean }[]>([]);
+  const [authType, setAuthType] = useState<"none" | "basic" | "bearer">("none");
+  const [authHeaders, setAuthHeaders] = useState("");
+  const [authQuery, setAuthQuery] = useState("");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authToken, setAuthToken] = useState("");
+  const [authDirty, setAuthDirty] = useState(false);
+  const [authErr, setAuthErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
     setUrl(editing?.url ?? "");
     setSource(SOURCE_META[editing?.source ?? ""] ? editing!.source : "openapi3");
     setModuleId(editing?.module_id ?? null);
-  }, [open, editing]);
+    setImportMode(editing?.import_mode === "fullCoverage" ? "fullCoverage" : "incrementalMerge");
+    setCoverModule(editing?.cover_module === true);
+    setVersionId(editing?.update_version_id ?? null);
+    setAuthType((editing?.auth?.auth_type === "basic" || editing?.auth?.auth_type === "bearer")
+      ? editing.auth.auth_type : "none");
+    setAuthHeaders(""); setAuthQuery(""); setAuthUsername(""); setAuthPassword(""); setAuthToken("");
+    setAuthDirty(false); setAuthErr(null);
+    // 版本候选：打开抽屉才拉（失败静默 → 下拉只有「不绑定版本」，不影响保存）
+    let alive = true;
+    get<{ items?: { id: string; name: string; latest?: boolean }[] } | { id: string; name: string; latest?: boolean }[]>(
+      "/project-version-options?project_id=" + encodeURIComponent(projectId), { silent: true })
+      .then((r) => {
+        if (!alive) return;
+        const list = Array.isArray(r) ? r : (r?.items ?? []);
+        setVersionOpts(Array.isArray(list) ? list : []);
+      })
+      .catch(() => { if (alive) setVersionOpts([]); });
+    return () => { alive = false; };
+  }, [open, editing, projectId]);
+
+  /** 组装 UrlAuth：none 且无 headers/query -> null（省略或清除）。格式坏 -> 返回错误串。 */
+  function buildAuth(): { auth: { headers?: Record<string, string>; query?: Record<string, string>;
+    auth_type?: "none" | "basic" | "bearer"; username?: string; password?: string; token?: string } | null;
+    error: string | null } {
+    const headers = parsePairLines(authHeaders);
+    if (headers === null) return { auth: null, error: "认证请求头格式不对：每行 key=value" };
+    const query = parsePairLines(authQuery);
+    if (query === null) return { auth: null, error: "认证查询参数格式不对：每行 key=value" };
+    if (authType === "basic" && (!authUsername.trim() || !authPassword)) {
+      return { auth: null, error: "Basic 认证需要用户名与口令" };
+    }
+    if (authType === "bearer" && !authToken.trim()) {
+      return { auth: null, error: "Bearer 认证需要 token" };
+    }
+    const anyPart = authType !== "none" || !!headers || !!query;
+    if (!anyPart) return { auth: null, error: null };
+    const auth: Record<string, unknown> = { auth_type: authType };
+    if (headers) auth.headers = headers;
+    if (query) auth.query = query;
+    if (authType === "basic") { auth.username = authUsername.trim(); auth.password = authPassword; }
+    if (authType === "bearer") auth.token = authToken.trim();
+    return { auth: auth as ReturnType<typeof buildAuth>["auth"], error: null };
+  }
 
   async function submit(): Promise<void> {
     if (!url.trim()) { message.warning("URL 不能为空"); return; }
@@ -171,18 +244,45 @@ function SourceDrawer(props: {
     try {
       if (editing) {
         // module_id 永远送出去（后端 update 是无条件赋值，null=显式清空归属）。
-        onSaved(await syncApi.update(editing.id, {
+        const body: Parameters<typeof syncApi.update>[1] = {
           project_id: projectId, source_id: editing.id,
           url: url.trim(), source, module_id: moduleId,
-        }));
+        };
+        if (importMode !== (editing.import_mode === "fullCoverage" ? "fullCoverage" : "incrementalMerge")) {
+          body.import_mode = importMode;
+        }
+        if (coverModule !== (editing.cover_module === true)) body.cover_module = coverModule;
+        if (versionId !== (editing.update_version_id ?? null)) {
+          body.update_version_id = versionId; body.update_version_set = true;
+        }
+        if (authDirty) {
+          const built = buildAuth();
+          if (built.error) { setAuthErr(built.error); return; }
+          body.auth_set = true;
+          body.auth = built.auth as Parameters<typeof syncApi.update>[1]["auth"];
+        }
+        onSaved(await syncApi.update(editing.id, body));
         message.success("同步源已保存");
       } else {
-        onSaved(await syncApi.create({ project_id: projectId, url: url.trim(), source, module_id: moduleId }));
+        const body: Parameters<typeof syncApi.create>[0] = {
+          project_id: projectId, url: url.trim(), source, module_id: moduleId,
+        };
+        if (importMode !== "incrementalMerge") body.import_mode = importMode;
+        if (coverModule) body.cover_module = true;
+        if (versionId) body.update_version_id = versionId;
+        if (authDirty) {
+          const built = buildAuth();
+          if (built.error) { setAuthErr(built.error); return; }
+          if (built.auth) body.auth = built.auth as Parameters<typeof syncApi.create>[0]["auth"];
+        }
+        onSaved(await syncApi.create(body));
         message.success("同步源已创建");
       }
       onClose();
     } catch { /* client 已 toast 原话（SSRF 内网 422 / 403 都在这一条路上） */ } finally { setBusy(false); }
   }
+
+  const markAuth = () => { setAuthDirty(true); setAuthErr(null); };
 
   return (
     <DrawerShell open={open} onClose={onClose}
@@ -214,6 +314,89 @@ function SourceDrawer(props: {
           <Select data-testid="sync-src-field-module" style={{ width: "100%" }} allowClear
             placeholder="不选 = 同步进默认模块" value={moduleId ?? undefined}
             onChange={(v) => setModuleId(v ?? null)} options={moduleOptions} />
+        </div>
+        <div>
+          <Typography.Text strong>导入模式</Typography.Text>
+          <Select data-testid="sync-src-field-import-mode" style={{ width: "100%" }} value={importMode}
+            onChange={(v) => setImportMode(v === "fullCoverage" ? "fullCoverage" : "incrementalMerge")}
+            options={[
+              { value: "incrementalMerge", label: "增量合并（命中键覆盖，未命中新建）" },
+              { value: "fullCoverage", label: "全量覆盖（按本次文档对齐）" },
+            ]} />
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {importMode === "fullCoverage"
+              ? "全量覆盖：文档里已不存在的接口不会在本平台被删除（引擎口径：永不删除），只会更新/新建。"
+              : "增量合并：文档里没出现的既有接口原样保留。"}
+          </Typography.Text>
+        </div>
+        {importMode === "fullCoverage" && (
+          <div data-testid="sync-src-field-cover-module-wrap">
+            <label className="tp-text-sm" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="checkbox" data-testid="sync-src-field-cover-module"
+                checked={coverModule} onChange={(e) => setCoverModule(e.target.checked)} />
+              覆盖该模块（目标模块内未在文档出现的接口也纳入全量覆盖范围）
+            </label>
+          </div>
+        )}
+        <div>
+          <Typography.Text strong>全量覆盖更新到版本（可空）</Typography.Text>
+          <Select data-testid="sync-src-field-version" style={{ width: "100%" }} allowClear
+            placeholder="不选 = 不绑定版本" value={versionId ?? undefined}
+            onChange={(v) => setVersionId(v ?? null)}
+            options={versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))} />
+          {versionOpts.length === 0 && (
+            <Typography.Text type="secondary" className="tp-text-sm">
+              项目未启用版本或版本候选没取到——此处只可选「不绑定版本」。
+            </Typography.Text>
+          )}
+        </div>
+        <div data-testid="sync-src-field-auth-section">
+          <Typography.Text strong>拉取认证（可空）</Typography.Text>
+          {editing?.auth?.has_auth && !authDirty && (
+            <Typography.Paragraph className="tp-text-sm" type="secondary"
+              data-testid="sync-src-auth-current" style={{ margin: "4px 0" }}>
+              当前已配置认证：{editing.auth.auth_type ?? "none"}
+              {editing.auth.header_names?.length ? "；请求头 " + editing.auth.header_names.join("、") : ""}
+              {editing.auth.query_names?.length ? "；查询参数 " + editing.auth.query_names.join("、") : ""}
+              （凭据不回显；改任一项即覆盖，切到「无认证」保存即清除）。
+            </Typography.Paragraph>
+          )}
+          <Select data-testid="sync-src-field-auth-type" style={{ width: "100%" }} value={authType}
+            onChange={(v) => {
+              setAuthType(v === "basic" || v === "bearer" ? v : "none");
+              markAuth();
+            }}
+            options={[
+              { value: "none", label: "无认证" },
+              { value: "basic", label: "Basic（用户名/口令）" },
+              { value: "bearer", label: "Bearer Token" },
+            ]} />
+          {authType === "basic" && (
+            <Space size={6} style={{ marginTop: 6, width: "100%" }}>
+              <Input data-testid="sync-src-field-auth-username" placeholder="用户名"
+                value={authUsername} onChange={(e) => { setAuthUsername(e.target.value); markAuth(); }} />
+              <Input.Password data-testid="sync-src-field-auth-password" placeholder="口令"
+                value={authPassword} onChange={(e) => { setAuthPassword(e.target.value); markAuth(); }} />
+            </Space>
+          )}
+          {authType === "bearer" && (
+            <Input.Password data-testid="sync-src-field-auth-token" placeholder="Token"
+              style={{ marginTop: 6 }} value={authToken}
+              onChange={(e) => { setAuthToken(e.target.value); markAuth(); }} />
+          )}
+          <Typography.Text type="secondary" className="tp-text-xs">
+            附加请求头（每行 key=value，可空）
+          </Typography.Text>
+          <Input.TextArea data-testid="sync-src-field-auth-headers" rows={2} value={authHeaders}
+            placeholder="X-Api-Key=..."
+            onChange={(e) => { setAuthHeaders(e.target.value); markAuth(); }} />
+          <Typography.Text type="secondary" className="tp-text-xs">
+            附加查询参数（每行 key=value，可空）
+          </Typography.Text>
+          <Input.TextArea data-testid="sync-src-field-auth-query" rows={2} value={authQuery}
+            placeholder="token=..."
+            onChange={(e) => { setAuthQuery(e.target.value); markAuth(); }} />
+          {authErr && <Alert type="warning" showIcon data-testid="sync-src-auth-error" message={authErr} />}
         </div>
       </Space>
     </DrawerShell>
@@ -370,8 +553,20 @@ function SourcesPanel() {
     // URL 列不定宽：整表唯一的柔性列（floor 见 scroll.x 那笔账）。URL 是这条源唯一的
     // 身份标签（后端无 name 列），所以它必须全量可复读——word-break 换行而不是省略号。
     { title: "文档 URL", dataIndex: "url", key: "url",
-      render: (v: string) => (
-        <Typography.Text style={{ wordBreak: "break-all" }} className="tp-text-sm">{v}</Typography.Text>) },
+      render: (v: string, row: SyncSourceRow) => (
+        <div>
+          <Typography.Text style={{ wordBreak: "break-all" }} className="tp-text-sm">{v}</Typography.Text>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
+            {row.import_mode === "fullCoverage" && (
+              <Tag data-testid={"sync-src-mode-" + row.id} color="orange">全量覆盖</Tag>
+            )}
+            {row.auth?.has_auth && (
+              <Tag data-testid={"sync-src-auth-" + row.id} color="purple">
+                认证：{row.auth.auth_type ?? "已配置"}
+              </Tag>
+            )}
+          </div>
+        </div>) },
     { title: "类型", dataIndex: "source", key: "source", width: 130,
       render: (s: string) => {
         const m = SOURCE_META[s];

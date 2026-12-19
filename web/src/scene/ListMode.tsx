@@ -7,10 +7,10 @@ import { Button, Checkbox, Dropdown, Input, Typography, message } from "antd";
 import {
   CopyOutlined, DeleteOutlined, DownOutlined, RightOutlined, SearchOutlined,
 } from "../ui/icons";
-import { childrenOf, findByKey, isValidKey } from "./graphOps";
+import { childrenOf, findByKey, isValidKey, remove } from "./graphOps";
 import { DND_KIND, DND_NAME, DND_NODE, DND_REF } from "./Canvas";
 import { CONTAINER_KINDS, kindMeta, labelOf, type Kind, type StepNode } from "./stepTypes";
-import { mergeIssues, useSceneApi, useSceneStore } from "./store";
+import { mergeIssues, updateNode, useSceneApi, useSceneStore } from "./store";
 import { tpv } from "../theme";
 
 interface Row {
@@ -155,6 +155,10 @@ export default function ListMode() {
   const nodes = useSceneStore((s) => s.nodes);
   const collapsed = useSceneStore((s) => s.collapsed);
   const selectedKey = useSceneStore((s) => s.selectedKey);
+  const selectedKeys = useSceneStore((s) => s.selectedKeys);
+  const setMulti = useSceneStore((s) => s.setMulti);
+  const setCollapsed = useSceneStore((s) => s.setCollapsed);
+  const applyToSelected = useSceneStore((s) => s.applyToSelected);
   const serverIssues = useSceneStore((s) => s.serverIssues);
   const cases = useSceneStore((s) => s.cases);
   const subScenarios = useSceneStore((s) => s.subScenarios);
@@ -179,6 +183,22 @@ export default function ListMode() {
   }, [subScenarios]);
 
   const allRows = useMemo(() => rowsOf(nodes, collapsed), [nodes, collapsed]);
+  // 0133：批量步骤操作（对齐 MS 步骤全选/批量启停/展开收起/批量删除）。
+  // 全展开行表用于「折叠容器」目标集合（含子节点的行 key）。
+  const fullRows = useMemo(() => rowsOf(nodes, []), [nodes]);
+  const containerKeys = useMemo(
+    () => fullRows.filter((r) => r.hasChildren).map((r) => r.node.key), [fullRows]);
+  const visibleKeys = useMemo(() => allRows.map((r) => r.node.key), [allRows]);
+  const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedSet.has(k));
+  const someSelected = selectedKeys.length > 0;
+  const toggleSelectAll = () => {
+    setMulti(allVisibleSelected ? [] : visibleKeys);
+  };
+  const bulkOp = (op: (ns: StepNode[], k: string) => StepNode[]) => {
+    if (selectedKeys.length === 0) return;
+    applyToSelected(op);
+  };
   // allRows 只含展开的行：被折叠藏住的步数要单算——「折叠里没搜」≠「全树都没有」，
   // 空文案按这个数二选一，才不折叠时才能说全称否定。
   const hiddenByCollapse = useMemo(() => rowsOf(nodes, []).length - allRows.length, [nodes, allRows]);
@@ -241,6 +261,28 @@ export default function ListMode() {
   return (
     <div data-testid="scene-list-mode" style={{ height: "100%", overflow: "auto", background: "var(--tp-bg-container)", padding: "4px 0" }}>
       <Toolbar q={q} setQ={setQ} />
+      {!readOnly && (
+        <div data-testid="list-bulk-bar"
+          style={{ display: "flex", gap: 6, alignItems: "center", padding: "4px 12px", flexWrap: "wrap",
+            borderTop: "1px solid var(--tp-split)", borderBottom: "1px solid var(--tp-split)" }}>
+          <Checkbox data-testid="list-select-all" checked={allVisibleSelected}
+            indeterminate={someSelected && !allVisibleSelected}
+            onChange={toggleSelectAll}>全选当前列表</Checkbox>
+          <span className="tp-text-xs" data-testid="list-bulk-count"
+            style={{ color: "var(--tp-text-3)" }}>已选 {selectedKeys.length} 步</span>
+          <span style={{ flex: 1 }} />
+          <Button size="small" data-testid="list-bulk-enable" disabled={!someSelected}
+            onClick={() => bulkOp((ns, k) => updateNode(ns, k, (n) => ({ ...n, disable: false })))}>批量启用</Button>
+          <Button size="small" data-testid="list-bulk-disable" disabled={!someSelected}
+            onClick={() => bulkOp((ns, k) => updateNode(ns, k, (n) => ({ ...n, disable: true })))}>批量禁用</Button>
+          <Button size="small" data-testid="list-bulk-expand"
+            onClick={() => setCollapsed([])}>全部展开</Button>
+          <Button size="small" data-testid="list-bulk-collapse"
+            onClick={() => setCollapsed(containerKeys)}>全部收起</Button>
+          <Button size="small" danger data-testid="list-bulk-delete" disabled={!someSelected}
+            onClick={() => bulkOp((ns, k) => remove(ns, k))}>批量删除</Button>
+        </div>
+      )}
       {rows.length === 0 && (
         <Typography.Text className="tp-text-sm" type="secondary" style={{ padding: "8px 12px", display: "block" }}>
           {/* 折叠着的步没进搜索结果——有折叠时把「未参与搜索」说破，全称否定只留给全展开态 */}
@@ -283,6 +325,16 @@ export default function ListMode() {
               checked={!n.disable} disabled={readOnly}
               onClick={(e) => e.stopPropagation()}
               onChange={() => st().toggleDisableKey(n.key)} />
+            {!readOnly && (
+              <Checkbox data-testid={"list-select-" + n.key}
+                checked={selectedSet.has(n.key)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const cur = new Set(useSceneStore.getState().selectedKeys);
+                  if (e.target.checked) cur.add(n.key); else cur.delete(n.key);
+                  setMulti([...cur]);
+                }} />
+            )}
             <span data-testid={"list-collapse-" + n.key}
               onClick={(e) => { e.stopPropagation(); if (r.hasChildren) st().toggleCollapsed(n.key); }}
               className="tp-text-xs"

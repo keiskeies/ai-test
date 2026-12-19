@@ -24,6 +24,8 @@ class Scenario(ProjectScopedMixin, TimestampMixin, Base):
     # 模块彻底删除后场景的 module_id 置 None（module_services 里显式写）。
     module_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # 0133：场景描述（编辑器基础信息表单；NULL = 未填，前端画占位不画假值）。
+    description: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL)
     priority: Mapped[str] = mapped_column(String(4), nullable=False, default="P2")
     step_graph: Mapped[dict] = mapped_column(JSON, nullable=False)  # §7.4 协议快照
@@ -52,6 +54,13 @@ class Scenario(ProjectScopedMixin, TimestampMixin, Base):
     # 可空：NULL 与 [] 等价 = 不启用（老场景零行为变化）。
     common_assertions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 0133：场景级公共请求头（{name: value}；NULL = 未配置）与共享 Cookie 开关
+    # （默认 false = 旧场景行为逐字不变）。headers 不设类型层：请求头只有常量语义。
+    headers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    share_cookie: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 0133：场景绑定的环境组（对齐 MS 场景环境组选择；NULL = 未绑定）。无外键（全仓纪律），
+    # 环境组删除后残留 id 由读侧回落为空名，不丢场景本体。
+    env_group_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # D284：标签（逗号串，与功能用例/接口定义同存法；`shared/tags.py` 统一读写）。
     # 空 = 无标签；列表顶层 `tag` 精确筛选用 FIND_IN_SET（不用 LIKE，bug1 不命中 bug10）。

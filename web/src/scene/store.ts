@@ -75,6 +75,11 @@ export interface ConflictState {
   serverVarTypes: Record<string, string>;
   /** D392：服务器口径的场景级数据驱动（「用服务器」同 variables 整套回退）。 */
   serverTreeDataset: ScenarioTreeDataset | null;
+  /** 0133：服务器口径的基础信息/请求头/共享 Cookie/环境组（可选：旧夹具不带时保持现状） */
+  serverDescription?: string | null;
+  serverHeaders?: Record<string, string>;
+  serverShareCookie?: boolean;
+  serverEnvGroupId?: string | null;
   serverFailFast: boolean;
   serverMaxRuntimeMs: number | null;
   serverCommonAssertions: CommonAssertion[];
@@ -193,6 +198,24 @@ const blankDraft = () => ({
   // D392：场景级数据驱动（CSV N 行循环；null＝无数据集，基线 j(null)="null" 对齐不亮未保存）
   treeDataset: null,
   baselineTreeDataset: "null",
+  // 0133：基础信息与执行配置（默认值 = 建场景时的后端默认，旧场景缺字段时基线对齐不脏）
+  description: null as string | null,
+  baselineDescription: null as string | null,
+  // 0133：基础信息可编辑字段（名称/优先级/标签）同款草稿+基线
+  name: "",
+  baselineName: "",
+  priority: "P2",
+  baselinePriority: "P2",
+  tags: [] as string[],
+  baselineTags: "[]",
+  headers: {} as Record<string, string>,
+  baselineHeaders: "{}",
+  shareCookie: false,
+  baselineShareCookie: false,
+  envGroupId: null as string | null,
+  baselineEnvGroupId: null as string | null,
+  envGroups: [] as { id: string; name: string }[],
+  envGroupsFailed: null as ListFailure,
   failFast: true,
   baselineFailFast: true,
   maxRuntimeMs: null,
@@ -276,6 +299,23 @@ interface SceneState {
   // D392：场景级数据驱动（CSV N 行循环，null＝无数据集；基线＝j(值) 序列化串）
   treeDataset: ScenarioTreeDataset | null;
   baselineTreeDataset: string;
+  // 0133：基础信息与执行配置草稿（同款 dirty 基线与 setter）
+  name: string;
+  baselineName: string;
+  priority: string;
+  baselinePriority: string;
+  tags: string[];
+  baselineTags: string;
+  description: string | null;
+  baselineDescription: string | null;
+  headers: Record<string, string>;
+  baselineHeaders: string;
+  shareCookie: boolean;
+  baselineShareCookie: boolean;
+  envGroupId: string | null;
+  baselineEnvGroupId: string | null;
+  envGroups: { id: string; name: string }[];
+  envGroupsFailed: ListFailure;
   failFast: boolean;
   baselineFailFast: boolean;
   maxRuntimeMs: number | null;
@@ -365,11 +405,20 @@ interface SceneState {
   setMulti: (keys: string[]) => void;
   setMode: (m: "canvas" | "list") => void;
   toggleCollapsed: (key: string) => void;
+  setCollapsed: (keys: string[]) => void;
   setEnvId: (id: string | null) => void;
   setVersionId: (id: string | null) => void;
   setVariables: (v: Record<string, string>) => void;
   setVarTypes: (v: Record<string, string>) => void;
   setTreeDataset: (v: ScenarioTreeDataset | null) => void;
+  setName: (v: string) => void;
+  setPriority: (v: string) => void;
+  setTags: (v: string[]) => void;
+  setDescription: (v: string | null) => void;
+  setHeaders: (v: Record<string, string>) => void;
+  setShareCookie: (v: boolean) => void;
+  setEnvGroupId: (v: string | null) => void;
+  setEnvGroups: (v: { id: string; name: string }[], failed: ListFailure) => void;
   setFailFast: (v: boolean) => void;
   setMaxRuntimeMs: (v: number | null) => void;
   setProjectPublic: (v: boolean) => void;
@@ -482,6 +531,21 @@ function draftFrom(sc: ScenarioOut) {
     // D392：数据驱动层同 variables 成对装载（旧场景没有 tree_dataset → null，dirty 判据按 "null" 对齐）
     treeDataset: td,
     baselineTreeDataset: j(td),
+    // 0133：基础信息与执行配置成对装载（旧场景/缺字段按默认，不亮「未保存」）
+    name: sc.name,
+    baselineName: sc.name,
+    priority: sc.priority ?? "P2",
+    baselinePriority: sc.priority ?? "P2",
+    tags: [...(sc.tags ?? [])],
+    baselineTags: j(sc.tags ?? []),
+    description: sc.description ?? null,
+    baselineDescription: sc.description ?? null,
+    headers: { ...(sc.headers ?? {}) },
+    baselineHeaders: j(sc.headers ?? {}),
+    shareCookie: sc.share_cookie === true,
+    baselineShareCookie: sc.share_cookie === true,
+    envGroupId: sc.env_group_id ?? null,
+    baselineEnvGroupId: sc.env_group_id ?? null,
     failFast: sc.fail_fast !== false,
     baselineFailFast: sc.fail_fast !== false,
     maxRuntimeMs: sc.max_runtime_ms ?? null,
@@ -562,6 +626,22 @@ export function createSceneStore(): SceneStoreApi {
   baselineVarTypes: "{}",
   treeDataset: null,
   baselineTreeDataset: "null",
+  name: "",
+  baselineName: "",
+  priority: "P2",
+  baselinePriority: "P2",
+  tags: [] as string[],
+  baselineTags: "[]",
+  description: null as string | null,
+  baselineDescription: null as string | null,
+  headers: {} as Record<string, string>,
+  baselineHeaders: "{}",
+  shareCookie: false,
+  baselineShareCookie: false,
+  envGroupId: null as string | null,
+  baselineEnvGroupId: null as string | null,
+  envGroups: [] as { id: string; name: string }[],
+  envGroupsFailed: null as ListFailure,
   failFast: true,
   baselineFailFast: true,
   maxRuntimeMs: null,
@@ -850,12 +930,25 @@ export function createSceneStore(): SceneStoreApi {
     writePersistedUi("scene.collapsed." + s.scenarioId, s.projectId, collapsed);
     return { collapsed };
   }),
+  // 0133：列表模式批量展开/收起（一次写盘，替代逐键 toggle 的 N 次持久化）。
+  setCollapsed: (keys) => set((s) => {
+    writePersistedUi("scene.collapsed." + s.scenarioId, s.projectId, keys);
+    return { collapsed: keys };
+  }),
   setEnvId: (id) => set({ envId: id }),
   setVersionId: (id) => set({ versionId: id }),
   setVariables: (v) => set({ variables: v }),
   setVarTypes: (v) => set({ varTypes: v }),
   // D392：数据驱动层同 variables 整套替换（编辑整块 columns/rows，不做逐格合并）。
   setTreeDataset: (v) => set({ treeDataset: v }),
+  setName: (v) => set({ name: v }),
+  setPriority: (v) => set({ priority: v }),
+  setTags: (v) => set({ tags: v }),
+  setDescription: (v) => set({ description: v }),
+  setHeaders: (v) => set({ headers: v }),
+  setShareCookie: (v) => set({ shareCookie: v }),
+  setEnvGroupId: (v) => set({ envGroupId: v }),
+  setEnvGroups: (v, failed) => set({ envGroups: v, envGroupsFailed: failed }),
   setFailFast: (v) => set({ failFast: v }),
   setMaxRuntimeMs: (v) => set({ maxRuntimeMs: v }),
   setProjectPublic: (v) => set({ projectPublic: v }),
@@ -1177,6 +1270,13 @@ export function createSceneStore(): SceneStoreApi {
         baselineVarTypes: j(s.varTypes),
         // D392：数据驱动层基线同变量一起钉到这次保存的草稿
         baselineTreeDataset: j(s.treeDataset),
+        baselineDescription: s.description,
+        baselineHeaders: j(s.headers),
+        baselineShareCookie: s.shareCookie,
+        baselineEnvGroupId: s.envGroupId,
+        baselineName: s.name,
+        baselinePriority: s.priority,
+        baselineTags: j(s.tags),
         baselineFailFast: s.failFast,
         baselineMaxRuntimeMs: s.maxRuntimeMs,
         baselineProjectPublic: s.projectPublic,
@@ -1205,6 +1305,10 @@ export function createSceneStore(): SceneStoreApi {
             serverVariables: { ...(fresh.variables ?? {}) },
             serverVarTypes: { ...(fresh.var_types ?? {}) },
             serverTreeDataset: normTreeDataset((fresh as { tree_dataset?: unknown }).tree_dataset),
+            serverDescription: fresh.description ?? null,
+            serverHeaders: { ...(fresh.headers ?? {}) },
+            serverShareCookie: fresh.share_cookie === true,
+            serverEnvGroupId: fresh.env_group_id ?? null,
             serverFailFast: fresh.fail_fast !== false,
             serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
             serverCommonAssertions: serverCAs(fresh),
@@ -1234,8 +1338,17 @@ export function createSceneStore(): SceneStoreApi {
         baselineVersionId: s.versionId,
         baselineVariables: j(s.variables),
         baselineVarTypes: j(s.varTypes),
+        baselineTreeDataset: j(s.treeDataset),
+        baselineDescription: s.description,
+        baselineHeaders: j(s.headers),
+        baselineShareCookie: s.shareCookie,
+        baselineEnvGroupId: s.envGroupId,
+        baselineName: s.name,
+        baselinePriority: s.priority,
+        baselineTags: j(s.tags),
         baselineFailFast: s.failFast,
         baselineMaxRuntimeMs: s.maxRuntimeMs,
+        baselineProjectPublic: s.projectPublic,
         baselineCommonAssertions: jca(serverCAs(out)),
         serverIssues: (out.issues as unknown as Issue[]) ?? [],
         conflict: null,
@@ -1259,6 +1372,10 @@ export function createSceneStore(): SceneStoreApi {
             serverVariables: { ...(fresh.variables ?? {}) },
             serverVarTypes: { ...(fresh.var_types ?? {}) },
             serverTreeDataset: normTreeDataset((fresh as { tree_dataset?: unknown }).tree_dataset),
+            serverDescription: fresh.description ?? null,
+            serverHeaders: { ...(fresh.headers ?? {}) },
+            serverShareCookie: fresh.share_cookie === true,
+            serverEnvGroupId: fresh.env_group_id ?? null,
             serverFailFast: fresh.fail_fast !== false,
             serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
             serverCommonAssertions: serverCAs(fresh),
@@ -1290,6 +1407,10 @@ export function createSceneStore(): SceneStoreApi {
       variables: { ...c.serverVariables },
       varTypes: { ...c.serverVarTypes },
       treeDataset: c.serverTreeDataset,
+      ...(c.serverDescription !== undefined ? { description: c.serverDescription } : {}),
+      ...(c.serverHeaders !== undefined ? { headers: { ...c.serverHeaders } } : {}),
+      ...(c.serverShareCookie !== undefined ? { shareCookie: c.serverShareCookie } : {}),
+      ...(c.serverEnvGroupId !== undefined ? { envGroupId: c.serverEnvGroupId } : {}),
       failFast: c.serverFailFast,
       maxRuntimeMs: c.serverMaxRuntimeMs,
       commonAssertions: c.serverCommonAssertions,
@@ -1298,6 +1419,10 @@ export function createSceneStore(): SceneStoreApi {
       baselineVariables: j(c.serverVariables),
       baselineVarTypes: j(c.serverVarTypes),
       baselineTreeDataset: j(c.serverTreeDataset),
+      ...(c.serverDescription !== undefined ? { baselineDescription: c.serverDescription } : {}),
+      ...(c.serverHeaders !== undefined ? { baselineHeaders: j(c.serverHeaders) } : {}),
+      ...(c.serverShareCookie !== undefined ? { baselineShareCookie: c.serverShareCookie } : {}),
+      ...(c.serverEnvGroupId !== undefined ? { baselineEnvGroupId: c.serverEnvGroupId } : {}),
       baselineFailFast: c.serverFailFast,
       baselineMaxRuntimeMs: c.serverMaxRuntimeMs,
       baselineCommonAssertions: jca(c.serverCommonAssertions),
@@ -1307,6 +1432,10 @@ export function createSceneStore(): SceneStoreApi {
       scenario: { ...s.scenario, version: c.serverVersion, env_id: c.serverEnvId,
         variables: c.serverVariables, var_types: c.serverVarTypes,
         tree_dataset: c.serverTreeDataset,
+        ...(c.serverDescription !== undefined ? { description: c.serverDescription } : {}),
+        ...(c.serverHeaders !== undefined ? { headers: c.serverHeaders } : {}),
+        ...(c.serverShareCookie !== undefined ? { share_cookie: c.serverShareCookie } : {}),
+        ...(c.serverEnvGroupId !== undefined ? { env_group_id: c.serverEnvGroupId } : {}),
         fail_fast: c.serverFailFast,
         max_runtime_ms: c.serverMaxRuntimeMs },
       undo: pushUndo(s.undo, { nodes, layout: c.serverLayout }),
@@ -1399,6 +1528,19 @@ function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
     // 面板编辑的是全量现状（非逐格合并），没动过＝发回同值（零变化）；清空＝发 null。
     tree_dataset: s.treeDataset,
     tree_dataset_set: true,
+    // 0133：基础信息（名称/优先级/标签）+ 执行配置全量回带。名称/优先级发回同值零变化；
+    // 标签传数组（空数组 = 清空，与后端三态一致）。
+    name: s.name.trim() || undefined,
+    priority: s.priority,
+    tags: s.tags,
+    // 0133：基础信息与执行配置全量回带（description 三态显式 set 位；headers 整体覆盖；
+    // share_cookie 原值；env_group 三态同 version_id）。存量默认值发回同值零变化。
+    description: s.description,
+    description_set: true,
+    headers: s.headers,
+    share_cookie: s.shareCookie,
+    env_group_id: s.envGroupId,
+    env_group_set: true,
   } as ScenarioUpdateBody;
   // max_runtime 允许清空（null）：只在偏离基线时声明 max_runtime_set，
   // 否则「没碰这一栏」与「把它清了」在请求体里不可分辨。
@@ -1439,6 +1581,13 @@ export function selectDirty(s: SceneState): boolean {
     || j(s.varTypes) !== s.baselineVarTypes
     // D392：数据驱动层偏离基线即脏（改了就亮、保存后熄灭）
     || j(s.treeDataset) !== s.baselineTreeDataset
+    || s.name !== s.baselineName
+    || s.priority !== s.baselinePriority
+    || j(s.tags) !== s.baselineTags
+    || s.description !== s.baselineDescription
+    || j(s.headers) !== s.baselineHeaders
+    || s.shareCookie !== s.baselineShareCookie
+    || s.envGroupId !== s.baselineEnvGroupId
     || s.failFast !== s.baselineFailFast
     || s.maxRuntimeMs !== s.baselineMaxRuntimeMs
     || s.projectPublic !== s.baselineProjectPublic

@@ -81,6 +81,7 @@ import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
 // F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
 import PlanPickerModal from "../ui/PlanPickerModal";
+import ScheduleTaskDrawer, { type TaskRow } from "../ui/ScheduleTaskDrawer";
 
 type Row = ScenarioListRow;
 
@@ -93,6 +94,8 @@ type ScenesQuery = {
   versionFilter: string | undefined;
   filter: FilterDoc;
   followedOnly: boolean;
+  /** 0133：定时状态筛选（enabled/disabled/none；空串 = 不过滤） */
+  scheduleState: "" | "enabled" | "disabled" | "none";
   moduleId: string | null;
   current: number;
   pageSize: number;
@@ -184,6 +187,8 @@ function ScenesWorkbench() {
   const canModCreate = can(perms, "scenario:module:create");
   const canModDelete = can(perms, "scenario:module:delete");
   const canPerfCreate = can(perms, "performance:case:create");
+  // 0133：行级「定时」入口写门（ScheduleTaskDrawer 同尺：建/改任一即可）
+  const canSchedule = can(perms, "schedule:task:create") || can(perms, "schedule:task:update");
 
   // ── D299：场景多标签页 ────────────────────────────────────────────────────
   // 与 MS 同形：列表是第一个页签，打开的场景各占一个页签，切走不卸载（画布实例、
@@ -265,6 +270,8 @@ function ScenesWorkbench() {
   // D333：视图轴「只看我关注的」。与 kw/tag 同层（都走 patchFilters ⇒ 换条件必回第 1 页），
   // 但刻意不进高级搜索 filter：它问的是「我和这一行的关系」，不是这一行的属性。
   const [followedOnly, setFollowedOnly] = useState(false);
+  // 0133：定时状态快捷筛选（与 tag/version 同层，切换回第 1 页走 patchFilters 唯一入口）
+  const [scheduleState, setScheduleState] = useState<"" | "enabled" | "disabled" | "none">("");
   // 三类筛选（模块/已提交关键词/回收站开关）只有 patchFilters 这一个写入口，「回第 1 页」
   // 钉在唯一入口处——停在第 7 页改筛选，落的是新条件下无关的切片甚至空页
   // （runs.tsx:84 / listPagination.tsx 注释③同款 hazard）；各 setState 漏接一个 reset 没人拦得住。
@@ -275,6 +282,8 @@ function ScenesWorkbench() {
     versionFilter?: string;
     /** D333：视图轴开关 */
     followedOnly?: boolean;
+    /** 0133：定时状态筛选（"" = 清空） */
+    scheduleState?: "" | "enabled" | "disabled" | "none";
   }): void => {
     if ("moduleId" in p) setModuleId(p.moduleId!);
     if ("kw" in p) setKw(p.kw!);
@@ -282,6 +291,7 @@ function ScenesWorkbench() {
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
     if ("advFilter" in p) setAdvFilter(p.advFilter!);
     if ("followedOnly" in p) setFollowedOnly(p.followedOnly!);
+    if ("scheduleState" in p) setScheduleState(p.scheduleState!);
     if ("versionFilter" in p) setGvVersion(p.versionFilter ?? null);
     setCurrent(1);
     // D291：换筛选就是换集合——旧条件下的跨页全选不能带进新结果集
@@ -291,17 +301,18 @@ function ScenesWorkbench() {
   }, [setGvVersion]);
   // 四个快捷筛选（关键词/标签/版本/我关注的）收进「筛选」层：与接口页同一口径，
   // 工具栏恒一行，生效条数写在按钮上。重置走 patchFilters 这一个写入口（含回第 1 页）。
-  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!followedOnly].filter(Boolean).length;
+  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!followedOnly, !!scheduleState].filter(Boolean).length;
   const resetQuick = (): void => {
     setQText(""); setTagText("");
-    patchFilters({ kw: "", tag: "", versionFilter: undefined, followedOnly: false });
+    patchFilters({ kw: "", tag: "", versionFilter: undefined, followedOnly: false,
+      scheduleState: "" });
   };
   /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
    *  逐条对齐，读**已提交**值（qText/tagText 是输入框现值，不参与归因）。
    *  以前 variant 只看 kw/模块/高级搜索三轴，标签、版本、「我关注的」筛空时照样走
    *  `first` 分支＝把有筛选说成没筛选，还会递给用户一枚「新建」。 */
   const isFiltered = Boolean(kw.trim()) || Boolean(tagKw.trim()) || Boolean(moduleId)
-    || Boolean(versionFilter) || followedOnly || !isFilterEmpty(advFilter);
+    || Boolean(versionFilter) || followedOnly || Boolean(scheduleState) || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘掉 `isFiltered` 看过的一切（含模块与高级搜索），只走 patchFilters
    *  这一个写入口——回第 1 页、退出跨页全选都由它负责。 */
   const clearAllFilters = (): void => {
@@ -355,9 +366,9 @@ function ScenesWorkbench() {
 
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步5b 逐字一致。
   const query = useMemo<ScenesQuery>(() => ({
-    pid, inRecycled, kw, tagKw, versionFilter, filter: advFilter, followedOnly,
+    pid, inRecycled, kw, tagKw, versionFilter, filter: advFilter, followedOnly, scheduleState,
     moduleId, current, pageSize,
-  }), [pid, inRecycled, kw, tagKw, versionFilter, advFilter, followedOnly, moduleId, current, pageSize]);
+  }), [pid, inRecycled, kw, tagKw, versionFilter, advFilter, followedOnly, scheduleState, moduleId, current, pageSize]);
 
   /** D291：列表查询条件的唯一组装点——列表取数与「全选所有数据」的翻页拉取共用，
    *  避免两条路径各拼一套参数、筛出两份不同的集合。axes 由调用方给（列表取数用它自己的
@@ -376,6 +387,8 @@ function ScenesWorkbench() {
     if (!isFilterEmpty(axes.filter)) q.filter = JSON.stringify(axes.filter);
     // D333：视图轴走独立参数（后端 paginate 的 total 吃同一份条件，不是筛后本地截断）
     if (axes.followedOnly) q.followed_by_me = true;
+    // 0133：定时状态筛选下沉后端（enabled/disabled/none）
+    if (axes.scheduleState) q.schedule_state = axes.scheduleState;
     if (axes.moduleId) {
       // **直属口径**（ownModuleIds = 只有选中节点自身），不是接口页那个 subtreeIds：
       // 场景树徽标还是直属数，发子树就是「徽标写 3、列表出 7」的 R120 谎；子树化要
@@ -612,6 +625,8 @@ function ScenesWorkbench() {
   const [editOpen, setEditOpen] = useState(false);
   const [editPublic, setEditPublic] = useState<string>(KEEP);
   const [editVersion, setEditVersion] = useState<string>(KEEP);
+  // 0133：批量编辑补优先级（对齐 MS 批量编辑字段；三态 KEEP 哨兵同其它字段）
+  const [editPriority, setEditPriority] = useState<string>(KEEP);
   const [editTagsAdd, setEditTagsAdd] = useState("");
   const [editTagsRemove, setEditTagsRemove] = useState("");
   const [editBusy, setEditBusy] = useState(false);
@@ -624,13 +639,14 @@ function ScenesWorkbench() {
       body.version_set = true;
       body.version_id = editVersion === CLEAR ? null : editVersion;
     }
+    if (editPriority !== KEEP) body.priority = editPriority;
     const add = splitTagsInput(editTagsAdd);
     const drop = splitTagsInput(editTagsRemove);
     if (add.length > 0) body.tags_add = add;
     if (drop.length > 0) body.tags_remove = drop;
     // 后端 empty_update 会 422，但那一屏用户看不到「哪里没填」——本地先挡一次并说清楚
     if (Object.keys(body).length <= 2) {
-      message.warning("至少改一项：公开性、所属版本或标签增删");
+      message.warning("至少改一项：公开性、所属版本、优先级或标签增删");
       return;
     }
     setEditBusy(true);
@@ -639,7 +655,7 @@ function ScenesWorkbench() {
       message.success("已更新 " + r.affected + " 个场景");
       setEditOpen(false);
       setEditTagsAdd(""); setEditTagsRemove("");
-      setEditPublic(KEEP); setEditVersion(KEEP);
+      setEditPublic(KEEP); setEditVersion(KEEP); setEditPriority(KEEP);
       clearSel();
       await reload();
     } catch { /* client 已 toast */ }
@@ -1000,6 +1016,10 @@ function ScenesWorkbench() {
   // 真拦的是「无环境可跑」：覆写未选 且 任一勾选场景自身 env_id 为空 → 执行必 400/失败，
   // 所以发起前点名挡下，不许偷偷跑。
   const [runOpen, setRunOpen] = useState(false);
+  // 0133：本次执行的目标集合（行级「执行」= 单条；批量 = sel）；null = 沿用 sel
+  const [runIds, setRunIds] = useState<string[] | null>(null);
+  // 0133：行级定时弹窗（锁定主体 = 该场景，新建任务）
+  const [scheduleRow, setScheduleRow] = useState<Row | null>(null);
   const [runEnvId, setRunEnvId] = useState<string | null>(null);
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [envsLoaded, setEnvsLoaded] = useState(false);
@@ -1013,7 +1033,8 @@ function ScenesWorkbench() {
   const [poolsLoaded, setPoolsLoaded] = useState(false);
   const [poolsFailed, setPoolsFailed] = useState(false);
 
-  async function openRunModal(): Promise<void> {
+  async function openRunModal(ids?: string[]): Promise<void> {
+    setRunIds(ids ?? null);
     setRunOpen(true); setRunEnvId(null); setRunFailFast(null); setRunPoolId(null);
     if (!envsLoaded) {
       try {
@@ -1046,12 +1067,13 @@ function ScenesWorkbench() {
     // D291：全选跨页时 rows 只有当前页，找不到的行不能判成「没环境」——这类行交给后端
     // scenario-batch-run 的预检（全有或全无）如实拒绝，前端不替它编结论。
     if (selAll) return null;
-    const missing = sel.filter((id) => {
+    const targets = runIds ?? sel;
+    const missing = targets.filter((id) => {
       const r = rows.find((x) => x.id === id);
       return !runEnvId && !(r?.env_id ?? null);
     });
-    return sel.length > 0 && missing.length > 0 ? missing : null;
-  }, [selAll, sel, rows, runEnvId]);
+    return targets.length > 0 && missing.length > 0 ? missing : null;
+  }, [selAll, sel, runIds, rows, runEnvId]);
 
   /** B7：可恢复的批量回收给 8 秒撤销（走真实 batch-restore，不做前端假回滚）。 */
   async function undoBatchDelete(ids: string[]): Promise<void> {
@@ -1062,7 +1084,7 @@ function ScenesWorkbench() {
     } catch { /* client 已 toast */ }
   }
 
-  async function submitBatchRun(ids: string[] = sel, envId: string | null = runEnvId,
+  async function submitBatchRun(ids: string[] = runIds ?? sel, envId: string | null = runEnvId,
     failFast: boolean | null = runFailFast, poolId: string | null = runPoolId): Promise<void> {
     setBusy(true);
     try {
@@ -1089,6 +1111,7 @@ function ScenesWorkbench() {
     } finally {
       setBusy(false);
       setRunOpen(false);
+      setRunIds(null);
     }
   }
   // —— D290/D291：新建入口菜单自绘（不再用 antd Dropdown）——
@@ -1273,7 +1296,7 @@ function ScenesWorkbench() {
           {
             key: "edit", label: "批量编辑", testId: "scene-batch-edit",
             onClick: () => {
-              setEditPublic(KEEP); setEditVersion(KEEP);
+              setEditPublic(KEEP); setEditVersion(KEEP); setEditPriority(KEEP);
               setEditTagsAdd(""); setEditTagsRemove("");
               setEditOpen(true);
             },
@@ -1446,6 +1469,17 @@ function ScenesWorkbench() {
                 onClick={() => patchFilters({ followedOnly: !followedOnly })}>
                 我关注的
               </Button>
+            )}
+            {!inRecycled && (
+              <Select data-testid="scene-schedule-filter" style={{ width: 128 }}
+                allowClear placeholder="定时状态" value={scheduleState || undefined}
+                options={[
+                  { value: "enabled", label: "定时已启用" },
+                  { value: "disabled", label: "定时已停用" },
+                  { value: "none", label: "未配置定时" },
+                ]}
+                onChange={(v) => patchFilters({ scheduleState: (v ?? "") as
+                  "" | "enabled" | "disabled" | "none" })} />
             )}
           </>)}
           extra={(<>
@@ -1620,9 +1654,24 @@ function ScenesWorkbench() {
             { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, defaultHidden: true, render: (v: number) => (
               <span data-testid="scene-steps">{v}</span>) },
             { title: (
-              <Tooltip title="单场景的定时绑定看场景编辑器右栏；列表行不反查——GET /schedule-tasks 是项目级分页列表，逐行对照不是这里能如实给的">定时</Tooltip>
-            ), key: "cron", width: 64, defaultHidden: true, render: () => (
-              <Typography.Text type="secondary" data-testid="scene-cron">-</Typography.Text>) },
+              <Tooltip title="该场景启用中的第一条定时任务 cron；有任务但全部停用显示「已暂停」，从未配置显示「—」">定时</Tooltip>
+            ), key: "cron", width: 96, defaultHidden: true, render: (_, r) => {
+              // 0133：列表定时真相由后端 ScenarioOut 一次补齐（schedule_cron/schedule_task_count）。
+              if (r.schedule_cron) {
+                return (
+                  <Tooltip title={r.schedule_cron + ((r.schedule_task_count ?? 1) > 1
+                    ? "（共 " + r.schedule_task_count + " 个任务，显示第一条启用中的）" : "")}>
+                    <Typography.Text className="tp-text-sm" data-testid="scene-cron">
+                      {r.schedule_cron}
+                    </Typography.Text>
+                  </Tooltip>
+                );
+              }
+              if ((r.schedule_task_count ?? 0) > 0) {
+                return <Tag data-testid="scene-cron">已暂停</Tag>;
+              }
+              return <Typography.Text type="secondary" data-testid="scene-cron">—</Typography.Text>;
+            } },
             ...(narrowCols ? [] : [{ title: "负责人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
               <span>{ownerLabel(r.owner_id, members)}</span>) }]),
             // 画法换到 ui/assetColumns（D8）；宽度 132 与 testid 都按原样传进去。
@@ -1647,6 +1696,20 @@ function ScenesWorkbench() {
                   }] : []),
                 ] : [
                   { key: "detail", label: "详情", testId: "scene-row-open", onClick: () => openPreview(r) },
+                  // 0133：行级执行 / 定时 / 加入测试计划（对齐 MS ScenarioExtendBtns 行内入口）。
+                  // 执行沿用批量运行弹窗（单目标），环境/失败策略/资源池口径逐字同一份。
+                  ...(canRun ? [{
+                    key: "run", label: "执行", testId: "scene-row-run-" + r.id,
+                    onClick: () => void openRunModal([r.id]),
+                  }] : []),
+                  ...(canSchedule ? [{
+                    key: "schedule", label: "定时", testId: "scene-row-schedule-" + r.id,
+                    onClick: () => setScheduleRow(r),
+                  }] : []),
+                  ...(canLinkAdd ? [{
+                    key: "plan", label: "加入测试计划", testId: "scene-row-plan-" + r.id,
+                    onClick: () => { setSel([r.id]); setSelAll(false); setPlanPickOpen(true); },
+                  }] : []),
                   // F-10「删了它，谁会被牵连」：紧跟「详情」（读面动作聚在一起），排在转压测/
                   // 标签这些改写动作与「回收」之前。回收分支不加——回收行已被引用它的计划挡在
                   // 恢复之外，这一项只会变长不变清（简报 §2 回收站裁定）。
@@ -1734,6 +1797,19 @@ function ScenesWorkbench() {
           clearSel();
           void reload();
         }} />
+
+      {/* 0133：行级定时（锁定主体 = 该场景；新建任务，保存后重拉列表刷新 cron 列）。
+          ScheduleTaskDrawer 自己拉候选与环境/渠道，失败按三态在抽屉内说清。 */}
+      {scheduleRow !== null && (
+        <ScheduleTaskDrawer open projectId={pid} editing={null}
+          lockedSubject={{ type: "scenario", subjectId: scheduleRow.id }}
+          onClose={() => setScheduleRow(null)}
+          onSaved={(row: TaskRow) => {
+            setScheduleRow(null);
+            message.success("已保存定时任务「" + row.name + "」");
+            void reload();
+          }} />
+      )}
 
       <Modal centered open={blank} title="新建空白场景" okText="创建" cancelText="取消"
         confirmLoading={busy} data-testid="scene-blank-modal"
@@ -1852,6 +1928,14 @@ function ScenesWorkbench() {
               ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
             ]} />
         </EditorField>
+        <EditorField label="优先级">
+          <Select data-testid="scene-edit-priority" style={{ width: "100%" }} value={editPriority}
+            onChange={setEditPriority}
+            options={[
+              { value: KEEP, label: "不改动" },
+              ...["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p })),
+            ]} />
+        </EditorField>
         <EditorField label="追加标签">
           <Input data-testid="scene-edit-tags-add" value={editTagsAdd} placeholder="逗号分隔，原有标签保留"
             onChange={(e) => setEditTagsAdd(e.target.value)} />
@@ -1865,10 +1949,10 @@ function ScenesWorkbench() {
       {/* 批量执行（D70）：选环境 → 逐个 enqueue。不选 = 各自用场景配置的环境（与编辑器
           scene-env 的 allowClear 同一语义，后端 scenario_run 的 env_id or s.env_id）；
           「无环境可跑」在前端点名拦下，不投递注定失败的 run。 */}
-      <Modal centered open={runOpen} title={"执行 " + sel.length + " 个场景"} okText="入队执行" cancelText="取消"
+      <Modal centered open={runOpen} title={"执行 " + (runIds ?? sel).length + " 个场景"} okText="入队执行" cancelText="取消"
         confirmLoading={busy} data-testid="scene-run-modal"
         okButtonProps={{ "data-testid": "scene-run-ok", disabled: runBlocked !== null }}
-        onOk={() => void submitBatchRun()} onCancel={() => setRunOpen(false)}>
+        onOk={() => void submitBatchRun()} onCancel={() => { setRunOpen(false); setRunIds(null); }}>
         <Space direction="vertical" style={{ width: "100%" }}>
           <Select allowClear data-testid="scene-run-env" style={{ width: "100%" }}
             value={runEnvId ?? undefined}

@@ -24,6 +24,9 @@ export default function SettingsModal({ open, onClose }: {
   const setMaxRuntimeMs = useSceneStore((s) => s.setMaxRuntimeMs);
   const projectPublic = useSceneStore((s) => s.projectPublic);
   const setProjectPublic = useSceneStore((s) => s.setProjectPublic);
+  // 0133：场景级共享 Cookie（对齐 MS 场景编辑器 share cookie 复选框）
+  const shareCookie = useSceneStore((s) => s.shareCookie);
+  const setShareCookie = useSceneStore((s) => s.setShareCookie);
 
   return (
     <ModalShell centered open={open} title="场景设置" size="sm" data-testid="scene-settings-modal"
@@ -46,6 +49,15 @@ export default function SettingsModal({ open, onClose }: {
             style={{ width: 140 }} disabled={readOnly} placeholder="默认"
             value={maxRuntimeMs === null ? null : Math.round(maxRuntimeMs / 1000)}
             onChange={(v) => setMaxRuntimeMs(v === null || v === undefined ? null : Math.round(v * 1000))} />
+        </Form.Item>
+        {/* 0133：共享 Cookie（MS share cookie）：跨步骤保留同一份会话 Cookie；
+            默认关（旧场景行为不变）。与失败策略同一份草稿，保存才落库。 */}
+        <Form.Item label="共享 Cookie" style={{ marginBottom: 12 }}>
+          <Switch data-testid="scene-settings-share-cookie" checked={shareCookie} disabled={readOnly}
+            onChange={setShareCookie} />
+          <Typography.Text type="secondary" className="tp-text-xs" style={{ marginInlineStart: 8 }}>
+            {shareCookie ? "同一次运行内各步骤共享 Cookie" : "每一步独立会话（默认）"}
+          </Typography.Text>
         </Form.Item>
         {/* 可见性：private 时后端按 shared/visibility 拦行（同 defect/ui_case 的口径） */}
         <Form.Item label="可见性" style={{ marginBottom: 0 }}>

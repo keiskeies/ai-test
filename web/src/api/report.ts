@@ -216,6 +216,11 @@ export const reportApi = {
     return patch<ReportUpdateResult>("/reports/" + enc(run_id), body);
   },
 
+  /** 0133：批量从报告列表移除（hidden=1 的隐藏投影，run_record 永不物理删；全有或全无）。
+   *  与 report_update 同一权限位 api:run:update。 */
+  batchHide: (q: { project_id: string; run_ids: string[] }) =>
+    post<{ ok: boolean; updated: number }>("/reports/batch-hide", q),
+
   /** 单步明细：row_no=0 为节点整体行；数据集步按行取明细传具体 row_no。 */
   stepDetail: (q: Pick<StepDetailQuery, "project_id" | "step_key"> & { run_id: string; row_no?: number }) => {
     const { run_id, ...rest } = q;

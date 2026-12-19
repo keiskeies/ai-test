@@ -32,6 +32,8 @@ from app.shared.tags import join_tags
 
 # 环境表反射（与 services.py 同一条纪律：领域模块之间零横向 import）。
 ENVIRONMENT = table("environment", column("id"), column("project_id"))
+# 0133：环境组表反射（同上纪律；导入时目标项目不存在的组清空并点名）。
+ENVIRONMENT_GROUP = table("environment_group", column("id"), column("project_id"))
 
 _REF_KINDS = ("api_case", "ui_case", "adb_case")
 _MAX_NAME = 200
@@ -80,6 +82,10 @@ async def scenario_import(payload: schemas.ScenarioImportIn, ctx) -> schemas.Sce
     env_ids = set((await ctx.db.execute(select(ENVIRONMENT.c.id).where(
         ENVIRONMENT.c.project_id == payload.project_id,
     ))).scalars().all())
+    # 0133：环境组同样是项目私有资产，导入时不存在就清空（照 env_id 口径）。
+    group_ids = set((await ctx.db.execute(select(ENVIRONMENT_GROUP.c.id).where(
+        ENVIRONMENT_GROUP.c.project_id == payload.project_id,
+    ))).scalars().all())
     # ③ 撞名集合一次取全（含回收站——回收站里的名字同样占位，scenario_create 同尺）。
     taken = set((await ctx.db.execute(select(Scenario.name).where(
         Scenario.project_id == payload.project_id,
@@ -106,10 +112,16 @@ async def scenario_import(payload: schemas.ScenarioImportIn, ctx) -> schemas.Sce
         if env_id is not None and env_id not in env_ids:
             cleared_envs.append(name)
             env_id = None
+        env_group_id = e.env_group_id
+        if env_group_id is not None and env_group_id not in group_ids:
+            cleared_envs.append(name)
+            env_group_id = None
         graph = e.step_graph if isinstance(e.step_graph, dict) else {"version": 1, "nodes": []}
         refs_total += _ref_count(graph)
         ctx.db.add(Scenario(
             project_id=payload.project_id, module_id=module_id, name=name,
+            description=e.description, headers=dict(e.headers or {}),
+            share_cookie=bool(e.share_cookie), env_group_id=env_group_id,
             priority=e.priority, step_graph=graph, variables=dict(e.variables or {}),
             var_types=dict(e.var_types or {}),
             fail_fast=bool(e.fail_fast), max_runtime_ms=e.max_runtime_ms, env_id=env_id,

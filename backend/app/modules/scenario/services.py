@@ -70,6 +70,17 @@ RUN_RECORD = table("run_record", column("project_id"), column("subject_type"),
                    column("subject_id"), column("status"))
 PROJECT_VERSION = table("project_version", column("id"), column("project_id"), column("name"))
 
+# 0133：场景列表的定时真相（cron / 启用 / 任务数）与定时状态筛选。表名反射而非 import
+# schedule.models——领域模块之间零横向 import 是 import-linter 契约 1 的红线，与上面
+# ENVIRONMENT/API_CASE 同理由。只借读列，不写 schedule 表。
+SCHEDULE_TASK = table("schedule_task", column("id"), column("project_id"),
+                      column("subject_type"), column("subject_id"), column("cron"),
+                      column("enabled"))
+
+# 0133：场景绑定环境组的归属校验/回显名（同上表名反射，零横向 import）。
+ENVIRONMENT_GROUP = table("environment_group", column("id"), column("project_id"),
+                          column("name"))
+
 
 def _issues_for(graph: dict | None) -> list[dict]:
     """live issue（纯 T4 validate；对任何输入都返回列表，绝不抛异常）。"""
@@ -117,6 +128,10 @@ def _revision_digest(s: Scenario) -> dict[str, Any]:
         "fail_fast": bool(s.fail_fast),
         "max_runtime_ms": s.max_runtime_ms,
         "env_id": s.env_id,
+        "description": s.description or "",
+        "share_cookie": bool(s.share_cookie),
+        "headers": {"keys": sorted((s.headers or {}).keys())},
+        "env_group_id": s.env_group_id,
         "project_public": bool(s.project_public),
         "step_graph": {"step_count": s.step_count},
         "variables": {"keys": sorted((s.variables or {}).keys())},
@@ -132,6 +147,8 @@ def _out(s: Scenario, *, issues: list[dict] | None = None, produced: bool = Fals
         priority=s.priority, step_graph=s.step_graph, variables=dict(s.variables or {}),
         var_types=dict(s.var_types or {}),
         fail_fast=bool(s.fail_fast), max_runtime_ms=s.max_runtime_ms, env_id=s.env_id,
+        description=s.description, headers=dict(s.headers or {}),
+        share_cookie=bool(s.share_cookie), env_group_id=s.env_group_id,
         common_assertions=list(s.common_assertions or []),
         tree_dataset=s.tree_dataset,
         ctr_state=s.ctr_state,
@@ -169,6 +186,46 @@ async def _followed_ids(db, scenario_ids: list[str], user_id: str) -> set[str]:
 async def _follower_count(db, scenario_id: str) -> int:
     return int((await db.execute(select(func.count()).select_from(ScenarioFollower).where(
         ScenarioFollower.scenario_id == scenario_id))).scalar_one())
+
+
+async def _env_group(db, project_id: str, group_id: str) -> str:
+    """0133：场景绑环境组前的归属校验（形状照 `_env`）；返回组名供调用方回显。
+
+    查不到（不存在/跨项目）一律 404「环境组不存在」——与 `_env` 同尺，不泄露存在性。
+    """
+    row = (await db.execute(select(ENVIRONMENT_GROUP.c.name).where(
+        ENVIRONMENT_GROUP.c.id == group_id,
+        ENVIRONMENT_GROUP.c.project_id == project_id))).first()
+    if row is None:
+        raise ApiError("not_found", "环境组不存在", 404, {"env_group_id": group_id})
+    return str(row[0])
+
+
+async def _schedule_map(db, project_id: str, scenario_ids: list[str]) -> dict[str, dict]:
+    """0133：一次查询补齐一页场景的定时真相（cron/启用/任务数），不逐行 N+1。
+
+    多条任务口径（诚实优先）：schedule_enabled = 至少一条 enabled=1；
+    schedule_cron = 启用中按 id 升序的第一条 cron（没有启用的 = None，不拿停用任务的
+    cron 冒充生效中的）；schedule_task_count = 全部任务数（含停用），用来区分
+    「有任务但全停用」与「从未配置」。
+    """
+    if not scenario_ids:
+        return {}
+    rows = (await db.execute(
+        select(SCHEDULE_TASK.c.subject_id, SCHEDULE_TASK.c.cron, SCHEDULE_TASK.c.enabled)
+        .where(SCHEDULE_TASK.c.project_id == project_id,
+               SCHEDULE_TASK.c.subject_type == "scenario",
+               SCHEDULE_TASK.c.subject_id.in_(sorted(scenario_ids)))
+        .order_by(SCHEDULE_TASK.c.id))).all()
+    out: dict[str, dict] = {}
+    for sid, cron, enabled in rows:
+        rec = out.setdefault(str(sid), {"count": 0, "cron": None, "enabled": False})
+        rec["count"] += 1
+        if int(enabled or 0) == 1:
+            rec["enabled"] = True
+            if rec["cron"] is None:
+                rec["cron"] = str(cron)
+    return out
 
 
 async def _env(db, project_id: str, env_id: str) -> None:
@@ -387,6 +444,19 @@ async def scenario_list(payload: schemas.ScenarioListIn, ctx) -> ServiceResult:
             select(ScenarioFollower.scenario_id).where(
                 ScenarioFollower.user_id == ctx.user_id,
                 ScenarioFollower.project_id == payload.project_id)))
+    # 0133：定时状态快捷筛选（对齐 MS schedule 筛选三态）。走 schedule_task 表名反射：
+    # 至少一条 enabled=1 = enabled；有任务但全停用 = disabled；一条任务都没有 = none。
+    if payload.schedule_state:
+        sub = select(SCHEDULE_TASK.c.subject_id).where(
+            SCHEDULE_TASK.c.project_id == payload.project_id,
+            SCHEDULE_TASK.c.subject_type == "scenario")
+        enabled_sub = sub.where(SCHEDULE_TASK.c.enabled == 1)
+        if payload.schedule_state == "enabled":
+            stmt = stmt.where(Scenario.id.in_(enabled_sub))
+        elif payload.schedule_state == "disabled":
+            stmt = stmt.where(Scenario.id.in_(sub), Scenario.id.not_in(enabled_sub))
+        else:  # none
+            stmt = stmt.where(Scenario.id.not_in(sub))
     # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id（游标谓词要求）。
     stmt = stmt.order_by(*((*sort_key(Scenario), Scenario.id)
                            if payload.current is not None else (Scenario.id,)))
@@ -424,12 +494,26 @@ async def scenario_list(payload: schemas.ScenarioListIn, ctx) -> ServiceResult:
             select(PROJECT_VERSION.c.id, PROJECT_VERSION.c.name).where(
                 PROJECT_VERSION.c.id.in_(sorted(version_ids)),
                 PROJECT_VERSION.c.project_id == payload.project_id))).all()}
+    # 0133：本页一次补定时真相（cron/启用/任务数）与环境组名，不逐行 N+1。
+    sched = await _schedule_map(ctx.db, payload.project_id, [s.id for s in page.items])
+    group_ids = {s.env_group_id for s in page.items if s.env_group_id}
+    group_names: dict[str, str] = {}
+    if group_ids:
+        group_names = {str(r[0]): str(r[1]) for r in (await ctx.db.execute(
+            select(ENVIRONMENT_GROUP.c.id, ENVIRONMENT_GROUP.c.name).where(
+                ENVIRONMENT_GROUP.c.id.in_(sorted(group_ids)),
+                ENVIRONMENT_GROUP.c.project_id == payload.project_id))).all()}
     for it, s in zip(items, page.items, strict=True):
         it.updated_by_name = names.get(s.updated_by) if s.updated_by else None
         it.created_by_name = names.get(s.created_by) if s.created_by else None
         it.env_name = env_names.get(s.env_id) if s.env_id else None
         it.pass_rate = rates.get(s.id)
         it.version_name = version_names.get(s.version_id or "")
+        info = sched.get(s.id) or {}
+        it.schedule_cron = info.get("cron")
+        it.schedule_enabled = bool(info.get("enabled"))
+        it.schedule_task_count = int(info.get("count") or 0)
+        it.env_group_name = group_names.get(s.env_group_id) if s.env_group_id else None
     # D333：关注态在富化之后贴上去（功能用例同法：本页一次 IN 查完再按行补字段）。
     followed = await _followed_ids(ctx.db, [s.id for s in page.items], ctx.user_id)
     return Page(items=[schemas.ScenarioListRowOut(**it.model_dump(), followed=s.id in followed)
@@ -455,10 +539,15 @@ async def scenario_create(payload: schemas.ScenarioCreateIn, ctx) -> schemas.Sce
         await _mod(ctx.db, payload.project_id, payload.module_id)
     if payload.env_id is not None:
         await _env(ctx.db, payload.project_id, payload.env_id)
+    if payload.env_group_id is not None:
+        await _env_group(ctx.db, payload.project_id, payload.env_group_id)
     count = await _validate_for_save(ctx.db, payload.step_graph,
                                      project_id=payload.project_id)
     vid = await resolve_version_id(ctx.db, payload.project_id, payload.version_id)
     s = Scenario(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
+                 description=payload.description, headers=dict(payload.headers or {}),
+                 share_cookie=bool(payload.share_cookie),
+                 env_group_id=payload.env_group_id,
                  priority=payload.priority, step_graph=payload.step_graph,
                  variables=dict(payload.variables or {}),
                  var_types=dict(payload.var_types or {}),
@@ -471,7 +560,10 @@ async def scenario_create(payload: schemas.ScenarioCreateIn, ctx) -> schemas.Sce
                  version=1, step_count=count, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(s)
     await ctx.db.commit()
-    return _out(s, issues=[], produced=True)
+    out = _out(s, issues=[], produced=True)
+    if s.env_group_id:
+        out.env_group_name = await _env_group(ctx.db, payload.project_id, s.env_group_id)
+    return out
 
 
 @service(
@@ -487,8 +579,19 @@ async def scenario_get(payload: schemas.ScenarioGetIn, ctx) -> schemas.ScenarioD
     assert_row_visible(s, ctx, what="场景不存在")
     if s.status == STATUS_RECYCLED:
         raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    out = _out(s)
+    # 0133：详情带定时真相与环境组名（编辑器顶栏/设置要看真实定时与环境组）。
+    info = (await _schedule_map(ctx.db, payload.project_id, [s.id])).get(s.id) or {}
+    out.schedule_cron = info.get("cron")
+    out.schedule_enabled = bool(info.get("enabled"))
+    out.schedule_task_count = int(info.get("count") or 0)
+    if s.env_group_id:
+        row = (await ctx.db.execute(select(ENVIRONMENT_GROUP.c.name).where(
+            ENVIRONMENT_GROUP.c.id == s.env_group_id,
+            ENVIRONMENT_GROUP.c.project_id == payload.project_id))).first()
+        out.env_group_name = str(row[0]) if row is not None else None
     return schemas.ScenarioDetailOut(
-        **_out(s).model_dump(),
+        **out.model_dump(),
         followed=bool(await _followed_ids(ctx.db, [s.id], ctx.user_id)),
         follower_count=await _follower_count(ctx.db, s.id))
 
@@ -601,6 +704,17 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
         s.name = payload.name
     if payload.priority is not None:
         s.priority = payload.priority
+    # 0133：基础信息编辑（描述/请求头/共享 Cookie/环境组）——落库前校验环境组归属。
+    if payload.description_set:
+        s.description = (payload.description or "").strip() or None
+    if payload.headers is not None:
+        s.headers = dict(payload.headers)
+    if payload.share_cookie is not None:
+        s.share_cookie = payload.share_cookie
+    if payload.env_group_set:
+        if payload.env_group_id is not None:
+            await _env_group(ctx.db, payload.project_id, payload.env_group_id)
+        s.env_group_id = payload.env_group_id
     # D284：标签三态（None = 不改、[] = 清空）
     if payload.tags is not None:
         s.tags = join_tags(payload.tags)
@@ -656,7 +770,17 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
                  for k in before if before[k] != after[k]],
     ))
     await ctx.db.commit()
-    return _out(s, issues=[])
+    out = _out(s, issues=[])
+    info = (await _schedule_map(ctx.db, payload.project_id, [s.id])).get(s.id) or {}
+    out.schedule_cron = info.get("cron")
+    out.schedule_enabled = bool(info.get("enabled"))
+    out.schedule_task_count = int(info.get("count") or 0)
+    if s.env_group_id:
+        row = (await ctx.db.execute(select(ENVIRONMENT_GROUP.c.name).where(
+            ENVIRONMENT_GROUP.c.id == s.env_group_id,
+            ENVIRONMENT_GROUP.c.project_id == payload.project_id))).first()
+        out.env_group_name = str(row[0]) if row is not None else None
+    return out
 
 
 @service(
@@ -1058,8 +1182,8 @@ async def scenario_batch_update(payload: schemas.ScenarioBatchUpdateIn,
     tags_add = [t for t in (payload.tags_add or []) if (t or "").strip()]
     tags_remove = [t for t in (payload.tags_remove or []) if (t or "").strip()]
     if (payload.project_public is None and not payload.version_set
-            and not tags_add and not tags_remove):
-        raise ApiError("empty_update", "至少指定公开性、所属版本或标签增删", 422, {})
+            and not tags_add and not tags_remove and payload.priority is None):
+        raise ApiError("empty_update", "至少指定公开性、所属版本、优先级或标签增删", 422, {})
     uniq = list(dict.fromkeys(payload.scenario_ids))
     if len(uniq) != len(payload.scenario_ids):
         raise ApiError("validation_failed", "scenario_ids 不能重复", 422,
@@ -1085,6 +1209,8 @@ async def scenario_batch_update(payload: schemas.ScenarioBatchUpdateIn,
             r.project_public = payload.project_public
         if payload.version_set:
             r.version_id = payload.version_id
+        if payload.priority is not None:
+            r.priority = payload.priority
         if tags_add or tags_remove:
             cur = split_tags(r.tags)
             drop = {(t or "").strip() for t in tags_remove}

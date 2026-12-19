@@ -25,6 +25,8 @@ import {
   DUBBO_SERIALIZATIONS, dubboConfigProblems,
 } from "./dataStepConfig";
 import { useSceneApi, useSceneStore, type ListFailure } from "./store";
+import SceneBasicInfoModal from "./SceneBasicInfoModal";
+import SceneVariablesModal from "./SceneVariablesModal";
 import { listTasks, rebindTask } from "../api/schedule";
 import { adbApi } from "../api/adb";
 import { projectAssetsApi, type ScriptRow } from "../api/projectAssets";
@@ -333,6 +335,14 @@ function ScenarioPanel() {
   const cases = useSceneStore((s) => s.cases);
   const subScenarios = useSceneStore((s) => s.subScenarios);
   const readOnly = useSceneStore((s) => s.readOnly); // D146：场景级草稿也是写，只读全禁
+  // 0133：基础信息弹窗 / 变量管理弹窗（对齐 MS 左侧基础信息表单与 VariableList 弹窗）
+  const [basicOpen, setBasicOpen] = useState(false);
+  const [varsOpen, setVarsOpen] = useState(false);
+  const draftName = useSceneStore((s) => s.name);
+  const draftPriority = useSceneStore((s) => s.priority);
+  const draftTags = useSceneStore((s) => s.tags);
+  const draftDesc = useSceneStore((s) => s.description);
+  const draftHeaders = useSceneStore((s) => s.headers);
 
   const varRows = Object.entries(variables);
   const writeVar = (i: number, nextKey: string, nextVal: string) => {
@@ -432,13 +442,33 @@ function ScenarioPanel() {
       </div>
       {sectionHead("basic", "基本信息")}
       <div style={{ display: sectionOpen("basic") ? undefined : "none" }}>
-      <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: "8px 0 12px" }}>
-        {scenario?.name}（v{scenario?.version}，{scenario?.priority}）
+      <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: "8px 0 8px" }} data-testid="scene-basic-summary">
+        {draftName || scenario?.name}（v{scenario?.version}，{draftPriority || scenario?.priority}）
+        {draftTags.length > 0 ? " · 标签：" + draftTags.join("、") : ""}
       </Typography.Paragraph>
+      {draftDesc && (
+        <Typography.Paragraph className="tp-text-sm" style={{ margin: "0 0 8px", whiteSpace: "pre-wrap" }}
+          data-testid="scene-basic-desc">{draftDesc}</Typography.Paragraph>
+      )}
+      <Button size="small" data-testid="scene-basic-edit" onClick={() => setBasicOpen(true)}>
+        {readOnly ? "查看基础信息" : "编辑基础信息"}
+      </Button>
+      <SceneBasicInfoModal open={basicOpen} onClose={() => setBasicOpen(false)} />
 
       </div>
       {sectionHead("vars", "场景变量")}
       <div style={{ display: sectionOpen("vars") ? undefined : "none" }}>
+      <Space size={6} style={{ marginBottom: 6, flexWrap: "wrap" }}>
+        <Button size="small" data-testid="scene-vars-manage" onClick={() => setVarsOpen(true)}>
+          变量管理（变量/请求头/CSV）
+        </Button>
+        {Object.keys(draftHeaders).length > 0 && (
+          <Typography.Text className="tp-text-xs" type="secondary" data-testid="scene-headers-count">
+            公共请求头 {Object.keys(draftHeaders).length} 条
+          </Typography.Text>
+        )}
+      </Space>
+      <SceneVariablesModal open={varsOpen} onClose={() => setVarsOpen(false)} />
       <div data-testid="scene-var-table" style={{ margin: "8px 0 12px", display: "flex", flexDirection: "column", gap: 8 }}>
         {varRows.map(([k, v], i) => {
           const isCtr = varTypes[k] === "counter" || varTypes[k] === "counter_global";

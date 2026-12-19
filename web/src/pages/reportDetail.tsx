@@ -171,8 +171,87 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
 // （跳过）。不引入第二套状态词表——STEP_STATUSES 是唯一真相源（shared/runVocab.ts:77-85）。
 export type StepFilter = "all" | "error" | "skip";
 
-/** 过滤 + 祖先保链：命中行连同它的全部祖先链一起保留（否则容器步被滤掉后，
- *  命中的子行就成了无父孤儿、左树画不出来）。all 原样返回。 */
+/** 0133：MetricChart 的数据形状（MS MetricChart 的通过/失败/错误/跳过四段）。
+ *  只从后端 stats 读，不自己造数：任一计数不是数字 / stats 缺失 → null（画「无指标数据」，
+ *  不画 0）。total 用 stats.total（通过率分母口径），缺省回落四段之和。 */
+export interface MetricCounts {
+  pass: number;
+  fail: number;
+  skip: number;
+  error: number;
+  total: number;
+}
+
+export function metricCounts(stats: Record<string, unknown> | null | undefined): MetricCounts | null {
+  if (!stats || typeof stats !== "object") return null;
+  const nums: Record<"pass" | "fail" | "skip" | "error", number> = {
+    pass: 0, fail: 0, skip: 0, error: 0,
+  };
+  for (const k of ["pass", "fail", "skip", "error"] as const) {
+    const v = stats[k];
+    if (v !== undefined && typeof v !== "number") return null;
+    nums[k] = typeof v === "number" ? v : 0;
+  }
+  const sum = nums.pass + nums.fail + nums.skip + nums.error;
+  const total = typeof stats.total === "number" ? stats.total : sum;
+  if (total < 0) return null;
+  return { ...nums, total: Math.max(total, sum) };
+}
+
+/** 0133：报告概览指标图（donut 四段：通过/失败/跳过/错误 + 图例计数）。
+ *  分母为 0（或 stats 缺失）画「无指标数据」，不画 0%——与 PassRing 同一口径。 */
+export function MetricChart({ stats }: { stats: Record<string, unknown> | null | undefined }) {
+  const m = metricCounts(stats);
+  if (!m || m.total <= 0) {
+    return (
+      <div data-testid="report-metric-chart" data-empty="1"
+        className="tp-text-sm tp-tertiary">无指标数据</div>
+    );
+  }
+  const R = 28;
+  const C = 2 * Math.PI * R;
+  const segs: Array<{ key: "pass" | "fail" | "skip" | "error"; color: string; label: string }> = [
+    { key: "pass", color: "var(--tp-func-success)", label: "通过" },
+    { key: "fail", color: "var(--tp-func-error)", label: "失败" },
+    { key: "skip", color: "var(--tp-func-skip)", label: "跳过" },
+    { key: "error", color: "var(--tp-func-error)", label: "错误" },
+  ];
+  // 可见四段之和 < total（total 含未归段）时，把差额留作底轨（不编颜色）。
+  const denom = Math.max(m.total, m.pass + m.fail + m.skip + m.error, 1);
+  let offset = 0;
+  return (
+    <div data-testid="report-metric-chart" style={{ display: "flex", alignItems: "center", gap: 14 }}>
+      <svg width={72} height={72} viewBox="0 0 72 72" role="img" aria-label="步骤结果分布">
+        <circle cx={36} cy={36} r={R} fill="none" stroke="var(--tp-split)" strokeWidth={10} />
+        {segs.map((s) => {
+          const v = m[s.key];
+          if (v <= 0) return null;
+          const len = (v / denom) * C;
+          const el = (
+            <circle key={s.key} data-testid={"metric-seg-" + s.key} cx={36} cy={36} r={R}
+              fill="none" stroke={s.color} strokeWidth={10}
+              strokeDasharray={len + " " + (C - len)}
+              strokeDashoffset={-offset}
+              transform="rotate(-90 36 36)" />
+          );
+          offset += len;
+          return el;
+        })}
+      </svg>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {segs.map((s) => (
+          <span key={s.key} className="tp-text-xs" data-testid={"metric-legend-" + s.key}>
+            <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2,
+              background: s.color, marginRight: 4 }} />
+            {s.label} {m[s.key]}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
 export function filterStepRows(steps: ReportStepSummary[], f: StepFilter): ReportStepSummary[] {
   if (f === "all") return steps;
   const byKey = new Map(steps.map((s) => [s.step_key, s]));
@@ -907,6 +986,11 @@ function Detail() {
               </Space>) },
           ]} />
         </Space>
+        {/* 0133：MS MetricChart 的本地等价物——通过/失败/跳过/错误四段 donut + 计数图例。
+            数据只读后端 stats；缺失或无计数画「无指标数据」。 */}
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--tp-split)" }}>
+          <MetricChart stats={report.stats} />
+        </div>
         {report.error && (
           <Alert type="error" showIcon style={{ marginTop: 8 }}
             message={report.error === "执行进程中断" ? "执行进程中断" : "运行结论"}

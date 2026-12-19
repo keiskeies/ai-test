@@ -153,6 +153,22 @@ class ReportUpdateOut(BaseModel):
     hidden: int
 
 
+class ReportBatchHideIn(BaseModel):
+    """0133：批量「从报告列表移除」（隐藏投影，不是物理删除）。
+
+    与 report_update.hidden=1 同一语义、同一权限位：run_record 本体不可变、永不物理删，
+    只是从报告列表（report_list 默认 hidden==0）消失。ids 上限 500 与仓内批量口径同尺。
+    """
+
+    project_id: str
+    run_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class ReportBatchHideOut(BaseModel):
+    ok: bool = True
+    updated: int = 0
+
+
 class ReportStepSummary(BaseModel):
     step_key: str
     kind: str
@@ -590,3 +606,31 @@ async def report_update(payload: ReportUpdateIn, ctx) -> ReportUpdateOut:
         r.hidden = payload.hidden
     await ctx.db.flush()
     return ReportUpdateOut(id=r.id, title=r.title, hidden=r.hidden)
+
+
+@service(
+    perm="api:run:update", effect="write", name="report_batch_hide",
+    description="批量把报告从列表隐藏（0133）：hidden=1 的隐藏投影，与 report_update 同一语义——"
+                "run_record 本体不可变、永不物理删；全有或全无（任一 id 不存在/跨项目 → 404 整批不动）",
+    http={"method": "POST", "path": "/reports/batch-hide", "tags": ["execution"]},
+    tool=False, resident=False,
+)
+async def report_batch_hide(payload: ReportBatchHideIn, ctx) -> ReportBatchHideOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.run_ids))
+    if len(uniq) != len(payload.run_ids):
+        raise ApiError("validation_failed", "run_ids 不能重复", 422,
+                       {"run_ids": payload.run_ids})
+    rows = (await ctx.db.execute(select(RunRecord).where(
+        RunRecord.project_id == payload.project_id,
+        RunRecord.id.in_(uniq)))).scalars().all()
+    found = {r.id for r in rows}
+    missing = [i for i in uniq if i not in found]
+    if missing:
+        raise ApiError("not_found", "报告不存在", 404, {"run_ids": missing})
+    for r in rows:
+        r.hidden = 1
+    await ctx.db.commit()
+    return ReportBatchHideOut(ok=True, updated=len(rows))

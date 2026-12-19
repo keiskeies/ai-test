@@ -21,6 +21,17 @@ type ScenarioUpdateBody = components["schemas"]["scenario_update_body"] & {
    *  字段名与后端 ScenarioUpdateIn.tree_dataset / tree_dataset_set 逐字对齐。 */
   tree_dataset?: ScenarioTreeDataset | null;
   tree_dataset_set?: boolean;
+  /** 0133：基础信息与执行配置（字段名与后端 ScenarioUpdateIn 对齐）：
+   *  description 三态同 tree_dataset（description_set=true 才认，null/"" = 清空）；
+   *  headers 整体覆盖（null = 不改、{} = 清空）；share_cookie 用 bool|null（null = 不改）；
+   *  env_group_id 三态同 version_id（env_group_set=true 才认，null = 解绑）。 */
+  description?: string | null;
+  description_set?: boolean;
+  headers?: Record<string, string> | null;
+  share_cookie?: boolean | null;
+  env_group_id?: string | null;
+  env_group_set?: boolean;
+  priority?: string | null;
 };
 /** D392：场景级 CSV 数据驱动数据集（inline JSON，非文件；列头 + 行）。null＝未启用。 */
 export type ScenarioTreeDataset = {
@@ -37,6 +48,16 @@ export type ScenarioOut = ScenarioOutBase & {
   var_types?: Record<string, string>;
   /** D392：场景级数据驱动（null＝无数据集，回显时缺键/None 都归 null） */
   tree_dataset?: ScenarioTreeDataset | null;
+  /** 0133：基础信息与执行配置（生成物未重跑前手写补；字段名与后端 ScenarioOut 逐字一致） */
+  description?: string | null;
+  headers?: Record<string, string>;
+  share_cookie?: boolean;
+  env_group_id?: string | null;
+  env_group_name?: string | null;
+  /** 0133：列表/详情定时真相（cron = 启用中第一条；count 含停用任务） */
+  schedule_cron?: string | null;
+  schedule_enabled?: boolean;
+  schedule_task_count?: number;
 };
 type ScenarioDuplicateBody = components["schemas"]["scenario_duplicate_body"];
 type ScenarioBatchMoveIn = components["schemas"]["ScenarioBatchMoveIn"];
@@ -142,6 +163,11 @@ export type ScenarioExportEntry = {
   priority: string;
   /** D284：标签（导出快照带出，导入原样回灌） */
   tags: string[];
+  /** 0133：基础信息与执行配置随备份往返（旧文件缺键 = 默认） */
+  description?: string | null;
+  headers?: Record<string, string>;
+  share_cookie?: boolean;
+  env_group_id?: string | null;
   module_id: string | null;
   step_graph: Record<string, unknown>;
   variables: Record<string, string>;
@@ -186,6 +212,11 @@ export type ScenarioImportEntry = {
   priority?: string;
   /** D284：标签（可选，缺省 = 无标签） */
   tags?: string[];
+  /** 0133：基础信息与执行配置（可选，旧导出文件缺键 = 默认） */
+  description?: string | null;
+  headers?: Record<string, string>;
+  share_cookie?: boolean;
+  env_group_id?: string | null;
   module_id?: string | null;
   step_graph?: Record<string, unknown>;
   variables?: Record<string, string>;
@@ -252,7 +283,9 @@ export type ScenarioListQuery = Pick<ListQuery, "project_id"> & Partial<Omit<Lis
       version_id?: string;
       /** D333：视图轴「只看我关注的」。刻意不进高级搜索 filter：它问的是「我和这一行的
        *  关系」，不是这一行的属性，混进 filter 会让保存的筛选条件在别人机器上变味。 */
-      followed_by_me?: boolean };
+      followed_by_me?: boolean;
+      /** 0133：定时状态筛选（enabled/disabled/none；对齐 MS schedule 筛选三态） */
+      schedule_state?: "enabled" | "disabled" | "none" };
 
 export const sceneApi = {
   /** 场景列表（recycled=true 只看回收站；页码模式带 current+size，与 cursor 互斥）。
@@ -356,6 +389,7 @@ export const sceneApi = {
     project_public?: boolean;
     version_id?: string | null;
     version_set?: boolean;
+    priority?: string;
     tags_add?: string[];
     tags_remove?: string[];
   }) => post<{ ok: boolean; affected: number }>("/scenario-batch-update", body),
@@ -426,6 +460,16 @@ export const sceneApi = {
   /** 调试：跑**传入的未保存图**（§11.5.6），trigger=debug，不回写「最近结果」。 */
   debug: (scenarioId: string, body: ScenarioDebugBody) =>
     post<RunEnqueueOut>("/scenarios/" + enc(scenarioId) + "/debug", body),
+
+  /** 调试历史（0133）：本场景最近的调试运行（trigger=debug，含调试；走报告列表端点
+   *  include_debug=true + subject_id）。只在编辑器「调试历史」抽屉打开时调用；
+   *  权限位是 api:run:read（由该端点自验，失败按三态在抽屉里说清）。 */
+  debugRuns: (projectId: string, scenarioId: string, size = 10) =>
+    get<Page<{ id: string; subject_name: string; title?: string | null; status: string;
+      trigger: string; created_at: string | null; started_at?: string | null;
+      finished_at?: string | null; pass_rate?: number | null }>>(
+      "/reports?" + qs({ project_id: projectId, subject_type: "scenario",
+        subject_id: scenarioId, include_debug: true, current: 1, size })),
 
   /** 取消执行中的 run（步骤边界生效）；已终态 409 already_finished。 */
   cancelRun: (runId: string, body: RunCancelBody) =>

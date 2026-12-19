@@ -16,10 +16,12 @@ import ProjectGate from "../layout/ProjectGate";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
+import { ApiErr, get } from "../api/client";
 import AssetTree from "./AssetTree";
 import Canvas from "./Canvas";
 import ConflictModal from "./ConflictModal";
 import DebugDrawer, { startRun } from "./DebugDrawer";
+import SceneDebugHistoryDrawer from "./SceneDebugHistoryDrawer";
 import { sceneApi } from "../api/scene";
 // D296：项目版本（只列 open 版本；与 env 同款「改了进草稿，保存才落库」）
 import { useVersionOptionsFetch } from "../shared/versionOptions";
@@ -79,6 +81,15 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
   const loadMoreAssets = useSceneStore((s) => s.loadMoreAssets);
   const envId = useSceneStore((s) => s.envId);
   const setEnvId = useSceneStore((s) => s.setEnvId);
+  // 0133：环境组选择（对齐 MS 场景编辑器环境组）——候选单独静默拉，失败按三态说清。
+  const envGroupId = useSceneStore((s) => s.envGroupId);
+  const setEnvGroupId = useSceneStore((s) => s.setEnvGroupId);
+  const envGroups = useSceneStore((s) => s.envGroups);
+  const envGroupsFailed = useSceneStore((s) => s.envGroupsFailed);
+  const setEnvGroups = useSceneStore((s) => s.setEnvGroups);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [debugHistOpen, setDebugHistOpen] = useState(false);
+  const canRunRead = can(patternsForProject(project, user?.is_system_admin), "api:run:read");
   const versionId = useSceneStore((s) => s.versionId);
   const setVersionId = useSceneStore((s) => s.setVersionId);
   const doUndo = useSceneStore((s) => s.doUndo);
@@ -139,6 +150,21 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
   useEffect(() => {
     if (id) void load(pid, id, !canUpdate);
   }, [pid, id, load, canUpdate]);
+
+  // 0133：环境组候选（env:group:read 门；403 记 denied，其余记 error，均不弹 toast）。
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const r = await get<{ items: { id: string; name: string }[] }>(
+          "/env-groups?project_id=" + encodeURIComponent(pid), { silent: true });
+        if (alive) setEnvGroups((r.items ?? []).map((g) => ({ id: g.id, name: g.name })), null);
+      } catch (e) {
+        if (alive) setEnvGroups([], e instanceof ApiErr && e.status === 403 ? "denied" : "error");
+      }
+    })();
+    return () => { alive = false; };
+  }, [pid, setEnvGroups]);
 
   // 未保存离开拦截：data router 的 useBlocker（app.tsx 用 createHashRouter 挂路由）。
   // 早先用「hashchange 拨回去」的做法输给 react-router 自己的 hash 监听（它先注册、
@@ -213,7 +239,10 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
   return (
     // .tp-fill 的扣减（topbar 56 + pagePad 16×2 = 88px）走 token 体系；
     // min-height 覆写回 560：画布 + 右栏 + 底部面板的最低可用高度比通用 480 更高
-    <div data-testid="page-scene-editor" className="tp-fill" style={{ minHeight: 560 }}>
+    <div data-testid="page-scene-editor" className="tp-fill" style={fullscreen
+      ? { position: "fixed", inset: 0, zIndex: 1200, background: "var(--tp-bg-layout)",
+        padding: 12, minHeight: 0 }
+      : { minHeight: 560 }} data-fullscreen={fullscreen ? "1" : "0"}>
       {readOnly && (
         <Alert type="info" showIcon data-testid="scene-readonly-banner" style={{ marginBottom: 8 }}
           message="当前项目没有 scenario:update 权限，本场景为只读——可查看画布与配置，不能编辑、保存或执行。" />
@@ -247,7 +276,13 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         <Button data-testid="scene-history" icon={<HistoryOutlined />}
           title="查看谁在什么时候改了什么（只读）"
           onClick={() => setHistoryOpen(true)}>变更历史</Button>
-        <Button data-testid="scene-settings" title="失败即停 / 执行超时 / 可见性"
+        {canRunRead && (
+          <Button data-testid="scene-debug-history" title="本场景最近的调试运行"
+            onClick={() => setDebugHistOpen(true)}>调试历史</Button>
+        )}
+        <Button data-testid="scene-fullscreen" title={fullscreen ? "退出全屏" : "全屏编辑"}
+          onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</Button>
+        <Button data-testid="scene-settings" title="失败即停 / 执行超时 / 可见性 / 共享 Cookie"
           onClick={() => setSettingsOpen(true)}>设置</Button>
         <Tooltip title={rightCollapsed ? "展开属性面板" : "收起属性面板，画布更宽"}>
           <Button data-testid="scene-toggle-props" size="small" type={rightCollapsed ? "text" : "default"}
@@ -268,6 +303,13 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
             )}
           </>)}
           onChange={(v) => setEnvId(v ?? null)} />
+        <Select data-testid="scene-env-group" allowClear style={{ minWidth: 130 }} disabled={readOnly}
+          placeholder={envGroupsFailed === "denied" ? "无权限看环境组"
+            : envGroupsFailed === "error" ? "环境组没取到"
+            : envGroups.length ? "环境组" : "还没有环境组"}
+          value={envGroupId ?? undefined}
+          options={envGroups.map((g) => ({ value: g.id, label: g.name }))}
+          onChange={(v) => setEnvGroupId(v ?? null)} />
         {versionOpts.length > 0 && (
           <Select data-testid="scene-version" allowClear style={{ minWidth: 130 }} disabled={readOnly}
             placeholder="版本" value={versionId ?? undefined}
@@ -348,6 +390,8 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
       <DebugDrawer />
       <ConflictModal />
       <RevisionDrawer open={historyOpen} onClose={() => setHistoryOpen(false)}
+        projectId={pid} scenarioId={scenario.id} />
+      <SceneDebugHistoryDrawer open={debugHistOpen} onClose={() => setDebugHistOpen(false)}
         projectId={pid} scenarioId={scenario.id} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <Modal centered open={leaveOpen} data-testid="leave-guard-modal" title="有未保存的修改"

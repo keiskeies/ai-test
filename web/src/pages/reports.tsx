@@ -295,6 +295,8 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
+  // 0133：批量「从列表移除」的写门与行内移除同一枚 api:run:update（无权限不渲染，不是置灰）
+  const canUpdate = can(perms, "api:run:update");
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
   // prop 传了就信它（薄壳页硬锁 subject_type）；没传才从 URL 读深链参数。
@@ -463,6 +465,31 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
     });
   }
 
+  /** 0133：批量从列表移除（hidden=1 的隐藏投影，后端 report_batch_hide，全有或全无）。
+   *  口径与单行移除逐字相同：说「从报告列表移除」，绝不说「彻底删除」。 */
+  function hideSelected(): void {
+    const ids = sel.selected.slice();
+    if (ids.length === 0) return;
+    Modal.confirm({
+      centered: true,
+      title: `从报告列表移除选中的 ${ids.length} 份报告？`,
+      content: "报告将从列表移除，执行记录本身仍保留（审计事实，不物理删除）。"
+        + "全有或全无：只要有一份已不存在，整批都不会被移除。",
+      okText: "移除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "report-batch-hide-ok" } as never,
+      onOk: async () => {
+        try {
+          const r = await reportApi.batchHide({ project_id: pid, run_ids: ids });
+          message.success("已从列表移除 " + r.updated + " 份报告");
+          sel.clear();
+          await reload();
+        } catch {
+          return Promise.reject(new Error("batch hide failed"));
+        }
+      },
+    });
+  }
+
   // 场景/执行人筛选项走各自的权威列表：从已加载结果里现攒是假筛选
   // （没进过当前结果页的场景/人永远筛不到）。执行人选项=项目成员（value=user_id，
   // 与 run 表的 created_by 同口径）。
@@ -603,10 +630,16 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
       </>)}>
       <AdminTable<ReportRow>
           rowKey="id" loading={loading} columns={cols} dataSource={items}
-          batchMenu={rowSelBatch(sel.bulk, [{
-            key: "export", label: "导出所选", testId: "report-batch-export",
-            onClick: () => exportRowsCsv(selectedRows, cols, "测试报告"),
-          }], "report-batch-bar")}
+          batchMenu={rowSelBatch(sel.bulk, [
+            {
+              key: "export", label: "导出所选", testId: "report-batch-export",
+              onClick: () => exportRowsCsv(selectedRows, cols, "测试报告"),
+            },
+            ...(canUpdate ? [{
+              key: "hide", label: "从列表移除", danger: true, testId: "report-batch-hide",
+              onClick: hideSelected,
+            }] : []),
+          ], "report-batch-bar")}
           rowSelection={sel.rowSelection}
           // 表宽现算（交互规范 §7）：默认收了列之后写死的数会把多出的那一截灌进
           // 唯一没有宽的「名称」列，藏列等于白藏；200 是名称列的下限，选择列宽走全站唯一的

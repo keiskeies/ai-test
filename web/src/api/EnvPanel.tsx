@@ -25,6 +25,7 @@ import {
   type EnvWsOptions,
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
+import EnvHistoryDrawer from "./EnvHistoryDrawer";
 
 type Rows = Pair[];
 const toRows = (ps: unknown): Rows => (Array.isArray(ps) ? (ps as Pair[]).map((p) => [p[0] ?? "", p[1] ?? ""]) : []);
@@ -680,6 +681,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   const [draft, setDraft] = useState<DraftEnv | null>(null);
   const [saving, setSaving] = useState(false);
+  // 0133：环境变更历史抽屉（已保存环境才有 id，草稿态不入口）。
+  const [historyOpen, setHistoryOpen] = useState(false);
   // C-4：上次点保存被拦下的问题清单（按作用域分组，画在对应 PairTable 下方）。
   // 只在保存时重算——不做逐键校验的理由见文件头 validatePairRows 注释。
   const [saveIssues, setSaveIssues] = useState<PairIssue[]>([]);
@@ -938,6 +941,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                         保存环境
                       </Button>
                     )}
+                    {/* 0133：环境变更历史（只读面；env:config:read 即可，写门之外的审计视角） */}
+                    {draft.id && (
+                      <Button data-testid="env-history-open"
+                        onClick={() => setHistoryOpen(true)}>变更历史</Button>
+                    )}
                   </Space>
                   <Tabs size="small" items={[
                     { key: "common", label: "通用配置", children: (
@@ -1081,6 +1089,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
       )}
       <EnvImportModal open={importOpen} projectId={projectId} onClose={() => setImportOpen(false)}
         onImported={onReload} onSelect={onSelect} />
+      <EnvHistoryDrawer open={historyOpen && !!draft?.id} onClose={() => setHistoryOpen(false)}
+        projectId={projectId} envId={draft?.id ?? ""} envName={draft?.name ?? ""} />
     {/* D139：删除被引用拦下时点名「是谁在引用」。三个数各说各的，一句只担一件事：
          own→列名字，foreign→只报条数（跨项目的名字在这屏够不着，点了只会让人在本项目里找它），
          details_hidden→缺哪把权限；details_truncated→被上限截了几条。 */}
