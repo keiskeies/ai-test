@@ -272,7 +272,8 @@ async def _probe_tcp(host: str, port: int, timeout: float) -> None:
 
 async def _probe_http(url: str, timeout: float) -> int:
     """HTTP GET 探测（单测可 monkeypatch 本函数；不跟随重定向、不发送凭据）。"""
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
+                                       trust_env=False) as client:
         resp = await client.get(url)
         return int(resp.status_code)
 

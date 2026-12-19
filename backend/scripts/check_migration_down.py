@@ -325,6 +325,28 @@ EXPECT: dict[str, list[str]] = {
     # 0123：建 perf_case_follower 一张表（D601 性能用例关注人，复合主键 (case_id, user_id)，
     # project_id 冗余带索引，零外键）。建表走本脚本的「表」那条腿 ⇒ 点名这一张，down 之后必须消失。
     "0123": ["perf_case_follower"],
+    # 0124–0142（MeterSphere 全量对齐各批）：纯加列/空节点记空清单（列由 `_effects` 现算），
+    # 建表迁移逐一点名新表；0136 为预留号段跳过，不在链上。
+    "0124": [],
+    "0125": [],
+    "0126": ["plan_exec_config", "plan_functional_detail_exec"],
+    "0127": [],
+    "0128": ["ui_report_meta"],
+    "0129": ["perf_case_version"],
+    "0130": ["system_license", "project_quota", "project_quota_default", "user_group",
+             "user_group_member"],
+    "0131": ["statistics_report", "enterprise_report", "enterprise_report_send_record"],
+    "0132": ["project_issue_template", "project_app_config", "notify_subscription_template",
+             "file_commit"],
+    "0133": [],
+    "0134": ["ui_element_log", "ui_scenario_version"],
+    "0135": [],
+    "0137": ["workbench_ignored_item", "project_profile"],
+    "0138": [],
+    "0139": [],
+    "0140": [],
+    "0141": [],
+    "0142": [],
 }
 
 

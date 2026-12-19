@@ -236,6 +236,7 @@ async def project_app_config_update(payload: schemas.AppConfigUpdateIn,
 )
 async def project_app_config_get(payload: schemas.AppConfigGetIn,
                                  ctx) -> schemas.AppConfigValueOut:
+    await ensure_project_access(ctx, payload.project_id)
     assert ctx.db is not None
     meta = APP_CONFIG_BY_KEY.get(payload.key)
     if meta is None:

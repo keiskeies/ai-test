@@ -52,10 +52,11 @@ async def _proj(client: AsyncClient, h: dict, name: str) -> str:
 
 
 async def _member(client: AsyncClient, conn, h: dict, pid: str, uid: str, role: str) -> None:
+    """set_member 自行 commit 后再查分组，共用 session 上留有活动事务；
+    再直接 conn.commit() 会解绑 session 事务，导致后续写请求 inactive。"""
     r = await client.put(_BASE + f"/projects/{pid}/members/{uid}",
                          json={"role_code": role}, headers=h)
     assert r.status_code == 200, r.text
-    await conn.commit()
 
 
 async def _mod(client: AsyncClient, conn, h: dict, pid: str, name: str) -> str:

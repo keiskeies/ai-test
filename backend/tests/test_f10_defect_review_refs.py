@@ -414,7 +414,20 @@ _GATE_SHAPE = re.compile(
     r"|match_perm\s*\("                # 按位分流（明细给不给）
     r"|(?:\(|,\s*)ctx\.user_id\b"      # 按「当前登录人」收行（收件箱 / personal_* / 回收站走这条）
     r"|==\s*ctx\.user_id\b"
+    # 项目配额面专用授权助手：系统管理员 / 工作空间管理员 / 持 quota:manage cap 三者之一
+    # 才放行（quota_services._project_for_quota），其余抛 403；它是该面真实的体内门。
+    r"|_project_for_quota\s*\("
+    # 0130 三级审计/空间配额/用户组读面的授权助手：体内各自校验系统管理员、空间管理员、
+    # 空间管理员或成员/组 cap，未过抛 403。
+    r"|_can_view_workspace_logs\s*\("
+    r"|_require_ws_admin\s*\("
+    r"|_require_group_read\s*\("
 )
+# 任何登录用户可取的纯词表（非业务数据，0130 设计明确）：不造数据面门，但逐名登记 + 反向钉。
+_OPEN_BY_DESIGN: dict[str, str] = {
+    "audit_meta": "操作日志筛选词表：纯静态入口/对象类型/模块名，任何登录用户可取（0130）",
+    "user_group_permission_catalog": "用户组可授予权限位目录：任何登录用户可取，组表单渲染需要（0130 G02）",
+}
 _OWN_DEF_TMPL = r"\b(?:async\s+)?def\s+{}\s*\("
 
 
@@ -501,12 +514,16 @@ def test_existing_get_dynamic_perm_routes_carry_their_own_gate() -> None:
         if not getattr(spec.handler, "__module__", "").startswith("app."):
             continue  # 测试专用的 sample:* 一 import 就永久在场，不给空气盖章
         checked.append(spec.name)
+        if spec.name in _OPEN_BY_DESIGN:
+            continue
         src = _own_source(spec.handler)
         assert _GATE_SHAPE.search(src), \
             f"{spec.name}：GET + dynamic_perm（路由层不比对静态位 {spec.perm}），体内却没有" \
             "任何门（既不比位也不按 ctx.user_id 收行）—— 这条面现在裸奔"
     # 反假绿：本例真的扫到了东西（REGISTRY 没 import 起来 / 判定条件写错都会让它空转）。
     assert {"defect_case_references", "review_case_references"} <= set(checked), str(checked)
+    assert set(_OPEN_BY_DESIGN) <= set(checked), \
+        f"设计上开放词表的条目不在 GET+dynamic_perm 面里（改名/删了请摘）：{sorted(set(_OPEN_BY_DESIGN) - set(checked))}"
     assert len(checked) >= 9, f"GET + dynamic_perm 的路由面收窄了，只扫到：{checked}"
 
 

@@ -25,11 +25,13 @@ from app.modules.ui_test.commands import (
     validate_commands,
 )
 
-# 需要定位器的 16 种（G05：+ rightclick/drag/upload/download；drag 的定位器是拖拽源）
+# 需要定位器的 25 种（G05 + 2026-12 等待变体/扩展断言；drag 的定位器是拖拽源）
 LOCATOR_REQUIRED = [
     "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
     "wait_element", "wait_text", "assert_text", "assert_element",
     "get_text", "get_attr", "upload", "download",
+    "wait_for", "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+    "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
 ]
 # 不需要定位器的命令（页面级 + 弹窗 + 窗口；switch_frame 按需——input="top" 免定位器，
 # 单独立用例；if/loop 有自己的必填补集，也单独立用例）
@@ -47,6 +49,9 @@ def step(t: str, **extra) -> dict:
         s["element_id"] = "e1"
     if t in INPUT_REQUIRED:
         s["input"] = "v"
+    if t in ("assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+             "wait_url"):
+        s["input"] = "v"
     if t == "switch_frame":
         s["element_id"] = "e1"  # 非 top 路径要定位器
     if t == "drag":
@@ -55,6 +60,24 @@ def step(t: str, **extra) -> dict:
         s["if_skip"] = 1
     if t == "loop":
         s["input"] = "2"
+        s["loop_body"] = 1
+    if t == "wait_for":
+        s["element_id"] = "e1"
+        s["wait_state"] = "visible"
+    if t == "extract":
+        s["element_id"] = "e1"
+        s["extract_type"] = "text"
+        s["save_var"] = "extracted"
+    if t == "set_window_size":
+        s["input"] = "1280x720"
+    if t == "else":
+        s["else_skip"] = 1
+    if t == "while":
+        s["input"] = "1 == 1"
+        s["loop_body"] = 1
+    if t == "foreach":
+        s["input"] = "${items}"
+        s["save_var"] = "item"
         s["loop_body"] = 1
     s.update(extra)
     return s
@@ -83,20 +106,25 @@ def test_doc_example_is_valid() -> None:
 
 
 def test_command_types_verbatim_from_blueprint() -> None:
-    """前 24 个 type 逐字取自 §7.2 line 393 且顺序不动；G05 的 5 种只许**尾部追加**。"""
+    """前 24 个 type 逐字取自 §7.2 line 393 且顺序不动；G05 与 2026-12 对齐批次只许**尾部追加**。"""
     assert COMMAND_TYPES == (
         "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
         "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
         "get_text", "get_attr", "screenshot", "js",
         "upload", "download", "switch_frame", "switch_window", "dialog_accept",
         "drag", "rightclick", "dialog_dismiss", "if", "loop",
+        "wait_for", "wait_url", "set_window_size", "extract",
+        "assert_value", "assert_in_text", "assert_not_in_text", "assert_not_text",
+        "assert_checked", "assert_not_checked", "assert_editable", "assert_not_editable",
+        "else", "while", "foreach",
     )
-    assert len(COMMAND_TYPES) == 29
+    assert len(COMMAND_TYPES) == 44
     assert COMMAND_TYPES[:24] == (
         "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
         "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
         "get_text", "get_attr", "screenshot", "js",
         "upload", "download", "switch_frame", "switch_window", "dialog_accept")
+    assert COMMAND_TYPES[24:29] == ("drag", "rightclick", "dialog_dismiss", "if", "loop")
 
 
 def test_blocked_1c_is_empty() -> None:
@@ -135,16 +163,28 @@ def test_command_categories_seven_per_plan() -> None:
     assert len(all_types) == len(set(all_types)), "同一条命令不许进两个分类"
 
 
-def test_element_types_is_five_per_R100() -> None:
-    """R100/D2：§4.4 表 5 个 vs §6.3「六类型」是蓝图自相矛盾，一期按表做 5 个。"""
-    assert ELEMENT_TYPES == ("id", "css", "xpath", "text", "name")
+def test_element_types_match_authority_locator_types() -> None:
+    """定位器词表唯一真值 models.LOCATOR_TYPES（对齐 MS 12 种），commands.ELEMENT_TYPES 是别名。"""
+    assert ELEMENT_TYPES == (
+        "id", "css", "xpath", "text", "name",
+        "class_name", "tag_name", "link_text", "partial_link_text", "label", "value", "index",
+    )
 
 
 # —— 29 种 type 的最小合法步（if/loop 用两条的最小形态，单条必越界）——
 
 def test_every_type_minimal_legal() -> None:
+    def legal_seq(t: str) -> list:
+        if t in ("if", "loop", "while", "foreach"):
+            return pair(t)
+        if t == "else":
+            # else 必须紧贴某个 if 分支末尾：if 罩 1 条 → else 罩 1 条
+            return [step("if", if_skip=1), step("screenshot", id="u2"),
+                    step("else", else_skip=1, id="u3"), step("screenshot", id="u4")]
+        return [step(t)]
+
     for t in COMMAND_TYPES:
-        seq = pair(t) if t in ("if", "loop") else [step(t)]
+        seq = legal_seq(t)
         assert codes(validate_commands(seq)) == [], (t, seq)
 
 
@@ -165,7 +205,7 @@ def test_both_locators_rejected() -> None:
 
 
 def test_missing_element_ref_for_locator_types() -> None:
-    assert len(LOCATOR_REQUIRED) == 16
+    assert len(LOCATOR_REQUIRED) == 25
     for t in LOCATOR_REQUIRED:
         issues = validate_commands([step(t, element_id=None)])
         assert codes(issues) == ["missing_element_ref"], (t, issues)
