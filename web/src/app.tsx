@@ -10,6 +10,7 @@ import { initTheme, useTheme } from "./ui/themeMode";
 import { hydrateUiPrefs } from "./ui/uiPrefsSync";
 import { getToken } from "./api/client";
 import { useAuth } from "./auth/store";
+import ErrorBoundary from "./ui/ErrorBoundary";
 import LoginPage from "./pages/login";
 import Workbench from "./pages/workbench";
 import ApiPage from "./pages/api";
@@ -373,7 +374,13 @@ export default function App() {
     // 动画本来就关了，波纹只是残留物，所以这里直接不生成，而不是再补一条 CSS 去隐藏。
     <ConfigProvider theme={theme} locale={zhCN} wave={{ disabled: true }}>
       <AntApp>
-        <RouterProvider router={router} />
+        {/* 全局错误边界：任一路由组件渲染 throw 时画「页面出错了 + 重试」，
+            不让整棵树白屏成 React 默认的 "Something went wrong."（本文件 :133
+            记录过这次真实事故）。放在 AntApp 内、RouterProvider 外——它要用主题
+            上下文，且必须包住整个路由树才接得住任何页面的渲染错误。 */}
+        <ErrorBoundary>
+          <RouterProvider router={router} />
+        </ErrorBoundary>
         {/* Pilot 是全局悬浮宿主，不属于任何路由：切页面不打断它，关窗口不销毁会话。
             放在 RouterProvider 之后、同一个 AntApp 里——它要用主题与 message 上下文，
             但不能被 Shell 包着（被包着就会随路由卸载，那正是这次改版要消灭的）。 */}
