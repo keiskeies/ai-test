@@ -508,7 +508,8 @@ async def api_case_run(payload: schemas.ApiCaseRunIn, ctx) -> schemas.ApiCaseRun
     ctx.require("api:case:run")
     assert ctx.db is not None
 
-    rec, result = await _run_case_once(ctx, payload.project_id, payload.case_id, payload.env_id)
+    rec, result = await _run_case_once(ctx, payload.project_id, payload.case_id, payload.env_id,
+                                       payload.env_group_id)
 
     return schemas.ApiCaseRunOut(run_id=rec.id, ok=result.ok,
 
@@ -517,7 +518,8 @@ async def api_case_run(payload: schemas.ApiCaseRunIn, ctx) -> schemas.ApiCaseRun
                                  run_status=rec.status, fake_error=result.fake_error,
                                  extracted=result.extracted)
 
-async def _run_case_once(ctx, project_id: str, case_id: str, env_id: str | None):
+async def _run_case_once(ctx, project_id: str, case_id: str, env_id: str | None,
+                         env_group_id: str | None = None):
 
     """跑一条用例并把 run 落到库里，返回 (run 行, result)。单条与批量共用的**唯一**执行链。
 
@@ -534,7 +536,8 @@ async def _run_case_once(ctx, project_id: str, case_id: str, env_id: str | None)
 
     assert ctx.db is not None
 
-    result, req, env_name, case_name = await _execute_case(ctx, project_id, case_id, env_id)
+    result, req, env_name, case_name = await _execute_case(
+        ctx, project_id, case_id, env_id, env_group_id=env_group_id)
     rec = await save_run(
 
         ctx.db, project_id=project_id, subject_type="api_case",
@@ -681,7 +684,7 @@ async def api_case_batch_run(payload: schemas.ApiCaseBatchRunIn,
 
         try:
 
-            rec, result = await _run_case_once(ctx, payload.project_id, cid, payload.env_id)
+            rec, result = await _run_case_once(ctx, payload.project_id, cid, payload.env_id, payload.env_group_id)
 
         except ApiError as e:
 

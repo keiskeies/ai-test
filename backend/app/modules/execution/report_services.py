@@ -12,6 +12,7 @@ timefmt.APP_USER 表名 join。
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
@@ -180,6 +181,75 @@ class ReportStepSummary(BaseModel):
     row_no: int = 0
     pass_rows: int | None = None  # 数据集步：通过行数（节点展示 3/10 用，§8.6）
     total_rows: int | None = None  # 数据集步：总行数
+    # 0140（MS 报告导出模板逐步骤明细字段）：全部可选、存量数据/归档报告/非 HTTP 阶为空。
+    # 值从 `run_step_result.detail` 现算/现取，**没采集的字段留空（None）**——导出里画「—」，
+    # 不拿空对象/0 冒充「有大小/零断言」。
+    request_method: str | None = None
+    request_url: str | None = None
+    request_summary: str | None = None
+    request_size: int | None = None
+    response_status: int | None = None
+    response_size: int | None = None
+    assertions_total: int | None = None
+    assertions_passed: int | None = None
+
+
+# 0140：导出/步骤摘要里的请求摘要上限（字符）。依据：MS 报告导出模板的请求列是一行
+# 摘要而非完整报文；超过 300 字符的多为超长查询串，会把 HTML 表格撑到不可读。截断加
+# 「…」，完整报文仍在报告步骤详情/制品里，不丢原文。
+_SUMMARY_MAX = 300
+
+
+def _step_summary_fields(detail: dict | None) -> dict:
+    """从步骤 detail 提取导出摘要字段（纯函数，report_get 与单测共用同一口径）。
+
+    detail 是执行时落库的形状 `{request, response, assertions, logs, ...}`（见
+    scenario/engine/handlers._detail）。旧报告/归档报告 detail 缺失或形状不全时逐字段
+    返回 None，绝不补默认值（「没采集」与「采到 0」是两件事）。
+    """
+    d = detail if isinstance(detail, dict) else {}
+    req = d.get("request") if isinstance(d.get("request"), dict) else None
+    resp = d.get("response") if isinstance(d.get("response"), dict) else None
+    method = req.get("method") if isinstance(req, dict) and isinstance(req.get("method"), str) else None
+    url = req.get("url") if isinstance(req, dict) and isinstance(req.get("url"), str) else None
+    summary: str | None = None
+    if method and url:
+        summary = method + " " + url
+    elif url:
+        summary = url
+    elif method:
+        summary = method
+    if summary is not None and len(summary) > _SUMMARY_MAX:
+        summary = summary[:_SUMMARY_MAX] + "…"
+    # 请求大小只在真实 HTTP 请求快照上算（与 api_test/services.py:1868 同一条公式）；
+    # UI/ADB 步骤的 request 是元数据占位（case_id/commands 数），拿它算「请求大小」是假读数。
+    request_size: int | None = None
+    if isinstance(req, dict) and any(k in req for k in ("method", "url", "headers", "params", "body")):
+        try:
+            request_size = len(json.dumps(req, ensure_ascii=False, default=str).encode("utf-8"))
+        except (TypeError, ValueError):
+            request_size = None
+    status_raw = resp.get("status") if isinstance(resp, dict) else None
+    if not isinstance(status_raw, int) or isinstance(status_raw, bool):
+        status_raw = resp.get("status_code") if isinstance(resp, dict) else None
+    response_status = status_raw if (isinstance(status_raw, int)
+                                     and not isinstance(status_raw, bool)) else None
+    size_raw = resp.get("body_size") if isinstance(resp, dict) else None
+    response_size = size_raw if (isinstance(size_raw, int) and not isinstance(size_raw, bool)
+                                 and size_raw >= 0) else None
+    assertion_rows = d.get("assertions")
+    assertions_total: int | None = None
+    assertions_passed: int | None = None
+    if isinstance(assertion_rows, list):
+        evaluated = [r for r in assertion_rows if isinstance(r, dict) and "passed" in r]
+        assertions_total = len(evaluated)
+        assertions_passed = sum(1 for r in evaluated if bool(r.get("passed")))
+    return {
+        "request_method": method, "request_url": url, "request_summary": summary,
+        "request_size": request_size, "response_status": response_status,
+        "response_size": response_size, "assertions_total": assertions_total,
+        "assertions_passed": assertions_passed,
+    }
 
 
 class StepKnownIssueOut(BaseModel):
@@ -502,7 +572,12 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
             "subject_name": sr.subject_name, "elapsed_ms": sr.elapsed_ms,
             "attempts": sr.attempts, "pass_rows": 0,
             "total_rows": int(sr.row_total or 0), "row_statuses": [],
+            "detail": None,
         })
+        # 0140：只取节点基准行（row_no=0）的 detail 做摘要；展开行的 detail 属于具体数据行，
+        # 拿第一行冒充节点整体会失真。归档行没有 detail 属性 → getattr 得 None（诚实留空）。
+        if sr.row_no == 0 and isinstance(getattr(sr, "detail", None), dict):
+            b["detail"] = sr.detail
         if sr.row_no > 0:
             b["total_rows"] = max(b["total_rows"], int(sr.row_total or 0))
             if sr.status == "pass":
@@ -526,6 +601,7 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
             elapsed_ms=b["elapsed_ms"], attempts=b["attempts"], row_no=0,
             pass_rows=b["pass_rows"] or None,
             total_rows=b["total_rows"] or None,
+            **_step_summary_fields(b.get("detail")),
         ))
 
     arts = (await ctx.db.execute(

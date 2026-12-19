@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import column, func, select, table, text
@@ -12,8 +14,14 @@ from app.core.permissions import match_perm
 from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.env import advanced_config as adv
-from app.modules.env import schemas
-from app.modules.env.models import Environment, GlobalConfig
+from app.modules.env import http_conditions, schemas, variables as env_variables
+from app.modules.env.models import (
+    Environment,
+    EnvironmentGroup,
+    EnvironmentGroupItem,
+    GlobalConfig,
+)
+from app.modules.execution.core import reset_env_var_state, resolve_env_variables
 from app.shared.env_scripts import check_scripts, scripts_config
 from app.shared.fake_error import FAKE_ERROR_DEFAULTS, config_flags
 from app.shared.object_change import ObjectChange, record_change
@@ -101,12 +109,31 @@ HTTP_DEFAULTS: dict[str, bool] = {
 MAX_DOMAINS = 200
 
 
-def http_config(config: dict | None) -> dict[str, bool]:
-    """取 HTTP 配置：只认布尔值，缺省/坏值一律落回默认（旧环境行为不变）。"""
+def http_config(config: dict | None) -> dict[str, Any]:
+    """取 HTTP 配置：只认布尔值，缺省/坏值一律落回默认（旧环境行为不变）。
+
+    0139：有 conditions 时一并带出（HTTP 条件表）；无条件时出参仍只有四个布尔键，
+    存量调用方与测试的等值断言逐字不变。
+    """
     raw = (config or {}).get("http")
     raw = raw if isinstance(raw, dict) else {}
-    return {k: (bool(raw[k]) if isinstance(raw.get(k), bool) else default)
-            for k, default in HTTP_DEFAULTS.items()}
+    out: dict[str, Any] = {k: (bool(raw[k]) if isinstance(raw.get(k), bool) else default)
+                           for k, default in HTTP_DEFAULTS.items()}
+    conds = http_conditions.http_conditions_config(config)
+    if conds:
+        out["conditions"] = conds
+    return out
+
+
+# useErrorCode / higherThan* 的 MS 原字段名兼容映射：值 → fake_error 的规范键。
+# 优先级：fake_error 里显式给过的键赢；缺键时才用顶层别名（对齐 MS EnvironmentConfig
+# 的 useErrorCode/higherThanError/higherThanSuccess，导入/存量 JSON 可直接生效）。
+_FE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("enabled", ("use_error_code", "useErrorCode")),
+    ("higher_than_error", ("higher_than_error", "higherThanError")),
+    ("higher_than_success", ("higher_than_success", "higherThanSuccess")),
+)
+_FE_ALIAS_KEYS: tuple[str, ...] = tuple(k for _, names in _FE_ALIASES for k in names)
 
 
 def fake_error_config(config: dict | None) -> dict[str, bool]:
@@ -115,8 +142,22 @@ def fake_error_config(config: dict | None) -> dict[str, bool]:
     与 http 分段而不并入：`http_config` 的产物会直接喂给 `run_api(http_options=...)`，
     误报开关塞进去等于把「判定口径」当成「传输参数」传进执行核（MS 也把 FakeError
     与 HttpConfig 分作两处）。默认 enabled=False＝误报库上线前的行为：规则在、不判定。
+
+    0139：兼容 MS 顶层字段名 useErrorCode / higherThanError / higherThanSuccess（snake 亦可）；
+    `fake_error` 显式键优先，别名只在缺键时补齐，不覆盖新字段。
     """
-    return config_flags((config or {}).get("fake_error"))
+    cfg = config or {}
+    raw_fe = cfg.get("fake_error")
+    flags = config_flags(raw_fe)
+    fe_dict = raw_fe if isinstance(raw_fe, dict) else {}
+    for key, names in _FE_ALIASES:
+        if key in fe_dict and isinstance(fe_dict.get(key), bool):
+            continue
+        for alias in names:
+            if isinstance(cfg.get(alias), bool):
+                flags[key] = cfg[alias]
+                break
+    return flags
 
 
 def domain_config(config: dict | None) -> list[list[str]]:
@@ -206,6 +247,8 @@ def _validate_config(config: dict | None) -> None:
         for k in HTTP_DEFAULTS:
             if k in http and not isinstance(http[k], bool):
                 raise ApiError("validation_error", "http." + k + " 必须是布尔值", 422)
+        if "conditions" in http:
+            http_conditions.validate_http_conditions(http.get("conditions"))
     fe = config.get("fake_error")
     if fe is not None:
         if not isinstance(fe, dict):
@@ -213,6 +256,13 @@ def _validate_config(config: dict | None) -> None:
         for k in FAKE_ERROR_DEFAULTS:
             if k in fe and not isinstance(fe[k], bool):
                 raise ApiError("validation_error", "fake_error." + k + " 必须是布尔值", 422)
+    # 0139：MS 原字段名别名（useErrorCode/higherThanError/higherThanSuccess）只认布尔；
+    # 写错类型当场 422，不静默忽略。
+    for alias in _FE_ALIAS_KEYS:
+        if alias in config and not isinstance(config[alias], bool):
+            raise ApiError("validation_error", alias + " 必须是布尔值", 422)
+    # 0139：环境变量类型化定义（config.var_defs）；存量 vars 常量表沿用上面的两元校验。
+    env_variables.validate_var_defs(config.get("var_defs"))
     # D382：vars/headers 曾无宽度门——自由 dict 让三/一元、dict、str 行原样落库，读侧
     # （resolve_env_layers 的 for k, v 硬解包）当场 ValueError ⇒ 整个环境 500。这里补窄口径
     # （两元 [k, v]）：宽度判定复用权威 pair_problems(allow_meta=False)，本处**不许再写 len(
@@ -386,6 +436,8 @@ async def env_update(payload: schemas.EnvUpdateIn, ctx) -> schemas.EnvOut:
         action="env_update", changes=changes or None, actor_id=ctx.user_id,
     )
     await ctx.db.commit()
+    # 0139：环境定义改了，该环境的 COUNTER 游标 / LIST 轮询位从头开始（不沿用旧进度）。
+    reset_env_var_state(str(payload.project_id) + ":" + str(payload.env_id))
     return _out(e)
 
 
@@ -514,6 +566,7 @@ async def env_delete(payload: schemas.EnvDeleteIn, ctx) -> OkOut:
         raise ApiError("in_use", "该环境被 " + named + " 引用，先解绑再删", 409, details)
     await ctx.db.delete(e)
     await ctx.db.commit()
+    reset_env_var_state(str(payload.project_id) + ":" + str(payload.env_id))
     return OkOut(ok=True)
 
 
@@ -572,7 +625,7 @@ class EnvLayers:
     timeout_ms: int | None = None
     domains: list[list[str]] = field(default_factory=list)
     hosts: dict[str, str] = field(default_factory=dict)
-    http: dict[str, bool] = field(default_factory=lambda: dict(HTTP_DEFAULTS))
+    http: dict[str, Any] = field(default_factory=lambda: dict(HTTP_DEFAULTS))
     fake_error: dict[str, bool] = field(default_factory=lambda: dict(FAKE_ERROR_DEFAULTS))
     scripts: dict[str, dict] = field(default_factory=dict)
     env_name: str | None = None
@@ -653,6 +706,16 @@ async def resolve_env_layers(db, *, project_id: str, env_id: str | None) -> EnvL
         layers.http = http_config(cfg)
         layers.fake_error = fake_error_config(cfg)
         layers.scripts = scripts_config(cfg)
+        # 0139：环境变量类型化——var_defs 在常量层（全局 VAR ⊕ 环境 vars）之上解析，
+        # 同名类型定义覆盖常量。解析实现在执行核 resolve_env_variables（唯一渲染口），
+        # scope 取 项目:环境，供 COUNTER 游标 / LIST 轮询位在两处保持隔离。
+        defs = env_variables.var_defs_config(cfg)
+        if defs:
+            try:
+                layers.vars = resolve_env_variables(
+                    layers.vars, defs, scope=str(project_id) + ":" + str(env_id))
+            except ValueError as exc:
+                raise ApiError("validation_error", str(exc), 422) from exc
         layers.timeouts = adv.timeouts_config(cfg)
         layers.auth = adv.auth_config(cfg)
         layers.assertions = adv.assertions_config(cfg)
@@ -701,6 +764,91 @@ async def _resolve_env_script_refs(ctx, project_id: str, scripts: dict) -> dict:
     return scripts
 
 
+async def _group_first_env_id(db, project_id: str, group_id: str) -> str:
+    """环境组 → 组内首个仍存在的环境 id（按 sort, env_id 定序，与 testplan 同序）。
+
+    组不存在/跨项目 → 404（不泄露存在性）；组内没有可用环境 → 422（不说成「没有环境」）。
+    """
+    g = (await db.execute(select(EnvironmentGroup).where(
+        EnvironmentGroup.id == group_id,
+        EnvironmentGroup.project_id == project_id))).scalar_one_or_none()
+    if g is None:
+        raise ApiError("not_found", "环境组不存在", 404, {"env_group_id": group_id})
+    rows = (await db.execute(
+        select(EnvironmentGroupItem.env_id)
+        .join(Environment, Environment.id == EnvironmentGroupItem.env_id)
+        .where(EnvironmentGroupItem.group_id == group_id,
+               EnvironmentGroupItem.project_id == project_id,
+               Environment.project_id == project_id)
+        .order_by(EnvironmentGroupItem.sort, EnvironmentGroupItem.env_id))).all()
+    for (env_id,) in rows:
+        return str(env_id)
+    raise ApiError("validation_error", "环境组里没有可用环境", 422,
+                   {"env_group_id": group_id})
+
+
+# 0139：数据库连接校验（环境「数据库配置」的测试连接入口）。
+# 超时与执行核查询默认值同源：execution/core._run_sql_op 的 timeout_ms/connect_timeout_ms
+# 缺省 10000ms；这里不另造数字，数据源自己配了 connect_timeout_ms 时以它为准。
+DB_CHECK_TIMEOUT_MS = 10_000
+# 测试注入点：单测不想真的连远端库，用 set_db_check_executor 替换（同 _transport_factory）。
+_db_check_executor: Any = None
+
+
+def set_db_check_executor(fn: Any) -> None:
+    global _db_check_executor
+    _db_check_executor = fn
+
+
+def _db_probe_sql(db_type: str) -> str:
+    """最小连接探测 SQL：Oracle 需要 FROM DUAL，其余三家 `SELECT 1` 即可（标准探活句）。"""
+    return "SELECT 1 FROM DUAL" if db_type == "oracle" else "SELECT 1"
+
+
+async def _default_db_check(cfg: dict, sql: str, timeout_ms: int) -> Any:
+    from app.shared.sql_exec import execute_sql
+
+    return await execute_sql(cfg, sql, {}, max_rows=1, timeout_ms=timeout_ms,
+                             connect_timeout_ms=timeout_ms, commit=False)
+
+
+@service(
+    perm="env:config:update", effect="write", name="env_database_check",
+    description="测试环境数据库连接：用环境里已保存的数据源配置跑一次 SELECT 1 探活（密码仅进程内解密，结论 ok=false 时给脱敏原因）",
+    http={"method": "POST", "path": "/envs/{env_id}/database-check", "tags": ["env"]},
+    resident=False,
+)
+async def env_database_check(payload: schemas.EnvDbCheckIn, ctx) -> schemas.EnvDbCheckOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("env:config:update")
+    assert ctx.db is not None
+    e = (await ctx.db.execute(select(Environment).where(
+        Environment.id == payload.env_id,
+        Environment.project_id == payload.project_id))).scalar_one_or_none()
+    if e is None:
+        raise ApiError("not_found", "环境不存在", 404, {"env_id": payload.env_id})
+    rows = adv.databases_config(e.config or {})
+    row = next((r for r in rows if str(r.get("id")) == payload.db_id), None)
+    if row is None:
+        raise ApiError("validation_error", "数据源「" + payload.db_id + "」不在该环境配置里", 422,
+                       {"db_id": payload.db_id})
+    resolved = adv.resolve_databases([row])[0]
+    timeout_ms = DB_CHECK_TIMEOUT_MS
+    ct = resolved.get("connect_timeout_ms")
+    if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0:
+        timeout_ms = ct
+    runner = _db_check_executor or _default_db_check
+    started = time.perf_counter()
+    try:
+        await runner(resolved, _db_probe_sql(str(resolved.get("type"))), timeout_ms)
+    except Exception as exc:  # noqa: BLE001 连接失败是结论不是 500（sql_exec 已脱敏密码）
+        elapsed = int((time.perf_counter() - started) * 1000)
+        return schemas.EnvDbCheckOut(ok=False, elapsed_ms=elapsed,
+                                     message=(str(exc) or type(exc).__name__)[:300])
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return schemas.EnvDbCheckOut(ok=True, elapsed_ms=elapsed, message=None)
+
+
 @service(
     perm="env:config:read", effect="read", name="env_resolve",
     description="解析生效的变量/请求头/超时/域名/HTTP 配置/环境脚本（全局⊕环境合并结果；供执行链路内部调用）",
@@ -710,7 +858,11 @@ async def env_resolve(payload: schemas.EnvResolveIn, ctx) -> BaseModel:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("env:config:read")
     assert ctx.db is not None
-    layers = await resolve_env_layers(ctx.db, project_id=payload.project_id, env_id=payload.env_id)
+    env_id = payload.env_id
+    # 0139：选了环境组且没显式给环境 → 取组内首个可用环境（组不存在 404、组空 422）。
+    if env_id is None and payload.env_group_id:
+        env_id = await _group_first_env_id(ctx.db, payload.project_id, payload.env_group_id)
+    layers = await resolve_env_layers(ctx.db, project_id=payload.project_id, env_id=env_id)
     layers.scripts = await _resolve_env_script_refs(ctx, payload.project_id, layers.scripts)
     certificate = await adv.resolve_certificate(ctx, payload.project_id, layers.certificate)
     return schemas.EnvResolveOut(

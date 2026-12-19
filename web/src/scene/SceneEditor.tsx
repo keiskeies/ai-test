@@ -390,7 +390,9 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
       <DebugDrawer />
       <ConflictModal />
       <RevisionDrawer open={historyOpen} onClose={() => setHistoryOpen(false)}
-        projectId={pid} scenarioId={scenario.id} />
+        projectId={pid} scenarioId={scenario.id}
+        currentVersion={scenario.version} canRestore={!readOnly} dirty={dirty}
+        onRestored={() => { void load(pid, scenario.id, !canUpdate); }} />
       <SceneDebugHistoryDrawer open={debugHistOpen} onClose={() => setDebugHistOpen(false)}
         projectId={pid} scenarioId={scenario.id} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

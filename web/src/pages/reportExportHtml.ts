@@ -12,6 +12,7 @@ import type { ReportDetail, ReportStepSummary } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ratePct } from "../shared/passRate";
 import { failureKindLabel } from "../shared/failureVocab";
+import { formatBytes } from "../api/bodyView";
 
 /** HTML 文本里出现的动态值一律转义（报告名/步骤名/错误文本可能含 < > & "）。 */
 function esc(s: string): string {
@@ -129,7 +130,32 @@ function renderChart(r: ReportDetail): string {
     + '<div style="font-size:13px">' + legend + "</div>";
 }
 
-/** 逐步骤明细段：每步一行（名称/类型/状态/耗时/尝试）。 */
+/** 请求摘要：优先用后端算好的 request_summary；老数据只有 method/url 时现拼；
+ *  都没有（非 HTTP 步/归档缺 detail）画「—」，不编。 */
+function requestSummaryCell(s: ReportStepSummary): string {
+  const sum = s.request_summary
+    ?? (s.request_method && s.request_url ? s.request_method + " " + s.request_url
+      : s.request_url ?? s.request_method ?? null);
+  return sum ? esc(sum) : "—";
+}
+
+/** 响应摘要与大小：状态码/body_size 任一缺失都各自画「—」。 */
+function responseStatusCell(s: ReportStepSummary): string {
+  return s.response_status == null ? "—" : "HTTP " + s.response_status;
+}
+
+function sizeCell(n: number | null | undefined): string {
+  return typeof n === "number" && n >= 0 ? esc(formatBytes(n)) : "—";
+}
+
+function assertionCell(s: ReportStepSummary): string {
+  if (s.assertions_total == null) return "—";
+  if (s.assertions_total <= 0) return "0 条";
+  return (s.assertions_passed ?? 0) + " / " + s.assertions_total;
+}
+
+/** 逐步骤明细段：每步一行（名称/类型/状态/请求摘要/请求大小/响应摘要/响应大小/断言/耗时/尝试）。
+ *  0140 补齐 MS 导出模板可获得字段；后端没采集（老报告/归档）如实画「—」。 */
 function renderSteps(r: ReportDetail): string {
   if (r.steps.length === 0) {
     return '<h2 style="margin:24px 0 12px;font-size:16px">步骤明细</h2>'
@@ -140,17 +166,28 @@ function renderSteps(r: ReportDetail): string {
     return "<tr><td style=\"padding:6px 12px;border:1px solid #e8e8e8\">" + esc(s.subject_name ?? s.step_key) + "</td>"
       + '<td style="padding:6px 12px;border:1px solid #e8e8e8">' + esc(s.kind) + "</td>"
       + '<td style="padding:6px 12px;border:1px solid #e8e8e8">' + stepStatusCell(s.status) + "</td>"
+      + '<td style="padding:6px 12px;border:1px solid #e8e8e8;word-break:break-all">' + requestSummaryCell(s) + "</td>"
+      + '<td style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right;white-space:nowrap">' + sizeCell(s.request_size) + "</td>"
+      + '<td style="padding:6px 12px;border:1px solid #e8e8e8;white-space:nowrap">' + responseStatusCell(s) + "</td>"
+      + '<td style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right;white-space:nowrap">' + sizeCell(s.response_size) + "</td>"
+      + '<td style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right;white-space:nowrap">' + assertionCell(s) + "</td>"
       + '<td style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">' + elapsed + "</td>"
       + '<td style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">' + s.attempts + "</td></tr>";
   }).join("");
   return '<h2 style="margin:24px 0 12px;font-size:16px">步骤明细</h2>'
+    + '<div style="overflow-x:auto">'
     + '<table style="border-collapse:collapse;width:100%;font-size:13px">'
     + '<tr style="background:#fafafa;font-weight:600"><th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:left">步骤</th>'
     + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:left">类型</th>'
     + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:left">状态</th>'
+    + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:left">请求摘要</th>'
+    + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">请求大小</th>'
+    + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:left">响应摘要</th>'
+    + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">响应大小</th>'
+    + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">断言</th>'
     + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">耗时</th>'
     + '<th style="padding:6px 12px;border:1px solid #e8e8e8;text-align:right">尝试</th></tr>'
-    + body + "</table>";
+    + body + "</table></div>";
 }
 
 /** P1-12：控制台日志段（与报告详情 Console Tab 同一份 report.console 数据）。

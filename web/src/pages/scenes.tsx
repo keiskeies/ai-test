@@ -78,6 +78,7 @@ import { MasterDetailRow } from "../ui/MasterDetail";
 import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, MemberRow, Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
+import SceneRefImportModal from "../scene/SceneRefImportModal";
 import EditorField from "../ui/EditorField";
 // F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
 import PlanPickerModal from "../ui/PlanPickerModal";
@@ -323,6 +324,8 @@ function ScenesWorkbench() {
   // F-11：批量「添加到测试计划」弹窗。open 只认这一个布尔（选中 id 直接读 sel，
   // 关窗不动它，成功路径才由 onDone 清）。
   const [planPickOpen, setPlanPickOpen] = useState(false);
+  // 0140：批量引用导入（目标场景：勾选批量或单行）；null = 关闭。
+  const [refImportTargets, setRefImportTargets] = useState<Array<{ id: string; name: string }> | null>(null);
   // 提交中把整组批量菜单置灰（与 restoring 同一条防连点口径）。
   const [planPickBusy, setPlanPickBusy] = useState(false);
   // D291（复刻 MS 表头全选范围）：false=普通勾选（sel ⊆ 当前页）；true=「当前筛选下的
@@ -1309,6 +1312,12 @@ function ScenesWorkbench() {
             key: "copy-to", label: "复制到项目", testId: "scene-batch-copy-to",
             onClick: () => void openCopyTo(),
           },
+          {
+            key: "ref-import", label: "引用导入", testId: "scene-batch-ref-import",
+            onClick: () => setRefImportTargets(sel.map((id) => ({
+              id, name: rows.find((r) => r.id === id)?.name ?? id,
+            }))),
+          },
         ] : []),
         // F-11「添加到测试计划」：主线从对象这一侧发起（勾完直接选计划挂进去），
         // 不必绕道计划详情。回收站分支**不加**这一项——回收站里的场景不能挂进计划。
@@ -1710,6 +1719,10 @@ function ScenesWorkbench() {
                     key: "plan", label: "加入测试计划", testId: "scene-row-plan-" + r.id,
                     onClick: () => { setSel([r.id]); setSelAll(false); setPlanPickOpen(true); },
                   }] : []),
+                  ...(canUpdate ? [{
+                    key: "ref-import", label: "引用导入", testId: "scene-row-ref-import-" + r.id,
+                    onClick: () => setRefImportTargets([{ id: r.id, name: r.name }]),
+                  }] : []),
                   // F-10「删了它，谁会被牵连」：紧跟「详情」（读面动作聚在一起），排在转压测/
                   // 标签这些改写动作与「回收」之前。回收分支不加——回收行已被引用它的计划挡在
                   // 恢复之外，这一项只会变长不变清（简报 §2 回收站裁定）。
@@ -1797,6 +1810,14 @@ function ScenesWorkbench() {
           clearSel();
           void reload();
         }} />
+
+      {/* 0140：批量引用导入（勾选批量 / 单行）。成功后重拉列表保留弹窗查看逐条回执。 */}
+      <SceneRefImportModal
+        open={refImportTargets !== null}
+        onClose={() => setRefImportTargets(null)}
+        projectId={pid}
+        targets={refImportTargets ?? []}
+        onImported={() => { void reload(); }} />
 
       {/* 0133：行级定时（锁定主体 = 该场景；新建任务，保存后重拉列表刷新 cron 列）。
           ScheduleTaskDrawer 自己拉候选与环境/渠道，失败按三态在抽屉内说清。 */}

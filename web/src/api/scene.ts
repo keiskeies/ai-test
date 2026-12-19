@@ -70,8 +70,8 @@ type OkOut = components["schemas"]["OkOut"];
 type RunEnqueueOut = components["schemas"]["RunEnqueueOut"];
 type RunCancelOut = components["schemas"]["RunCancelOut"];
 type RerunStepOut = components["schemas"]["RerunStepOut"];
-type ScenarioRunBody = components["schemas"]["scenario_run_body"];
-type ScenarioDebugBody = components["schemas"]["scenario_debug_body"];
+type ScenarioRunBody = components["schemas"]["scenario_run_body"] & { env_group_id?: string | null };
+type ScenarioDebugBody = components["schemas"]["scenario_debug_body"] & { env_group_id?: string | null };
 type RunCancelBody = components["schemas"]["run_cancel_body"];
 type RerunStepBody = components["schemas"]["run_rerun_step_body"];
 // D336（审计 A7′）「只重跑失败」的两端类型。生成物里没有这两枚（schema.d.ts 停在 142d8a5，
@@ -248,6 +248,29 @@ export type ScenarioRevisionRow = {
   actor_name: string | null;
   changed: { field: string; before: unknown; after: unknown }[];
   created_at: string | null;
+  /** 0140：该版本是否有完整内容快照（可「恢复为当前」）；缺省按 false 处理。 */
+  has_snapshot?: boolean;
+};
+
+/** 0140：批量引用导入（POST /scenario-ref-import）的手写镜像，字段与后端
+ *  ScenarioRefImport* 逐字一致（schema.d.ts 未重跑前按本文件既有约定手写补形状）。 */
+export type ScenarioRefImportSource = { kind: "scenario" | "api_case"; id: string };
+export type ScenarioRefImportTargetResult = {
+  target_id: string;
+  target_name: string | null;
+  ok: boolean;
+  version: number | null;
+  added: number;
+  skipped: number;
+  conflicts: string[];
+  message: string | null;
+};
+export type ScenarioRefImportOut = {
+  ok: boolean;
+  results: ScenarioRefImportTargetResult[];
+  added_total: number;
+  skipped_total: number;
+  source_errors: string[];
 };
 
 // D694（缺口 B3）：场景版本对比出参（字段名与后端 schemas.ScenarioRevisionDiffOut 逐字一致）。
@@ -339,6 +362,18 @@ export const sceneApi = {
     post<ScenarioRevisionDiffOut>("/scenarios/" + enc(scenarioId) + "/revision-diff",
       { project_id: projectId, scenario_id: scenarioId,
         left_version: leftVersion, right_version: rightVersion }),
+
+  /** 0140：版本检出/回滚——以历史版本完整快照恢复为当前（version+1，历史不改写）。
+   *  current_version 是乐观锁（与 scenario_update 同尺：不一致 409 conflict）；
+   *  目标版本没有完整快照 → 409 snapshot_missing。 */
+  versionCheckout: (scenarioId: string,
+    body: { project_id: string; scenario_id: string; version: number; current_version: number }) =>
+    post<ScenarioOut>("/scenarios/" + enc(scenarioId) + "/version-checkout", body),
+
+  /** 0140：场景批量引用导入——把场景/接口用例作为引用步骤追加到多个目标场景；
+   *  逐目标回报 added/skipped/conflicts（重复引用跳过，成环/深度/不存在不写入）。 */
+  refImport: (body: { project_id: string; target_ids: string[]; sources: ScenarioRefImportSource[] }) =>
+    post<ScenarioRefImportOut>("/scenario-ref-import", body),
 
 
   /** 软删进回收站（已回收再删 404）。 */

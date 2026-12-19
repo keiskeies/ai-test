@@ -61,6 +61,54 @@ export interface HomeScheduleBlock {
   note: string;
 }
 
+export interface HomeDeepEntityStats {
+  state: HomeSectionState;
+  total: number | null;
+  executed: number | null;
+  executed_rate: number | null;
+  passed: number | null;
+  pass_rate: number | null;
+  runs_week: number | null;
+  week_days: number;
+  note: string;
+}
+
+export interface HomeDeepScheduleStats {
+  state: HomeSectionState;
+  total: number | null;
+  enabled: number | null;
+  disabled: number | null;
+  runs_week: number | null;
+  terminal: number | null;
+  passed: number | null;
+  pass_rate: number | null;
+  week_days: number;
+  note: string;
+}
+
+export interface HomeDeepStatusStat {
+  status: string;
+  count: number;
+}
+
+export interface HomeDeepProtocolStat {
+  protocol: string;
+  definitions: number;
+  completed: number;
+  covered: number | null;
+  coverage_rate: number | null;
+}
+
+export interface HomeDeepOut {
+  case_stats: HomeDeepEntityStats;
+  scenario_stats: HomeDeepEntityStats;
+  scenario_schedule: HomeDeepScheduleStats;
+  definition_statuses: HomeDeepStatusStat[];
+  definition_protocols: HomeDeepProtocolStat[];
+  status_note: string;
+  protocol_note: string;
+}
+
 export interface ApiHomeOut {
   state: HomeSectionState;      // counts 段（缺 api:case:read 时点名）
   definitions: number;
@@ -92,6 +140,10 @@ export interface ApiHomeOut {
    * 其余五段照画。不要为了「让 tsc 闭嘴」把兜底删掉。
    */
   schedules?: HomeScheduleBlock;   // 可选是刻意的，理由见下方注释
+  /** 0140：深度仪表盘（用例/场景执行统计、场景定时统计、状态/协议分布）。
+   *  同样标可选是刻意的：老响应/老夹具没有这一键 → 页面画「这一段没有取到」，不崩整页
+   *  （与 schedules 同一条兼容纪律）。 */
+  deep?: HomeDeepOut;
   fail_rate: HomeFailRateBlock;
 }
 

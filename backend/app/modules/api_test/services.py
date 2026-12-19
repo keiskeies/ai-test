@@ -1532,14 +1532,18 @@ def set_debug_transport(factory) -> None:
     _transport_factory = factory
 
 
-async def _resolve_via_registry(ctx, project_id: str, env_id: str | None):
+async def _resolve_via_registry(ctx, project_id: str, env_id: str | None,
+                                env_group_id: str | None = None):
     """跨模块取环境数据：只经注册表调 env_resolve（契约 1：模块间不 import）。"""
     from app.core.registry import REGISTRY
 
     spec = REGISTRY.get("env_resolve")
     if spec is None:  # 与 engine/handlers._resolve_case 同款：未注册是装配错，大声 500
         raise ApiError("internal_error", "env_resolve 未注册（服务尚未初始化完成）", 500)
-    out = await spec.handler(spec.model.model_validate({"project_id": project_id, "env_id": env_id}), ctx)
+    body = {"project_id": project_id, "env_id": env_id}
+    if env_group_id:
+        body["env_group_id"] = env_group_id
+    out = await spec.handler(spec.model.model_validate(body), ctx)
     return dict(out.model_dump())
 
 
@@ -1754,7 +1758,8 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
 
 
 async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
-                        extra_vars: dict[str, str] | None = None):
+                        extra_vars: dict[str, str] | None = None,
+                        env_group_id: str | None = None):
     """用例 → 一次真实执行（调试与「运行用例」共用，D228）。
 
     返回 (result, 请求快照, 环境名, 用例名)。步骤与 api_debug(case_id) 原本逐行相同：
@@ -1786,7 +1791,7 @@ async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
         if ds is not None and ds.rows:
             # 数据驱动首行层：高于环境、低于调用方临时变量（1B 场景循环时全行驱动）
             dataset_row = {str(k): str(v) for k, v in zip(ds.columns, ds.rows[0], strict=False)}
-    env = await _resolve_via_registry(ctx, project_id, env_id)
+    env = await _resolve_via_registry(ctx, project_id, env_id, env_group_id)
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, extra_vars or {})
     if protocol == "http":
         # headers 可能是 2/4/5 元（D288 的必填/描述 + D491 的启用开关）。这里**只补 str、不裁
@@ -1852,7 +1857,8 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     elif payload.case_id is not None:
         # D228：用例执行链抽成 _execute_case，与 api_case_run 共用（一次真实发送 + 落 run）
         result, req, env_name, subject_name = await _execute_case(
-            ctx, payload.project_id, payload.case_id, payload.env_id, payload.variables)
+            ctx, payload.project_id, payload.case_id, payload.env_id, payload.variables,
+            payload.env_group_id)
         assert ctx.db is not None
         rec = await save_run(
             ctx.db, project_id=payload.project_id, subject_type="api_case",
@@ -1898,7 +1904,8 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
                                {"protocol": protocol, "definition_protocol": owner_protocol})
             subject_type, subject_id, subject_name = "api_definition", owner.id, owner.name
             chain = await module_chain(ctx.db, payload.project_id, owner.module_id)
-    env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
+    env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id,
+                                      payload.env_group_id)
     # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
     if protocol == "http":

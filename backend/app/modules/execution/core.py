@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
+import random
 import ssl
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
@@ -16,10 +20,209 @@ from app.shared.assertions import ResponseView, evaluate
 from app.shared.env_scripts import phase_runs, run_phase, scripts_config
 from app.shared.pairs import pair_enabled, pair_rows
 from app.shared.request_auth import build_auth_kwargs
-from app.shared.vars import MissingVar, render_deep
+from app.shared.vars import MissingVar, ctr_next, render_deep
 
 MAX_BODY_CHARS = 1_000_000  # Review Focus 2：超量截断 + truncated 标记
 _TEXT_HINTS = ("json", "text", "xml", "html", "urlencoded", "javascript")
+
+# ── 0139：环境变量类型化解析（CSV / LIST / COUNTER / RANDOM / 常量）──────────────
+# 设计依据（对齐 MeterSphere 的变量类型面，落点选在执行核而不是 env 模块）：
+# 1) 执行核是唯一渲染口。解析放在这里，debug（api_test）、场景 runner、计划投递三条腿
+#    最终共用同一份实现；env_resolve 调同一个函数产出最终 vars，任何调用方拿到的都是
+#    已解析的具体字符串，不会出现「一条路认类型、另一条路把它当字面量」的分叉。
+# 2) 无状态类型（constant / csv / random）每次解析独立取值；有状态类型（LIST 轮询、
+#    COUNTER）的游标是**进程内状态**，key=(scope, name)，scope 由 env_resolve 传入项目+环境。
+#    进程重启或多 worker 部署时各自从头开始——这是刻意的诚实限制：不伪造跨进程一致，
+#    也不为游标偷偷写库；UI 上写明这一点。
+# 3) COUNTER 的有界推进复用 shared/vars.ctr_next（与场景 D391 同一套 start/end/increment
+#    语义：越界锁 end、inc=0 恒当前值），不另造一份阈值词表。
+# 4) 状态键带定义指纹：改了 start/end 或列表项，游标/轮询位自动重置，不沿用旧定义的进度。
+_ENV_VAR_STATE_LOCK = threading.Lock()
+_ENV_VAR_STATE: dict[tuple[str, str], tuple[str, int]] = {}
+
+
+def reset_env_var_state(scope: str | None = None) -> None:
+    """清空类型化变量的进程内状态（scope=None 全清；测试与 env_update/delete 用）。"""
+    with _ENV_VAR_STATE_LOCK:
+        if scope is None:
+            _ENV_VAR_STATE.clear()
+        else:
+            for key in [k for k in _ENV_VAR_STATE if k[0] == scope]:
+                _ENV_VAR_STATE.pop(key, None)
+
+
+def _var_fingerprint(spec: dict) -> str:
+    return json.dumps(spec, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _csv_cell(name: str, spec: dict) -> str:
+    """CSV 类型：按 1 起行/列取单元格（RFC 4180 引号/换行由 csv.reader 处理）。
+
+    row/col 缺省 1（第一行第一列）是「表格左上角」的自然默认，写侧校验要求 ≥1；
+    越界报出实际维度，不静默返回空串（静默空串会让断言对比空值变成假绿）。
+    """
+    delimiter = spec.get("delimiter") or ","
+    if not isinstance(delimiter, str) or len(delimiter) != 1:
+        raise ValueError("CSV 变量「" + name + "」的 delimiter 必须是单个字符")
+    row = spec.get("row", 1)
+    col = spec.get("col", 1)
+    if not isinstance(row, int) or isinstance(row, bool) or row < 1:
+        raise ValueError("CSV 变量「" + name + "」的 row 必须是 ≥1 的整数")
+    if not isinstance(col, int) or isinstance(col, bool) or col < 1:
+        raise ValueError("CSV 变量「" + name + "」的 col 必须是 ≥1 的整数")
+    try:
+        rows = list(csv.reader(io.StringIO(str(spec.get("value") or "")), delimiter=delimiter))
+    except csv.Error as exc:
+        raise ValueError("CSV 变量「" + name + "」解析失败：" + str(exc)[:120]) from exc
+    if row > len(rows):
+        raise ValueError(
+            "CSV 变量「" + name + "」只有 " + str(len(rows)) + " 行，取不到第 "
+            + str(row) + " 行")
+    cells = rows[row - 1]
+    if col > len(cells):
+        raise ValueError(
+            "CSV 变量「" + name + "」第 " + str(row) + " 行只有 " + str(len(cells))
+            + " 列，取不到第 " + str(col) + " 列")
+    return cells[col - 1]
+
+
+def _list_value(scope: str, name: str, spec: dict) -> str:
+    """LIST 类型：value 按逗号切分（与 MS LIST split(",") 同口径），随机或轮询取一项。"""
+    items = [p.strip() for p in str(spec.get("value") or "").split(",")]
+    items = [p for p in items if p != ""]
+    if not items:
+        raise ValueError("LIST 变量「" + name + "」候选为空（value 至少给一项，逗号分隔）")
+    mode = spec.get("mode") or "random"
+    if mode == "random":
+        return random.SystemRandom().choice(items)
+    if mode == "round_robin":
+        key = (scope, name)
+        fp = _var_fingerprint(spec)
+        with _ENV_VAR_STATE_LOCK:
+            prev = _ENV_VAR_STATE.get(key)
+            idx = prev[1] if prev is not None and prev[0] == fp else 0
+            _ENV_VAR_STATE[key] = (fp, idx + 1)
+        return items[idx % len(items)]
+    raise ValueError("LIST 变量「" + name + "」的 mode 只支持 random / round_robin，收到 "
+                     + repr(mode))
+
+
+def _counter_value(scope: str, name: str, spec: dict) -> str:
+    """COUNTER 类型：每次解析取当前值并推进（有界，越界锁 end，复用 ctr_next）。"""
+    start, end, inc = spec.get("start"), spec.get("end"), spec.get("increment")
+    for cell_name, val in (("start", start), ("end", end), ("increment", inc)):
+        if not isinstance(val, int) or isinstance(val, bool):
+            raise ValueError("COUNTER 变量「" + name + "」的 " + cell_name + " 必须是整数")
+    if inc == 0:
+        raise ValueError("COUNTER 变量「" + name + "」的 increment 不能为 0")
+    key = (scope, name)
+    fp = _var_fingerprint(spec)
+    with _ENV_VAR_STATE_LOCK:
+        prev = _ENV_VAR_STATE.get(key)
+        cur = prev[1] if prev is not None and prev[0] == fp else int(start)
+        nxt = ctr_next(cur, int(end), int(inc))
+        _ENV_VAR_STATE[key] = (fp, nxt)
+    return str(cur)
+
+
+def _random_value(name: str, spec: dict) -> str:
+    """RANDOM 类型：每次解析在 [min, max] 闭区间抽一个整数。"""
+    mini, maxi = spec.get("min"), spec.get("max")
+    for cell_name, val in (("min", mini), ("max", maxi)):
+        if not isinstance(val, int) or isinstance(val, bool):
+            raise ValueError("RANDOM 变量「" + name + "」的 " + cell_name + " 必须是整数")
+    if mini > maxi:
+        raise ValueError("RANDOM 变量「" + name + "」的 min 不能大于 max")
+    return str(random.SystemRandom().randint(int(mini), int(maxi)))
+
+
+def resolve_env_variables(base_vars: Mapping[str, str] | None, defs: Any, *,
+                          scope: str = "") -> dict[str, str]:
+    """把环境层基变量与类型化定义合并成最终 str 变量表（返回新 dict，不改入参）。
+
+    - 基变量（全局 VAR ⊕ 环境常量 vars）先落底；同名的类型化定义覆盖常量。
+    - 未知类型/坏形状响亮抛 ValueError（写侧 422 已拦；存量脏配置在解析期暴露，
+      不静默当常量发出去）。
+    """
+    out: dict[str, str] = {str(k): str(v) for k, v in (base_vars or {}).items()}
+    if not isinstance(defs, list):
+        return out
+    for raw in defs:
+        if not isinstance(raw, dict):
+            raise ValueError("环境变量定义必须是对象")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("环境变量定义缺少 name")
+        kind = raw.get("type")
+        if kind == "constant":
+            value = raw.get("value")
+            out[name] = "" if value is None else str(value)
+        elif kind == "csv":
+            out[name] = _csv_cell(name, raw)
+        elif kind == "list":
+            out[name] = _list_value(scope, name, raw)
+        elif kind == "counter":
+            out[name] = _counter_value(scope, name, raw)
+        elif kind == "random":
+            out[name] = _random_value(name, raw)
+        else:
+            raise ValueError("环境变量「" + name + "」的类型不支持：" + repr(kind))
+    return out
+
+
+# ── 0139：HTTP 条件表（按请求路径/URL 命中条件切换 HTTP 配置）────────────────────
+# 条件形状与 env 模块写侧校验同源：{match, value?, headers?, overrides?}。
+# 只支持执行核看得见的事实（URL 路径/整串 URL），不提供「按模块」条件——模块 id 不在
+# 执行核输入里，摆一个执行期永远命不中的选项是假控件。列表按顺序取第一条命中。
+HTTP_CONDITION_MATCHES = ("all", "path_contains", "path_equals", "url_contains")
+HTTP_CONDITION_OVERRIDES = ("follow_redirects", "verify_ssl", "http2")
+
+
+def match_http_condition(url: str, conditions: Any) -> dict | None:
+    """返回第一条命中的条件（无命中/无条件 = None）。脏条目跳过，不 500。"""
+    if not isinstance(conditions, list) or not url:
+        return None
+    path = urlsplit(str(url)).path or ""
+    for cond in conditions:
+        if not isinstance(cond, dict):
+            continue
+        kind = cond.get("match") or "all"
+        value = cond.get("value")
+        if kind == "all":
+            return cond
+        if not isinstance(value, str) or not value:
+            continue
+        if kind == "path_contains" and value in path:
+            return cond
+        if kind == "path_equals" and path == value:
+            return cond
+        if kind == "url_contains" and value in str(url):
+            return cond
+    return None
+
+
+def _condition_headers(req_headers: Any, cond_headers: Any,
+                       render_vars: Mapping[str, str]) -> list:
+    """命中条件的请求头叠加到请求上：同名（大小写不敏感）覆盖，其余保留。
+
+    条件头是环境配置的一部分，允许写 ${var}，与请求头同一份 render_vars 渲染。
+    """
+    rendered = render_deep(cond_headers or [], render_vars)
+    pairs: list[list[str]] = []
+    for p in rendered if isinstance(rendered, list) else []:
+        if not isinstance(p, (list, tuple)) or len(p) < 2:
+            continue
+        name = str(p[0]).strip()
+        if name:
+            pairs.append([name, "" if p[1] is None else str(p[1])])
+    if not pairs:
+        return list(req_headers or [])
+    overridden = {k.lower() for k, _ in pairs}
+    out = [list(p) for p in (req_headers or [])
+           if isinstance(p, (list, tuple)) and p
+           and str(p[0]).strip().lower() not in overridden]
+    out.extend(pairs)
+    return out
 
 
 @dataclass
@@ -425,6 +628,9 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     # D496 同理摘 `scripts`：脚本正文是 Python 不是模板，`t = '${a-b}'` 渲染一遍就是把
     # 变量值硬塞进源码——而且渲染器压根不该碰它（写侧门同步收窄，见 schemas 的 exclude）。
     payload = {k: v for k, v in request.items() if k not in ("response", "scripts")}
+    # 0139：环境变量合并处。env_resolve 已把类型化变量（CSV/LIST/COUNTER/RANDOM）经
+    # resolve_env_variables 解析成具体字符串并入 variables；这里统一收成一份 str 渲染变量，
+    # 后续前置脚本/SQL/渲染/断言共用同一份，不在各分支再各拷一份。
     render_vars = dict(variables or {})
     rows: list[dict] = []
     console: list[str] = []
@@ -467,8 +673,19 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     # 证据面（D368），它必须显示真正发出去的那条 URL，而不是展开前的模板。
     if isinstance(req, dict):
         req["url"] = _expand_path(req.get("url") or "", req.get("path_params"))
+    # 0139：HTTP 条件表（按最终 URL 匹配，路径参数展开后的值参与匹配）。命中条件 = 本次请求
+    # 切换 HTTP 配置：条件头同名覆盖请求头、overrides 覆盖环境 http 开关。
+    opts = dict(http_options or {})
+    matched_cond = match_http_condition(req.get("url") or "", opts.get("conditions"))
+    if matched_cond is not None:
+        req["headers"] = _condition_headers(
+            req.get("headers"), matched_cond.get("headers"), render_vars)
+        overrides = matched_cond.get("overrides")
+        if isinstance(overrides, dict):
+            for key in HTTP_CONDITION_OVERRIDES:
+                if isinstance(overrides.get(key), bool):
+                    opts[key] = overrides[key]
     kw = _build_kwargs(req, env_auth=env_auth)
-    opts = http_options or {}
     client_kwargs: dict[str, Any] = {}
     if opts.get("http2"):
         client_kwargs["http2"] = True

@@ -871,6 +871,7 @@ class ApiDebugIn(BaseModel):
     request: dict[str, Any] | None = None
     case_id: str | None = None
     env_id: str | None = None
+    env_group_id: str | None = None
     variables: dict[str, str] = {}
     # 草稿调试归属：编辑器里改着没保存的请求，运行记录仍挂在该接口名下（列表徽标靠它）
     subject_definition_id: str | None = None
@@ -976,6 +977,7 @@ class ApiCaseRunIn(BaseModel):
     project_id: str
     case_id: str
     env_id: str | None = None
+    env_group_id: str | None = None
 
 
 class ApiCaseRunOut(BaseModel):
@@ -1187,6 +1189,7 @@ class ApiCaseBatchRunIn(BaseModel):
     case_ids: list[str] = Field(min_length=1, max_length=100)
 
     env_id: str | None = None
+    env_group_id: str | None = None
 
 class ApiCaseBatchRunFailed(BaseModel):
 

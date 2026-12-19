@@ -265,6 +265,10 @@ class ScenarioRevisionOut(BaseModel):
     actor_name: str | None = None
     changed: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str | None = None
+    # 0140：该版本在 `asset_version_snapshot` 里是否有完整内容快照（可被「恢复为当前」）。
+    # 存量历史行/加快照前保存的版本为 False——前端据此不画一个点了必然失败的恢复钮，
+    # 而不是把「没有快照」演成「恢复成功但内容不变」。
+    has_snapshot: bool = False
 
 
 class ScenarioRevisionDiffIn(BaseModel):
@@ -296,6 +300,64 @@ class ScenarioRevisionDiffOut(BaseModel):
     left_version: int
     right_version: int
     fields: list[ScenarioRevisionDiffField] = Field(default_factory=list)
+
+
+class ScenarioVersionCheckoutIn(BaseModel):
+    """0140：版本检出/回滚（把历史版本快照恢复为当前）。
+
+    `version` 是要恢复的历史版本号；`current_version` 是调用方看到的当前版本（乐观锁，
+    与 scenario_update 同一把尺：不一致 → 409 conflict + current_version，防止在别人刚
+    保存后的旧画布上把新内容覆盖回滚）。恢复本身 version + 1，历史链不改写。
+    """
+
+    project_id: str
+    scenario_id: str
+    version: int = Field(ge=1)
+    current_version: int = Field(ge=1)
+
+
+class ScenarioRefSourceIn(BaseModel):
+    """一条要被引用的来源资产（只支持现有模型能表达的两类引用步骤）。"""
+
+    kind: Literal["scenario", "api_case"]
+    id: str
+
+
+class ScenarioRefImportIn(BaseModel):
+    """0140：批量引用导入——把若干场景/接口用例作为引用步骤追加到多个目标场景。
+
+    `target_ids` 是目标场景清单（每个目标独立成败，逐条回报）；`sources` 是要引用的资产。
+    空白/重复的 target 在服务端校验（重复 422；不存在逐条冲突说明）。
+    """
+
+    project_id: str
+    target_ids: list[str] = Field(min_length=1)
+    sources: list[ScenarioRefSourceIn] = Field(min_length=1)
+
+
+class ScenarioRefImportTargetOut(BaseModel):
+    """单个目标场景的导入结果：ok=False 时 added=0 且 conflicts 给出原因。
+
+    version 是成功写入后的新版本号；未写入（全跳过/校验失败）为 None，不把旧版本号
+    冒充成「这次导入的结果」。
+    """
+
+    target_id: str
+    target_name: str | None = None
+    ok: bool = False
+    version: int | None = None
+    added: int = 0
+    skipped: int = 0
+    conflicts: list[str] = Field(default_factory=list)
+    message: str | None = None
+
+
+class ScenarioRefImportOut(BaseModel):
+    ok: bool = True
+    results: list[ScenarioRefImportTargetOut] = Field(default_factory=list)
+    added_total: int = 0
+    skipped_total: int = 0
+    source_errors: list[str] = Field(default_factory=list)
 
 
 class ScenarioPurgeIn(BaseModel):
@@ -505,6 +567,7 @@ class ScenarioBatchRunIn(ScenarioBatchIn):
     """
 
     env_id: str | None = None
+    env_group_id: str | None = None
     fail_fast: bool | None = None
     resource_pool_id: str | None = None
 
@@ -695,6 +758,7 @@ class ScenarioRunIn(BaseModel):
     project_id: str
     scenario_id: str
     env_id: str | None = None  # None = 用场景配置的环境；给了就覆写（「选环境跑」）
+    env_group_id: str | None = None  # 选组且未给 env_id 时取组内首个环境
     # P1③ 运行模式弹窗的诚实切片（R-6 裁定：串行是事实，不给并行假单选钮）：
     # fail_fast 覆写**本次**失败即停（None=用场景保存的，与 ScenarioDebugIn 同语义）；
     # resource_pool_id 是本次运行想用的资源池（校验在 scenario_run、快照进 request_snapshot）。
@@ -721,6 +785,7 @@ class ScenarioDebugIn(BaseModel):
     graph: dict
     variables: dict[str, str] | None = None
     env_id: str | None = None
+    env_group_id: str | None = None  # 选组且未给 env_id 时取组内首个环境
     fail_fast: bool | None = None
 
 

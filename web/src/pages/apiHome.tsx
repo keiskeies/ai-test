@@ -23,7 +23,7 @@ import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { apiHomeApi, type ApiHomeOut, type HomeScheduleItem, type HomeSectionState } from "../api/apiHome";
+import { apiHomeApi, type ApiHomeOut, type HomeDeepEntityStats, type HomeScheduleItem, type HomeSectionState } from "../api/apiHome";
 import { homeDrillHref } from "../shared/homeDrilldown";
 import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { scheduleSubjectLabel } from "../shared/scheduleSubject";
@@ -47,6 +47,42 @@ const RECENT_LIMIT = 50;
 
 // 时间窗档位：见文件头（后端 ge=1 le=90，默认 7）。
 const DAY_OPTIONS = [1, 7, 30, 90];
+
+/** 0140：用例/场景执行统计的一组数字（口径原文走后端 note，原样上屏）。 */
+function EntityStatsBlock({ prefix, label, s, to }: {
+  prefix: string; label: string; s: HomeDeepEntityStats; to?: string;
+}) {
+  const d = degradeText(false, s.state);
+  if (d) {
+    return (
+      <Typography.Text type="secondary" className="tp-text-sm" data-testid={prefix + "-degrade"}>
+        {d}
+      </Typography.Text>
+    );
+  }
+  return (
+    <div data-testid={prefix + "-block"}>
+      <Typography.Text strong>{label}</Typography.Text>
+      <div className="tp-statstrip" data-testid={prefix + "-strip"} style={{ marginTop: 4 }}>
+        <StatBlock size="md" label="对象总数" to={to}
+          value={s.total === null ? "—" : s.total} testId={prefix + "-total"} />
+        <StatBlock size="md" label={`近 ${s.week_days} 天执行次数`}
+          value={s.runs_week === null ? "—" : s.runs_week} testId={prefix + "-runs-week"} />
+        <StatBlock size="md" label="执行率"
+          value={rateText(s.executed_rate)} unit={s.executed_rate == null ? undefined : "%"}
+          hint={s.executed === null ? undefined : "已执行 " + s.executed}
+          testId={prefix + "-exec-rate"} />
+        <StatBlock size="md" label="通过率"
+          value={rateText(s.pass_rate)} unit={s.pass_rate == null ? undefined : "%"}
+          hint={s.passed === null ? undefined : "通过 " + s.passed}
+          testId={prefix + "-pass-rate"} />
+      </div>
+      <Typography.Text type="secondary" className="tp-text-sm" data-testid={prefix + "-note"}>
+        {s.note}
+      </Typography.Text>
+    </div>
+  );
+}
 
 function ApiHomeBody() {
   const { project, user } = useAuth();
@@ -204,6 +240,149 @@ function ApiHomeBody() {
               )}
             </Space>
           </Card>
+
+          {/* ── 0140 深度仪表盘：用例/场景执行统计、场景定时任务、状态/协议分布。
+              老响应缺 deep 时整块画「没取到」，不崩整页（与 schedules 同一条兼容纪律）。 ── */}
+          {!data.deep ? (
+            <Card size="small" title="执行统计与分布" data-testid="apihome-deep-missing"
+              style={{ marginBottom: 12 }}>
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="apihome-deep-missing-text">
+                深度仪表盘这一段没有取到（老响应/老缓存），不代表没有数据。
+              </Typography.Text>
+            </Card>
+          ) : (
+            <>
+              <Card size="small" title="用例与场景执行统计" data-testid="apihome-deep-stats"
+                style={{ marginBottom: 12 }}>
+                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                  <EntityStatsBlock prefix="apihome-case" label="接口用例"
+                    s={data.deep.case_stats}
+                    to={versionId ? undefined : homeDrillHref("api_case")} />
+                  <EntityStatsBlock prefix="apihome-scenario" label="场景"
+                    s={data.deep.scenario_stats}
+                    to={versionId ? undefined : homeDrillHref("scenario")} />
+                </Space>
+              </Card>
+
+              <Card size="small" title="场景定时任务统计" data-testid="apihome-deep-schedule"
+                style={{ marginBottom: 12 }}>
+                {(() => {
+                  const s = data.deep.scenario_schedule;
+                  const d = degradeText(false, s.state);
+                  if (d) {
+                    return (
+                      <Typography.Text type="secondary" className="tp-text-sm"
+                        data-testid="apihome-sched-degrade">{d}</Typography.Text>
+                    );
+                  }
+                  return (
+                    <>
+                      <div className="tp-statstrip" data-testid="apihome-sched-strip">
+                        <StatBlock size="md" label="任务总数"
+                          value={s.total === null ? "—" : s.total} testId="apihome-sched-total" />
+                        <StatBlock size="md" label="已启用"
+                          value={s.enabled === null ? "—" : s.enabled} testId="apihome-sched-enabled" />
+                        <StatBlock size="md" label="已停用"
+                          value={s.disabled === null ? "—" : s.disabled} testId="apihome-sched-disabled" />
+                        <StatBlock size="md" label={`近 ${s.week_days} 天执行次数`}
+                          value={s.runs_week === null ? "—" : s.runs_week}
+                          testId="apihome-sched-runs-week" />
+                        <StatBlock size="md" label="定时运行通过率"
+                          value={rateText(s.pass_rate)} unit={s.pass_rate == null ? undefined : "%"}
+                          hint={s.terminal === null ? undefined
+                            : "通过 " + (s.passed ?? 0) + " / 计入分母 " + s.terminal}
+                          testId="apihome-sched-pass-rate" />
+                      </div>
+                      <Typography.Text type="secondary" className="tp-text-sm"
+                        data-testid="apihome-sched-note">{s.note}</Typography.Text>
+                    </>
+                  );
+                })()}
+              </Card>
+
+              <Card size="small" title="接口定义状态与协议分布" data-testid="apihome-deep-breakdown"
+                style={{ marginBottom: 12 }}>
+                <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                  <div data-testid="apihome-deep-statuses">
+                    <Typography.Text strong className="tp-text-sm">按状态</Typography.Text>
+                    {data.deep.definition_statuses.length === 0 ? (
+                      <Typography.Text type="secondary" className="tp-text-sm"
+                        style={{ display: "block" }} data-testid="apihome-deep-status-empty">
+                        当前范围没有接口定义
+                      </Typography.Text>
+                    ) : (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                        {data.deep.definition_statuses.map((it) => {
+                          // 下钻只走目标页已支持的参数：/api 认 drill=api_def（预置 status=complete）
+                          // 与 version_id；draft 没有对应 URL 筛选参数 → 纯展示计数，不画点了白点的链接。
+                          const drillable = it.status === "complete";
+                          const href = drillable
+                            ? homeDrillHref("api_def")
+                              + (versionId ? "&version_id=" + encodeURIComponent(versionId) : "")
+                            : null;
+                          return (
+                            <span key={it.status} data-testid={"apihome-status-" + it.status}>
+                              {href ? (
+                                <Button size="small" type="link" data-testid={"apihome-status-drill-" + it.status}
+                                  onClick={() => nav(href)}>
+                                  {it.status}：{it.count}
+                                </Button>
+                              ) : (
+                                <Typography.Text className="tp-text-sm">
+                                  {it.status}：{it.count}
+                                </Typography.Text>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <Typography.Text type="secondary" className="tp-text-xs"
+                      style={{ display: "block" }} data-testid="apihome-deep-status-note">
+                      {data.deep.status_note}；下钻只走列表页已支持参数：complete 走 /api?drill=api_def（可带 version_id），draft 无对应 URL 参数、仅展示计数
+                    </Typography.Text>
+                  </div>
+
+                  <div data-testid="apihome-deep-protocols">
+                    <Typography.Text strong className="tp-text-sm">按协议</Typography.Text>
+                    {data.deep.definition_protocols.length === 0 ? (
+                      <Typography.Text type="secondary" className="tp-text-sm"
+                        style={{ display: "block" }} data-testid="apihome-deep-protocol-empty">
+                        当前范围没有接口定义
+                      </Typography.Text>
+                    ) : (
+                      <div style={{ marginTop: 4 }}>
+                        {data.deep.definition_protocols.map((p) => {
+                          const href = "/api?protocol=" + encodeURIComponent(p.protocol)
+                            + (versionId ? "&version_id=" + encodeURIComponent(versionId) : "");
+                          return (
+                            <div key={p.protocol} data-testid={"apihome-proto-" + p.protocol}
+                              style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 0" }}>
+                              <Button size="small" type="link" data-testid={"apihome-proto-drill-" + p.protocol}
+                                onClick={() => nav(href)}>{p.protocol}</Button>
+                              <Typography.Text className="tp-text-sm">
+                                接口 {p.definitions} · 完整 {p.completed}
+                              </Typography.Text>
+                              <Typography.Text className="tp-text-sm" type="secondary">
+                                有用例 {p.covered === null ? "—" : p.covered}
+                                {" · "}协议覆盖率 {rateText(p.coverage_rate)}
+                                {p.coverage_rate == null ? "" : "%"}
+                              </Typography.Text>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <Typography.Text type="secondary" className="tp-text-xs"
+                      style={{ display: "block" }} data-testid="apihome-deep-protocol-note">
+                      {data.deep.protocol_note}
+                    </Typography.Text>
+                  </div>
+                </Space>
+              </Card>
+            </>
+          )}
 
           {/* ── recent：窗口内更新的接口定义（更新时间降序是这一格的专属尺，见后端注释）── */}
           <Card size="small" title="最近更新" data-testid="apihome-recent" style={{ marginBottom: 12 }}

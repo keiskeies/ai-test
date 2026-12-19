@@ -43,9 +43,20 @@ export interface RevisionDrawerProps {
   onClose: () => void;
   projectId: string;
   scenarioId: string;
+  /** 0140：当前场景版本号（用于判定哪些历史版本可恢复、展示「当前版本」标记）。缺省不画恢复入口。 */
+  currentVersion?: number;
+  /** 0140：是否有 scenario:update 权限（false 时恢复入口不渲染，不是置灰）。 */
+  canRestore?: boolean;
+  /** 0140：画布是否有未保存改动（确认恢复时把它会被覆盖这件事说出口）。 */
+  dirty?: boolean;
+  /** 0140：恢复成功后回调（编辑器重拉场景本体）。 */
+  onRestored?: () => void;
 }
 
-export default function RevisionDrawer({ open, onClose, projectId, scenarioId }: RevisionDrawerProps) {
+export default function RevisionDrawer({
+  open, onClose, projectId, scenarioId, currentVersion, canRestore = false, dirty = false,
+  onRestored,
+}: RevisionDrawerProps) {
   const [rows, setRows] = useState<ScenarioRevisionRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +67,11 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
   const [diff, setDiff] = useState<ScenarioRevisionDiffOut | null>(null);
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffErr, setDiffErr] = useState<string | null>(null);
+  // 0140：版本恢复（检出/回滚）——先在抽屉内二次确认，再调 version-checkout。
+  const [confirmVersion, setConfirmVersion] = useState<number | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreErr, setRestoreErr] = useState<string | null>(null);
+  const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
 
   const load = useCallback(async (next?: string) => {
     setLoading(true);
@@ -78,6 +94,7 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
     setRows([]);
     setCursor(null);
     setLeftV(null); setRightV(null); setDiff(null); setDiffErr(null);
+    setConfirmVersion(null); setRestoreErr(null); setRestoreMsg(null); setRestoreBusy(false);
     void load();
   }, [open, load]);
 
@@ -92,6 +109,27 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
       setDiffErr(e instanceof Error ? e.message : "版本对比失败");
     } finally {
       setDiffBusy(false);
+    }
+  }
+
+  /** 0140：把 confirmVersion 的历史快照恢复为当前（生成新版本，历史链不改写）。 */
+  async function doRestore() {
+    if (confirmVersion == null || currentVersion == null || restoreBusy) return;
+    setRestoreBusy(true); setRestoreErr(null); setRestoreMsg(null);
+    try {
+      const out = await sceneApi.versionCheckout(scenarioId, {
+        project_id: projectId, scenario_id: scenarioId,
+        version: confirmVersion, current_version: currentVersion,
+      });
+      setRestoreMsg("已恢复为 v" + confirmVersion + " 的内容，生成新版本 v" + out.version);
+      setConfirmVersion(null);
+      setLeftV(null); setRightV(null); setDiff(null); setDiffErr(null);
+      await load();
+      onRestored?.();
+    } catch (e) {
+      setRestoreErr(e instanceof Error ? e.message : "恢复失败，请重试");
+    } finally {
+      setRestoreBusy(false);
     }
   }
 
@@ -149,6 +187,33 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
               )
             ) : null}
           </div>
+          {/* 0140：版本检出/回滚确认条（抽屉内二次确认，不弹 Modal 门户）。 */}
+          {restoreMsg && (
+            <Alert type="success" showIcon data-testid="scene-revision-restore-msg"
+              message={restoreMsg} style={{ marginBottom: 8 }} />
+          )}
+          {restoreErr && (
+            <Alert type="error" showIcon data-testid="scene-revision-restore-error"
+              message="恢复失败" description={restoreErr} style={{ marginBottom: 8 }} />
+          )}
+          {confirmVersion != null && currentVersion != null && (
+            <Alert type="warning" showIcon data-testid="scene-revision-restore-confirm"
+              style={{ marginBottom: 8 }}
+              message={"以 v" + confirmVersion + " 快照恢复为当前内容？"}
+              description={(dirty ? "当前画布有未保存修改，恢复会覆盖它们。" : "")
+                + "将生成新版本 v" + (currentVersion + 1)
+                + "，历史版本与快照保留，之后仍可再恢复回去。"}
+              action={(
+                <Space size={4} direction="vertical">
+                  <Button size="small" type="primary" loading={restoreBusy}
+                    data-testid="scene-revision-restore-ok"
+                    onClick={() => void doRestore()}>恢复为当前</Button>
+                  <Button size="small" disabled={restoreBusy}
+                    data-testid="scene-revision-restore-cancel"
+                    onClick={() => { setConfirmVersion(null); setRestoreErr(null); }}>取消</Button>
+                </Space>
+              )} />
+          )}
           <List data-testid="scene-revisions-list" size="small" split
             dataSource={rows}
             renderItem={(r) => (
@@ -156,10 +221,27 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
                 <Space direction="vertical" size={4} style={{ width: "100%" }}>
                   <Space size={8} wrap>
                     <Tag color="blue">v{r.version}</Tag>
+                    {currentVersion != null && r.version === currentVersion && (
+                      <Tag color="green" data-testid="scene-revision-current">当前版本</Tag>
+                    )}
                     <Typography.Text strong>{r.actor_name ?? "未知用户"}</Typography.Text>
                     <Typography.Text type="secondary" className="tp-text-sm">
                       {fmtTime(r.created_at) ?? "—"}
                     </Typography.Text>
+                    {canRestore && currentVersion != null && r.version < currentVersion && (
+                      r.has_snapshot ? (
+                        <Button size="small" data-testid={"scene-revision-restore-" + r.version}
+                          disabled={restoreBusy}
+                          onClick={() => { setRestoreErr(null); setRestoreMsg(null); setConfirmVersion(r.version); }}>
+                          恢复为当前
+                        </Button>
+                      ) : (
+                        <Typography.Text type="secondary" className="tp-text-sm"
+                          data-testid={"scene-revision-nosnap-" + r.version}>
+                          该版本没有完整内容快照，无法恢复
+                        </Typography.Text>
+                      )
+                    )}
                   </Space>
                   {r.changed.length === 0 ? (
                     <Typography.Text type="secondary" className="tp-text-sm">

@@ -81,6 +81,26 @@ class GlobalConfigOut(BaseModel):
 class EnvResolveIn(BaseModel):
     project_id: str
     env_id: str | None = None
+    # 0139：选择环境组时按组内首个可用环境解析（与 testplan._env_group_env_id 同序：
+    # sort, env_id）。env_id 显式给出时优先，env_group_id 只在没给 env_id 时兜底。
+    env_group_id: str | None = None
+
+
+class EnvDbCheckIn(BaseModel):
+    """数据库连接校验（0139）：按环境已保存的数据源 id 做一次最小连接探测。"""
+
+    project_id: str
+    # 路由把 /envs/{env_id}/database-check 的路径参数注入到这里
+    env_id: str
+    db_id: str = Field(min_length=1, max_length=100)
+
+
+class EnvDbCheckOut(BaseModel):
+    """连接探测结论：ok=false 时 message 是脱敏后的人话错误（不抛 500）。"""
+
+    ok: bool
+    elapsed_ms: int = 0
+    message: str | None = None
 
 
 class EnvResolveOut(BaseModel):
@@ -103,7 +123,9 @@ class EnvResolveOut(BaseModel):
     timeout_ms: int | None = None
     env_name: str | None = None
     domains: list[list[str]] = []
-    http: dict[str, bool] = {}
+    http: dict[str, Any] = {}
+    # 0139：http 段可带 conditions（HTTP 条件表，结构见 env/http_conditions.py）；无该段时
+    # 出参仍只有四个布尔键，与上线前逐字一致。
     # D358：hosts 域名→IP 绑定（[[域名, 目标 ip 或 ip:port], ...]）。与 domains 不等价——
     # domains 改的是发出去的 base URL，hosts 只换解析目标、Host 头保持原域名（见
     # shared/hosts_transport.py）。旧环境不配此段时为空列表，执行链行为逐字不变。

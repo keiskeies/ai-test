@@ -26,6 +26,12 @@ import {
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
 import EnvHistoryDrawer from "./EnvHistoryDrawer";
+import {
+  ENV_CSV_DEFAULT_DELIMITER, ENV_LIST_MODES, ENV_VAR_TYPES, MAX_ENV_VAR_DEFS,
+  cleanVarDefs, exportVarDefsText, mergeVarDefs, parseVarDefs, parseVarDefsText,
+  validateVarDefs,
+  type EnvListMode, type EnvVarDef, type EnvVarType,
+} from "./envVars";
 
 type Rows = Pair[];
 const toRows = (ps: unknown): Rows => (Array.isArray(ps) ? (ps as Pair[]).map((p) => [p[0] ?? "", p[1] ?? ""]) : []);
@@ -113,15 +119,93 @@ function flattenMods(ns: ModNodeLite[], prefix = ""): { value: string; label: st
   });
 }
 
+/** HTTP 条件表（0139）：按请求最终 URL 的 path/url 命中条件切换本次请求的 HTTP 配置。
+ *  仅支持执行核能判定的事实（path_contains / path_equals / url_contains / all）；
+ *  MS 的「按模块」条件不提供——模块 id 不在执行核输入里，摆了也永远命不中。 */
+type HttpCondMatch = "all" | "path_contains" | "path_equals" | "url_contains";
+const HTTP_COND_MATCHES: { value: HttpCondMatch; label: string }[] = [
+  { value: "all", label: "全部请求" },
+  { value: "path_contains", label: "路径包含" },
+  { value: "path_equals", label: "路径等于" },
+  { value: "url_contains", label: "URL 包含" },
+];
+const HTTP_OVERRIDE_KEYS = ["follow_redirects", "verify_ssl", "http2"] as const;
+type HttpOverrideKey = (typeof HTTP_OVERRIDE_KEYS)[number];
+const HTTP_OVERRIDE_LABELS: Record<HttpOverrideKey, string> = {
+  follow_redirects: "跟随重定向", verify_ssl: "校验证书", http2: "启用 HTTP/2",
+};
+interface DraftHttpCondition {
+  match: HttpCondMatch;
+  value: string;
+  headers: Rows;
+  /** 三态：null=不覆盖（跟随环境），true/false=本次命中时覆盖 */
+  overrides: Record<HttpOverrideKey, boolean | null>;
+}
+const blankHttpCondition = (): DraftHttpCondition => ({
+  match: "path_contains", value: "", headers: [["", ""]],
+  overrides: { follow_redirects: null, verify_ssl: null, http2: null },
+});
+function parseHttpConditions(cfg: Record<string, unknown>): DraftHttpCondition[] {
+  const http = (cfg.http && typeof cfg.http === "object" ? cfg.http : {}) as Record<string, unknown>;
+  const raw = http.conditions;
+  if (!Array.isArray(raw)) return [];
+  const matches = HTTP_COND_MATCHES.map((m) => m.value) as string[];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const row = r as Record<string, unknown>;
+    const match = (matches.includes(String(row.match)) ? row.match : "all") as HttpCondMatch;
+    const ov = (row.overrides && typeof row.overrides === "object"
+      ? row.overrides : {}) as Record<string, unknown>;
+    const overrides = { follow_redirects: null, verify_ssl: null, http2: null } as
+      Record<HttpOverrideKey, boolean | null>;
+    for (const k of HTTP_OVERRIDE_KEYS) {
+      if (typeof ov[k] === "boolean") overrides[k] = ov[k] as boolean;
+    }
+    return {
+      match, value: asStr(row.value), headers: toRows(row.headers).length ? toRows(row.headers) : [["", ""]],
+      overrides,
+    };
+  });
+}
+function buildHttpConditions(conds: DraftHttpCondition[]): Record<string, unknown>[] {
+  return conds.map((c) => {
+    const out: Record<string, unknown> = { match: c.match };
+    if (c.match !== "all") out.value = c.value.trim();
+    const headers = toPairs(c.headers);
+    if (headers.length) out.headers = headers;
+    const ov: Record<string, boolean> = {};
+    for (const k of HTTP_OVERRIDE_KEYS) {
+      const v = c.overrides[k];
+      if (typeof v === "boolean") ov[k] = v;
+    }
+    if (Object.keys(ov).length) out.overrides = ov;
+    return out;
+  });
+}
+function httpConditionIssues(conds: DraftHttpCondition[]): string[] {
+  const issues: string[] = [];
+  if (conds.length > 50) issues.push("HTTP 条件最多 50 条");
+  conds.forEach((c, i) => {
+    const row = i + 1;
+    if (c.match !== "all" && !c.value.trim()) {
+      issues.push(`第 ${row} 条条件缺匹配值——请填写要匹配的路径/URL，或把匹配方式改成「全部请求」`);
+    }
+    if (!toPairs(c.headers).length && HTTP_OVERRIDE_KEYS.every((k) => c.overrides[k] === null)) {
+      issues.push(`第 ${row} 条条件既没有请求头也没有覆盖开关——命中也不会改变任何配置，请补一项或删掉这条`);
+    }
+  });
+  return issues;
+}
 /** HTTP 配置默认值 = 本功能上线前的执行核行为（见 backend env/services.HTTP_DEFAULTS）。 */
 interface DraftHttp {
   follow_redirects: boolean;
   verify_ssl: boolean;
   http2: boolean;
   cookie_share: boolean;
+  conditions: DraftHttpCondition[];
 }
 const HTTP_DEFAULTS: DraftHttp = {
   follow_redirects: false, verify_ssl: true, http2: false, cookie_share: false,
+  conditions: [],
 };
 /** 误报判定开关默认值 = 本功能上线前的执行行为（backend shared/fake_error.py FAKE_ERROR_DEFAULTS）：
  *  规则库存在但不参与判定。enabled 关时另两条完全不读，所以本页要三条一起摊开、各自说明。 */
@@ -347,8 +431,11 @@ interface DraftEnv {
   id: string | null;
   name: string;
   position: number;
+  /** 环境公共请求头与变量：vars 是常量层（存量 [[k,v]] 原样保留） */
   vars: Rows;
   headers: Rows;
+  /** 0139：类型化变量定义（CSV/LIST/COUNTER/RANDOM/常量），与 vars 同名时覆盖常量 */
+  var_defs: EnvVarDef[];
   timeout_ms: number | null;
   /** [模块 id 或空串, 域名]；空串 = 默认域名（模块树没取到时仍可编辑这一条） */
   domains: Pair[];
@@ -403,12 +490,13 @@ const ENV_REF_PERM: Record<(typeof ENV_REF_KEYS)[number], string> = {
 };
 
 const blankEnv = (position: number): DraftEnv => ({
-  id: null, name: "", position, vars: [["", ""]], headers: [["", ""]], timeout_ms: null,
+  id: null, name: "", position, vars: [["", ""]], headers: [["", ""]], var_defs: [],
+  timeout_ms: null,
   domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
   auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
   certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
   ws: { ...WS_DEFAULTS }, ssh: [], mqtt: [], amqp: [], dubbo: [],
-  http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
+  http: { ...HTTP_DEFAULTS, conditions: [] }, fake_error: { ...FAKE_ERROR_DEFAULTS },
   scripts: { setup: blankScript(), teardown: blankScript() },
 });
 const draftFrom = (e: EnvRow): DraftEnv => {
@@ -441,6 +529,7 @@ const draftFrom = (e: EnvRow): DraftEnv => {
     position: e.position,
     vars: (() => { const v = toRows(cfg.vars); return v.length ? v : [["", ""]]; })(),
     headers: (() => { const v = toRows(cfg.headers); return v.length ? v : [["", ""]]; })(),
+    var_defs: parseVarDefs(cfg.var_defs),
     timeout_ms: typeof cfg.timeout_ms === "number" ? (cfg.timeout_ms as number) : null,
     domains: domains.length ? domains : [["", ""]],
     hosts: hosts.length ? hosts : [["", ""]],
@@ -502,6 +591,7 @@ const draftFrom = (e: EnvRow): DraftEnv => {
       verify_ssl: asBool(http.verify_ssl, HTTP_DEFAULTS.verify_ssl),
       http2: asBool(http.http2, HTTP_DEFAULTS.http2),
       cookie_share: asBool(http.cookie_share, HTTP_DEFAULTS.cookie_share),
+      conditions: parseHttpConditions(cfg),
     },
     scripts: { setup: one("setup"), teardown: one("teardown") },
     fake_error: {
@@ -515,7 +605,7 @@ const draftFrom = (e: EnvRow): DraftEnv => {
 // WHY 按宿主分裂这句承诺：UI 环境桥只保留 vars/env_name（ui_test/debug_services.py:139-140），
 // EnvResolveOut.headers 在中转处即被丢弃（env/schemas.py:58-60），ui_core.py 全文零 header
 // 概念——「公共请求头来自这里」在 UI 用例页（uiCaseDetail.tsx:207）是零效果的假话。
-export default function EnvSelect({ projectId, value = null, onChange = () => {}, canManage, canCreate, headersApply = true, width = 236, testId = "env-select", manageTestId = "env-manage" }: {
+export default function EnvSelect({ projectId, value = null, onChange = () => {}, canManage, canCreate, headersApply = true, width = 236, testId = "env-select", manageTestId = "env-manage", withGroups = false }: {
   projectId: string;
   /** 受控值；可直接传，也可放进 antd Form.Item 由其注入（性能用例表单即后者）。 */
   value?: string | null;
@@ -528,12 +618,35 @@ export default function EnvSelect({ projectId, value = null, onChange = () => {}
   testId?: string;
   /** 同一屏有两枚 EnvSelect 时（列表工具栏 + 编辑器）必须分开，否则定位器撞双节点。 */
   manageTestId?: string;
+  /** 0139：附带环境组选择器（选中组 = 取组内第一个环境，与计划环境组解析同序）。
+   *  默认关：未接线的宿主不额外发 /env-groups 请求；需要选组的调试入口显式打开。 */
+  withGroups?: boolean;
 }) {
   const [envs, setEnvs] = useState<EnvRow[]>([]);
+  const [grouped, setGrouped] = useState<{ id: string; name: string; envs: { id: string; name: string }[] }[]>([]);
+  const [groupValue, setGroupValue] = useState<string | null>(null);
+  const [groupsFailed, setGroupsFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   // 环境取失败：placeholder 与管理窗内提示都要改口——失败不是「还没有环境」，是第三种状态
   const [envsFailed, setEnvsFailed] = useState(false);
+  useEffect(() => {
+    if (!withGroups) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await projectAssetsApi.envGroups(projectId);
+        if (!alive) return;
+        setGrouped(r.items ?? []);
+        setGroupsFailed(false);
+      } catch {
+        if (!alive) return;
+        setGrouped([]);
+        setGroupsFailed(true);
+      }
+    })();
+    return () => { alive = false; };
+  }, [withGroups, projectId]);
 
   const load = useCallback(async (): Promise<EnvRow[]> => {
     setLoading(true);
@@ -574,13 +687,33 @@ export default function EnvSelect({ projectId, value = null, onChange = () => {}
             placeholder={envsFailed ? "环境没取到，重进本页可重试"
               : envs.length ? "环境" : "还没有环境"}
             options={envs.map((e) => ({ value: e.id, label: e.name }))}
-            onChange={(v) => onChange(v)}
+            onChange={(v) => { setGroupValue(null); onChange(v); }}
           />
           <Tooltip title="管理环境与变量">
             <Button data-testid={manageTestId} icon={<SettingOutlined />} onClick={() => setOpen(true)} />
           </Tooltip>
         </Space.Compact>
       </Tooltip>
+      {withGroups && (
+        <Tooltip title="选环境组 = 取组内第一个环境（与计划的环境组解析同序）；单环境调试仍按环境执行">
+          <Select
+            data-testid="env-group-select" style={{ width, marginTop: 6 }}
+            allowClear value={groupValue ?? undefined}
+            placeholder={groupsFailed ? "环境组没取到"
+              : grouped.length ? "环境组（取组内第一个环境）" : "还没有环境组"}
+            options={grouped.map((g) => ({
+              value: g.id,
+              label: g.name + (g.envs.length ? "" : "（组内没有环境）"),
+              disabled: g.envs.length === 0,
+            }))}
+            onChange={(gid) => {
+              if (!gid) { setGroupValue(null); return; }
+              const g = grouped.find((x) => x.id === gid);
+              if (g && g.envs.length) { setGroupValue(g.id); onChange(g.envs[0].id); }
+            }}
+          />
+        </Tooltip>
+      )}
       {envsFailed && (
         <Typography.Text type="danger" data-testid={testId + "-failed"}>
           环境列表没取到，这句「没有环境」不作数——切项目重进，或在管理窗里新建/保存都会重新拉。
@@ -683,6 +816,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   const [saving, setSaving] = useState(false);
   // 0133：环境变更历史抽屉（已保存环境才有 id，草稿态不入口）。
   const [historyOpen, setHistoryOpen] = useState(false);
+  // 0139：类型化变量批量导入弹窗（CSV/JSON 文本，解析后并入草稿，保存才落库）
+  const [varsImportOpen, setVarsImportOpen] = useState(false);
   // C-4：上次点保存被拦下的问题清单（按作用域分组，画在对应 PairTable 下方）。
   // 只在保存时重算——不做逐键校验的理由见文件头 validatePairRows 注释。
   const [saveIssues, setSaveIssues] = useState<PairIssue[]>([]);
@@ -731,6 +866,17 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
       message.warning(issuesToast(issues));
       return;
     }
+    // 0139：类型化变量与 HTTP 条件的保存前校验（命中一个请求都不发，与上面同一族门禁）。
+    const varIssues = validateVarDefs(draft.var_defs);
+    if (varIssues.length) {
+      message.warning("类型化变量校验未通过：" + varIssues[0].msg);
+      return;
+    }
+    const condIssues = httpConditionIssues(draft.http.conditions);
+    if (condIssues.length) {
+      message.warning("HTTP 条件校验未通过：" + condIssues[0]);
+      return;
+    }
     setSaving(true);
     try {
       // 三段的空值也要写回：用户把「跟随重定向」从开改回关，不发这个键就会被后端默认值
@@ -742,6 +888,14 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
       if (draft.timeouts.response_ms && draft.timeouts.response_ms > 0) {
         timeouts.response_ms = draft.timeouts.response_ms;
       }
+      const httpOut: Record<string, unknown> = {
+        follow_redirects: draft.http.follow_redirects,
+        verify_ssl: draft.http.verify_ssl,
+        http2: draft.http.http2,
+        cookie_share: draft.http.cookie_share,
+      };
+      const conds = buildHttpConditions(draft.http.conditions);
+      if (conds.length) httpOut.conditions = conds; // 空条件表不发键：存量请求体逐字不变
       const config: Record<string, unknown> = {
         vars: toPairs(draft.vars),
         headers: toPairs(draft.headers),
@@ -759,13 +913,15 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         mqtt: { connections: buildBrokerConfig(draft.mqtt, "mqtt") },
         amqp: { connections: buildBrokerConfig(draft.amqp, "amqp") },
         dubbo: { connections: buildDubboConfig(draft.dubbo) },
-        http: { ...draft.http },
+        http: httpOut,
         fake_error: { ...draft.fake_error },
         scripts: {
           setup: normScript(draft.scripts.setup),
           teardown: normScript(draft.scripts.teardown),
         },
       };
+      // 类型化变量为空不发键（存量环境 POST/PATCH 体与上线前逐字一致）
+      if (draft.var_defs.length) config.var_defs = cleanVarDefs(draft.var_defs);
       if (draft.timeout_ms && draft.timeout_ms > 0) config.timeout_ms = draft.timeout_ms;
       if (draft.id) {
         await patch<EnvRow>("/envs/" + draft.id, { project_id: projectId, name, position: draft.position, config });
@@ -959,6 +1115,12 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                           <PairIssues testId="env-var-issues" issues={saveIssues.filter((i) => i.scope === "var")} />
                         </div>
                         <div className="tp-formgroup">
+                          <div className="tp-formgroup-head">类型化变量（CSV / LIST / COUNTER / RANDOM / 常量）</div>
+                          <TypedVarsEditor value={draft.var_defs} constants={draft.vars}
+                            onChange={(v) => setDraft({ ...draft, var_defs: v })}
+                            onImportOpen={() => setVarsImportOpen(true)} />
+                        </div>
+                        <div className="tp-formgroup">
                           <div className="tp-formgroup-head">公共请求头</div>
                           <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
                             ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
@@ -1016,7 +1178,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                         onChange={(v) => setDraft({ ...draft, certificate: v })} />
                     ) },
                     { key: "databases", label: `数据库配置（${draft.databases.length}）`, children: (
-                      <DatabasesTab rows={draft.databases}
+                      <DatabasesTab rows={draft.databases} projectId={projectId} envId={draft.id}
+                        canManage={canManage}
                         onChange={(v) => setDraft({ ...draft, databases: v })} />
                     ) },
                     { key: "tcp", label: "TCP 配置", children: (
@@ -1091,6 +1254,28 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         onImported={onReload} onSelect={onSelect} />
       <EnvHistoryDrawer open={historyOpen && !!draft?.id} onClose={() => setHistoryOpen(false)}
         projectId={projectId} envId={draft?.id ?? ""} envName={draft?.name ?? ""} />
+      <VarsImportModal open={varsImportOpen} onClose={() => setVarsImportOpen(false)}
+        onApply={(incoming) => {
+          if (!draft) return;
+          // 常量型进 vars 常量表（同名覆盖，保序），其余类型进 var_defs（同名覆盖）。
+          const constDefs = incoming.filter((d) => d.type === "constant");
+          const typedDefs = incoming.filter((d) => d.type !== "constant");
+          let varsRows = draft.vars;
+          for (const d of constDefs) {
+            const name = d.name.trim();
+            const val = (d as { value: string }).value;
+            const at = varsRows.findIndex((r) => r[0].trim() === name);
+            varsRows = at >= 0
+              ? varsRows.map((r, i) => (i === at ? [name, val] : r))
+              : [...varsRows, [name, val]];
+          }
+          setDraft({
+            ...draft, vars: varsRows,
+            var_defs: mergeVarDefs(draft.var_defs, typedDefs as EnvVarDef[]),
+          });
+          setVarsImportOpen(false);
+          message.success(`已导入 ${incoming.length} 个变量到草稿，保存环境后生效`);
+        }} />
     {/* D139：删除被引用拦下时点名「是谁在引用」。三个数各说各的，一句只担一件事：
          own→列名字，foreign→只报条数（跨项目的名字在这屏够不着，点了只会让人在本项目里找它），
          details_hidden→缺哪把权限；details_truncated→被上限截了几条。 */}
@@ -1153,6 +1338,188 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   );
 }
 
+/** 0139：类型化变量编辑器（CSV / LIST / COUNTER / RANDOM / 常量）。
+ *  与常量表（env-var-*）分块：存量 [[k,v]] 继续走 PairTable，新类型落 config.var_defs；
+ *  同名时类型定义覆盖常量（后端 resolve_env_layers 的口径）。 */
+function TypedVarsEditor({ value, onChange, constants, onImportOpen }: {
+  value: EnvVarDef[];
+  onChange: (v: EnvVarDef[]) => void;
+  constants: Rows;
+  onImportOpen: () => void;
+}) {
+  const update = (i: number, patch: Partial<EnvVarDef>) => {
+    onChange(value.map((d, j) => (j === i ? ({ ...d, ...patch } as EnvVarDef) : d)));
+  };
+  const changeType = (i: number, type: EnvVarType) => {
+    const name = value[i].name;
+    // 编辑起点给最小合法值（不替用户编业务数值）：COUNTER 1..1 步长 1、RANDOM 0..0。
+    let next: EnvVarDef;
+    if (type === "constant") next = { name, type, value: "" };
+    else if (type === "csv") next = { name, type, value: "", row: 1, col: 1 };
+    else if (type === "list") next = { name, type, value: "", mode: "random" };
+    else if (type === "counter") next = { name, type, start: 1, end: 1, increment: 1 };
+    else next = { name, type, min: 0, max: 0 };
+    onChange(value.map((d, j) => (j === i ? next : d)));
+  };
+  // 导出含常量层（常量 + 类型化，同名以类型化定义为准），让导入导出覆盖一整个变量面
+  const exportDefs = (): EnvVarDef[] => {
+    const typedNames = new Set(value.map((d) => d.name.trim()));
+    const consts = toPairs(constants).filter(([k]) => !typedNames.has(k))
+      .map(([k, v]) => ({ name: k, type: "constant" as const, value: v }));
+    return [...consts, ...value];
+  };
+  const download = (format: "csv" | "json") => {
+    const defs = exportDefs();
+    if (!defs.length) { message.warning("还没有变量可导出"); return; }
+    const text = exportVarDefsText(defs, format);
+    downloadBlob(new Blob([text], {
+      type: format === "csv" ? "text/csv;charset=utf-8" : "application/json",
+    }), "env-variables." + format);
+  };
+  const issues = validateVarDefs(value);
+  const issueAt = (i: number) => issues.find((x) => x.index === i)?.msg;
+  return (
+    <Space direction="vertical" size={8} style={{ width: "100%" }}>
+      <Space wrap size={8}>
+        <Button size="small" icon={<PlusOutlined />} data-testid="env-typedef-add"
+          disabled={value.length >= MAX_ENV_VAR_DEFS}
+          onClick={() => onChange([...value, { name: "", type: "constant", value: "" }])}>
+          添加类型化变量（最多 {MAX_ENV_VAR_DEFS} 条）
+        </Button>
+        <Button size="small" data-testid="env-vars-export-csv" onClick={() => download("csv")}>导出变量 CSV</Button>
+        <Button size="small" data-testid="env-vars-export-json" onClick={() => download("json")}>导出变量 JSON</Button>
+        <Button size="small" data-testid="env-vars-import-open" icon={<UploadOutlined />}
+          onClick={onImportOpen}>导入变量（CSV / JSON）</Button>
+      </Space>
+      {value.map((d, i) => (
+        <div key={i} data-testid={"env-typedef-row-" + i}
+          style={{ borderBottom: "1px solid var(--tp-border, #f0f0f0)", paddingBottom: 8 }}>
+          <Space wrap size={6}>
+            <Select size="small" style={{ width: 112 }} value={d.type}
+              data-testid={"env-typedef-" + i + "-type"}
+              options={ENV_VAR_TYPES}
+              onChange={(t) => changeType(i, t as EnvVarType)} />
+            <Input size="small" style={{ width: 150 }} placeholder="变量名（如 token）"
+              data-testid={"env-typedef-" + i + "-name"} value={d.name}
+              onChange={(e) => update(i, { name: e.target.value } as Partial<EnvVarDef>)} />
+            {d.type === "constant" && (
+              <Input size="small" style={{ width: 260 }} placeholder="常量值"
+                data-testid={"env-typedef-" + i + "-value"} value={d.value}
+                onChange={(e) => update(i, { value: e.target.value } as Partial<EnvVarDef>)} />
+            )}
+            {d.type === "csv" && (
+              <>
+                <Input.TextArea rows={2} style={{ width: 320, fontSize: 12 }} className="tp-mono"
+                  placeholder={"CSV 文本（含表头/数据行），如：\nname,age\n张三,18"}
+                  data-testid={"env-typedef-" + i + "-value"} value={d.value}
+                  onChange={(e) => update(i, { value: e.target.value } as Partial<EnvVarDef>)} />
+                <Input size="small" style={{ width: 72 }} placeholder="分隔符 ,"
+                  data-testid={"env-typedef-" + i + "-delimiter"}
+                  value={d.delimiter ?? ENV_CSV_DEFAULT_DELIMITER}
+                  onChange={(e) => update(i, { delimiter: e.target.value } as Partial<EnvVarDef>)} />
+                <InputNumber size="small" style={{ width: 96 }} min={1} placeholder="行 1"
+                  addonBefore="行" data-testid={"env-typedef-" + i + "-row"}
+                  value={Number.isFinite(d.row) ? d.row : 1}
+                  onChange={(v) => update(i, { row: v == null ? 1 : Number(v) } as Partial<EnvVarDef>)} />
+                <InputNumber size="small" style={{ width: 96 }} min={1} placeholder="列 1"
+                  addonBefore="列" data-testid={"env-typedef-" + i + "-col"}
+                  value={Number.isFinite(d.col) ? d.col : 1}
+                  onChange={(v) => update(i, { col: v == null ? 1 : Number(v) } as Partial<EnvVarDef>)} />
+              </>
+            )}
+            {d.type === "list" && (
+              <>
+                <Input size="small" style={{ width: 220 }} placeholder="候选项，逗号分隔：a,b,c"
+                  data-testid={"env-typedef-" + i + "-value"} value={d.value}
+                  onChange={(e) => update(i, { value: e.target.value } as Partial<EnvVarDef>)} />
+                <Select size="small" style={{ width: 130 }} value={d.mode}
+                  data-testid={"env-typedef-" + i + "-mode"} options={ENV_LIST_MODES}
+                  onChange={(m) => update(i, { mode: m as EnvListMode } as Partial<EnvVarDef>)} />
+              </>
+            )}
+            {d.type === "counter" && (
+              <>
+                <InputNumber size="small" style={{ width: 108 }} addonBefore="起"
+                  data-testid={"env-typedef-" + i + "-start"}
+                  value={Number.isFinite(d.start) ? d.start : undefined}
+                  onChange={(v) => update(i, { start: v == null ? NaN : Number(v) } as Partial<EnvVarDef>)} />
+                <InputNumber size="small" style={{ width: 108 }} addonBefore="止"
+                  data-testid={"env-typedef-" + i + "-end"}
+                  value={Number.isFinite(d.end) ? d.end : undefined}
+                  onChange={(v) => update(i, { end: v == null ? NaN : Number(v) } as Partial<EnvVarDef>)} />
+                <InputNumber size="small" style={{ width: 118 }} addonBefore="步长"
+                  data-testid={"env-typedef-" + i + "-increment"}
+                  value={Number.isFinite(d.increment) ? d.increment : undefined}
+                  onChange={(v) => update(i, { increment: v == null ? NaN : Number(v) } as Partial<EnvVarDef>)} />
+              </>
+            )}
+            {d.type === "random" && (
+              <>
+                <InputNumber size="small" style={{ width: 108 }} addonBefore="最小"
+                  data-testid={"env-typedef-" + i + "-min"}
+                  value={Number.isFinite(d.min) ? d.min : undefined}
+                  onChange={(v) => update(i, { min: v == null ? NaN : Number(v) } as Partial<EnvVarDef>)} />
+                <InputNumber size="small" style={{ width: 108 }} addonBefore="最大"
+                  data-testid={"env-typedef-" + i + "-max"}
+                  value={Number.isFinite(d.max) ? d.max : undefined}
+                  onChange={(v) => update(i, { max: v == null ? NaN : Number(v) } as Partial<EnvVarDef>)} />
+              </>
+            )}
+            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+              aria-label={"删除类型化变量 " + (d.name || i)}
+              data-testid={"env-typedef-" + i + "-del"}
+              onClick={() => onChange(value.filter((_, j) => j !== i))} />
+          </Space>
+          {issueAt(i) && (
+            <Typography.Text type="danger" className="tp-text-sm" style={{ display: "block" }}
+              data-testid={"env-typedef-" + i + "-err"}>{issueAt(i)}</Typography.Text>
+          )}
+        </div>
+      ))}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        执行期真实解析：CSV 按 1 起行/列取单元格；LIST 随机或轮询（轮询游标在进程内，重启/多 worker
+        各自从头）；COUNTER 自增并复用场景同一套有界推进（到止位锁死）；RANDOM 在闭区间抽整数。
+        同名时这里的定义覆盖上方常量；值为 `${"{"}变量名{"}"}` 渲染。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function VarsImportModal({ open, onClose, onApply }: {
+  open: boolean;
+  onClose: () => void;
+  onApply: (defs: EnvVarDef[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (open) { setText(""); setError(null); } }, [open]);
+  function submit() {
+    try {
+      const defs = parseVarDefsText(text);
+      onApply(defs);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导入失败");
+    }
+  }
+  return (
+    <ModalShell open={open} title="导入环境变量" okText="导入" cancelText="取消" centered size="md"
+      okButtonProps={{ "data-testid": "env-vars-import-submit" }}
+      onCancel={onClose} onOk={submit} destroyOnHidden>
+      <Space direction="vertical" size={10} style={{ width: "100%" }}>
+        <Typography.Text type="secondary">
+          支持「导出变量 CSV / JSON」生成的两格式：CSV 表头 name,type,value,config（config 为类型选项的
+          JSON 串）；JSON 为 {"{"}format:"testpilot-env-vars","variables":[...]{"}"}。同名变量覆盖草稿，
+          导入后需点「保存环境」才落库。
+        </Typography.Text>
+        <Input.TextArea data-testid="env-vars-import-text" rows={10} value={text} spellCheck={false}
+          className="tp-mono" placeholder={"name,type,value,config\ntoken,constant,abc,"}
+          onChange={(e) => setText(e.target.value)} />
+        {error && <Alert type="error" showIcon message={error} data-testid="env-vars-import-error" />}
+      </Space>
+    </ModalShell>
+  );
+}
+
 /** 域名设置（MeterSphere「环境配置 → 域名设置」）：接口写相对路径时按模块就近拼主机。 */
 function DomainsTab({ rows, mods, failed, onChange }: {
   rows: Pair[];
@@ -1197,7 +1564,7 @@ function DomainsTab({ rows, mods, failed, onChange }: {
   );
 }
 
-const HTTP_FIELDS: { key: keyof DraftHttp; label: string; desc: string }[] = [
+const HTTP_FIELDS: { key: Exclude<keyof DraftHttp, "conditions">; label: string; desc: string }[] = [
   { key: "follow_redirects", label: "跟随重定向", desc: "关（默认）时 3xx 原样返回，需要在断言里自己判 302/307" },
   { key: "verify_ssl", label: "校验证书", desc: "关掉可跑自签名/内网 HTTPS；关掉即不再验证对端身份" },
   { key: "http2", label: "启用 HTTP/2", desc: "需要服务端支持 h2；本机已安装 h2 依赖" },
@@ -1205,6 +1572,10 @@ const HTTP_FIELDS: { key: keyof DraftHttp; label: string; desc: string }[] = [
 ];
 
 function HttpTab({ value, onChange }: { value: DraftHttp; onChange: (v: DraftHttp) => void }) {
+  const issues = httpConditionIssues(value.conditions);
+  const writeCond = (i: number, patch: Partial<DraftHttpCondition>) =>
+    onChange({ ...value, conditions: value.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const tri = (v: boolean | null) => (v === null ? "" : v ? "true" : "false");
   return (
     <Space direction="vertical" style={{ width: "100%" }} size={10}>
       {HTTP_FIELDS.map((f) => (
@@ -1217,8 +1588,69 @@ function HttpTab({ value, onChange }: { value: DraftHttp; onChange: (v: DraftHtt
           </div>
         </div>
       ))}
+      <div className="tp-formgroup">
+        <div className="tp-formgroup-head">HTTP 条件表（命中条件切换本次请求的配置）</div>
+        <Space direction="vertical" style={{ width: "100%" }} size={8}>
+          {value.conditions.map((c, i) => (
+            <div key={i} data-testid={"env-http-cond-row-" + i}
+              style={{ border: "1px solid var(--tp-split)", borderRadius: 6, padding: 8 }}>
+              <Space wrap size={6}>
+                <Select size="small" style={{ width: 130 }} value={c.match}
+                  data-testid={"env-http-cond-" + i + "-match"} options={HTTP_COND_MATCHES}
+                  onChange={(m) => writeCond(i, { match: m as HttpCondMatch })} />
+                <Input size="small" style={{ width: 240 }} placeholder={c.match === "all" ? "（全部请求，无需值）" : "要匹配的路径或 URL"}
+                  disabled={c.match === "all"} value={c.value}
+                  data-testid={"env-http-cond-" + i + "-value"}
+                  onChange={(e) => writeCond(i, { value: e.target.value })} />
+                <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                  data-testid={"env-http-cond-" + i + "-del"}
+                  onClick={() => onChange({ ...value, conditions: value.conditions.filter((_, j) => j !== i) })} />
+              </Space>
+              <div style={{ marginTop: 6 }}>
+                <Typography.Text type="secondary" className="tp-text-sm">命中时覆盖请求头（同名覆盖）</Typography.Text>
+                <PairTable idPrefix={"env-http-cond-" + i + "-hdr"} rows={c.headers}
+                  onChange={(rows) => writeCond(i, { headers: rows })}
+                  ro={false} kPh="头名，如 X-Tenant" vPh="值，可写 ${var}" />
+              </div>
+              <Space wrap size={12} style={{ marginTop: 6 }}>
+                {HTTP_OVERRIDE_KEYS.map((k) => (
+                  <Space key={k} size={4}>
+                    <Typography.Text className="tp-text-sm">{HTTP_OVERRIDE_LABELS[k]}</Typography.Text>
+                    <Select size="small" style={{ width: 118 }}
+                      data-testid={"env-http-cond-" + i + "-ov-" + k}
+                      value={tri(c.overrides[k])}
+                      options={[
+                        { value: "", label: "跟随环境" },
+                        { value: "true", label: "本次开启" },
+                        { value: "false", label: "本次关闭" },
+                      ]}
+                      onChange={(v) => writeCond(i, {
+                        overrides: { ...c.overrides, [k]: v === "" ? null : v === "true" },
+                      })} />
+                  </Space>
+                ))}
+              </Space>
+            </div>
+          ))}
+          <Button size="small" type="dashed" block icon={<PlusOutlined />} data-testid="env-http-cond-add"
+            disabled={value.conditions.length >= 50}
+            onClick={() => onChange({ ...value, conditions: [...value.conditions, blankHttpCondition()] })}>
+            添加条件（最多 50 条）
+          </Button>
+          {issues.length > 0 && (
+            <div data-testid="env-http-cond-issues">
+              {issues.map((msg) => (
+                <Typography.Text key={msg} type="danger" className="tp-text-sm" style={{ display: "block" }}>
+                  {msg}
+                </Typography.Text>
+              ))}
+            </div>
+          )}
+        </Space>
+      </div>
       <Typography.Text type="secondary" className="tp-text-sm">
-        默认值与本站此前的执行行为一致；不配任何一项时请求结果不会变。
+        条件按顺序取第一条命中，按请求最终 URL 判定（路径包含 / 路径等于 / URL 包含 / 全部）；
+        未配条件时请求行为与此前一致。按模块匹配不在支持范围内（执行核看不到模块 id）。
       </Typography.Text>
     </Space>
   );
@@ -1247,6 +1679,10 @@ function FakeErrorTab({ value, onChange }: {
       <Typography.Text type="secondary" className="tp-text-sm">
         规则库在「执行配置 → 误报库」维护；命中的规则名会记进运行详情，报告里能查凭哪条规则免的罪。
         请求本身没发出去（连接失败/超时）时没有可比对的响应，不会被免成误报。
+      </Typography.Text>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        与 MeterSphere 字段对应：本页总开关等价 useErrorCode，后两条分别等价 higherThanError /
+        higherThanSuccess；旧环境配置里顶层写 useErrorCode / higherThan* 也会被兼容读取。
       </Typography.Text>
     </Space>
   );
@@ -1486,12 +1922,43 @@ function CertificateTab({ projectId, value, onChange }: {
   );
 }
 
-function DatabasesTab({ rows, onChange }: {
+function DatabasesTab({ rows, onChange, projectId, envId, canManage }: {
   rows: DraftDatabase[];
   onChange: (rows: DraftDatabase[]) => void;
+  projectId: string;
+  envId: string | null;
+  canManage: boolean;
 }) {
-  const write = (i: number, p: Partial<DraftDatabase>) =>
+  const [checking, setChecking] = useState<string | null>(null);
+  const [results, setResults] = useState<Record<string, {
+    ok: boolean; message: string | null; elapsed_ms: number;
+  }>>({});
+  const write = (i: number, p: Partial<DraftDatabase>) => {
+    const id = rows[i].id;
+    setResults((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     onChange(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  };
+  async function check(row: DraftDatabase): Promise<void> {
+    if (!envId) return;
+    setChecking(row.id);
+    try {
+      const out = await post<{ ok: boolean; message: string | null; elapsed_ms: number }>(
+        "/envs/" + encodeURIComponent(envId) + "/database-check",
+        { project_id: projectId, env_id: envId, db_id: row.id });
+      setResults((prev) => ({ ...prev, [row.id]: out }));
+    } catch (e) {
+      setResults((prev) => ({ ...prev, [row.id]: {
+        ok: false, elapsed_ms: 0, message: e instanceof Error ? e.message : "连接校验请求失败",
+      } }));
+    } finally {
+      setChecking(null);
+    }
+  }
   return (
     <Space direction="vertical" size={10} style={{ width: "100%" }}>
       {rows.map((r, i) => (
@@ -1529,9 +1996,26 @@ function DatabasesTab({ rows, onChange }: {
           <InputNumber size="small" style={{ width: 120 }} min={1} max={600000} placeholder="连接超时"
             addonAfter="ms" data-testid={"env-db-timeout-" + i} value={r.connect_timeout_ms}
             onChange={(v) => write(i, { connect_timeout_ms: v == null ? null : Number(v) })} />
+          {canManage && (
+            <Tooltip title={!envId
+              ? "先保存环境再测试连接（未保存环境没有可校验的服务端配置）"
+              : "用已保存的配置测试连接（未保存的修改不生效）"}>
+              <Button size="small" data-testid={"env-db-check-" + i}
+                loading={checking === r.id} disabled={!envId || !r.id.trim()}
+                onClick={() => void check(r)}>测试连接</Button>
+            </Tooltip>
+          )}
           <Button size="small" type="text" danger icon={<DeleteOutlined />}
             data-testid={"env-db-del-" + i}
             onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+          {results[r.id] && (
+            <Typography.Text className="tp-text-sm" data-testid={"env-db-check-result-" + i}
+              type={results[r.id].ok ? "success" : "danger"}>
+              {results[r.id].ok
+                ? `连接成功（${results[r.id].elapsed_ms} ms）`
+                : `连接失败：${results[r.id].message ?? "未返回原因"}`}
+            </Typography.Text>
+          )}
         </Space>
       ))}
       <Button size="small" type="dashed" block icon={<PlusOutlined />}

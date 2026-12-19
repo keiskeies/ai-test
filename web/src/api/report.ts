@@ -49,6 +49,16 @@ export interface ReportStepSummary {
   row_no: number;
   pass_rows: number | null;
   total_rows: number | null;
+  /** 0140：导出模板的逐步骤明细字段（后端从 run_step_result.detail 现算，兼容可选）。
+   *  存量报告/归档报告缺 detail 时为空；导出画「—」不编。 */
+  request_method?: string | null;
+  request_url?: string | null;
+  request_summary?: string | null;
+  request_size?: number | null;
+  response_status?: number | null;
+  response_size?: number | null;
+  assertions_total?: number | null;
+  assertions_passed?: number | null;
 }
 
 /** D682 ⑤「标记为已知问题」（S-1）：这一步这一次的失败，人已经认过了。

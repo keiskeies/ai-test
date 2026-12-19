@@ -83,8 +83,34 @@ def _scn_vis(ctx):
 # 失败率词表：分子/分母各是什么，与页面文案一字对应（词表真源在此一处，前端不重抄）。
 _FAIL_STATUSES = ("failed", "error")
 _RATE_DENOM_STATUSES = ("passed", "failed", "error")
+# 0140：首页「周执行次数」的窗口长度。MS 首页仪表盘的 executed_times_in_week 固定是
+# 「近一周」（ApiCaseDashboard.vue / ScenarioDashboard.vue 的文案），与页面顶部的统计窗口
+# 天数筛选（1/7/30/90）是两根轴；这里取自然日 7 天，与窗口缺省 7 对齐但不受它影响。
+_WEEK_DAYS = 7
+# 0140：算「执行过」的终态集合。fake_error 也代表这次真的跑完了（误报是结论不是未执行），
+# 所以计入 executed；但通过数只认 passed（误报不是通过）。失败率段仍按既有三值口径，
+# 不把 fake_error 拉进分子/分母（同 D325/scenario `_pass_rates` 的裁定）。
+_EXECUTED_STATUSES = ("passed", "failed", "error", "fake_error")
 # 最近更新清单的上限（total 按全量报、items 裁到这条线，track FAILED_ITEM_LIMIT 同纪律）。
 _RECENT_LIMIT = 50
+
+# 0140：深度仪表盘口径（前端原样上屏，不重抄公式）。每条都以真实表/谓词为准：
+_DEEP_ENTITY_NOTE = (
+    "执行率＝有至少一次已结束（passed/failed/error/fake_error）非调试运行的对象数 ÷ 对象总数；"
+    "通过率＝最近一次已结束运行状态为 passed 的对象数 ÷ 对象总数（同 MS 首页口径）；"
+    "周执行次数＝近 " + str(_WEEK_DAYS) + " 天已结束非调试运行条数；分母为 0 不画率（—）"
+)
+_DEEP_SCHEDULE_NOTE = (
+    "场景定时任务统计：任务总数/已启用取 schedule_task(subject_type=scenario) 且主体在当前"
+    "场景默认视图内（选版本时按版本收窄）；周执行次数＝近 " + str(_WEEK_DAYS) + " 天 "
+    "trigger=schedule 的场景已结束运行条数；通过率＝passed ÷ (passed+failed+error)"
+    "（全量定时运行，误报不计入分母；分母为 0 画—）"
+)
+_DEEP_STATUS_NOTE = "按接口定义默认视图同源行集的状态分组计数（draft/complete 原码）"
+_DEEP_PROTOCOL_NOTE = (
+    "按接口定义默认视图同源行集按协议分组；覆盖率＝该协议下有用例的接口 ÷ 该协议接口数；"
+    "缺 api:case:read 时覆盖率不可见（—）"
+)
 
 
 def _no_perm(perm: str) -> HomeSectionState:
@@ -181,6 +207,60 @@ class HomeFailRateBlock(BaseModel):
     note: str = ("分母＝窗口内 passed+failed+error（非 debug）；fake_error/cancelled 不计入分子分母")
 
 
+class HomeEntityStats(BaseModel):
+    """0140：用例/场景的周执行、执行率、通过率（分母为 0 或缺权限时全 None → 画「—」）。"""
+
+    state: HomeSectionState = HomeSectionState()
+    total: int | None = None
+    executed: int | None = None
+    executed_rate: float | None = None
+    passed: int | None = None
+    pass_rate: float | None = None
+    runs_week: int | None = None
+    week_days: int = _WEEK_DAYS
+    note: str = _DEEP_ENTITY_NOTE
+
+
+class HomeScenarioScheduleStats(BaseModel):
+    """0140：场景定时任务统计（已启用/停用、近 7 天定时运行次数、定时运行通过率）。"""
+
+    state: HomeSectionState = HomeSectionState()
+    total: int | None = None
+    enabled: int | None = None
+    disabled: int | None = None
+    runs_week: int | None = None
+    terminal: int | None = None
+    passed: int | None = None
+    pass_rate: float | None = None
+    week_days: int = _WEEK_DAYS
+    note: str = _DEEP_SCHEDULE_NOTE
+
+
+class HomeStatusStat(BaseModel):
+    status: str
+    count: int
+
+
+class HomeProtocolStat(BaseModel):
+    protocol: str
+    definitions: int
+    completed: int
+    covered: int | None = None
+    coverage_rate: float | None = None
+
+
+class ApiHomeDeepOut(BaseModel):
+    """0140：接口首页深度仪表盘（独立成块，老响应缺 `deep` 时前端整块兜底不崩）。"""
+
+    case_stats: HomeEntityStats = HomeEntityStats()
+    scenario_stats: HomeEntityStats = HomeEntityStats()
+    scenario_schedule: HomeScenarioScheduleStats = HomeScenarioScheduleStats()
+    definition_statuses: list[HomeStatusStat] = []
+    definition_protocols: list[HomeProtocolStat] = []
+    status_note: str = _DEEP_STATUS_NOTE
+    protocol_note: str = _DEEP_PROTOCOL_NOTE
+
+
 class ApiHomeOut(BaseModel):
     state: HomeSectionState = HomeSectionState()      # counts 段（api:case:read 缺位时点名）
     definitions: int = 0
@@ -201,6 +281,9 @@ class ApiHomeOut(BaseModel):
     # 那段缺 api:run:read 时会提前 return，排它后面就是「缺执行位时连定时任务也看不见」，
     # 两件事没有权限关系。
     schedules: HomeScheduleBlock = HomeScheduleBlock()
+    # 0140：深度仪表盘（用例/场景执行统计、场景定时统计、状态/协议分布）。单独成块：老响应
+    # 没有这个键时前端只少一段，不崩整页（schedules 同款的兼容纪律）。
+    deep: ApiHomeDeepOut | None = None
     fail_rate: HomeFailRateBlock = HomeFailRateBlock()
 
 
@@ -208,6 +291,82 @@ def _iso(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
+
+
+async def _entity_run_stats(db, *, pid: str, subject_type: str, id_subq,
+                            total: int, since7: datetime) -> HomeEntityStats:
+    """0140：按对象当前行集聚合执行次数/执行率/通过率（口径见 `_DEEP_ENTITY_NOTE`）。
+
+    id_subq 是「当前筛选下该对象的 id」子查询（含可见性/版本收窄），所以删除对象的历史
+    运行不会把分子撑大——分子分母始终同一批对象。
+    """
+    base = [
+        _RUN_RECORD.c.project_id == pid,
+        _RUN_RECORD.c.subject_type == subject_type,
+        _RUN_RECORD.c.trigger != "debug",
+        _RUN_RECORD.c.subject_id.in_(id_subq),
+    ]
+    runs_week = int((await db.execute(
+        select(func.count()).select_from(_RUN_RECORD).where(
+            *base, _RUN_RECORD.c.created_at >= since7,
+            _RUN_RECORD.c.status.in_(_EXECUTED_STATUSES))
+    )).scalar_one())
+    if total <= 0:
+        return HomeEntityStats(total=total, executed=0, executed_rate=None,
+                               passed=0, pass_rate=None, runs_week=runs_week)
+    rows = (await db.execute(
+        select(_RUN_RECORD.c.subject_id, _RUN_RECORD.c.status)
+        .where(*base, _RUN_RECORD.c.status.in_(_EXECUTED_STATUSES))
+        .order_by(_RUN_RECORD.c.created_at.desc(), _RUN_RECORD.c.id.desc())
+    )).all()
+    latest: dict[str, str] = {}
+    for sid, st in rows:
+        key = str(sid)
+        if key not in latest:
+            latest[key] = str(st)
+    executed = len(latest)
+    passed = sum(1 for st in latest.values() if st == "passed")
+    return HomeEntityStats(
+        total=total, executed=executed, executed_rate=executed / total,
+        passed=passed, pass_rate=passed / total, runs_week=runs_week)
+
+
+async def _scenario_schedule_stats(db, *, pid: str, scen_id_subq, since7: datetime
+                                   ) -> HomeScenarioScheduleStats:
+    """0140：场景定时任务统计（口径见 `_DEEP_SCHEDULE_NOTE`）。"""
+    sbase = [
+        _SCHEDULE_TASK.c.project_id == pid,
+        _SCHEDULE_TASK.c.subject_type == "scenario",
+        _SCHEDULE_TASK.c.subject_id.in_(scen_id_subq),
+    ]
+    total = int((await db.execute(
+        select(func.count()).select_from(_SCHEDULE_TASK).where(*sbase))).scalar_one())
+    enabled = int((await db.execute(
+        select(func.count()).select_from(_SCHEDULE_TASK).where(
+            *sbase, _SCHEDULE_TASK.c.enabled == 1))).scalar_one())
+    rbase = [
+        _RUN_RECORD.c.project_id == pid,
+        _RUN_RECORD.c.subject_type == "scenario",
+        _RUN_RECORD.c.subject_id.in_(scen_id_subq),
+        _RUN_RECORD.c.trigger == "schedule",
+    ]
+    runs_week = int((await db.execute(
+        select(func.count()).select_from(_RUN_RECORD).where(
+            *rbase, _RUN_RECORD.c.created_at >= since7,
+            _RUN_RECORD.c.status.in_(_EXECUTED_STATUSES))
+    )).scalar_one())
+    rows = (await db.execute(
+        select(_RUN_RECORD.c.status, func.count())
+        .where(*rbase, _RUN_RECORD.c.status.in_(_RATE_DENOM_STATUSES))
+        .group_by(_RUN_RECORD.c.status)
+    )).all()
+    by = {str(st): int(n) for st, n in rows}
+    terminal = sum(by.values())
+    passed = int(by.get("passed", 0))
+    return HomeScenarioScheduleStats(
+        total=total, enabled=enabled, disabled=total - enabled, runs_week=runs_week,
+        terminal=terminal, passed=passed,
+        pass_rate=(passed / terminal) if terminal > 0 else None)
 
 
 @service(
@@ -224,6 +383,8 @@ async def api_home_summary(payload: HomeIn, ctx) -> ApiHomeOut:
     db = ctx.db
     pid = payload.project_id
     out = ApiHomeOut()
+    deep = ApiHomeDeepOut()
+    now = datetime.now(UTC)
 
     # ── counts：定义数只吃进门位；用例/场景各吃自己的读位（缺位=None + 点名，不是 0）──
     # 每格 where 与对应列表服务的默认谓词逐字同列（同源红线，见文件头 _COUNT_NOTES）。
@@ -247,34 +408,111 @@ async def api_home_summary(payload: HomeIn, ctx) -> ApiHomeOut:
     )).scalar_one())
     if out.definitions > 0:
         out.completion_rate = out.completed / out.definitions
+
+    # 0140：定义状态/协议分布（同一定义行集；协议覆盖率的分子取「有正常可见用例」的定义）
+    status_rows = (await db.execute(
+        select(ApiDefinition.status, func.count())
+        .where(*def_clauses).group_by(ApiDefinition.status)
+        .order_by(ApiDefinition.status)
+    )).all()
+    deep.definition_statuses = [
+        HomeStatusStat(status=str(st), count=int(n)) for st, n in status_rows]
+    proto_rows = (await db.execute(
+        select(ApiDefinition.protocol, ApiDefinition.status, func.count())
+        .where(*def_clauses)
+        .group_by(ApiDefinition.protocol, ApiDefinition.status)
+        .order_by(ApiDefinition.protocol)
+    )).all()
+    proto_map: dict[str, dict[str, int]] = {}
+    for proto, st, n in proto_rows:
+        rec = proto_map.setdefault(str(proto), {"definitions": 0, "completed": 0})
+        rec["definitions"] += int(n)
+        if str(st) == "complete":
+            rec["completed"] += int(n)
+
     case_clauses: list[Any] = [
         ApiCase.project_id == pid, ApiCase.status == "normal", _vis(ApiCase, ctx)]
     if ver:
         case_clauses.append(ApiCase.version_id == ver)
+    case_def_subq = None
     if match_perm(ctx.perms, "api:case:read"):
         out.cases = int((await db.execute(
             select(func.count()).select_from(ApiCase).where(*case_clauses)
         )).scalar_one())
-        case_def_ids = select(ApiCase.definition_id).where(*case_clauses)
+        case_def_subq = select(ApiCase.definition_id).where(*case_clauses)
         out.covered_definitions = int((await db.execute(
             select(func.count()).select_from(ApiDefinition).where(
-                *def_clauses, ApiDefinition.id.in_(case_def_ids))
+                *def_clauses, ApiDefinition.id.in_(case_def_subq))
         )).scalar_one())
         if out.definitions > 0:
             out.coverage_rate = out.covered_definitions / out.definitions
+        covered_proto_rows = (await db.execute(
+            select(ApiDefinition.protocol, func.count())
+            .where(*def_clauses, ApiDefinition.id.in_(case_def_subq))
+            .group_by(ApiDefinition.protocol)
+        )).all()
+        covered_proto = {str(p): int(n) for p, n in covered_proto_rows}
+        deep.definition_protocols = [
+            HomeProtocolStat(
+                protocol=proto, definitions=rec["definitions"],
+                completed=rec["completed"], covered=covered_proto.get(proto, 0),
+                coverage_rate=(covered_proto.get(proto, 0) / rec["definitions"]
+                               if rec["definitions"] > 0 else None))
+            for proto, rec in sorted(proto_map.items())
+        ]
     else:
         out.state = _no_perm("api:case:read")
         out.coverage_note = _no_perm("api:case:read").detail or "缺 api:case:read"
+        # 缺 api:case:read：分布仍可给出「接口数/完成数」，覆盖率格诚实留空（None → —）。
+        deep.definition_protocols = [
+            HomeProtocolStat(
+                protocol=proto, definitions=rec["definitions"],
+                completed=rec["completed"], covered=None, coverage_rate=None)
+            for proto, rec in sorted(proto_map.items())
+        ]
+    scn_clauses: list[Any] = [
+        _SCENARIO.c.project_id == pid, _SCENARIO.c.status == "normal", _scn_vis(ctx)]
+    if ver:
+        scn_clauses.append(_SCENARIO.c.version_id == ver)
+    scn_id_subq = select(_SCENARIO.c.id).where(*scn_clauses)
     if match_perm(ctx.perms, "scenario:read"):
-        scn_clauses: list[Any] = [
-            _SCENARIO.c.project_id == pid, _SCENARIO.c.status == "normal", _scn_vis(ctx)]
-        if ver:
-            scn_clauses.append(_SCENARIO.c.version_id == ver)
         out.scenarios = int((await db.execute(
             select(func.count()).select_from(_SCENARIO).where(*scn_clauses)
         )).scalar_one())
     else:
         out.scenarios_note = _no_perm("scenario:read").detail or "缺 scenario:read"
+
+    # ── 0140 deep：用例/场景执行统计、场景定时统计（各自读位缺位 → 该段降级点名）──
+    since7 = window_start_utc(now, days=_WEEK_DAYS)
+    if not match_perm(ctx.perms, "api:case:read"):
+        deep.case_stats.state = _no_perm("api:case:read")
+    elif not match_perm(ctx.perms, "api:run:read"):
+        deep.case_stats.state = _no_perm("api:run:read")
+    else:
+        deep.case_stats = await _entity_run_stats(
+            db, pid=pid, subject_type="api_case",
+            id_subq=select(ApiCase.id).where(*case_clauses),
+            total=int(out.cases or 0), since7=since7)
+
+    if not match_perm(ctx.perms, "scenario:read"):
+        deep.scenario_stats.state = _no_perm("scenario:read")
+    elif not match_perm(ctx.perms, "api:run:read"):
+        deep.scenario_stats.state = _no_perm("api:run:read")
+    else:
+        deep.scenario_stats = await _entity_run_stats(
+            db, pid=pid, subject_type="scenario", id_subq=scn_id_subq,
+            total=int(out.scenarios or 0), since7=since7)
+
+    if not match_perm(ctx.perms, "schedule:task:read"):
+        deep.scenario_schedule.state = _no_perm("schedule:task:read")
+    elif not match_perm(ctx.perms, "scenario:read"):
+        deep.scenario_schedule.state = _no_perm("scenario:read")
+    elif not match_perm(ctx.perms, "api:run:read"):
+        deep.scenario_schedule.state = _no_perm("api:run:read")
+    else:
+        deep.scenario_schedule = await _scenario_schedule_stats(
+            db, pid=pid, scen_id_subq=scn_id_subq, since7=since7)
+    out.deep = deep
 
     # ── recent：更新时间↓（更新时间是列表可筛列 API_LIST_FILTER，排序真相是 id——
     #    UUID 无时间序，所以这里用时间降序是「最近更新」这一格的专属尺，注明于此）──
