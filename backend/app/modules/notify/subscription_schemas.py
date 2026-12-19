@@ -80,6 +80,40 @@ class SubscriptionPreviewOut(BaseModel):
     markdown: str
     # 明说这是示例：预览正文里的编号/标题/人名全是编的演示数据，不是库里的真对象。
     sample: bool = True
+    # 0132：本次渲染是否用了项目自定义模板（true = 来自 notify_subscription_template）。
+    custom: bool = False
+
+
+class SubscriptionTemplateListIn(BaseModel):
+    project_id: str
+
+
+class SubscriptionTemplateOut(BaseModel):
+    id: str
+    project_id: str
+    object_type: str
+    event: str
+    title: str | None = None
+    content: str
+    updated_at: str | None = None
+
+
+class SubscriptionTemplateListOut(BaseModel):
+    items: list[SubscriptionTemplateOut] = Field(default_factory=list)
+    variables: list[dict[str, str]] = Field(default_factory=list)
+
+
+class SubscriptionTemplateUpsertIn(BaseModel):
+    project_id: str
+    object_type: str = "DEFECT"
+    event: str
+    title: str | None = Field(default=None, max_length=200)
+    content: str = Field(min_length=1, max_length=5000)
+
+
+class SubscriptionTemplateDeleteIn(BaseModel):
+    project_id: str
+    template_id: str
 
 
 class SubscriptionTestSendIn(BaseModel):

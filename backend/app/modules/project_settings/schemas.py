@@ -52,6 +52,10 @@ class FakeErrorListIn(BaseModel):
     project_id: str
     keyword: str | None = Field(default=None, max_length=200)
     enabled_only: bool = False
+    # 0132：分页（MS ErrorReportLibraryList 有分页）。不传 current/size = 沿用旧的全量返回
+    # （存量调用方与测试不需要改），传了就按页取并在 total 里给服务端口径的总数。
+    current: int | None = Field(default=None, ge=1)
+    size: int | None = Field(default=None, ge=1, le=200)
 
 
 class FakeErrorGetIn(BaseModel):
@@ -63,10 +67,12 @@ class FakeErrorCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
     pattern: str = Field(min_length=1, max_length=500)
+    error_code: str | None = Field(default=None, max_length=64)
     subject: str = Field(default="any", pattern=SUBJECT_PATTERN)
     match_type: str = Field(default="contains", pattern=MATCH_TYPE_PATTERN)
     description: str | None = None
     enabled: bool = True
+    status: str = Field(default="EDIT", pattern="^(EDIT|SENDED)$")
 
 
 class FakeErrorUpdateIn(BaseModel):
@@ -74,15 +80,27 @@ class FakeErrorUpdateIn(BaseModel):
     rule_id: str
     name: str | None = Field(default=None, min_length=1, max_length=200)
     pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    error_code: str | None = Field(default=None, max_length=64)
     subject: str | None = Field(default=None, pattern=SUBJECT_PATTERN)
     match_type: str | None = Field(default=None, pattern=MATCH_TYPE_PATTERN)
     description: str | None = None
     enabled: bool | None = None
+    status: str | None = Field(default=None, pattern="^(EDIT|SENDED)$")
 
 
 class FakeErrorDeleteIn(BaseModel):
     project_id: str
     rule_id: str
+
+
+class FakeErrorBatchDeleteIn(BaseModel):
+    project_id: str
+    rule_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class FakeErrorBatchDeleteOut(BaseModel):
+    ok: bool = True
+    affected: int = 0
 
 
 class FakeErrorRulesIn(BaseModel):
@@ -114,17 +132,68 @@ class FakeErrorOut(BaseModel):
     project_id: str
     name: str
     pattern: str
+    error_code: str | None = None
     subject: str = "any"
     match_type: str
     description: str | None = None
     enabled: bool = True
+    status: str = "EDIT"
     created_by: str | None = None
+    created_by_name: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
 
 class FakeErrorListOut(BaseModel):
     items: list[FakeErrorOut] = []
+    # total 只在服务端能给出时出现（分页/全量都有；未拿到总数时不画数字）。
+    total: int | None = None
+    current: int | None = None
+    size: int | None = None
+
+
+# ══════════ 项目应用配置（0132）══════════
+class AppConfigListIn(BaseModel):
+    project_id: str
+
+
+class AppConfigOptionOut(BaseModel):
+    value: str
+    label: str
+
+
+class AppConfigItemOut(BaseModel):
+    key: str
+    ms_key: str
+    group: str
+    label: str
+    kind: str
+    description: str
+    default: Any = None
+    value: Any = None
+    options: list[AppConfigOptionOut] = []
+    min: int | None = None
+    max: int | None = None
+
+
+class AppConfigListOut(BaseModel):
+    items: list[AppConfigItemOut] = []
+
+
+class AppConfigUpdateIn(BaseModel):
+    project_id: str
+    key: str = Field(min_length=1, max_length=64)
+    value: Any
+
+
+class AppConfigGetIn(BaseModel):
+    project_id: str
+    key: str = Field(min_length=1, max_length=64)
+
+
+class AppConfigValueOut(BaseModel):
+    key: str
+    value: Any = None
 
 
 # ══════════ 公共脚本 ══════════
@@ -259,3 +328,24 @@ class ScriptDebugOut(BaseModel):
     logs: list[str] = Field(default_factory=list)
     error: str | None = None
     truncated: bool = False
+
+
+class ScriptTemplateOut(BaseModel):
+    key: str
+    name: str
+    category: str
+    language: str
+    description: str
+    content: str
+
+
+class ScriptTemplateListOut(BaseModel):
+    items: list[ScriptTemplateOut] = []
+
+
+class ScriptDraftDebugIn(BaseModel):
+    """编辑器里未保存草稿的测试运行（MS EditFunction 的「测试」按钮先跑再存）。"""
+    project_id: str
+    language: str = Field(default="python", max_length=24)
+    content: str = Field(min_length=1, max_length=200_000)
+    ctx_vars: dict[str, Any] = Field(default_factory=dict)

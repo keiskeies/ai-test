@@ -10,7 +10,8 @@
 // 本页不画「版本」本身的内容（用例/场景），只做这层容器：那是各资产页的版本列。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Descriptions, Input, Modal, Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Descriptions, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+  message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -24,7 +25,9 @@ import { useAuth } from "../auth/store";
 import ProjectScopePicker from "../components/ProjectScopePicker";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
-import { versionApi, type ProjectVersion, type VersionStatus, type VersionUsage } from "../api/version";
+import {
+  versionApi, type ProjectVersion, type VersionDeleteCheck, type VersionStatus, type VersionUsage,
+} from "../api/version";
 import { fmtTime } from "../shared/timefmt";
 import { refreshVersionOptions } from "../shared/versionOptions";
 import { ListPager } from "../shared/listPagination";
@@ -94,7 +97,7 @@ function VersionModal({ open, projectId, editing, onClose, onSaved }: {
     setErr(null);
   }, [open, editing]);
 
-  async function submit(): Promise<void> {
+  async function submit(createAnother = false): Promise<void> {
     if (!name.trim()) { message.warning("版本名称必填"); return; }
     const s = timeFromLocalInput(startTime);
     const e = timeFromLocalInput(endTime);
@@ -121,7 +124,15 @@ function VersionModal({ open, projectId, editing, onClose, onSaved }: {
         });
       }
       message.success("已保存");
-      onSaved(); onClose();
+      onSaved();
+      if (createAnother) {
+        // 「保存并新建」：保留弹窗继续录下一条，日期与名称清空（状态/最新沿用上次选择）。
+        setName(""); setDescription("");
+        setPublishTime(""); setStartTime(""); setEndTime("");
+        setErr(null);
+      } else {
+        onClose();
+      }
     } catch (e2) {
       setErr(e2 instanceof ApiErr ? e2.message : "保存失败");
     } finally { setBusy(false); }
@@ -129,8 +140,17 @@ function VersionModal({ open, projectId, editing, onClose, onSaved }: {
 
   return (
     <ModalShell open={open} onCancel={onClose} centered size="md" title={editing ? "编辑版本" : "新建版本"}
-      okText="保存" cancelText="取消" okButtonProps={{ loading: busy, "data-testid": "version-save" }}
-      onOk={() => void submit()}>
+      footer={(
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          {!editing && (
+            <Button loading={busy} data-testid="version-save-new"
+              onClick={() => void submit(true)}>保存并新建</Button>
+          )}
+          <Button type="primary" loading={busy} data-testid="version-save"
+            onClick={() => void submit(false)}>保存</Button>
+        </Space>
+      )}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
         <div>
           <Typography.Text strong>版本名称</Typography.Text>
@@ -201,6 +221,10 @@ function VersionsWorkbench() {
   const [size, setSize] = useState(20);
   const [keyword, setKeyword] = useState("");
   const [includeClosed, setIncludeClosed] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<"all" | VersionStatus>("all");
+  const [createUser, setCreateUser] = useState("");
+  const [sortField, setSortField] = useState("created_at");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [enabled, setEnabled] = useState(true);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -210,7 +234,8 @@ function VersionsWorkbench() {
   // 勾选列全站统一（ui/useRowSelect.tsx）。resetKey 只读筛选状态、不含页码：翻页不清选择。
   const sel = useRowSelect<ProjectVersion>({
     rows, getId: (r) => r.id, total, testIdPrefix: "version",
-    resetKey: pid + "|" + keyword + "|" + includeClosed,
+    resetKey: pid + "|" + keyword + "|" + includeClosed + "|" + statusFilter + "|"
+      + createUser + "|" + sortField + "|" + sortDir,
   });
   const [batchBusy, setBatchBusy] = useState(false);
 
@@ -218,14 +243,19 @@ function VersionsWorkbench() {
     setLoading(true); setErr(null);
     try {
       const [page, en] = await Promise.all([
-        versionApi.list(pid, { keyword: keyword.trim(), include_closed: includeClosed, current, size }),
+        versionApi.list(pid, {
+          keyword: keyword.trim(), include_closed: includeClosed, current, size,
+          status: statusFilter === "all" ? undefined : statusFilter,
+          create_user: createUser.trim() || undefined,
+          order_by: sortField, order_dir: sortDir,
+        }),
         versionApi.enableGet(pid),
       ]);
       setRows(page.items); setTotal(page.total ?? null); setEnabled(en.enabled);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "版本加载失败");
     } finally { setLoading(false); }
-  }, [pid, keyword, includeClosed, current, size]);
+  }, [pid, keyword, includeClosed, statusFilter, createUser, sortField, sortDir, current, size]);
   useEffect(() => { void load(); }, [load]);
 
   /**
@@ -262,13 +292,37 @@ function VersionsWorkbench() {
     }
   }
 
-  // 二确从 Popconfirm 换成 Modal.confirm：动作收进 ⋯ 之后，菜单浮层里再嵌一层气泡会两层
-  // 弹层抢焦点。文案照旧——标题点名版本，正文分清「最新版不可删」与「被引用会被拒」两种后果。
-  function confirmRemove(row: ProjectVersion): void {
+  // 删除前预检（0132 对齐 MS checkForDelete）：先问后端这一版能不能删，
+  // 最新版/被引用/只读等在 confirm 之前就把原因摊开；预检接口本身挂了不拦人，
+  // 仍按原口径进二确、由删除动作的 409 兜底（诚实：不拿「预检没取到」冒充「可以删」）。
+  async function confirmRemove(row: ProjectVersion): Promise<void> {
+    let check: VersionDeleteCheck | null = null;
+    try {
+      const out = await versionApi.deleteCheck(row.id, pid);
+      if (out && typeof out.can_delete === "boolean") check = out;
+    } catch { /* 预检失败不阻断，删除时的后端硬拦仍是最终判据 */ }
+    if (check && !check.can_delete) {
+      const blockers = (check.blockers ?? []).join("；");
+      Modal.warning({
+        centered: true,
+        title: "版本「" + row.name + "」现在不能删除",
+        content: blockers || (check.latest
+          ? "最新版本不能删除：先把别的版本设为最新"
+          : "仍被资产引用，请先改绑到别的版本。"),
+        okText: "知道了",
+      });
+      return;
+    }
+    const usage = check?.usage;
+    const usageTotal = usage ? (usage.total ?? 0) : 0;
     Modal.confirm({
       centered: true,
       title: "删除版本「" + row.name + "」？",
-      content: row.latest ? "最新版本不能删除：先把别的版本设为最新" : "不可回退；仍被资产引用时会被拒绝",
+      content: row.latest
+        ? "最新版本不能删除：先把别的版本设为最新"
+        : usageTotal > 0
+          ? "不可回退；这一版目前仍被 " + usageTotal + " 项资产引用，删除会被拒绝：" + usageText(usage!)
+          : "不可回退；仍被资产引用时会被拒绝",
       okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
       onOk: () => void remove(row),
     });
@@ -331,6 +385,30 @@ function VersionsWorkbench() {
               onChange={(v) => { setIncludeClosed(v); setCurrent(1); }} />
             <Typography.Text>显示已关闭</Typography.Text>
           </Space>
+          <Select style={{ width: 120 }} data-testid="version-filter-status" value={statusFilter}
+            onChange={(v) => { setStatusFilter(v); setCurrent(1); }}
+            options={[
+              { value: "all", label: "全部状态" },
+              { value: "open", label: "未关闭" },
+              { value: "closed", label: "已关闭" },
+            ]} />
+          <Input style={{ width: 150 }} data-testid="version-filter-creator" allowClear
+            placeholder="创建人 user id" value={createUser}
+            onChange={(e) => { setCreateUser(e.target.value); setCurrent(1); }} />
+          <Select style={{ width: 140 }} data-testid="version-sort-field" value={sortField}
+            onChange={(v) => { setSortField(v); setCurrent(1); }}
+            options={[
+              { value: "created_at", label: "按创建时间" },
+              { value: "name", label: "按名称" },
+              { value: "status", label: "按状态" },
+              { value: "publish_time", label: "按发布时间" },
+              { value: "start_time", label: "按开始时间" },
+              { value: "end_time", label: "按结束时间" },
+              { value: "create_user", label: "按创建人" },
+            ]} />
+          <Select style={{ width: 90 }} data-testid="version-sort-dir" value={sortDir}
+            onChange={(v) => { setSortDir(v); setCurrent(1); }}
+            options={[{ value: "desc", label: "降序" }, { value: "asc", label: "升序" }]} />
           <Tooltip title="关闭后，资产表单不再显示版本下拉（已有版本数据保留）">
             <Space size={6}>
               <Switch data-testid="version-enable" checked={enabled} disabled={!canUpdate}
@@ -370,7 +448,9 @@ function VersionsWorkbench() {
               : canCreate ? "还没有版本" : "还没有版本（你没有新建权限）"}
             primary={keyword.trim() || !includeClosed ? (
               <Button size="small" data-testid="version-empty-clear"
-                onClick={() => { setKeyword(""); setIncludeClosed(true); }}>清除筛选</Button>
+                onClick={() => {
+                  setKeyword(""); setIncludeClosed(true); setStatusFilter("all"); setCreateUser("");
+                }}>清除筛选</Button>
             ) : canCreate ? (
               <Button type="primary" icon={<PlusOutlined />} data-testid="version-new-empty"
                 onClick={() => setModal({ editing: null })}>新建版本</Button>
@@ -383,8 +463,36 @@ function VersionsWorkbench() {
               <Typography.Text strong>{v}</Typography.Text>
               {r.latest && <Tag color="blue">最新</Tag>}
             </Space>) },
-          { title: "状态", dataIndex: "status", width: 100,
-            render: (v: VersionStatus) => <Tag color={STATUS_META[v]?.color}>{STATUS_META[v]?.label ?? v}</Tag> },
+          { title: "状态", dataIndex: "status", width: 160,
+            render: (v: VersionStatus, r) => (
+              <Space size={6}>
+                <Switch size="small" data-testid={"version-status-" + r.id} checked={v === "open"}
+                  disabled={!canUpdate}
+                  onChange={async (checked) => {
+                    try {
+                      await versionApi.update(r.id, {
+                        project_id: pid, version_id: r.id, status: checked ? "open" : "closed",
+                      });
+                      message.success(checked ? "已设为未关闭" : "已关闭");
+                      await afterMutate();
+                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "状态保存失败"); }
+                  }} />
+                <Tag color={STATUS_META[v]?.color}>{STATUS_META[v]?.label ?? v}</Tag>
+              </Space>) },
+          { title: "最新版", key: "latest", width: 96,
+            render: (_: unknown, r: ProjectVersion) => (
+              <Tooltip title={r.latest ? "当前最新版（把别的版本设为最新即可切换）" : "设为最新版本"}>
+                <Switch size="small" data-testid={"version-latest-" + r.id} checked={r.latest}
+                  disabled={!canUpdate || r.latest}
+                  onChange={async (checked) => {
+                    if (!checked) return;
+                    try {
+                      await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
+                      message.success("已设为最新版本");
+                      await afterMutate();
+                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
+                  }} />
+              </Tooltip>) },
           { title: "说明", dataIndex: "description", ellipsis: true,
             render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
           { title: "引用资产", dataIndex: "usage_count", width: 100,
@@ -395,6 +503,12 @@ function VersionsWorkbench() {
                     setUsageFor({ row: r, usage: await versionApi.usage(r.id, pid) });
                   } catch (e) { message.error(e instanceof ApiErr ? e.message : "查询失败"); }
                 }}>{v}</Button>) },
+          { title: "发布时间", dataIndex: "publish_time", width: 150,
+            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
+          { title: "开始时间", dataIndex: "start_time", width: 150,
+            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
+          { title: "结束时间", dataIndex: "end_time", width: 150,
+            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
           { title: "创建人", dataIndex: "create_user_name", width: 110,
             render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
           { title: "创建时间", dataIndex: "created_at", width: 170,
@@ -420,7 +534,7 @@ function VersionsWorkbench() {
                 ...(canDelete ? [{
                   key: "del", label: r.latest ? "删除（最新版不可删）" : "删除",
                   disabled: r.latest, danger: true, separatorBefore: true,
-                  testId: "version-delete-" + r.name, onClick: () => confirmRemove(r),
+                  testId: "version-delete-" + r.name, onClick: () => void confirmRemove(r),
                 }] : []),
               ]} />) },
         ]} />

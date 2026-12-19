@@ -249,3 +249,74 @@ def render_object_event(payload: Mapping[str, Any]) -> str:
                      + str(OBJECT_LIST_CAP) + " 条）")
     return "\n".join(lines)
 
+
+# ══════════ 自定义消息模板（0132）══════════
+# 可用占位符清单：界面「插入变量」与渲染上下文共用这一份；新增一个键必须同时改
+# custom_context 与前端 notifySubscription.ts 的 CUSTOM_TEMPLATE_VARIABLES（测试对表）。
+CUSTOM_VARIABLES: tuple[dict[str, str], ...] = (
+    {"key": "object_label", "label": "对象名称（缺陷/功能用例/测试计划）"},
+    {"key": "event_label", "label": "事件名称"},
+    {"key": "operator_name", "label": "操作人"},
+    {"key": "receiver_names", "label": "通知给（接收人列表）"},
+    {"key": "count", "label": "对象条数"},
+    {"key": "num", "label": "首个对象编号"},
+    {"key": "title", "label": "首个对象标题"},
+    {"key": "status", "label": "首个对象当前状态"},
+    {"key": "from_status", "label": "状态变更前"},
+    {"key": "comment", "label": "评论摘要"},
+    {"key": "assignee", "label": "承办人"},
+    {"key": "detail_path", "label": "详情相对路径"},
+)
+
+
+def custom_context(payload: Mapping[str, Any]) -> dict[str, str]:
+    """自定义模板渲染上下文：只用 payload 白名单字段拼，不补读、不编值。"""
+    object_type = str(payload.get("object_type") or "")
+    event = str(payload.get("event") or "")
+    items = [d for d in (payload.get("objects") or []) if isinstance(d, Mapping)]
+    first = items[0] if items else {}
+    names = [str(n) for n in (payload.get("receiver_names") or []) if n]
+    path = DETAIL_PATH.get(object_type) or ""
+    item_id = str(first.get("id") or "")
+    return {
+        "object_label": OBJECT_LABEL.get(object_type, object_type),
+        "event_label": (EVENT_LABEL.get(object_type) or {}).get(event, event),
+        "operator_name": str(payload.get("operator_name") or ""),
+        "receiver_names": "、".join(names),
+        "count": str(len(items)),
+        "num": "" if first.get("num") is None else str(first.get("num")),
+        "title": str(first.get("title") or ""),
+        "status": str(first.get("status_name") or ""),
+        "from_status": str(first.get("from_status_name") or ""),
+        "comment": _fmt_excerpt(str(first.get("comment") or "")) if first.get("comment") else "",
+        "assignee": str(first.get("assignee_name") or ""),
+        "detail_path": (path + item_id) if (path and item_id) else "",
+    }
+
+
+def custom_template_name_ok(title: str | None, content: str) -> str | None:
+    """校验自定义模板必填项；返回 None = 通过，否则返回错误文案。"""
+    if not (content or "").strip():
+        return "模板正文不能为空"
+    if title is not None and len(title) > 200:
+        return "模板标题最长 200 字符"
+    if len(content) > 5000:
+        return "模板正文最长 5000 字符"
+    return None
+
+
+def _fill_custom(text: str, ctx: Mapping[str, str]) -> str:
+    out = text
+    for k, v in ctx.items():
+        out = out.replace("{" + k + "}", v)
+    return out
+
+
+def render_custom(title: str | None, content: str, payload: Mapping[str, Any]) -> str:
+    """自定义模板渲染：标题 + 正文，占位符纯替换，未知占位符原样保留。"""
+    ctx = custom_context(payload)
+    parts: list[str] = []
+    if title and title.strip():
+        parts.append(_fill_custom(title, ctx))
+    parts.append(_fill_custom(content, ctx))
+    return "\n\n".join(p for p in parts if p)

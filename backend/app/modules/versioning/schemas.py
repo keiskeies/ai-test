@@ -49,10 +49,19 @@ class VersionUpdateIn(BaseModel):
         return v
 
 
+VERSION_SORT_FIELDS: tuple[str, ...] = (
+    "name", "status", "publish_time", "start_time", "end_time", "created_at", "create_user")
+
+
 class VersionListIn(BaseModel):
     project_id: str
     keyword: str | None = Field(default=None, max_length=100)
     include_closed: bool = True
+    # 0132（MS MxProjectVersion 列筛选/排序）：状态筛选 + 创建人筛选 + 排序列/方向。
+    status: str | None = Field(default=None, pattern="^(open|closed)$")
+    create_user: str | None = Field(default=None, max_length=36)
+    order_by: str = Field(default="created_at", pattern="^(" + "|".join(VERSION_SORT_FIELDS) + ")$")
+    order_dir: str = Field(default="desc", pattern="^(asc|desc)$")
     current: int = Field(default=1, ge=1)
     size: int = Field(default=50, ge=1, le=200)
 
@@ -82,6 +91,16 @@ class VersionGetIn(BaseModel):
 class VersionDeleteIn(BaseModel):
     project_id: str
     version_id: str
+
+
+class VersionDeleteCheckOut(BaseModel):
+    """删除前预检（MS MxProjectVersion checkForDelete）：把会拦删除的两条原因先摊开。"""
+    version_id: str
+    can_delete: bool = True
+    latest: bool = False
+    in_use: bool = False
+    blockers: list[str] = Field(default_factory=list)
+    usage: VersionUsageOut | None = None
 
 
 class VersionUsageOut(BaseModel):

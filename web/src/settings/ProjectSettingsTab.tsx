@@ -1,11 +1,11 @@
-// 项目设置 · 应用开关与误报库（D199）。
+// 项目设置 · 应用开关 / 应用级配置 / 误报库（D199 + 0132 对齐 MS）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import {
-  projectSettingsApi, type ApplicationItem, type FakeErrorRule,
+  projectSettingsApi, type AppConfigItem, type ApplicationItem, type FakeErrorRule,
 } from "../api/projectSettings";
 import { ApiErr } from "../api/client";
 // D325：误报规则的两轴词表与后端 pattern 同源（fakeErrorVocab.test.ts 从源码对表），
@@ -18,6 +18,10 @@ import {
 // 否则管理员切完开关要刷新页面才看见菜单变——那会让人以为开关没生效。
 import { primeProjectApp, type AppFlagKey } from "../shared/projectApps";
 import { can } from "../auth/perms";
+import { fmtTime } from "../shared/timefmt";
+import { ListPager } from "../shared/listPagination";
+import { useRowSelect } from "../ui/useRowSelect";
+import { BatchMenuProvider, rowSelBatch } from "../ui/batchMenu";
 import EnvGroupsPanel from "./EnvGroupsPanel";
 import ScriptsPanel from "./ScriptsPanel";
 import RowActions from "../ui/RowActions";
@@ -32,6 +36,7 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
 }) {
   const [name, setName] = useState("");
   const [pattern, setPattern] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   const [subject, setSubject] = useState<FakeErrorSubjectKey>("any");
   const [matchType, setMatchType] = useState<FakeErrorMatchTypeKey>("contains");
   const [description, setDescription] = useState("");
@@ -42,6 +47,7 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
   useEffect(() => {
     if (!open) return;
     setName(editing?.name ?? ""); setPattern(editing?.pattern ?? "");
+    setErrorCode(editing?.error_code ?? "");
     // 库里存着词表外的值时（后端加了值但本页还没跟上）回落默认值提交，
     // 但表格那侧仍渲染原文——表单这里必须有合法值才谈得上保存。
     setSubject(editing && editing.subject in FAKE_ERROR_SUBJECTS
@@ -56,15 +62,16 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
     if (!name.trim() || !pattern.trim()) { message.warning("名称与匹配串必填"); return; }
     setBusy(true); setErr(null);
     try {
+      const code = errorCode.trim() || null;
       if (editing) {
         await projectSettingsApi.updateFakeError(projectId, editing.id, {
-          name: name.trim(), pattern: pattern.trim(), subject, match_type: matchType,
-          description, enabled,
+          name: name.trim(), pattern: pattern.trim(), error_code: code,
+          subject, match_type: matchType, description, enabled,
         });
       } else {
         await projectSettingsApi.createFakeError({
           project_id: projectId, name: name.trim(), pattern: pattern.trim(),
-          subject, match_type: matchType, description, enabled,
+          error_code: code, subject, match_type: matchType, description, enabled,
         });
       }
       message.success(editing ? "已保存" : "规则已创建");
@@ -82,6 +89,11 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
         <div>
           <Typography.Text strong>名称</Typography.Text>
           <Input data-testid="fe-name" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div>
+          <Typography.Text strong>错误码（errorCode，可空）</Typography.Text>
+          <Input data-testid="fe-error-code" maxLength={64} value={errorCode}
+            placeholder="如 API_UNREACHABLE" onChange={(e) => setErrorCode(e.target.value)} />
         </div>
         <Space size={12} wrap>
           <div>
@@ -121,6 +133,93 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
   );
 }
 
+const CONFIG_GROUP_ORDER = ["测试跟踪", "接口测试", "UI 测试", "性能测试", "我的工作台"];
+
+function AppConfigSection({ projectId, canUpdate, items, error, onChanged }: {
+  projectId: string;
+  canUpdate: boolean;
+  items: AppConfigItem[];
+  error: string | null;
+  onChanged: (key: string, value: AppConfigItem) => void;
+}) {
+  if (error) {
+    return (
+      <Alert type="error" showIcon data-testid="appcfg-error" style={{ marginBottom: 16 }}
+        message="项目应用配置没取到" description={error} />
+    );
+  }
+  if (items.length === 0) return null;
+  const groups = Array.from(new Set(items.map((x) => x.group))).sort(
+    (a, b) => (CONFIG_GROUP_ORDER.indexOf(a) + 1 || 99) - (CONFIG_GROUP_ORDER.indexOf(b) + 1 || 99));
+
+  async function save(item: AppConfigItem, value: unknown): Promise<void> {
+    try {
+      const out = await projectSettingsApi.updateAppConfig(projectId, item.key, value);
+      onChanged(item.key, out);
+      message.success("已更新");
+    } catch { /* toast 由 client 弹 */ }
+  }
+
+  return (
+    <div data-testid="appcfg-section" style={{ marginBottom: 16 }}>
+      <Space style={{ marginBottom: 8 }}>
+        <Typography.Title level={5} style={{ margin: 0 }}>应用配置</Typography.Title>
+        <Typography.Text type="secondary" className="tp-text-sm">
+          清理表达式 / 分享有效期 / 评审人 / 快捷菜单 / TCP Mock 端口 / 资源池 / 工作台规则
+        </Typography.Text>
+      </Space>
+      <Space direction="vertical" size={10} style={{ width: "100%" }}>
+        {groups.map((g) => (
+          <div key={g} className="tp-card" style={{ padding: 12 }}>
+            <Typography.Text strong>{g}</Typography.Text>
+            <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
+              {items.filter((x) => x.group === g).map((item) => (
+                <Space key={item.key} size={10} wrap data-testid={"appcfg-row-" + item.key}>
+                  <Typography.Text style={{ minWidth: 160 }}>{item.label}</Typography.Text>
+                  {item.kind === "bool" && (
+                    <Switch data-testid={"appcfg-" + item.key} checked={Boolean(item.value)}
+                      disabled={!canUpdate}
+                      onChange={(v) => void save(item, v)} />
+                  )}
+                  {item.kind === "int" && (
+                    <InputNumber data-testid={"appcfg-" + item.key}
+                      min={item.min ?? undefined} max={item.max ?? undefined}
+                      disabled={!canUpdate} value={typeof item.value === "number" ? item.value : 0}
+                      onChange={(v) => { if (typeof v === "number") void save(item, v); }} />
+                  )}
+                  {item.kind === "text" && (
+                    <Input data-testid={"appcfg-" + item.key} style={{ width: 260 }}
+                      disabled={!canUpdate} defaultValue={String(item.value ?? "")}
+                      key={item.key + ":" + String(item.value ?? "")}
+                      onBlur={(e) => {
+                        const v = e.target.value;
+                        if (v !== (item.value ?? "")) void save(item, v);
+                      }} />
+                  )}
+                  {item.kind === "enum" && (
+                    <Select data-testid={"appcfg-" + item.key} style={{ width: 160 }}
+                      disabled={!canUpdate} value={String(item.value ?? "")}
+                      onChange={(v) => void save(item, v)} options={item.options} />
+                  )}
+                  {item.kind === "members" && (
+                    <Select mode="tags" data-testid={"appcfg-" + item.key} style={{ minWidth: 260 }}
+                      disabled={!canUpdate}
+                      value={Array.isArray(item.value) ? (item.value as string[]) : []}
+                      onChange={(v) => void save(item, v)}
+                      placeholder="项目成员 user id（回车添加）" open={false} suffixIcon={null} />
+                  )}
+                  {item.value !== item.default && <Tag color="blue">已覆盖</Tag>}
+                  <Typography.Text type="secondary" className="tp-text-sm">{item.description}</Typography.Text>
+                </Space>
+              ))}
+            </Space>
+          </div>
+        ))}
+      </Space>
+    </div>
+  );
+}
+
 export default function ProjectSettingsTab({ projectId, perms, canSaveView, canDeleteView }: {
   projectId: string;
   /**
@@ -156,7 +255,11 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
   const canUpdateScripts = can(perms, "project:script:update");
   const canDeleteScripts = can(perms, "project:script:delete");
   const [apps, setApps] = useState<ApplicationItem[]>([]);
+  const [configs, setConfigs] = useState<AppConfigItem[]>([]);
+  const [configError, setConfigError] = useState<string | null>(null);
   const [rules, setRules] = useState<FakeErrorRule[]>([]);
+  const [rulesTotal, setRulesTotal] = useState<number | null>(null);
+  const [rulePage, setRulePage] = useState({ current: 1, size: 10 });
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [kw, setKw] = useState("");
@@ -167,17 +270,30 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
     try {
       const [a, r] = await Promise.all([
         projectSettingsApi.applications(projectId),
-        projectSettingsApi.fakeErrors(projectId, kw || undefined),
+        projectSettingsApi.fakeErrors(projectId, kw || undefined, false, rulePage),
       ]);
       setApps(a.items); setRules(r.items);
+      setRulesTotal(typeof r.total === "number" ? r.total : null);
       // 本页读到的就是最新的一份，顺手刷进壳的缓存：侧栏不必再拉一次，
       // 也不会出现「设置页刚拉到 false、壳还拿着上一轮的 true」。
       for (const item of a.items) primeProjectApp(item.key as AppFlagKey, item.enabled);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "项目设置加载失败");
     } finally { setLoading(false); }
-  }, [projectId, kw]);
+  }, [projectId, kw, rulePage]);
   useEffect(() => { void load(); }, [load]);
+
+  // 应用配置是独立一路：读不到只把这一块打成如实的错误提示，不拖垮开关与误报库。
+  const loadConfigs = useCallback(async () => {
+    setConfigError(null);
+    try {
+      setConfigs((await projectSettingsApi.appConfigs(projectId)).items);
+    } catch (e) {
+      setConfigs([]);
+      setConfigError(e instanceof ApiErr ? e.message : "项目应用配置加载失败");
+    }
+  }, [projectId]);
+  useEffect(() => { void loadConfigs(); }, [loadConfigs]);
 
   // 删除没有二次确认——误报库原有口径（规则是可回填的配置行），本次只把它从行内挪进 ⋯。
   async function remove(r: FakeErrorRule): Promise<void> {
@@ -186,7 +302,47 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
     await load();
   }
 
+  async function toggleRule(r: FakeErrorRule, enabled: boolean): Promise<void> {
+    try {
+      const out = await projectSettingsApi.updateFakeError(projectId, r.id, { enabled });
+      setRules((prev) => prev.map((x) => (x.id === r.id ? out : x)));
+    } catch { /* toast */ }
+  }
+
   const groups = Array.from(new Set(apps.map((a) => a.group)));
+
+  const sel = useRowSelect<FakeErrorRule>({
+    rows: rules, getId: (r) => r.id, total: rulesTotal, testIdPrefix: "fe",
+    resetKey: projectId + "|" + kw + "|" + rulePage.current + "|" + rulePage.size,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  function batchRemove(): void {
+    const targets = rules.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 条误报规则？",
+      content: "平台下发（SENDED）的规则会被后端拒绝，整批不会部分生效。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const out = await projectSettingsApi.batchDeleteFakeErrors(
+            projectId, targets.map((r) => r.id));
+          message.success("已删除 " + out.affected + " 条");
+          sel.clear();
+          await load();
+        } catch { /* toast */ } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  const batchMenu = rowSelBatch(sel.bulk,
+    canDeleteFakeErrors
+      ? [{ key: "delete", label: "批量删除", danger: true, testId: "fe-batch-delete",
+        onClick: batchRemove }]
+      : [], "fe-batch-bar", batchBusy);
 
   return (
     <div data-testid="project-settings-tab">
@@ -194,7 +350,8 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
       <Space style={{ marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>应用开关</Typography.Title>
         <Tooltip title="刷新">
-          <Button size="small" icon={<ReloadOutlined />} aria-label="刷新" onClick={() => void load()} />
+          <Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+            onClick={() => { void load(); void loadConfigs(); }} />
         </Tooltip>
       </Space>
       <Space direction="vertical" size={10} style={{ width: "100%", marginBottom: 16 }}>
@@ -225,19 +382,33 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
         ))}
       </Space>
 
+      <AppConfigSection projectId={projectId} canUpdate={canUpdateApps}
+        items={configs} error={configError}
+        onChanged={(key, out) => setConfigs((prev) => prev.map((x) => (x.key === key ? out : x)))} />
+
       <Space style={{ marginBottom: 8 }} wrap>
         <Typography.Title level={5} style={{ margin: 0 }}>误报库</Typography.Title>
         {canCreateFakeErrors && (
           <Button size="small" icon={<PlusOutlined />} data-testid="fe-new"
             onClick={() => setModal({ editing: null })}>新建规则</Button>
         )}
-        <Input.Search allowClear placeholder="名称/匹配串" style={{ width: 220 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        <Input.Search allowClear placeholder="名称/匹配串/错误码" style={{ width: 220 }} value={kw}
+          onChange={(e) => setKw(e.target.value)}
+          onSearch={() => { setRulePage((p) => ({ ...p, current: 1 })); void load(); }} />
+        {rulesTotal !== null && (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="fe-total">
+            共 {rulesTotal} 条
+          </Typography.Text>
+        )}
       </Space>
+      <BatchMenuProvider value={batchMenu}>
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={rules}
+        rowSelection={sel.rowSelection} data-testid="fe-table"
         locale={{ emptyText: "还没有误报规则" }}
         columns={[
           { title: "名称", dataIndex: "name" },
+          { title: "错误码", dataIndex: "error_code", width: 140,
+            render: (v: string | null | undefined) => v || "—" },
           { title: "匹配", key: "m", render: (_, r) => (
             <Space size={6}>
               <Tag>{fakeErrorLabel(FAKE_ERROR_SUBJECTS, r.subject)}</Tag>
@@ -245,23 +416,43 @@ export default function ProjectSettingsTab({ projectId, perms, canSaveView, canD
               <Typography.Text code>{r.pattern}</Typography.Text>
             </Space>) },
           { title: "说明", dataIndex: "description", ellipsis: true },
-          { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
-            ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
+          { title: "状态", dataIndex: "status", width: 90,
+            render: (v: string | undefined) => (v ?? "EDIT") === "SENDED"
+              ? <Tag color="purple">SENDED</Tag> : <Tag>EDIT</Tag> },
+          { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r) => (
+            <Switch size="small" data-testid={"fe-enabled-" + r.id} checked={v}
+              disabled={!canUpdateFakeErrors || (r.status ?? "EDIT") === "SENDED"}
+              onChange={(checked) => void toggleRule(r, checked)} />) },
+          { title: "创建人", dataIndex: "created_by_name", width: 110,
+            render: (v: string | null | undefined) => v || "—" },
+          { title: "创建时间", dataIndex: "created_at", width: 150,
+            render: (v: string | null | undefined) => fmtTime(v, { seconds: false }) ?? "—" },
           // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
           // 整列门禁是「update ∨ delete」两位之一（原先借来的 canUpdate 里根本不含这两位）：
           // 两位都没有的人这里什么都不画，只有 delete 位的人仍该够得着删除。
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdateFakeErrors || canDeleteFakeErrors) && (
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => {
+            const sended = (r.status ?? "EDIT") === "SENDED";
+            return (canUpdateFakeErrors || canDeleteFakeErrors) && (
             <RowActions testId="fe-row-actions"
               primary={canUpdateFakeErrors
-                ? { label: "编辑", testId: "fe-edit", onClick: () => setModal({ editing: r }) }
+                ? { label: "编辑", testId: "fe-edit", disabled: sended,
+                  onClick: () => setModal({ editing: r }) }
                 : undefined}
               items={canDeleteFakeErrors ? [{
-                key: "del", label: "删除", testId: "fe-del", danger: true,
+                key: "del", label: sended ? "删除（SENDED 不可删）" : "删除", testId: "fe-del",
+                disabled: sended, danger: true,
                 // 分隔线画在「修改 → 危险」之间；没有上面的主操作时它是一道孤线，所以跟着走。
                 separatorBefore: canUpdateFakeErrors,
                 onClick: () => void remove(r),
-              }] : []} />) },
+              }] : []} />);
+          } },
         ]} />
+      </BatchMenuProvider>
+      <div className="tp-panel-foot">
+        <ListPager current={rulePage.current} pageSize={rulePage.size} total={rulesTotal}
+          onPage={(c) => setRulePage((p) => ({ ...p, current: c }))}
+          onPageSize={(n) => setRulePage({ current: 1, size: n })} />
+      </div>
 
       <FakeErrorModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />

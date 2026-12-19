@@ -27,6 +27,16 @@ export type ScriptRow = {
   updated_at: string | null;
 };
 
+/** 0132：脚本内置模板（MS EditFunction 的 ScriptNavMenu 模版插入）。 */
+export type ScriptTemplate = {
+  key: string;
+  name: string;
+  category: string;
+  language: string;
+  description: string;
+  content: string;
+};
+
 /** D639 P1：公共脚本调试运行结果（受限沙箱 exec 的回包）。 */
 export type ScriptDebugResult = {
   ok: boolean;
@@ -74,6 +84,13 @@ export const projectAssetsApi = {
                                      content?: string; enabled?: boolean;
                                      tags?: string[] }) =>
     patch<ScriptRow>("/public-scripts/" + enc(id), { ...body, script_id: id }),
+  /** 0132：脚本内置模板列表。 */
+  scriptTemplates: (projectId: string) =>
+    get<{ items: ScriptTemplate[] }>("/public-script-templates" + qs({ project_id: projectId })),
+  /** 0132：调试运行编辑器草稿（未保存内容；仅 Python 沙箱）。 */
+  debugDraft: (body: { project_id: string; language: string; content: string;
+                       ctx_vars?: Record<string, unknown> }) =>
+    post<ScriptDebugResult>("/public-scripts/debug-draft", body),
   /** D639 P1：调试运行（喂输入变量 → 看变量增量/日志/错误；不落库）。 */
   debugScript: (id: string, body: { project_id: string; ctx_vars?: Record<string, unknown> }) =>
     post<ScriptDebugResult>("/public-scripts/" + enc(id) + "/debug",

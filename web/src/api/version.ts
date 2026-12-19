@@ -53,6 +53,15 @@ export type VersionOverview = {
   live_total: number;
 };
 
+export type VersionDeleteCheck = {
+  version_id: string;
+  can_delete: boolean;
+  latest: boolean;
+  in_use: boolean;
+  blockers: string[];
+  usage: VersionUsage | null;
+};
+
 /** VersionOptionOut：资产表单/列表筛选用的下拉项（只含 open）。 */
 export type VersionOption = { id: string; name: string; latest: boolean };
 
@@ -98,7 +107,9 @@ function qs(o: Record<string, unknown>): string {
 
 export const versionApi = {
   list: (projectId: string,
-         opts: { keyword?: string; include_closed?: boolean; current?: number; size?: number } = {}) =>
+         opts: { keyword?: string; include_closed?: boolean; status?: VersionStatus;
+                 create_user?: string; order_by?: string; order_dir?: "asc" | "desc";
+                 current?: number; size?: number } = {}) =>
     get<Page<ProjectVersion>>("/project-versions?" + qs({ project_id: projectId, ...opts }), { silent: true }),
 
   get: (versionId: string, projectId: string) =>
@@ -122,6 +133,11 @@ export const versionApi = {
 
   usage: (versionId: string, projectId: string) =>
     get<VersionUsage>("/project-versions/" + enc(versionId) + "/usage?project_id=" + enc(projectId)),
+
+  /** 0132：删除前预检（最新版/被引用会拦，先摊开原因与用量）。 */
+  deleteCheck: (versionId: string, projectId: string) =>
+    get<VersionDeleteCheck>("/project-versions/" + enc(versionId) + "/delete-check?project_id="
+      + enc(projectId)),
 
   /** 下拉选项：只回 open 版本（closed 是历史，不该出现在新资产的表单里）。
    *

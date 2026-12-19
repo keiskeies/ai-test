@@ -22,8 +22,12 @@ from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, n
 
 STATUS_NORMAL = "normal"
 STATUS_RECYCLED = "recycled"
-TARGET_TYPES: tuple[str, ...] = ("bug", "functional_case")
+# 0132：附件/关联目标扩到跨用例类型（MS FileAssociationType：API/CASE/SCENARIO/TEST_CASE，
+# 加上本仓的缺陷与性能用例）。存量行只有 bug/functional_case，新值只扩不缩。
+TARGET_TYPES: tuple[str, ...] = (
+    "bug", "functional_case", "api_definition", "api_case", "scenario", "perf_case")
 LINK_ROLES: tuple[str, ...] = ("attachment", "richtext")
+MODULE_TYPES: tuple[str, ...] = ("folder", "repository")
 
 
 class FileBlob(Base):
@@ -54,6 +58,15 @@ class FileFolder(ProjectScopedMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL)
+    # 0132（MS FileModuleDialog / FileModule）：模块类型 = 普通目录 / Git 仓库。
+    # repository_token 用 core.security.enc_key 加密落库，出参只给 has_repository_token，
+    # 绝不回显明文（与 notify_channel config 同口径）。
+    module_type: Mapped[str] = mapped_column(String(16), nullable=False, default="folder",
+                                             server_default="folder")
+    repository_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    repository_username: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    repository_token: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    repository_desc: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class FileEntry(ProjectScopedMixin, TimestampMixin, Base):
@@ -75,6 +88,13 @@ class FileEntry(ProjectScopedMixin, TimestampMixin, Base):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # 0132：JAR 加载开关（MS FileMetadata.loadJar；公共脚本引擎加载 JAR 的资格位）与
+    # Git 来源元数据（分支/仓库内路径/commitId/commitMessage；非 Git 来源一律 NULL）。
+    load_jar: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    git_branch: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    git_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    git_commit_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    git_commit_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class FileLink(Base):
@@ -95,3 +115,25 @@ class FileLink(Base):
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class FileCommit(TimestampMixin, Base):
+    """Git 仓库模块拉取下来的提交历史（0132）。
+
+    每次 pull 记录一条（同一 commit 不重复记）；`(project_id, folder_id, commit_id)` 唯一。
+    非 Git 来源的仓库没有行——不编造 commit。
+    """
+
+    __tablename__ = "file_commit"
+    __table_args__ = (
+        UniqueConstraint("project_id", "folder_id", "commit_id", name="uq_file_commit_folder_commit"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    folder_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    commit_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    author: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    committed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

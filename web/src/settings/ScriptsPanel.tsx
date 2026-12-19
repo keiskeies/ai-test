@@ -1,11 +1,11 @@
 // 公共脚本面板（D200 / C2）。D250：接 ListToolbar 三件套（高级搜索 / 视图 / 列设置）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Input, Select, Space, Switch, Table, Tabs, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
 import {
-  projectAssetsApi, type ScriptDebugResult, type ScriptRow,
+  projectAssetsApi, type ScriptDebugResult, type ScriptRow, type ScriptTemplate,
 } from "../api/projectAssets";
 import { ApiErr } from "../api/client";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -69,6 +69,13 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
   // D639 P1：标签（编辑/新建表单）。Select mode=tags 自由输入，逗号分隔提交。
   const [tags, setTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // 0132：脚本模板词表 + 编辑器草稿调试（代码/结果 Tabs；只有 Python 进沙箱）。
+  const [tpls, setTpls] = useState<ScriptTemplate[]>([]);
+  const [draftTab, setDraftTab] = useState("code");
+  const [draftInput, setDraftInput] = useState("");
+  const [draftResult, setDraftResult] = useState<ScriptDebugResult | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftErr, setDraftErr] = useState<string | null>(null);
   // D639 P1：调试运行。debugTarget 非空 = 调试弹窗开着。
   const [debugTarget, setDebugTarget] = useState<ScriptRow | null>(null);
   const [debugInput, setDebugInput] = useState("");
@@ -98,7 +105,35 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
     setLanguage(editing?.language ?? "python"); setContent(editing?.content ?? "");
     setEnabled(editing?.enabled ?? true);
     setTags(editing?.tags ?? []);
+    setDraftTab("code"); setDraftInput(""); setDraftResult(null); setDraftErr(null);
     setModal({ editing });
+    // 模板词表是读动作且可能失败：单独一路拉，取不到就只剩手写，不打断编辑。
+    void projectAssetsApi.scriptTemplates(projectId)
+      .then((r) => setTpls(r.items ?? []))
+      .catch(() => setTpls([]));
+  }
+
+  async function runDraft(): Promise<void> {
+    if (!content.trim()) { message.warning("脚本内容为空"); return; }
+    setDraftBusy(true); setDraftResult(null); setDraftErr(null);
+    try {
+      const out = await projectAssetsApi.debugDraft({
+        project_id: projectId, language, content, ctx_vars: parseDebugInput(draftInput),
+      });
+      setDraftResult(out);
+      setDraftTab("result");
+    } catch (e) {
+      setDraftErr(e instanceof ApiErr ? e.message : "草稿运行失败");
+      setDraftTab("result");
+    } finally { setDraftBusy(false); }
+  }
+
+  function applyTemplate(key: string): void {
+    const tpl = tpls.find((t) => t.key === key);
+    if (!tpl) return;
+    setContent(tpl.content);
+    if (LANGS.some((l) => l.value === tpl.language)) setLanguage(tpl.language);
+    message.success("已填入模板「" + tpl.name + "」");
   }
 
   async function submit(): Promise<void> {
@@ -269,8 +304,58 @@ export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelet
           <Select mode="tags" value={tags} style={{ width: "100%" }}
             placeholder="标签（回车添加，可多个）" onChange={setTags}
             tokenSeparators={[",", "，"]} open={false} suffixIcon={null} />
-          <Input.TextArea rows={14} value={content} style={{ fontFamily: "monospace" }}
-            placeholder="脚本内容" onChange={(e) => setContent(e.target.value)} />
+          <Space wrap size={8}>
+            <Select style={{ width: 240 }} data-testid="script-template-select"
+              placeholder="从脚本模板填入…" value={null}
+              onChange={(v: string) => applyTemplate(v)}
+              options={tpls.map((t) => ({ value: t.key, label: t.name + "（" + t.language + "）" }))} />
+            <Input style={{ width: 220 }} data-testid="script-draft-input"
+              placeholder="测试变量 key=value（可空，一行一个）"
+              value={draftInput} onChange={(e) => setDraftInput(e.target.value)} />
+            <Button data-testid="script-draft-run" loading={draftBusy}
+              onClick={() => void runDraft()}>测试</Button>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              沙箱仅支持 Python；其他语言点「测试」会如实报不支持。
+            </Typography.Text>
+          </Space>
+          <Tabs activeKey={draftTab} onChange={setDraftTab}
+            items={[
+              { key: "code", label: "代码", children: (
+                <Input.TextArea rows={14} value={content} style={{ fontFamily: "monospace" }}
+                  placeholder="脚本内容" onChange={(e) => setContent(e.target.value)} />
+              ) },
+              { key: "result", label: "结果", children: (
+                <div data-testid="script-draft-result">
+                  {draftErr && <Alert type="error" showIcon message={draftErr} />}
+                  {!draftErr && !draftResult && (
+                    <Typography.Text type="secondary" className="tp-text-sm">
+                      点「测试」后在这里看执行结果（未保存草稿，不落库）。
+                    </Typography.Text>
+                  )}
+                  {draftResult && (
+                    <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                      <Space>
+                        <Tag color={draftResult.ok ? "green" : "red"}>
+                          {draftResult.ok ? "执行成功" : "执行失败"}
+                        </Tag>
+                        {draftResult.truncated && <Tag>日志已截断</Tag>}
+                      </Space>
+                      {draftResult.error && <Alert type="error" showIcon message={draftResult.error} />}
+                      {draftResult.logs.length > 0 && (
+                        <Input.TextArea readOnly rows={Math.min(8, draftResult.logs.length)}
+                          style={{ fontFamily: "monospace" }}
+                          value={draftResult.logs.join("\n")} />
+                      )}
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        变量：{Object.keys(draftResult.vars).length === 0 ? "（无）"
+                          : Object.entries(draftResult.vars)
+                            .map(([k, v]) => k + " = " + JSON.stringify(v)).join("，")}
+                      </Typography.Text>
+                    </Space>
+                  )}
+                </div>
+              ) },
+            ]} />
         </Space>
       </ModalShell>
 

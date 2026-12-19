@@ -5,10 +5,11 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
-from app.modules.filelib.models import LINK_ROLES, TARGET_TYPES
+from app.modules.filelib.models import LINK_ROLES, MODULE_TYPES, TARGET_TYPES
 
 _TARGET_PATTERN = "^(" + "|".join(TARGET_TYPES) + ")$"
 _ROLE_PATTERN = "^(" + "|".join(LINK_ROLES) + ")$"
+_MODULE_TYPE_PATTERN = "^(" + "|".join(MODULE_TYPES) + ")$"
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -24,6 +25,12 @@ class FolderNode(BaseModel):
     name: str
     sort: int = 0
     status: str = "normal"
+    module_type: str = "folder"
+    repository_path: str | None = None
+    repository_username: str | None = None
+    repository_desc: str | None = None
+    # 明文 token 永不回显；只给「配没配」。
+    has_repository_token: bool = False
     file_count: int = 0
     children: list[FolderNode] = []
 
@@ -43,6 +50,11 @@ class FolderCreateIn(BaseModel):
     parent_id: str | None = None
     name: str = Field(min_length=1, max_length=200)
     sort: int = 0
+    module_type: str = Field(default="folder", pattern=_MODULE_TYPE_PATTERN)
+    repository_path: str | None = Field(default=None, max_length=500)
+    repository_username: str | None = Field(default=None, max_length=200)
+    repository_token: str | None = Field(default=None, max_length=1000)
+    repository_desc: str | None = None
 
 
 class FolderUpdateIn(BaseModel):
@@ -52,6 +64,15 @@ class FolderUpdateIn(BaseModel):
     sort: int | None = None
     parent_id: str | None = None
     parent_set: bool = False
+    module_type: str | None = Field(default=None, pattern=_MODULE_TYPE_PATTERN)
+    repository_path: str | None = Field(default=None, max_length=500)
+    repository_path_set: bool = False
+    repository_username: str | None = Field(default=None, max_length=200)
+    repository_username_set: bool = False
+    repository_token: str | None = Field(default=None, max_length=1000)
+    repository_token_set: bool = False
+    repository_desc: str | None = None
+    repository_desc_set: bool = False
 
 
 class FolderGetIn(BaseModel):
@@ -91,8 +112,14 @@ class FileEntryOut(BaseModel):
     is_latest: bool = True
     recycled: bool = False
     blob: FileBlobOut
+    load_jar: bool = False
+    git_branch: str | None = None
+    git_path: str | None = None
+    git_commit_id: str | None = None
+    git_commit_message: str | None = None
     created_by: str | None = None
     created_by_name: str | None = None
+    created_at: str | None = None
     updated_at: str | None = None
 
 
@@ -102,6 +129,8 @@ class FileListIn(BaseModel):
     unfiled_only: bool = False
     keyword: str | None = Field(default=None, max_length=255)
     recycled: bool = False
+    # 0132（MS MyFile 快捷节点）：只列我上传的文件。
+    mine: bool = False
     # D222：高级搜索条件组（JSON 串，形状见 shared/filter_registry）。与 folder_id /
     # unfiled_only / keyword / recycled 这些顶层轴并行 AND；None 或空串 = 没筛选。
     filter: str | None = None
@@ -133,6 +162,9 @@ class FileVersionOut(BaseModel):
     name: str
     size: int
     mime: str
+    git_branch: str | None = None
+    git_commit_id: str | None = None
+    git_commit_message: str | None = None
     created_by: str | None = None
     created_by_name: str | None = None
     created_at: str | None = None
@@ -156,10 +188,25 @@ class FileRelevanceCaseOut(BaseModel):
     如实带出 status 让前端显形，不静默过滤。"""
     link_id: str
     case_id: str
+    target_type: str = "functional_case"
     case_num: int | None = None
     case_name: str | None = None
     case_status: str | None = None
     file_version: int
+    file_commit_id: str | None = None
+
+
+class FileRelevancePullIn(BaseModel):
+    """PULL（MS case/version/update/{refId}）：把某文件根上旧版本的关联迁到最新版本。"""
+    project_id: str
+    file_id: str
+    target_types: list[str] = []
+
+
+class FileRelevancePullOut(BaseModel):
+    ok: bool = True
+    updated: int = 0
+    merged: int = 0
 
 
 class FileRelevanceCaseListOut(BaseModel):
@@ -174,6 +221,7 @@ class FileUpdateIn(BaseModel):
     tags: list[str] | None = None
     folder_id: str | None = None
     folder_set: bool = False
+    load_jar: bool | None = None
 
 
 class FilePurgeIn(BaseModel):
@@ -345,3 +393,58 @@ class BlobContentOut(BaseModel):
     content_b64: str
     size: int
 
+class FileZipIn(BaseModel):
+    """批量 ZIP 下载入参（MS /file/metadata/download/zip）。上限同批量口 200。"""
+    project_id: str
+    file_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+# ══════════ Git 仓库模块（0132）══════════
+class RepositoryConnectIn(BaseModel):
+    project_id: str
+    folder_id: str | None = None
+    repository_path: str | None = Field(default=None, max_length=500)
+    repository_username: str | None = Field(default=None, max_length=200)
+    repository_token: str | None = Field(default=None, max_length=1000)
+
+
+class RepositoryConnectOut(BaseModel):
+    ok: bool
+    branches: list[str] = []
+    message: str | None = None
+
+
+class RepositoryPullIn(BaseModel):
+    project_id: str
+    folder_id: str
+    branch: str | None = Field(default=None, max_length=200)
+    git_path: str | None = Field(default=None, max_length=500)
+
+
+class RepositoryPullOut(BaseModel):
+    ok: bool = True
+    folder_id: str
+    branch: str | None = None
+    commit_id: str | None = None
+    commit_message: str | None = None
+    imported: int = 0
+    updated: int = 0
+
+
+class RepositoryCommitListIn(BaseModel):
+    project_id: str
+    folder_id: str
+
+
+class RepositoryCommitOut(BaseModel):
+    id: str
+    folder_id: str
+    commit_id: str
+    message: str | None = None
+    author: str | None = None
+    committed_at: str | None = None
+    created_at: str | None = None
+
+
+class RepositoryCommitListOut(BaseModel):
+    items: list[RepositoryCommitOut] = []

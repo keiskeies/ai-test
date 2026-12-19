@@ -39,7 +39,12 @@ from typing import Any
 from sqlalchemy import bindparam, select, text
 
 from app.modules.notify import inbox_services, senders, template
-from app.modules.notify.models import RECEIVER_PLACEHOLDERS, NotifyChannel, NotifySubscription
+from app.modules.notify.models import (
+    RECEIVER_PLACEHOLDERS,
+    NotifyChannel,
+    NotifySubscription,
+    NotifySubscriptionTemplate,
+)
 from app.shared.utcnow import utc_now_iso
 
 # 接收人 token 认不出来的那些（非占位符且已不是成员）在回执里的点名键名。
@@ -305,8 +310,14 @@ async def _handle(db, project_id: str, object_type: str, event: str,
         await inbox_services.emit_inbox(
             db, project_id=project_id, object_type=object_type, event=event, items=rows,
             receiver_ids=user_ids, operator_id=operator_id, operator_name=operator_name)
-        md = template.render_object_event(
-            _build_payload(object_type, event, rows, operator_name, names))
+        custom = (await db.execute(select(NotifySubscriptionTemplate).where(
+            NotifySubscriptionTemplate.project_id == project_id,
+            NotifySubscriptionTemplate.object_type == object_type,
+            NotifySubscriptionTemplate.event == event))).scalar_one_or_none()
+        md = template.render_custom(custom.title, custom.content, _build_payload(
+            object_type, event, rows, operator_name, names)) if custom is not None \
+            else template.render_object_event(_build_payload(
+                object_type, event, rows, operator_name, names))
         for cid in _as_list(sub.channel_ids):
             receipt = {**base, "channel_id": cid}
             chan = (await db.execute(

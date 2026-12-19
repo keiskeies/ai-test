@@ -8,6 +8,11 @@ export type FolderNode = {
   name: string;
   sort: number;
   status: string;
+  module_type?: string;
+  repository_path?: string | null;
+  repository_username?: string | null;
+  repository_desc?: string | null;
+  has_repository_token?: boolean;
   file_count: number;
   children: FolderNode[];
 };
@@ -34,8 +39,14 @@ export type FileEntry = {
   is_latest: boolean;
   recycled: boolean;
   blob: FileBlob;
+  load_jar?: boolean;
+  git_branch?: string | null;
+  git_path?: string | null;
+  git_commit_id?: string | null;
+  git_commit_message?: string | null;
   created_by: string | null;
   created_by_name: string | null;
+  created_at?: string | null;
   updated_at: string | null;
 };
 
@@ -50,6 +61,9 @@ export type FileVersion = {
   name: string;
   size: number;
   mime: string;
+  git_branch?: string | null;
+  git_commit_id?: string | null;
+  git_commit_message?: string | null;
   created_by: string | null;
   created_by_name: string | null;
   created_at: string | null;
@@ -59,10 +73,38 @@ export type FileVersion = {
 export type FileRelevanceCase = {
   link_id: string;
   case_id: string;
+  target_type?: string;
   case_num: number | null;
   case_name: string | null;
   case_status: string | null;
   file_version: number;
+  file_commit_id?: string | null;
+};
+
+export type RepositoryConnectOut = {
+  ok: boolean;
+  branches: string[];
+  message: string | null;
+};
+
+export type RepositoryCommit = {
+  id: string;
+  folder_id: string;
+  commit_id: string;
+  message: string | null;
+  author: string | null;
+  committed_at: string | null;
+  created_at: string | null;
+};
+
+export type RepositoryPullOut = {
+  ok: boolean;
+  folder_id: string;
+  branch: string | null;
+  commit_id: string | null;
+  commit_message: string | null;
+  imported: number;
+  updated: number;
 };
 
 export type Attachment = {
@@ -100,10 +142,18 @@ export const fileApi = {
   folders: (projectId: string, includeRecycled = false) =>
     get<FolderTree>("/file-folders/tree" + qs({
       project_id: projectId, include_recycled: includeRecycled || undefined })),
-  createFolder: (body: { project_id: string; parent_id?: string | null; name: string; sort?: number }) =>
+  createFolder: (body: { project_id: string; parent_id?: string | null; name: string; sort?: number;
+                         module_type?: string; repository_path?: string | null;
+                         repository_username?: string | null; repository_token?: string | null;
+                         repository_desc?: string | null }) =>
     post<FolderNode>("/file-folders", body),
   updateFolder: (id: string, body: { project_id: string; name?: string; sort?: number;
-                                      parent_id?: string | null; parent_set?: boolean }) =>
+                                     parent_id?: string | null; parent_set?: boolean;
+                                     module_type?: string;
+                                     repository_path?: string | null; repository_path_set?: boolean;
+                                     repository_username?: string | null; repository_username_set?: boolean;
+                                     repository_token?: string | null; repository_token_set?: boolean;
+                                     repository_desc?: string | null; repository_desc_set?: boolean }) =>
     patch<FolderNode>("/file-folders/" + enc(id), body),
   deleteFolder: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/file-folders/" + enc(id) + "/delete",
@@ -116,14 +166,15 @@ export const fileApi = {
       { project_id: projectId, folder_id: id, confirm_name: confirmName }),
 
   list: (q: { project_id: string; folder_id?: string; unfiled_only?: boolean;
-              keyword?: string; recycled?: boolean;
+              keyword?: string; recycled?: boolean; mine?: boolean;
               /** D222：高级搜索条件（JSON 串，形状见 backend shared/filter_registry） */
               filter?: string; current: number; size: number }) =>
     get<FilePage>("/files" + qs(q)),
   get: (projectId: string, id: string) =>
     get<FileEntry>("/files/" + enc(id) + qs({ project_id: projectId })),
   update: (id: string, body: { project_id: string; name?: string; description?: string | null;
-                               tags?: string[]; folder_id?: string | null; folder_set?: boolean }) =>
+                               tags?: string[]; folder_id?: string | null; folder_set?: boolean;
+                               load_jar?: boolean }) =>
     patch<FileEntry>("/files/" + enc(id), body),
   /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
   sort: (body: { project_id: string; ids: string[] }) =>
@@ -144,6 +195,41 @@ export const fileApi = {
   relevance: (projectId: string, id: string) =>
     get<{ items: FileRelevanceCase[] }>("/files/" + enc(id) + "/relevance"
       + qs({ project_id: projectId })),
+  /** 0132：PULL——把旧版本的用例关联迁到最新版本。 */
+  pullRelevance: (projectId: string, id: string) =>
+    post<{ ok: boolean; updated: number; merged: number }>(
+      "/files/" + enc(id) + "/relevance/pull", { project_id: projectId, file_id: id }),
+  /** 0132：Git 仓库模块测试连接（列出分支）。 */
+  repoConnect: (body: { project_id: string; folder_id?: string; repository_path?: string | null;
+                        repository_username?: string | null; repository_token?: string | null }) =>
+    post<RepositoryConnectOut>("/file-repositories/connect", body),
+  /** 0132：Git 仓库模块拉取。 */
+  repoPull: (body: { project_id: string; folder_id: string; branch?: string | null;
+                     git_path?: string | null }) =>
+    post<RepositoryPullOut>("/file-repositories/pull", body),
+  /** 0132：Git 仓库提交历史。 */
+  repoCommits: (projectId: string, folderId: string) =>
+    get<{ items: RepositoryCommit[] }>("/file-repositories/" + enc(folderId) + "/commits"
+      + qs({ project_id: projectId })),
+  /** 0132：批量 ZIP 下载（POST 回字节流）。 */
+  downloadZip: async (projectId: string, fileIds: string[]): Promise<void> => {
+    const res = await rawFetch("/files/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project_id: projectId, file_ids: fileIds }),
+    });
+    if (!res.ok) {
+      let msg = "打包下载失败";
+      try { msg = (await res.json())?.message ?? msg; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    const data = await res.blob();
+    const url = URL.createObjectURL(data);
+    const a = document.createElement("a");
+    a.href = url; a.download = "files.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  },
   /** D639 ⑥a：上传新版本（同根插新条目，version+1；后端 file_id 分支）。 */
   uploadVersion: async (projectId: string, fileId: string, file: File): Promise<FileEntry> => {
     const fd = new FormData();
@@ -193,6 +279,13 @@ export const fileApi = {
     return body.blob as FileBlob;
   },
 
+  /** 0132：取文件内容为对象 URL（详情抽屉的图片缩略图预览；调用方负责 revokeObjectURL）。 */
+  blobUrl: async (projectId: string, blobId: string): Promise<string> => {
+    const res = await rawFetch("/files/" + enc(blobId) + "/content"
+      + qs({ project_id: projectId, disposition: "inline" }), { method: "GET" });
+    if (!res.ok) throw new Error("预览加载失败");
+    return URL.createObjectURL(await res.blob());
+  },
   download: async (projectId: string, blob: FileBlob): Promise<void> => {
     const res = await rawFetch("/files/" + enc(blob.id) + "/content"
       + qs({ project_id: projectId, disposition: "attachment" }), { method: "GET" });

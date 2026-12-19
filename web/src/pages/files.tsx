@@ -1,7 +1,7 @@
 // 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography,
+  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip, Typography,
   message,
 } from "antd";
 import DrawerShell from "../ui/DrawerShell";
@@ -23,6 +23,7 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import {
   fileApi, fmtSize, type FileEntry, type FileRelevanceCase, type FileVersion, type FolderNode,
+  type RepositoryCommit,
 } from "../api/filelib";
 import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
@@ -75,6 +76,22 @@ function folderNameMap(nodes: FolderNode[], acc: Record<string, string> = {}): R
  *  而这个区分是数据安全相关的：混成「没选」就会一次误点搬走整批。 */
 const UNFILED_TARGET = "__unfiled__";
 
+// 跨用例类型的引用对象中文名（与后端 filelib.TARGET_TYPES 逐字一致）；词表外的值原样显示。
+const RELEVANCE_TARGET_LABEL: Record<string, string> = {
+  functional_case: "功能用例",
+  bug: "缺陷",
+  api_definition: "接口定义",
+  api_case: "接口用例",
+  scenario: "场景",
+  perf_case: "性能用例",
+};
+const RELEVANCE_TARGET_PATH: Record<string, string> = {
+  functional_case: "/functional/cases/",
+  bug: "/defects/",
+};
+const relevanceLabel = (t: string | undefined) => RELEVANCE_TARGET_LABEL[t ?? "functional_case"]
+  ?? t ?? "功能用例";
+
 function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
   open: boolean;
   projectId: string;
@@ -87,13 +104,15 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
   const [description, setDescription] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [folderId, setFolderId] = useState<string | null>(null);
+  const [loadJar, setLoadJar] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !row) return;
     setName(row.name); setDescription(row.description ?? "");
-    setTags(row.tags); setFolderId(row.folder_id); setErr(null);
+    setTags(row.tags); setFolderId(row.folder_id);
+    setLoadJar(Boolean(row.load_jar)); setErr(null);
   }, [open, row]);
 
   async function submit(): Promise<void> {
@@ -102,7 +121,7 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
     try {
       await fileApi.update(row.id, {
         project_id: projectId, name: name.trim(), description, tags,
-        folder_id: folderId, folder_set: true,
+        folder_id: folderId, folder_set: true, load_jar: loadJar,
       });
       message.success("已保存");
       onSaved(); onClose();
@@ -134,6 +153,13 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
           <Select mode="tags" style={{ width: "100%" }} value={tags} onChange={setTags}
             tokenSeparators={[",", "，"]} placeholder="回车创建标签" />
         </div>
+        <Space size={8}>
+          <Typography.Text strong>加载 JAR</Typography.Text>
+          <Switch data-testid="file-load-jar" checked={loadJar} onChange={setLoadJar} />
+          <Typography.Text type="secondary" className="tp-text-sm">
+            对齐 MS loadJar：标记为 JAR 依赖文件（供脚本/插件引用）
+          </Typography.Text>
+        </Space>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
     </ModalShell>
@@ -201,6 +227,28 @@ function FilesList() {
   const [relevanceLoading, setRelevanceLoading] = useState(false);
   const [relevanceError, setRelevanceError] = useState<string | null>(null);
   const versionInputRef = useRef<HTMLInputElement>(null);
+  // 0132：我的文件过滤 / 详情抽屉（缩略图 + 前后切换）/ Git 仓库模块面板
+  const [mineOnly, setMineOnly] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<FileEntry | null>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [thumbErr, setThumbErr] = useState<string | null>(null);
+  const [detailJarBusy, setDetailJarBusy] = useState(false);
+  const [repoOpen, setRepoOpen] = useState(false);
+  const [repoMode, setRepoMode] = useState<"folder" | "new">("folder");
+  const [repoFolderId, setRepoFolderId] = useState<string | null>(null);
+  const [repoName, setRepoName] = useState("");
+  const [repoPath, setRepoPath] = useState("");
+  const [repoUser, setRepoUser] = useState("");
+  const [repoToken, setRepoToken] = useState("");
+  const [repoDesc, setRepoDesc] = useState("");
+  const [repoBusy, setRepoBusy] = useState(false);
+  const [repoErr, setRepoErr] = useState<string | null>(null);
+  const [repoBranches, setRepoBranches] = useState<string[]>([]);
+  const [repoMsg, setRepoMsg] = useState<string | null>(null);
+  const [repoBranch, setRepoBranch] = useState<string>("");
+  const [repoGitPath, setRepoGitPath] = useState("");
+  const [repoCommits, setRepoCommits] = useState<RepositoryCommit[] | null>(null);
+  const [repoCommitsErr, setRepoCommitsErr] = useState<string | null>(null);
 
   const openVersions = useCallback(async (row: FileEntry) => {
     setVersionTarget(row); setVersions(null); setVersionsError(null); setVersionsLoading(true);
@@ -231,6 +279,142 @@ function FilesList() {
     }
   }
 
+  // 详情抽屉：打开即拉缩略图（仅 image/*）；切前后行时旧对象 URL 必须 revoke，防泄漏。
+  const thumbRef = useRef<string | null>(null);
+  const openDetail = useCallback(async (row: FileEntry) => {
+    setDetailTarget(row); setThumbErr(null); setThumbUrl(null);
+    if (thumbRef.current) { URL.revokeObjectURL(thumbRef.current); thumbRef.current = null; }
+    if (!(row.blob.mime ?? "").startsWith("image/")) return;
+    try {
+      const url = await fileApi.blobUrl(pid, row.blob.id);
+      thumbRef.current = url;
+      setThumbUrl(url);
+    } catch (e) {
+      setThumbErr(e instanceof Error ? e.message : "缩略图加载失败");
+    }
+  }, [pid]);
+  useEffect(() => () => {
+    if (thumbRef.current) URL.revokeObjectURL(thumbRef.current);
+  }, []);
+  function stepDetail(dir: -1 | 1): void {
+    if (!detailTarget) return;
+    const idx = rows.findIndex((r) => r.id === detailTarget.id);
+    const next = rows[idx + dir];
+    if (next) void openDetail(next);
+  }
+
+  // Git 仓库模块：配置在目录上（folder），连接/拉取/提交历史都按 folder_id 走。
+  async function openRepoModal(): Promise<void> {
+    setRepoErr(null); setRepoMsg(null); setRepoBranches([]); setRepoCommits(null);
+    setRepoCommitsErr(null);
+    const flat = flattenFolders(tree);
+    const firstRepo = (() => {
+      const walk = (ns: FolderNode[]): FolderNode | null => {
+        for (const n of ns) {
+          if (n.module_type === "repository") return n;
+          const c = walk(n.children ?? []);
+          if (c) return c;
+        }
+        return null;
+      };
+      return walk(tree);
+    })();
+    const target = firstRepo ?? null;
+    setRepoMode(target ? "folder" : "new");
+    setRepoFolderId(target?.id ?? (flat[0]?.value ?? null));
+    setRepoPath(target?.repository_path ?? "");
+    setRepoUser(target?.repository_username ?? "");
+    setRepoToken("");
+    setRepoDesc(target?.repository_desc ?? "");
+    setRepoName("");
+    setRepoBranch("");
+    setRepoGitPath("");
+    setRepoOpen(true);
+  }
+
+  async function saveRepoConfig(thenPull: boolean): Promise<void> {
+    if (!repoPath.trim()) { setRepoErr("仓库地址必填（http(s) 或 file:///）"); return; }
+    setRepoBusy(true); setRepoErr(null); setRepoMsg(null);
+    try {
+      let fid = repoFolderId;
+      if (repoMode === "new") {
+        if (!repoName.trim()) { setRepoErr("新仓库模块名称必填"); setRepoBusy(false); return; }
+        const created = await fileApi.createFolder({
+          project_id: pid, parent_id: selected, name: repoName.trim(), module_type: "repository",
+          repository_path: repoPath.trim(),
+          repository_username: repoUser.trim() || null,
+          repository_token: repoToken || null,
+          repository_desc: repoDesc.trim() || null,
+        });
+        fid = created.id;
+        setRepoFolderId(fid); setRepoMode("folder");
+        await loadTree();
+      } else {
+        if (!fid) { setRepoErr("先选择要配置的仓库模块目录"); setRepoBusy(false); return; }
+        await fileApi.updateFolder(fid, {
+          project_id: pid, module_type: "repository",
+          repository_path: repoPath.trim(), repository_path_set: true,
+          repository_username: repoUser.trim() || null, repository_username_set: true,
+          ...(repoToken ? { repository_token: repoToken, repository_token_set: true } : {}),
+          repository_desc: repoDesc.trim() || null, repository_desc_set: true,
+        });
+        await loadTree();
+      }
+      message.success("仓库配置已保存");
+      if (thenPull && fid) await runRepoPull(fid);
+    } catch (e) {
+      setRepoErr(e instanceof ApiErr ? e.message : "仓库配置保存失败");
+    } finally { setRepoBusy(false); }
+  }
+
+  async function runRepoConnect(): Promise<void> {
+    if (!repoPath.trim()) { setRepoErr("仓库地址必填"); return; }
+    setRepoBusy(true); setRepoErr(null); setRepoMsg(null); setRepoBranches([]);
+    try {
+      const out = await fileApi.repoConnect({
+        project_id: pid, folder_id: repoFolderId ?? undefined,
+        repository_path: repoPath.trim(), repository_username: repoUser.trim() || null,
+        repository_token: repoToken || null,
+      });
+      setRepoBranches(out.branches ?? []);
+      setRepoMsg(out.ok
+        ? "连接成功，可读分支 " + (out.branches ?? []).length + " 个"
+        : (out.message ?? "连接失败"));
+    } catch (e) {
+      setRepoErr(e instanceof ApiErr ? e.message : "连接测试失败");
+    } finally { setRepoBusy(false); }
+  }
+
+  async function runRepoPull(fidArg?: string): Promise<void> {
+    const fid = fidArg ?? repoFolderId;
+    if (!fid) { setRepoErr("先选择要拉取的仓库模块目录"); return; }
+    setRepoBusy(true); setRepoErr(null); setRepoMsg(null);
+    try {
+      const out = await fileApi.repoPull({
+        project_id: pid, folder_id: fid, branch: repoBranch || null,
+        git_path: repoGitPath.trim() || null,
+      });
+      setRepoMsg("拉取完成：新导入 " + out.imported + " 个，更新 " + out.updated
+        + " 个" + (out.commit_id ? "，提交 " + out.commit_id.slice(0, 12) : ""));
+      message.success("仓库已拉取");
+      await load(); await loadTree();
+      await runRepoCommits(fid);
+    } catch (e) {
+      setRepoErr(e instanceof ApiErr ? e.message : "拉取失败");
+    } finally { setRepoBusy(false); }
+  }
+
+  async function runRepoCommits(fidArg?: string): Promise<void> {
+    const fid = fidArg ?? repoFolderId;
+    if (!fid) { setRepoErr("先选择仓库模块目录"); return; }
+    setRepoCommitsErr(null);
+    try { setRepoCommits((await fileApi.repoCommits(pid, fid)).items ?? []); }
+    catch (e) {
+      setRepoCommits(null);
+      setRepoCommitsErr(e instanceof ApiErr ? e.message : "提交历史加载失败");
+    }
+  }
+
   const loadTree = useCallback(async () => {
     setTreeError(null);
     try {
@@ -248,7 +432,7 @@ function FilesList() {
     try {
       const r = await fileApi.list({
         project_id: pid, folder_id: selected ?? undefined, keyword: keyword || undefined,
-        recycled: inRecycled, current, size: pageSize,
+        recycled: inRecycled, current, size: pageSize, mine: mineOnly || undefined,
         // D222：空条件整个参数不上线（后端把空串读成「没筛选」只是兜底）
         filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
       });
@@ -257,7 +441,7 @@ function FilesList() {
       setRows([]); setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "文件列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, selected, keyword, inRecycled, current, pageSize, advFilter]);
+  }, [pid, selected, keyword, inRecycled, mineOnly, current, pageSize, advFilter]);
   useEffect(() => { void load(); }, [load]);
 
   // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
@@ -429,6 +613,23 @@ function FilesList() {
   const batchExportItem: RowActionItem = {
     key: "export", label: "导出所选", testId: "file-batch-export", onClick: exportSelected,
   };
+  /** 0132：批量 ZIP 下载——真正的打包在后端（/files/download-zip），前端只收字节流。 */
+  async function downloadSelectedZip(): Promise<void> {
+    const ids = rows.filter((r) => sel.selected.includes(r.id)).map((r) => r.id);
+    if (!ids.length) { message.warning("先勾选要下载的文件"); return; }
+    setBatchBusy(true);
+    try {
+      await fileApi.downloadZip(pid, ids);
+      message.success("已打包下载 " + ids.length + " 个文件");
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "打包下载失败");
+    } finally { setBatchBusy(false); }
+  }
+  const batchZipItem: RowActionItem = {
+    key: "zip", label: "打包下载 ZIP", testId: "file-batch-zip",
+    onClick: () => void downloadSelectedZip(),
+  };
+
   /** 批量入口（2026-12-11）：收进行首竖排 ⋮ 的菜单，不再在表上方插一条横条。
    *  回收站视图里勾选只能走到「彻底删除」，所以两套动作按当前视图分开给。
    *  F-23(a)：非回收站那套里「移动到」按 file:file:update 放，无该位整项不渲染
@@ -438,6 +639,7 @@ function FilesList() {
       ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "file-batch-purge", onClick: batchPurge }]
       : [batchExportItem])
     : [
+      batchZipItem,
       ...(canUpdate ? [batchMoveItem] : []),
       ...(canDelete
         ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "file-batch-recycle", onClick: batchRecycle }]
@@ -479,6 +681,8 @@ function FilesList() {
           primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
           items={[
             ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
+            // 0132：详情抽屉（缩略图 + 前后切换 + 仓库/JAR 元数据），只读入口。
+            { key: "detail", label: "详情", testId: "files-detail", onClick: () => void openDetail(r) },
             // D639 ⑥：版本历史 / 用例引用两个只读抽屉入口（列宽预算顶格，不加列）。
             { key: "versions", label: "版本历史", testId: "files-versions", onClick: () => void openVersions(r) },
             { key: "relevance", label: "用例引用", testId: "files-relevance", onClick: () => void openRelevance(r) },
@@ -537,6 +741,14 @@ function FilesList() {
             extra={(<>
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+              <Space size={4}>
+                <Switch size="small" data-testid="file-mine" checked={mineOnly}
+                  onChange={(v) => { setMineOnly(v); setCurrent(1); }} />
+                <Typography.Text className="tp-text-sm">我的文件</Typography.Text>
+              </Space>
+              {(canFolderCreate || canUpdate) && (
+                <Button data-testid="file-repo-open" onClick={() => void openRepoModal()}>Git 仓库</Button>
+              )}
               {/* 左树已有「回收站」行时不重复；无模块管理权时左树不画，这里留唯一入口。 */}
               {!canFolderDelete && (
                 <Button data-testid="file-recycled" type={inRecycled ? "primary" : "default"}
@@ -681,6 +893,13 @@ function FilesList() {
                         {fmtSize(v.size)} · {v.created_by_name ?? "—"} · {fmtTime(v.created_at, { seconds: false }) ?? "—"}
                       </Typography.Text>
                     </Space>
+                    {(v.git_branch || v.git_commit_id || v.git_commit_message) && (
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {v.git_branch ? "分支 " + v.git_branch + " · " : ""}
+                        {v.git_commit_id ? "提交 " + v.git_commit_id.slice(0, 12) + " · " : ""}
+                        {v.git_commit_message ?? ""}
+                      </Typography.Text>
+                    )}
                   </Card>
                 ))}
               </Space>
@@ -692,6 +911,27 @@ function FilesList() {
           placement="right" open={relevanceTarget != null}
           onClose={() => { setRelevanceTarget(null); setRelevance(null); }}
           destroyOnHidden data-testid="file-relevance-drawer">
+          {relevanceTarget && (
+            <Space style={{ marginBottom: 10 }} wrap>
+              {canUpdate && (
+                <Button size="small" data-testid="file-relevance-pull"
+                  onClick={async () => {
+                    if (!relevanceTarget) return;
+                    try {
+                      const out = await fileApi.pullRelevance(pid, relevanceTarget.id);
+                      message.success("已迁移引用：更新 " + out.updated + " 条，合并 " + out.merged + " 条");
+                      await openRelevance(relevanceTarget);
+                      await load();
+                    } catch (e) {
+                      message.error(e instanceof ApiErr ? e.message : "PULL 失败");
+                    }
+                  }}>PULL 到最新版本</Button>
+              )}
+              <Typography.Text type="secondary" className="tp-text-sm">
+                把旧版本的引用迁到最新版本（重复引用会合并）
+              </Typography.Text>
+            </Space>
+          )}
           {relevanceLoading ? <Typography.Text type="secondary">正在加载…</Typography.Text>
             : relevanceError ? (
               <EmptyState variant="error" title="用例引用没取到" desc={relevanceError}
@@ -704,23 +944,186 @@ function FilesList() {
                 secondary={<Button onClick={() => nav("/functional/cases")}>去功能用例</Button>} />
             ) : (
               <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                {relevance.map((c) => (
-                  <Card key={c.link_id} size="small" hoverable data-testid={"file-relevance-" + c.case_id}
-                    onClick={() => nav("/functional/cases/" + c.case_id)}>
-                    <Space style={{ width: "100%", justifyContent: "space-between" }}>
-                      <Typography.Link onClick={(e) => { e.stopPropagation(); nav("/functional/cases/" + c.case_id); }}>
-                        {c.case_num != null ? "#" + c.case_num + " " : ""}{c.case_name ?? c.case_id}
-                      </Typography.Link>
-                      <Space>
-                        {c.case_status === "recycled" && <Tag>已回收</Tag>}
-                        <Typography.Text type="secondary" className="tp-text-sm">引用版本 {c.file_version}</Typography.Text>
+                {relevance.map((c) => {
+                  const targetType = c.target_type ?? "functional_case";
+                  const path = RELEVANCE_TARGET_PATH[targetType];
+                  const go = () => { if (path) nav(path + c.case_id); };
+                  return (
+                    <Card key={c.link_id} size="small" hoverable={Boolean(path)}
+                      data-testid={"file-relevance-" + c.case_id} onClick={go}>
+                      <Space style={{ width: "100%", justifyContent: "space-between" }}>
+                        <Space size={6}>
+                          <Tag data-testid="file-relevance-target-type">{relevanceLabel(c.target_type)}</Tag>
+                          <Typography.Link onClick={(e) => { e.stopPropagation(); go(); }}>
+                            {c.case_num != null ? "#" + c.case_num + " " : ""}{c.case_name ?? c.case_id}
+                          </Typography.Link>
+                        </Space>
+                        <Space>
+                          {c.case_status === "recycled" && <Tag>已回收</Tag>}
+                          {c.file_commit_id && <Tag>提交 {c.file_commit_id.slice(0, 8)}</Tag>}
+                          <Typography.Text type="secondary" className="tp-text-sm">引用版本 {c.file_version}</Typography.Text>
+                        </Space>
                       </Space>
-                    </Space>
-                  </Card>
-                ))}
+                    </Card>
+                  );
+                })}
               </Space>
             )}
         </DrawerShell>
+
+        {/* 0132：文件详情抽屉——图片显示缩略图，其它类型如实说明无缩略图；可前后切换。 */}
+        <DrawerShell title={"文件详情" + (detailTarget ? "：" + detailTarget.name : "")}
+          placement="right" open={detailTarget != null}
+          onClose={() => {
+            setDetailTarget(null); setThumbErr(null);
+            if (thumbRef.current) { URL.revokeObjectURL(thumbRef.current); thumbRef.current = null; }
+            setThumbUrl(null);
+          }}
+          destroyOnHidden data-testid="file-detail-drawer">
+          {detailTarget && (() => {
+            const idx = rows.findIndex((r) => r.id === detailTarget.id);
+            return (
+              <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                <Space>
+                  <Button size="small" data-testid="file-detail-prev" disabled={idx <= 0}
+                    onClick={() => stepDetail(-1)}>上一个</Button>
+                  <Button size="small" data-testid="file-detail-next"
+                    disabled={idx < 0 || idx >= rows.length - 1} onClick={() => stepDetail(1)}>下一个</Button>
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    {idx >= 0 ? (idx + 1) + " / " + rows.length : "不在当前列表中"}
+                  </Typography.Text>
+                </Space>
+                {(detailTarget.blob.mime ?? "").startsWith("image/") ? (
+                  thumbErr ? <Alert type="error" showIcon data-testid="file-detail-thumb-error"
+                    message={thumbErr} />
+                    : thumbUrl
+                      ? <img data-testid="file-detail-thumb" src={thumbUrl} alt={detailTarget.name}
+                          style={{ maxWidth: "100%", maxHeight: 320, objectFit: "contain" }} />
+                      : <Typography.Text type="secondary" className="tp-text-sm">缩略图加载中…</Typography.Text>
+                ) : (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="file-detail-no-thumb">
+                    非图片文件（{detailTarget.blob.mime || "未知类型"}），不生成缩略图。
+                  </Typography.Text>
+                )}
+                <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                  <Typography.Text><strong>大小：</strong>{fmtSize(detailTarget.blob.size)}</Typography.Text>
+                  <Typography.Text><strong>类型：</strong>{detailTarget.blob.mime || "—"}</Typography.Text>
+                  <Typography.Text><strong>目录：</strong>{detailTarget.folder_id
+                    ? (folderNames[detailTarget.folder_id] ?? "—") : "未分类"}</Typography.Text>
+                  <Typography.Text><strong>上传人：</strong>{detailTarget.created_by_name ?? "—"}</Typography.Text>
+                  <Typography.Text><strong>上传时间：</strong>
+                    {fmtTime(detailTarget.created_at, { seconds: false }) ?? "—"}</Typography.Text>
+                  <Typography.Text><strong>说明：</strong>{detailTarget.description || "—"}</Typography.Text>
+                  {(detailTarget.git_branch || detailTarget.git_commit_id) && (
+                    <Typography.Text><strong>Git：</strong>
+                      {detailTarget.git_branch ?? "—"} · {(detailTarget.git_commit_id ?? "").slice(0, 12)}
+                      {detailTarget.git_commit_message ? " · " + detailTarget.git_commit_message : ""}
+                    </Typography.Text>
+                  )}
+                  <Space size={8}>
+                    <Typography.Text strong>加载 JAR：</Typography.Text>
+                    <Switch size="small" data-testid="file-detail-load-jar"
+                      checked={Boolean(detailTarget.load_jar)} disabled={!canUpdate || detailJarBusy}
+                      onChange={async (checked) => {
+                        setDetailJarBusy(true);
+                        try {
+                          const out = await fileApi.update(detailTarget.id, {
+                            project_id: pid, load_jar: checked,
+                          });
+                          setDetailTarget({ ...detailTarget, load_jar: out.load_jar ?? checked });
+                          setRows((prev) => prev.map((x) => x.id === detailTarget.id
+                            ? { ...x, load_jar: out.load_jar ?? checked } : x));
+                        } catch { /* toast */ } finally { setDetailJarBusy(false); }
+                      }} />
+                  </Space>
+                </Space>
+              </Space>
+            );
+          })()}
+        </DrawerShell>
+
+        {/* 0132：Git 仓库模块配置/连接/拉取/提交历史（目录即仓库模块，仓库 token 只写不读）。 */}
+        <ModalShell centered open={repoOpen} size="lg" destroyOnHidden
+          onCancel={() => { if (!repoBusy) setRepoOpen(false); }}
+          title="Git 仓库模块" footer={null} data-testid="file-repo-modal">
+          <Space direction="vertical" size={10} style={{ width: "100%" }}>
+            {repoErr && <Alert type="error" showIcon message={repoErr} />}
+            {repoMsg && <Alert type="success" showIcon data-testid="file-repo-msg" message={repoMsg} />}
+            <Space wrap>
+              <Select style={{ width: 150 }} data-testid="file-repo-mode" value={repoMode}
+                onChange={(v) => setRepoMode(v)}
+                options={[
+                  { value: "folder", label: "配置已有目录" },
+                  { value: "new", label: "新建仓库模块" },
+                ]} />
+              {repoMode === "folder" ? (
+                <Select style={{ width: 260 }} data-testid="file-repo-folder"
+                  placeholder="选择目录" value={repoFolderId ?? undefined}
+                  onChange={(v) => {
+                    setRepoFolderId(v);
+                    const f = flattenFolders(tree).find((x) => x.value === v);
+                    void f;
+                  }}
+                  options={flattenFolders(tree)} />
+              ) : (
+                <Input style={{ width: 220 }} data-testid="file-repo-name" placeholder="仓库模块名称"
+                  value={repoName} onChange={(e) => setRepoName(e.target.value)} />
+              )}
+            </Space>
+            <Input data-testid="file-repo-path" placeholder="仓库地址，如 https://git.example.com/repo.git 或 file:///D:/repo"
+              value={repoPath} onChange={(e) => setRepoPath(e.target.value)} />
+            <Space wrap>
+              <Input style={{ width: 180 }} data-testid="file-repo-username" placeholder="用户名（可空）"
+                value={repoUser} onChange={(e) => setRepoUser(e.target.value)} />
+              <Input.Password style={{ width: 220 }} data-testid="file-repo-token"
+                placeholder="Token / 密码（留空则不修改，已存不回显）"
+                value={repoToken} onChange={(e) => setRepoToken(e.target.value)} />
+            </Space>
+            <Input data-testid="file-repo-desc" placeholder="仓库说明（可空）"
+              value={repoDesc} onChange={(e) => setRepoDesc(e.target.value)} />
+            <Space wrap>
+              <Button loading={repoBusy} data-testid="file-repo-connect"
+                onClick={() => void runRepoConnect()}>测试连接</Button>
+              <Button loading={repoBusy} data-testid="file-repo-save"
+                onClick={() => void saveRepoConfig(false)}>保存配置</Button>
+              <Button type="primary" loading={repoBusy} data-testid="file-repo-pull"
+                onClick={() => void (repoMode === "new" ? saveRepoConfig(true) : runRepoPull())}>
+                保存并拉取</Button>
+              <Button loading={repoBusy} data-testid="file-repo-commits"
+                onClick={() => void runRepoCommits()}>提交历史</Button>
+            </Space>
+            <Space wrap>
+              <Select style={{ width: 160 }} data-testid="file-repo-branch" allowClear
+                placeholder="分支（默认仓库默认分支）" value={repoBranch || undefined}
+                onChange={(v) => setRepoBranch(v ?? "")}
+                options={repoBranches.map((b) => ({ value: b, label: b }))} />
+              <Input style={{ width: 220 }} data-testid="file-repo-git-path"
+                placeholder="只拉某个子路径（可空）" value={repoGitPath}
+                onChange={(e) => setRepoGitPath(e.target.value)} />
+            </Space>
+            {repoCommitsErr && <Alert type="error" showIcon message={repoCommitsErr} />}
+            {repoCommits && (repoCommits.length === 0
+              ? <Typography.Text type="secondary" className="tp-text-sm">还没有拉取记录</Typography.Text>
+              : (
+                <Space direction="vertical" size={6} style={{ width: "100%" }}
+                  data-testid="file-repo-commit-list">
+                  {repoCommits.map((c) => (
+                    <Card key={c.id} size="small">
+                      <Space direction="vertical" size={2}>
+                        <Space size={6}>
+                          <Typography.Text code>{c.commit_id.slice(0, 12)}</Typography.Text>
+                          <Typography.Text>{c.message ?? "（无提交说明）"}</Typography.Text>
+                        </Space>
+                        <Typography.Text type="secondary" className="tp-text-sm">
+                          {c.author ?? "—"} · {fmtTime(c.committed_at, { seconds: false }) ?? "—"}
+                        </Typography.Text>
+                      </Space>
+                    </Card>
+                  ))}
+                </Space>
+              ))}
+          </Space>
+        </ModalShell>
     </div>
   );
 }

@@ -156,14 +156,38 @@ export const notifySubscriptionApi = {
       { project_id: projectId, subscription_id: id }),
   /** 模板预览：正文由服务端渲染真模板 + 服务端示例载荷（调用方递不进正文内容）。 */
   preview: (projectId: string, objectType: NotifyObjectType, event: NotifyEvent) =>
-    get<{ markdown: string; sample: boolean }>(
+    get<{ markdown: string; sample: boolean; custom?: boolean }>(
       "/notify-subscriptions/template-preview?project_id=" + encodeURIComponent(projectId)
       + "&object_type=" + encodeURIComponent(objectType) + "&event=" + encodeURIComponent(event)),
   /** 测试发送：按这条订阅的渠道与接收人**真发一次**示例通知，回执逐渠道如实返回。 */
   testSend: (projectId: string, id: string) =>
     post<SubscriptionTestSendOut>("/notify-subscriptions/" + encodeURIComponent(id) + "/test-send",
       { project_id: projectId, subscription_id: id }),
+
+  /** 0132：自定义消息模板（按项目+对象+事件 upsert）。 */
+  templates: (projectId: string) =>
+    get<{ items: SubscriptionTemplate[]; variables: TemplateVariable[] }>(
+      "/notify-subscription-templates?project_id=" + encodeURIComponent(projectId)),
+  upsertTemplate: (body: {
+    project_id: string; object_type: NotifyObjectType; event: NotifyEvent;
+    title?: string | null; content: string;
+  }) => post<SubscriptionTemplate>("/notify-subscription-templates", body),
+  deleteTemplate: (projectId: string, id: string) =>
+    post<{ ok: boolean }>("/notify-subscription-templates/" + encodeURIComponent(id) + "/delete",
+      { project_id: projectId, template_id: id }),
 };
+
+export type SubscriptionTemplate = {
+  id: string;
+  project_id: string;
+  object_type: NotifyObjectType;
+  event: NotifyEvent;
+  title: string | null;
+  content: string;
+  updated_at: string | null;
+};
+
+export type TemplateVariable = { key: string; label: string };
 
 /** 逐渠道回执（镜像后端 ChannelSendResult；sent=false 时 ok/error 不表发送结果）。 */
 export type ChannelSendResult = {

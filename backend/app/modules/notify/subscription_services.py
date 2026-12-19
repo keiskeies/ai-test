@@ -37,6 +37,7 @@ from app.modules.notify.models import (
     SUBSCRIPTION_OBJECT_TYPES,
     NotifyChannel,
     NotifySubscription,
+    NotifySubscriptionTemplate,
 )
 from app.modules.notify.schemas import iso
 
@@ -244,6 +245,103 @@ def _sample_items(object_type: str, event: str) -> list[dict]:
     return [item]
 
 
+# ══════════ 自定义消息模板（0132）══════════
+def _tpl_out(row: NotifySubscriptionTemplate) -> schemas.SubscriptionTemplateOut:
+    return schemas.SubscriptionTemplateOut(
+        id=row.id, project_id=row.project_id, object_type=row.object_type, event=row.event,
+        title=row.title, content=row.content, updated_at=iso(row.updated_at))
+
+
+async def custom_template(db, project_id: str, object_type: str, event: str) -> NotifySubscriptionTemplate | None:
+    """取该事件的项目自定义模板；无行 = 用内置渲染（发送/预览/钩子共用这一个判据）。"""
+    return (await db.execute(select(NotifySubscriptionTemplate).where(
+        NotifySubscriptionTemplate.project_id == project_id,
+        NotifySubscriptionTemplate.object_type == object_type,
+        NotifySubscriptionTemplate.event == event))).scalar_one_or_none()
+
+
+def render_for_project(tpl: NotifySubscriptionTemplate | None, payload: dict) -> str:
+    if tpl is not None:
+        return template.render_custom(tpl.title, tpl.content, payload)
+    return template.render_object_event(payload)
+
+
+@service(
+    perm="notify:subscription:read", effect="read", name="notify_subscription_template_list",
+    description="列出项目自定义消息模板与可用变量词表",
+    http={"method": "GET", "path": "/notify-subscription-templates", "tags": ["notify"]},
+    resident=False,
+)
+async def notify_subscription_template_list(
+        payload: schemas.SubscriptionTemplateListIn,
+        ctx) -> schemas.SubscriptionTemplateListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("notify:subscription:read")
+    assert ctx.db is not None
+    rows = (await ctx.db.execute(select(NotifySubscriptionTemplate).where(
+        NotifySubscriptionTemplate.project_id == payload.project_id)
+        .order_by(NotifySubscriptionTemplate.object_type,
+                  NotifySubscriptionTemplate.event))).scalars().all()
+    return schemas.SubscriptionTemplateListOut(
+        items=[_tpl_out(r) for r in rows],
+        variables=[dict(v) for v in template.CUSTOM_VARIABLES])
+
+
+@service(
+    perm="notify:subscription:update", effect="write", name="notify_subscription_template_upsert",
+    description="保存项目自定义消息模板（按项目+对象+事件 upsert；事件须在可订面内）",
+    http={"method": "POST", "path": "/notify-subscription-templates", "tags": ["notify"],
+          "status": 201},
+    tool=False, resident=False,
+)
+async def notify_subscription_template_upsert(
+        payload: schemas.SubscriptionTemplateUpsertIn,
+        ctx) -> schemas.SubscriptionTemplateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("notify:subscription:update")
+    _check_enum(payload.object_type, payload.event)
+    bad = template.custom_template_name_ok(payload.title, payload.content)
+    if bad:
+        raise ApiError("validation_failed", bad, 422, {"field": "content"})
+    assert ctx.db is not None
+    row = await custom_template(ctx.db, payload.project_id, payload.object_type, payload.event)
+    if row is None:
+        row = NotifySubscriptionTemplate(
+            project_id=payload.project_id, object_type=payload.object_type,
+            event=payload.event, title=payload.title, content=payload.content,
+            updated_by=ctx.user_id)
+        ctx.db.add(row)
+    else:
+        row.title = payload.title
+        row.content = payload.content
+        row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _tpl_out(row)
+
+
+@service(
+    perm="notify:subscription:update", effect="write", name="notify_subscription_template_delete",
+    description="删除项目自定义消息模板（回退内置文案）",
+    http={"method": "POST", "path": "/notify-subscription-templates/{template_id}/delete",
+          "tags": ["notify"]},
+    tool=False, resident=False,
+)
+async def notify_subscription_template_delete(
+        payload: schemas.SubscriptionTemplateDeleteIn, ctx) -> OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("notify:subscription:update")
+    assert ctx.db is not None
+    row = (await ctx.db.execute(select(NotifySubscriptionTemplate).where(
+        NotifySubscriptionTemplate.id == payload.template_id,
+        NotifySubscriptionTemplate.project_id == payload.project_id))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "自定义模板不存在", 404,
+                       {"template_id": payload.template_id})
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return OkOut(ok=True)
+
+
 @service(
     perm="notify:subscription:read", effect="read", name="notify_subscription_preview",
     description="预览某类对象某个事件的通知正文（渲染真模板 + 服务端示例载荷，不发任何东西）",
@@ -261,10 +359,13 @@ async def notify_subscription_preview(payload: schemas.SubscriptionPreviewIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("notify:subscription:read")
     _check_enum(payload.object_type, payload.event)
-    md = template.render_object_event(hooks._build_payload(
+    assert ctx.db is not None
+    payload_dict = hooks._build_payload(
         payload.object_type, payload.event, _sample_items(payload.object_type, payload.event),
-        _SAMPLE["operator_name"], list(_SAMPLE["receiver_names"])))
-    return schemas.SubscriptionPreviewOut(markdown=md)
+        _SAMPLE["operator_name"], list(_SAMPLE["receiver_names"]))
+    tpl = await custom_template(ctx.db, payload.project_id, payload.object_type, payload.event)
+    md = render_for_project(tpl, payload_dict)
+    return schemas.SubscriptionPreviewOut(markdown=md, custom=tpl is not None)
 
 
 # 测试发送的正体横幅：真发到群里/邮箱的内容必须自带「这是测试」，否则示例标题
@@ -317,7 +418,8 @@ async def notify_subscription_test_send(payload: schemas.SubscriptionTestSendIn,
         out.results = [schemas.ChannelSendResult(channel_id=cid, sent=False, error=reason)
                        for cid in hooks._as_list(row.channel_ids)]
         return out
-    md = TEST_BANNER + template.render_object_event(hooks._build_payload(
+    tpl = await custom_template(ctx.db, payload.project_id, row.object_type, row.event)
+    md = TEST_BANNER + render_for_project(tpl, hooks._build_payload(
         row.object_type, row.event, items, ctx.user_name or None, names))
     failures: list[Exception] = []
     for cid in hooks._as_list(row.channel_ids):

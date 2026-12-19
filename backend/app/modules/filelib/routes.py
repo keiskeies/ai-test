@@ -13,15 +13,18 @@ from __future__ import annotations
 
 from typing import Any
 
+import io
+import zipfile
+
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.core.service import build_ctx
-from app.modules.filelib.models import FileBlob
+from app.modules.filelib.models import STATUS_NORMAL, FileBlob, FileEntry
 from app.modules.filelib.services import (
     create_blob,
     create_uploaded_entry,
@@ -148,6 +151,57 @@ def build_file_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) ->
             raise ApiError("file_missing", "文件内容在存储中缺失", 410, {"blob_id": blob_id}) from e
         return FileResponse(path, media_type=blob.mime, filename=blob.original_name,
                             content_disposition_type=disposition)
+
+    @router.post("/files/download-zip")
+    async def download_zip(
+        payload: dict,
+        db: AsyncSession = Depends(get_db_dep),
+        user: user_model = Depends(get_user_dep),
+    ):
+        """批量打包下载（MS /file/metadata/download/zip，流式口按本仓分工住 routes）。"""
+        project_id = str(payload.get("project_id") or "")
+        file_ids = payload.get("file_ids") or []
+        if not project_id or not isinstance(file_ids, list) or not file_ids:
+            raise ApiError("validation_failed", "需要 project_id 与 file_ids", 422, {})
+        if len(file_ids) > 200:
+            raise ApiError("validation_failed", "一次最多打包 200 个文件", 422,
+                           {"max": 200})
+        ids = list(dict.fromkeys(str(i) for i in file_ids))
+        if len(ids) != len(file_ids):
+            raise ApiError("validation_failed", "file_ids 里有重复 id", 422, {})
+        ctx = await build_ctx(db, user, {"project_id": project_id}, entry="http")
+        ctx.require("file:file:read")
+        rows = (await db.execute(select(FileEntry, FileBlob).join(
+            FileBlob, FileBlob.id == FileEntry.blob_id).where(
+            FileEntry.project_id == project_id,
+            FileEntry.id.in_(ids),
+            FileEntry.status == STATUS_NORMAL))).all()
+        by_id = {e.id: (e, b) for e, b in rows}
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise ApiError("not_found", "有文件不存在或不在正常态", 404,
+                           {"missing": missing})
+        buf = io.BytesIO()
+        used: dict[str, int] = {}
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for i in ids:
+                e, b = by_id[i]
+                try:
+                    path = open_path(b.storage_key)
+                except FileNotFoundError as ex:
+                    raise ApiError("file_missing", "文件内容在存储中缺失", 410,
+                                   {"file_id": e.id}) from ex
+                name = e.name
+                if name in used:
+                    used[name] += 1
+                    stem = name.rsplit(".", 1)
+                    name = (stem[0] + " (" + str(used[name]) + ")." + stem[1]
+                            if len(stem) == 2 else name + " (" + str(used[name]) + ")")
+                else:
+                    used[e.name] = 0
+                zf.write(path, arcname=name)
+        return Response(content=buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="files.zip"'})
 
     return router
 

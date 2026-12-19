@@ -7,23 +7,31 @@ REGISTRY 校验归属与读取字节；不暴露 HTTP/工具能力。
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import subprocess
+import tempfile
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import column, func, select, table
 
 from app.core.errors import ApiError, OkOut, Page, paginate_page
+from app.core.security import enc_key
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.filelib import schemas
 from app.modules.filelib.models import (
     STATUS_NORMAL,
     STATUS_RECYCLED,
     FileBlob,
+    FileCommit,
     FileEntry,
     FileFolder,
     FileLink,
 )
 from app.modules.filelib.storage import (
+    MAX_FILE_BYTES,
     delete_key,
     guess_mime,
     open_path,
@@ -143,8 +151,12 @@ def _entry_out(e: FileEntry, b: FileBlob, names: dict[str, str]) -> schemas.File
         id=e.id, project_id=e.project_id, folder_id=e.folder_id, name=e.name,
         description=e.description, tags=_split_tags(e.tags), version=e.version,
         is_latest=e.is_latest, recycled=e.status == STATUS_RECYCLED,
-        blob=_blob_out(b), created_by=e.created_by,
-        created_by_name=names.get(e.created_by or ""), updated_at=schemas.iso(e.updated_at))
+        blob=_blob_out(b), load_jar=bool(e.load_jar),
+        git_branch=e.git_branch, git_path=e.git_path,
+        git_commit_id=e.git_commit_id, git_commit_message=e.git_commit_message,
+        created_by=e.created_by,
+        created_by_name=names.get(e.created_by or ""), created_at=schemas.iso(e.created_at),
+        updated_at=schemas.iso(e.updated_at))
 
 
 async def entry_detail(db, project_id: str, entry: FileEntry) -> schemas.FileEntryOut:
@@ -203,10 +215,23 @@ async def create_uploaded_entry(db, *, project_id: str, folder_id: str | None, n
 
 
 # ══════════ 目录树 ══════════
+def _folder_node(f: FileFolder, count: int = 0) -> schemas.FolderNode:
+    """目录节点出参：明文 token 永远不回显，只给 has_repository_token。"""
+    return schemas.FolderNode(
+        id=f.id, parent_id=f.parent_id, name=f.name, sort=f.sort, status=f.status,
+        module_type=f.module_type or "folder",
+        repository_path=f.repository_path, repository_username=f.repository_username,
+        repository_desc=f.repository_desc,
+        has_repository_token=bool(f.repository_token), file_count=count)
+
+
+def _enc_repo_token(raw: str | None) -> str | None:
+    v = (raw or "").strip()
+    return enc_key(v) if v else None
+
+
 def _tree(nodes: list[FileFolder], counts: dict[str, int]) -> list[schemas.FolderNode]:
-    by_id = {n.id: schemas.FolderNode(id=n.id, parent_id=n.parent_id, name=n.name,
-                                      sort=n.sort, status=n.status,
-                                      file_count=counts.get(n.id, 0)) for n in nodes}
+    by_id = {n.id: _folder_node(n, counts.get(n.id, 0)) for n in nodes}
     roots: list[schemas.FolderNode] = []
     for n in sorted(nodes, key=lambda x: (x.sort, x.name, x.id)):
         node = by_id[n.id]
@@ -239,8 +264,7 @@ async def file_folder_tree(payload: schemas.FolderTreeIn, ctx) -> schemas.Folder
         counts = {fid: int(n) for fid, n in cr}
     return schemas.FolderTreeOut(
         tree=_tree(normal, counts),
-        recycled=[schemas.FolderNode(id=f.id, parent_id=f.parent_id, name=f.name,
-                                     sort=f.sort, status=f.status) for f in recycled]
+        recycled=[_folder_node(f) for f in recycled]
         if payload.include_recycled else [])
 
 
@@ -269,11 +293,17 @@ async def file_folder_create(payload: schemas.FolderCreateIn, ctx) -> schemas.Fo
         await _folder(ctx.db, payload.project_id, payload.parent_id)
     if await _sibling_taken(ctx.db, payload.project_id, payload.parent_id, payload.name):
         raise ApiError("conflict", "同一父目录下名称已存在", 409, {"name": payload.name})
+    if payload.module_type == "repository" and not (payload.repository_path or "").strip():
+        raise ApiError("repository_path_required", "仓库模块必须填写仓库地址", 422, {})
     f = FileFolder(project_id=payload.project_id, parent_id=payload.parent_id,
-                   name=payload.name, sort=payload.sort)
+                   name=payload.name, sort=payload.sort, module_type=payload.module_type,
+                   repository_path=(payload.repository_path or "").strip() or None,
+                   repository_username=(payload.repository_username or "").strip() or None,
+                   repository_token=_enc_repo_token(payload.repository_token),
+                   repository_desc=payload.repository_desc)
     ctx.db.add(f)
     await ctx.db.commit()
-    return schemas.FolderNode(id=f.id, parent_id=f.parent_id, name=f.name, sort=f.sort, status=f.status)
+    return _folder_node(f)
 
 
 async def _would_cycle(db, project_id: str, folder_id: str, new_parent: str | None) -> bool:
@@ -314,8 +344,22 @@ async def file_folder_update(payload: schemas.FolderUpdateIn, ctx) -> schemas.Fo
     f.name, f.parent_id = name, parent_id
     if payload.sort is not None:
         f.sort = payload.sort
+    if payload.module_type is not None:
+        f.module_type = payload.module_type
+    new_type = f.module_type or "folder"
+    new_path = payload.repository_path if payload.repository_path_set else f.repository_path
+    if new_type == "repository" and not (new_path or "").strip():
+        raise ApiError("repository_path_required", "仓库模块必须填写仓库地址", 422, {})
+    if payload.repository_path_set:
+        f.repository_path = (payload.repository_path or "").strip() or None
+    if payload.repository_username_set:
+        f.repository_username = (payload.repository_username or "").strip() or None
+    if payload.repository_token_set:
+        f.repository_token = _enc_repo_token(payload.repository_token)
+    if payload.repository_desc_set:
+        f.repository_desc = payload.repository_desc
     await ctx.db.commit()
-    return schemas.FolderNode(id=f.id, parent_id=f.parent_id, name=f.name, sort=f.sort, status=f.status)
+    return _folder_node(f)
 
 
 async def _folder_child_counts(db, folder_id: str) -> tuple[int, int]:
@@ -373,7 +417,7 @@ async def file_folder_restore(payload: schemas.FolderGetIn, ctx) -> schemas.Fold
         raise ApiError("conflict", "回收期间同级出现了同名目录：先处理它再恢复", 409, {"name": f.name})
     f.status = STATUS_NORMAL
     await ctx.db.commit()
-    return schemas.FolderNode(id=f.id, parent_id=f.parent_id, name=f.name, sort=f.sort, status=f.status)
+    return _folder_node(f)
 
 
 @service(
@@ -416,6 +460,8 @@ async def file_list(payload: schemas.FileListIn, ctx) -> ServiceResult:
     stmt = select(FileEntry, FileBlob).join(FileBlob, FileBlob.id == FileEntry.blob_id).where(
         FileEntry.project_id == payload.project_id,
         FileEntry.status == (STATUS_RECYCLED if payload.recycled else STATUS_NORMAL))
+    if payload.mine:
+        stmt = stmt.where(FileEntry.created_by == ctx.user_id)
     if payload.unfiled_only:
         stmt = stmt.where(FileEntry.folder_id.is_(None))
     elif payload.folder_id:
@@ -489,6 +535,8 @@ async def file_update(payload: schemas.FileUpdateIn, ctx) -> schemas.FileEntryOu
         e.description = payload.description
     if payload.tags is not None:
         e.tags = _join_tags(payload.tags)
+    if payload.load_jar is not None:
+        e.load_jar = payload.load_jar
     e.updated_by = ctx.user_id
     await ctx.db.commit()
     b = await _blob(ctx.db, payload.project_id, e.blob_id)
@@ -611,14 +659,30 @@ async def file_version_list(payload: schemas.FileVersionListIn,
         schemas.FileVersionOut(
             id=r.id, version=r.version, is_latest=r.is_latest, name=r.name,
             size=blobs[r.blob_id].size, mime=blobs[r.blob_id].mime,
+            git_branch=r.git_branch, git_commit_id=r.git_commit_id,
+            git_commit_message=r.git_commit_message,
             created_by=r.created_by, created_by_name=names.get(r.created_by or ""),
             created_at=schemas.iso(r.created_at))
         for r in rows if r.blob_id in blobs])
 
 
+# 跨用例类型的关联目标表（0132；表名反射，不 import 领域模块 —— 契约 1）。
+TARGET_TABLES = {
+    "functional_case": FUNCTIONAL_CASE,
+    "scenario": table("scenario", column("id"), column("project_id"), column("name"),
+                      column("status")),
+    "api_definition": table("api_definition", column("id"), column("project_id"),
+                            column("name"), column("status")),
+    "api_case": table("api_case", column("id"), column("project_id"), column("name"),
+                      column("status")),
+    "perf_case": table("perf_case", column("id"), column("project_id"), column("name"),
+                       column("status")),
+}
+
+
 @service(
     perm="file:file:read", effect="read", name="file_relevance_case",
-    description="文件被哪些用例引用（反查 file_link；对齐 MS relevance/case/{refId}）",
+    description="文件被哪些用例引用（反查 file_link，覆盖功能/场景/接口定义/接口用例/性能用例）",
     http={"method": "GET", "path": "/files/{file_id}/relevance", "tags": ["file"]},
 )
 async def file_relevance_case(payload: schemas.FileRelevanceCaseIn,
@@ -632,28 +696,89 @@ async def file_relevance_case(payload: schemas.FileRelevanceCaseIn,
         FileEntry.project_id == payload.project_id,
         FileEntry.root_id == e.root_id))).scalars().all()
     blob_version = {r.blob_id: r.version for r in root_rows}
+    blob_commit = {r.blob_id: r.git_commit_id for r in root_rows}
     if not blob_version:
         return schemas.FileRelevanceCaseListOut(items=[])
     links = (await ctx.db.execute(select(FileLink).where(
         FileLink.project_id == payload.project_id,
-        FileLink.target_type == "functional_case",
+        FileLink.target_type.in_(list(TARGET_TABLES)),
         FileLink.blob_id.in_(list(blob_version))).order_by(FileLink.created_at))).scalars().all()
     if not links:
         return schemas.FileRelevanceCaseListOut(items=[])
-    # 跨域取用例标题/编号走表名反射 join（services.py:38-39 同一先例，契约 1 不许 import）。
-    case_rows = (await ctx.db.execute(select(FUNCTIONAL_CASE.c.id, FUNCTIONAL_CASE.c.num,
-                                             FUNCTIONAL_CASE.c.name, FUNCTIONAL_CASE.c.status)
-                                      .where(FUNCTIONAL_CASE.c.id.in_(
-                                          {lnk.target_id for lnk in links})))).all()
-    cases = {row[0]: row for row in case_rows}
-    return schemas.FileRelevanceCaseListOut(items=[
-        schemas.FileRelevanceCaseOut(
-            link_id=lnk.id, case_id=lnk.target_id,
-            case_num=cases[lnk.target_id][1] if lnk.target_id in cases else None,
-            case_name=cases[lnk.target_id][2] if lnk.target_id in cases else None,
-            case_status=cases[lnk.target_id][3] if lnk.target_id in cases else None,
-            file_version=blob_version.get(lnk.blob_id, 1))
-        for lnk in links if lnk.target_id in cases])
+    # 按 target_type 分组一次 IN 查名字/状态（表名反射，契约 1 不许 import 域模型）。
+    out: list[schemas.FileRelevanceCaseOut] = []
+    by_type: dict[str, list[FileLink]] = {}
+    for lnk in links:
+        by_type.setdefault(lnk.target_type, []).append(lnk)
+    for ttype, type_links in by_type.items():
+        tbl = TARGET_TABLES[ttype]
+        ids = {lnk.target_id for lnk in type_links}
+        rows = (await ctx.db.execute(select(tbl.c.id, tbl.c.name, tbl.c.status).where(
+            tbl.c.project_id == payload.project_id, tbl.c.id.in_(ids)))).all()
+        info = {str(r[0]): (r[1], r[2]) for r in rows}
+        num_col = tbl.c.num if "num" in tbl.c else None
+        nums: dict[str, int | None] = {}
+        if num_col is not None and rows:
+            nrows = (await ctx.db.execute(select(tbl.c.id, num_col).where(
+                tbl.c.project_id == payload.project_id, tbl.c.id.in_(ids)))).all()
+            nums = {str(r[0]): (int(r[1]) if r[1] is not None else None) for r in nrows}
+        for lnk in type_links:
+            meta = info.get(lnk.target_id)
+            out.append(schemas.FileRelevanceCaseOut(
+                link_id=lnk.id, case_id=lnk.target_id,
+                target_type=ttype,
+                case_num=nums.get(lnk.target_id),
+                case_name=meta[0] if meta else None,
+                case_status=meta[1] if meta else None,
+                file_version=blob_version.get(lnk.blob_id, 1),
+                file_commit_id=blob_commit.get(lnk.blob_id)))
+    return schemas.FileRelevanceCaseListOut(items=out)
+
+
+@service(
+    perm="file:file:update", effect="write", name="file_relevance_pull",
+    description="PULL：把旧版本上的用例关联迁到该文件最新版本（对已有最新版关联的去重合并）",
+    http={"method": "POST", "path": "/files/{file_id}/relevance/pull", "tags": ["file"]},
+    tool=False,
+)
+async def file_relevance_pull(payload: schemas.FileRelevancePullIn,
+                              ctx) -> schemas.FileRelevancePullOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:update")
+    assert ctx.db is not None
+    e = await _entry(ctx.db, payload.project_id, payload.file_id)
+    root_rows = (await ctx.db.execute(select(FileEntry).where(
+        FileEntry.project_id == payload.project_id,
+        FileEntry.root_id == e.root_id))).scalars().all()
+    latest = next((r for r in root_rows if r.is_latest and r.status == STATUS_NORMAL), None)
+    if latest is None:
+        raise ApiError("not_found", "文件没有可用最新版本", 404, {"file_id": e.id})
+    old_blobs = [r.blob_id for r in root_rows if r.blob_id != latest.blob_id]
+    if not old_blobs:
+        return schemas.FileRelevancePullOut(ok=True, updated=0, merged=0)
+    stmt = select(FileLink).where(
+        FileLink.project_id == payload.project_id,
+        FileLink.blob_id.in_(old_blobs),
+        FileLink.target_type.in_(list(TARGET_TABLES)))
+    if payload.target_types:
+        stmt = stmt.where(FileLink.target_type.in_(payload.target_types))
+    links = (await ctx.db.execute(stmt)).scalars().all()
+    existing = {(lnk.target_type, lnk.target_id, lnk.role, lnk.blob_id)
+                for lnk in (await ctx.db.execute(select(FileLink).where(
+                    FileLink.project_id == payload.project_id,
+                    FileLink.blob_id == latest.blob_id))).scalars().all()}
+    updated = merged = 0
+    for lnk in links:
+        key = (lnk.target_type, lnk.target_id, lnk.role, latest.blob_id)
+        if key in existing:
+            await ctx.db.delete(lnk)
+            merged += 1
+        else:
+            lnk.blob_id = latest.blob_id
+            existing.add(key)
+            updated += 1
+    await ctx.db.commit()
+    return schemas.FileRelevancePullOut(ok=True, updated=updated, merged=merged)
 
 
 # ══════════ 批量动作（D681）══════════
@@ -884,7 +1009,10 @@ async def file_folder_batch_delete(payload: schemas.FileFolderBatchDeleteIn,
 
 # ══════════ 附件链接 ══════════
 async def _validate_target(db, project_id: str, target_type: str, target_id: str) -> None:
-    tbl = BUG if target_type == "bug" else FUNCTIONAL_CASE
+    tbl = BUG if target_type == "bug" else TARGET_TABLES.get(target_type)
+    if tbl is None:
+        raise ApiError("validation_failed", "未知的附件目标类型：" + target_type, 422,
+                       {"target_type": target_type})
     hit = (await db.execute(select(tbl.c.id).where(
         tbl.c.id == target_id, tbl.c.project_id == project_id))).first()
     if hit is None:
@@ -1027,3 +1155,213 @@ async def file_blob_resolve(payload: schemas.BlobGetIn, ctx) -> schemas.BlobCont
         raise ApiError("not_found", "文件内容不存在", 404, {"blob_id": payload.blob_id}) from exc
     return schemas.BlobContentOut(content_b64=base64.b64encode(data).decode("ascii"),
                                   size=len(data))
+
+
+# ══════════ Git 仓库模块（0132）══════════
+# 外部命令超时：ls-remote 只需一次握手（10s，与 sandbox DEFAULT_TIMEOUT_S 同量级但按网络
+# RTT 放宽一倍）；clone --depth 1 需要传树与对象（30s）。两个数都是待实测复核的保守上界。
+_GIT_CONNECT_TIMEOUT_S = 10
+_GIT_PULL_TIMEOUT_S = 30
+# 单次拉取导入上限：列表一页最多 200（FileListIn.size le=200），仓库文件导入同上界；
+# 单个文件沿用上传上限 MAX_FILE_BYTES（见 storage.py），超限跳过并计入 skipped。
+_GIT_PULL_MAX_FILES = 200
+
+
+def _run_git(args: list[str], timeout: int) -> tuple[int, str, str]:
+    try:
+        res = subprocess.run(["git", *args], capture_output=True, text=True,
+                             timeout=timeout, encoding="utf-8", errors="replace")
+        return res.returncode, res.stdout or "", res.stderr or ""
+    except FileNotFoundError as e:
+        raise ApiError("git_unavailable", "本机未安装 git 命令，无法操作 Git 仓库", 422, {}) from e
+    except subprocess.TimeoutExpired as e:
+        raise ApiError("git_timeout", "Git 操作超时（" + str(timeout) + " 秒）", 504,
+                       {"timeout_s": timeout}) from e
+
+
+def _short_err(text: str) -> str:
+    return " ".join((text or "").strip().split())[:300]
+
+
+def _git_branches_sync(path: str) -> list[str]:
+    rc, out, err = _run_git(["ls-remote", "--heads", path], _GIT_CONNECT_TIMEOUT_S)
+    if rc != 0:
+        raise ApiError("git_connect_failed", "仓库连接失败：" + (_short_err(err) or "未知错误"),
+                       422, {"repository_path": path})
+    branches: list[str] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].startswith("refs/heads/"):
+            branches.append(parts[1][len("refs/heads/"):])
+    return branches
+
+
+def _git_pull_sync(path: str, branch: str | None, git_path: str | None) -> dict:
+    with tempfile.TemporaryDirectory(prefix="tp-git-pull-") as tmp:
+        args = ["clone", "--depth", "1", "--quiet"]
+        if branch:
+            args += ["-b", branch]
+        args += [path, tmp]
+        rc, _, err = _run_git(args, _GIT_PULL_TIMEOUT_S)
+        if rc != 0:
+            raise ApiError("git_pull_failed", "拉取仓库失败：" + (_short_err(err) or "未知错误"),
+                           422, {"repository_path": path, "branch": branch})
+        rc, commit_id, err = _run_git(["-C", tmp, "rev-parse", "HEAD"], _GIT_CONNECT_TIMEOUT_S)
+        if rc != 0:
+            raise ApiError("git_pull_failed", "读取 HEAD 失败：" + _short_err(err), 422, {})
+        commit_id = commit_id.strip()
+        _, msg, _ = _run_git(["-C", tmp, "log", "-1", "--format=%s"], _GIT_CONNECT_TIMEOUT_S)
+        _, author, _ = _run_git(["-C", tmp, "log", "-1", "--format=%an"], _GIT_CONNECT_TIMEOUT_S)
+        _, iso_t, _ = _run_git(["-C", tmp, "log", "-1", "--format=%cI"], _GIT_CONNECT_TIMEOUT_S)
+        committed_at = None
+        try:
+            committed_at = datetime.fromisoformat(iso_t.strip()) if iso_t.strip() else None
+        except ValueError:
+            committed_at = None
+        _, head_branch, _ = _run_git(["-C", tmp, "rev-parse", "--abbrev-ref", "HEAD"],
+                                     _GIT_CONNECT_TIMEOUT_S)
+        head_branch = head_branch.strip()
+        if head_branch == "HEAD":
+            head_branch = branch or ""
+        base = Path(tmp)
+        sub = base
+        if git_path:
+            rel = Path(git_path.replace("\\", "/"))
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ApiError("bad_git_path", "仓库内路径必须是仓库下的相对路径", 422,
+                               {"git_path": git_path})
+            sub = (base / rel).resolve()
+            if sub != base and base not in sub.parents:
+                raise ApiError("bad_git_path", "仓库内路径越界", 422, {"git_path": git_path})
+        files: list[tuple[str, bytes]] = []
+        if sub.is_dir():
+            for fp in sorted(p for p in sub.rglob("*") if p.is_file()):
+                if ".git" in fp.relative_to(base).parts:
+                    continue
+                rel_str = fp.relative_to(base).as_posix()
+                if len(files) >= _GIT_PULL_MAX_FILES:
+                    break
+                data = fp.read_bytes()
+                if len(data) > MAX_FILE_BYTES:
+                    continue
+                files.append((rel_str, data))
+        return {"commit_id": commit_id, "commit_message": msg.strip() or None,
+                "author": author.strip() or None, "committed_at": committed_at,
+                "branch": head_branch or branch, "files": files}
+
+
+def _repo_path_for(payload, folder: FileFolder | None) -> str:
+    path = (payload.repository_path or (folder.repository_path if folder else "") or "").strip()
+    if not path:
+        raise ApiError("repository_path_required", "仓库地址为空", 422, {})
+    return path
+
+
+@service(
+    perm="file:folder:update", effect="write", name="file_repository_connect",
+    description="测试 Git 仓库连接并列出分支（ls-remote；超时/不可达如实 422）",
+    http={"method": "POST", "path": "/file-repositories/connect", "tags": ["file"]},
+    tool=False,
+)
+async def file_repository_connect(payload: schemas.RepositoryConnectIn,
+                                  ctx) -> schemas.RepositoryConnectOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:folder:update")
+    assert ctx.db is not None
+    folder = None
+    if payload.folder_id:
+        folder = await _folder(ctx.db, payload.project_id, payload.folder_id)
+    path = _repo_path_for(payload, folder)
+    started = time.monotonic()
+    branches = await asyncio.to_thread(_git_branches_sync, path)
+    return schemas.RepositoryConnectOut(
+        ok=True, branches=branches,
+        message="连接成功，发现 " + str(len(branches)) + " 个分支（"
+                + str(int((time.monotonic() - started) * 1000)) + " ms）")
+
+
+@service(
+    perm="file:file:create", effect="write", name="file_repository_pull",
+    description="从 Git 仓库模块拉取文件到文件库（depth=1 克隆，导入文件元数据与提交历史）",
+    http={"method": "POST", "path": "/file-repositories/pull", "tags": ["file"]},
+)
+async def file_repository_pull(payload: schemas.RepositoryPullIn,
+                               ctx) -> schemas.RepositoryPullOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:create")
+    assert ctx.db is not None
+    folder = await _folder(ctx.db, payload.project_id, payload.folder_id)
+    if (folder.module_type or "folder") != "repository" or not folder.repository_path:
+        raise ApiError("not_repository", "该模块不是已配置地址的 Git 仓库", 422,
+                       {"folder_id": folder.id})
+    result = await asyncio.to_thread(
+        _git_pull_sync, folder.repository_path, payload.branch, payload.git_path)
+    imported = updated = 0
+    for rel_path, data in result["files"]:
+        name = rel_path[:255]
+        existing = (await ctx.db.execute(select(FileEntry).where(
+            FileEntry.project_id == payload.project_id,
+            FileEntry.folder_id == folder.id,
+            FileEntry.name == name,
+            FileEntry.status == STATUS_NORMAL,
+            FileEntry.is_latest.is_(True)))).scalar_one_or_none()
+        if existing is None:
+            blob = await create_blob(ctx.db, project_id=payload.project_id, data=data,
+                                     filename=name, created_by=ctx.user_id)
+            entry = FileEntry(
+                project_id=payload.project_id, folder_id=folder.id, blob_id=blob.id,
+                name=name, description=None, tags=None, root_id="", version=1,
+                is_latest=True, status=STATUS_NORMAL, created_by=ctx.user_id,
+                updated_by=ctx.user_id, git_branch=result["branch"],
+                git_path=rel_path, git_commit_id=result["commit_id"],
+                git_commit_message=result["commit_message"])
+            ctx.db.add(entry)
+            await ctx.db.flush()
+            entry.root_id = entry.id
+            imported += 1
+        else:
+            new_entry = await create_version_entry(
+                ctx.db, project_id=payload.project_id, file_id=existing.id, data=data,
+                filename=name, created_by=ctx.user_id)
+            new_entry.git_branch = result["branch"]
+            new_entry.git_path = rel_path
+            new_entry.git_commit_id = result["commit_id"]
+            new_entry.git_commit_message = result["commit_message"]
+            updated += 1
+    existing_commit = (await ctx.db.execute(select(FileCommit.id).where(
+        FileCommit.project_id == payload.project_id,
+        FileCommit.folder_id == folder.id,
+        FileCommit.commit_id == result["commit_id"]))).first()
+    if existing_commit is None:
+        ctx.db.add(FileCommit(
+            project_id=payload.project_id, folder_id=folder.id,
+            commit_id=result["commit_id"], message=result["commit_message"],
+            author=result["author"], committed_at=result["committed_at"],
+            created_by=ctx.user_id))
+    await ctx.db.commit()
+    return schemas.RepositoryPullOut(
+        ok=True, folder_id=folder.id, branch=result["branch"],
+        commit_id=result["commit_id"], commit_message=result["commit_message"],
+        imported=imported, updated=updated)
+
+
+@service(
+    perm="file:folder:read", effect="read", name="file_repository_commits",
+    description="Git 仓库模块的提交历史（按提交时间倒序）",
+    http={"method": "GET", "path": "/file-repositories/{folder_id}/commits", "tags": ["file"]},
+)
+async def file_repository_commits(payload: schemas.RepositoryCommitListIn,
+                                  ctx) -> schemas.RepositoryCommitListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:folder:read")
+    assert ctx.db is not None
+    await _folder(ctx.db, payload.project_id, payload.folder_id)
+    rows = (await ctx.db.execute(select(FileCommit).where(
+        FileCommit.project_id == payload.project_id,
+        FileCommit.folder_id == payload.folder_id).order_by(
+        FileCommit.committed_at.desc(), FileCommit.created_at.desc()))).scalars().all()
+    return schemas.RepositoryCommitListOut(items=[
+        schemas.RepositoryCommitOut(
+            id=r.id, folder_id=r.folder_id, commit_id=r.commit_id, message=r.message,
+            author=r.author, committed_at=schemas.iso(r.committed_at),
+            created_at=schemas.iso(r.created_at)) for r in rows])

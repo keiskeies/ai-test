@@ -23,6 +23,7 @@ from app.modules.project_meta import schemas
 from app.modules.project_meta.models import (
     ProjectCustomField,
     ProjectCustomFieldOption,
+    ProjectIssueTemplate,
     ProjectNumConfig,
     ProjectTemplate,
     ProjectTemplateField,
@@ -258,11 +259,59 @@ async def _template_field_count(db, template_ids: list[str]) -> dict[str, int]:
     return {tid: int(n) for tid, n in rows}
 
 
+def _default_base_fields() -> list[dict]:
+    """存量模板没存过 base_fields 时的展示值：标准字段全部启用、非必填。
+    不把「没配过」返回成空列表——界面会把它读成「七个基础字段一个都没有」。"""
+    return [{"key": k, "label": schemas.BASE_FIELD_LABELS[k], "required": False, "enabled": True}
+            for k in schemas.BASE_FIELD_KEYS]
+
+
+def _base_fields_out(t: ProjectTemplate) -> list[schemas.BaseFieldOut]:
+    raw = t.base_fields
+    if raw is None:
+        return [schemas.BaseFieldOut(**x) for x in _default_base_fields()]
+    out: list[schemas.BaseFieldOut] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        if key not in schemas.BASE_FIELD_LABELS or key in seen:
+            continue  # 词表外的旧键原样丢弃（不编中文），重复键只留第一条
+        seen.add(key)
+        out.append(schemas.BaseFieldOut(
+            key=key, label=schemas.BASE_FIELD_LABELS[key],
+            required=bool(item.get("required", False)),
+            enabled=bool(item.get("enabled", True))))
+    return out
+
+
+def _validate_base_fields(items: list[schemas.BaseFieldIn] | None) -> list[dict] | None:
+    """校验基础字段配置：键必须在词表内、不能重复。None = 不落库（回默认）。"""
+    if items is None:
+        return None
+    keys = [i.key for i in items]
+    unknown = [k for k in keys if k not in schemas.BASE_FIELD_LABELS]
+    if unknown:
+        raise ApiError("unknown_base_field", "未知的基础字段：" + "、".join(unknown), 422,
+                       {"unknown": unknown, "allowed": list(schemas.BASE_FIELD_KEYS)})
+    dup = sorted({k for k in keys if keys.count(k) > 1})
+    if dup:
+        raise ApiError("duplicate_base_field", "基础字段重复：" + "、".join(dup), 422,
+                       {"duplicated": dup})
+    by_key = {i.key: i for i in items}
+    # 按词表固定顺序输出，不按请求顺序——界面勾选顺序不该改写基础字段槽位顺序。
+    return [{"key": k, "required": by_key[k].required, "enabled": by_key[k].enabled}
+            for k in schemas.BASE_FIELD_KEYS if k in by_key]
+
+
 def _template_out(t: ProjectTemplate, count: int) -> schemas.TemplateOut:
     return schemas.TemplateOut(
         id=t.id, project_id=t.project_id, scene=t.scene, name=t.name,
         description=t.description, internal=t.internal, is_default=t.is_default,
         sort=t.sort, field_count=count,
+        step_model=t.step_model or "STEP",
+        base_fields=_base_fields_out(t),
         created_at=schemas.iso(t.created_at), updated_at=schemas.iso(t.updated_at),
     )
 
@@ -378,9 +427,12 @@ async def project_template_create(payload: schemas.TemplateCreateIn, ctx) -> sch
     if dup is not None:
         raise ApiError("conflict", "同场景下模板名已存在", 409, {"name": payload.name})
     validated = await _validate_template_fields(ctx.db, payload.project_id, payload.scene, payload.fields)
+    base_fields = _validate_base_fields(payload.base_fields)
     t = ProjectTemplate(project_id=payload.project_id, scene=payload.scene, name=payload.name,
                         description=payload.description, internal=False, is_default=False,
-                        sort=payload.sort, created_by=ctx.user_id, updated_by=ctx.user_id)
+                        sort=payload.sort, step_model=payload.step_model,
+                        base_fields=base_fields,
+                        created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(t)
     await ctx.db.flush()
     await _replace_template_fields(ctx.db, t, validated)
@@ -412,6 +464,10 @@ async def project_template_update(payload: schemas.TemplateUpdateIn, ctx) -> sch
         t.description = payload.description
     if payload.sort is not None:
         t.sort = payload.sort
+    if payload.step_model is not None:
+        t.step_model = payload.step_model
+    if payload.base_fields is not None:
+        t.base_fields = _validate_base_fields(payload.base_fields)
     if payload.fields is not None:
         validated = await _validate_template_fields(ctx.db, t.project_id, t.scene, payload.fields)
         await _replace_template_fields(ctx.db, t, validated)
@@ -584,6 +640,260 @@ async def project_template_copy(payload: schemas.TemplateCopyIn, ctx) -> schemas
 
 
 @service(
+    perm="project:template:create", effect="write", name="project_template_duplicate",
+    description="项目内复制模板（副本名「源名_copy」，字段/选项/默认值/基础字段随行）",
+    http={"method": "POST", "path": "/templates/{template_id}/duplicate", "tags": ["project_meta"],
+          "status": 201},
+    tool=False,
+)
+async def project_template_duplicate(payload: schemas.TemplateDuplicateIn,
+                                     ctx) -> schemas.TemplateDetailOut:
+    """MS 用例模板列表的「复制」：在**同一个项目、同一个场景**里造一份副本。
+
+    与 project_template_copy 的区别：那个是跨项目复制（字段按 field_key 复用/克隆），
+    这个是项目内复制，副本字段指向同一批字段定义（无需克隆），名字撞后缀 `_copy`。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:create")
+    assert ctx.db is not None
+    src = await _template(ctx.db, payload.project_id, payload.template_id)
+    taken = set((await ctx.db.execute(select(ProjectTemplate.name).where(
+        ProjectTemplate.project_id == src.project_id, ProjectTemplate.scene == src.scene))).scalars().all())
+    base = src.name + "_copy"
+    name, i = base, 2
+    while name in taken:
+        name, i = base + str(i), i + 1
+    new_tmpl = ProjectTemplate(
+        project_id=src.project_id, scene=src.scene, name=name, description=src.description,
+        internal=False, is_default=False, sort=src.sort,
+        step_model=src.step_model or "STEP",
+        base_fields=src.base_fields,
+        created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(new_tmpl)
+    await ctx.db.flush()
+    src_fields = (await ctx.db.execute(select(ProjectTemplateField).where(
+        ProjectTemplateField.template_id == src.id,
+        ProjectTemplateField.project_id == src.project_id))).scalars().all()
+    for tf in src_fields:
+        ctx.db.add(ProjectTemplateField(
+            project_id=src.project_id, template_id=new_tmpl.id, field_id=tf.field_id,
+            required=tf.required, sort=tf.sort, default_value=tf.default_value))
+    await ctx.db.commit()
+    fields = await _fields_for_template(ctx.db, new_tmpl)
+    return schemas.TemplateDetailOut(**_template_out(new_tmpl, len(fields)).model_dump(), fields=fields)
+
+
+# ══════════════════════ 问题（缺陷）平台模板（0132）══════════════════════
+async def _issue_template(db, project_id: str, template_id: str) -> ProjectIssueTemplate:
+    row = (await db.execute(select(ProjectIssueTemplate).where(
+        ProjectIssueTemplate.id == template_id,
+        ProjectIssueTemplate.project_id == project_id))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "问题模板不存在", 404, {"template_id": template_id})
+    return row
+
+
+def _issue_out(t: ProjectIssueTemplate) -> schemas.IssueTemplateOut:
+    return schemas.IssueTemplateOut(
+        id=t.id, project_id=t.project_id, platform=t.platform, name=t.name,
+        description=t.description, title=t.title, content=t.content,
+        fields=list(t.fields or []), internal=bool(t.internal),
+        created_at=schemas.iso(t.created_at), updated_at=schemas.iso(t.updated_at))
+
+
+def _issue_fields_dump(items: list[schemas.IssueTemplateFieldIn]) -> list[dict]:
+    return [i.model_dump() for i in items]
+
+
+@service(
+    perm="project:template:read", effect="read", name="project_issue_template_list",
+    description="问题（缺陷）平台模板列表（可按名称关键词与平台筛选）",
+    http={"method": "GET", "path": "/issue-templates", "tags": ["project_meta"]},
+)
+async def project_issue_template_list(payload: schemas.IssueTemplateListIn,
+                                      ctx) -> schemas.IssueTemplateListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:read")
+    assert ctx.db is not None
+    stmt = select(ProjectIssueTemplate).where(
+        ProjectIssueTemplate.project_id == payload.project_id)
+    if payload.platform:
+        stmt = stmt.where(ProjectIssueTemplate.platform == payload.platform)
+    if payload.keyword and payload.keyword.strip():
+        kw = payload.keyword.strip()
+        stmt = stmt.where(ProjectIssueTemplate.name.contains(kw, autoescape=True)
+                          | ProjectIssueTemplate.description.contains(kw, autoescape=True))
+    rows = (await ctx.db.execute(stmt.order_by(
+        ProjectIssueTemplate.platform, ProjectIssueTemplate.name))).scalars().all()
+    return schemas.IssueTemplateListOut(items=[_issue_out(r) for r in rows])
+
+
+@service(
+    perm="project:template:read", effect="read", name="project_issue_template_get",
+    description="问题平台模板详情",
+    http={"method": "GET", "path": "/issue-templates/{template_id}", "tags": ["project_meta"]},
+)
+async def project_issue_template_get(payload: schemas.IssueTemplateGetIn,
+                                     ctx) -> schemas.IssueTemplateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:read")
+    assert ctx.db is not None
+    return _issue_out(await _issue_template(ctx.db, payload.project_id, payload.template_id))
+
+
+@service(
+    perm="project:template:create", effect="write", name="project_issue_template_create",
+    description="新建问题平台模板（项目+平台内名称唯一）",
+    http={"method": "POST", "path": "/issue-templates", "tags": ["project_meta"], "status": 201},
+)
+async def project_issue_template_create(payload: schemas.IssueTemplateCreateIn,
+                                        ctx) -> schemas.IssueTemplateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:create")
+    assert ctx.db is not None
+    dup = (await ctx.db.execute(select(ProjectIssueTemplate.id).where(
+        ProjectIssueTemplate.project_id == payload.project_id,
+        ProjectIssueTemplate.platform == payload.platform,
+        ProjectIssueTemplate.name == payload.name))).first()
+    if dup is not None:
+        raise ApiError("conflict", "同平台下问题模板名已存在", 409,
+                       {"name": payload.name, "platform": payload.platform})
+    row = ProjectIssueTemplate(
+        project_id=payload.project_id, platform=payload.platform, name=payload.name,
+        description=payload.description, title=payload.title, content=payload.content,
+        fields=_issue_fields_dump(payload.fields), internal=payload.internal,
+        created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(row)
+    await ctx.db.commit()
+    return _issue_out(row)
+
+
+@service(
+    perm="project:template:update", effect="write", name="project_issue_template_update",
+    description="更新问题平台模板（系统模板不可改名；fields 传了即整体替换）",
+    http={"method": "PATCH", "path": "/issue-templates/{template_id}", "tags": ["project_meta"]},
+)
+async def project_issue_template_update(payload: schemas.IssueTemplateUpdateIn,
+                                        ctx) -> schemas.IssueTemplateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:update")
+    assert ctx.db is not None
+    row = await _issue_template(ctx.db, payload.project_id, payload.template_id)
+    new_platform = payload.platform if payload.platform is not None else row.platform
+    new_name = payload.name if payload.name is not None else row.name
+    if payload.name is not None and payload.name != row.name and row.internal:
+        raise ApiError("internal_immutable", "系统默认问题模板不可改名", 422,
+                       {"template_id": row.id})
+    if new_platform != row.platform or new_name != row.name:
+        dup = (await ctx.db.execute(select(ProjectIssueTemplate.id).where(
+            ProjectIssueTemplate.project_id == row.project_id,
+            ProjectIssueTemplate.platform == new_platform,
+            ProjectIssueTemplate.name == new_name,
+            ProjectIssueTemplate.id != row.id))).first()
+        if dup is not None:
+            raise ApiError("conflict", "同平台下问题模板名已存在", 409,
+                           {"name": new_name, "platform": new_platform})
+        row.platform = new_platform
+        row.name = new_name
+    if payload.description is not None:
+        row.description = payload.description
+    if payload.title is not None:
+        row.title = payload.title
+    if payload.content is not None:
+        row.content = payload.content
+    if payload.fields is not None:
+        row.fields = _issue_fields_dump(payload.fields)
+    row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _issue_out(row)
+
+
+@service(
+    perm="project:template:delete", effect="destructive", name="project_issue_template_delete",
+    description="删除问题平台模板（系统模板不可删）",
+    http={"method": "POST", "path": "/issue-templates/{template_id}/delete",
+          "tags": ["project_meta"]},
+    tool=False,
+)
+async def project_issue_template_delete(payload: schemas.IssueTemplateDeleteIn,
+                                        ctx) -> OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:delete")
+    assert ctx.db is not None
+    row = await _issue_template(ctx.db, payload.project_id, payload.template_id)
+    if row.internal:
+        raise ApiError("internal_template", "系统默认问题模板不可删除", 409,
+                       {"template_id": row.id})
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return OkOut(ok=True)
+
+
+@service(
+    perm="project:template:create", effect="write", name="project_issue_template_copy",
+    description="复制问题模板到其它项目（append 追加 / cover 覆盖同名同平台模板）",
+    http={"method": "POST", "path": "/issue-templates/{template_id}/copy",
+          "tags": ["project_meta"], "status": 201},
+    tool=False,
+)
+async def project_issue_template_copy(payload: schemas.IssueTemplateCopyIn,
+                                      ctx) -> schemas.IssueTemplateCopyOut:
+    """MS IssueTemplateCopy：追加（copyModel=0）同名撞加后缀；覆盖（copyModel=1）
+    覆盖目标项目同平台同名模板（系统模板不可被覆盖，409 点名）。
+
+    双权限与 project_template_copy 同形：源项目 project:template:read +
+    每个目标项目 project:template:create。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:read")
+    ctx.require("project:template:create")
+    assert ctx.db is not None
+    src = await _issue_template(ctx.db, payload.project_id, payload.template_id)
+    results: list[schemas.IssueTemplateCopyItemOut] = []
+    for tgt_pid in list(dict.fromkeys(payload.target_project_ids)):
+        if tgt_pid != payload.project_id:
+            await ensure_project_access(ctx, tgt_pid)
+            ctx.require("project:template:create")
+        existing = (await ctx.db.execute(select(ProjectIssueTemplate).where(
+            ProjectIssueTemplate.project_id == tgt_pid,
+            ProjectIssueTemplate.platform == src.platform,
+            ProjectIssueTemplate.name == src.name))).scalar_one_or_none()
+        if existing is not None and payload.copy_model == "cover":
+            if existing.internal:
+                raise ApiError("internal_template", "目标项目的系统默认问题模板不可覆盖", 409,
+                               {"project_id": tgt_pid, "template_id": existing.id})
+            existing.description = src.description
+            existing.title = src.title
+            existing.content = src.content
+            existing.fields = list(src.fields or [])
+            existing.updated_by = ctx.user_id
+            results.append(schemas.IssueTemplateCopyItemOut(
+                project_id=tgt_pid, template_id=existing.id, name=existing.name, mode="cover"))
+            continue
+        if existing is not None:
+            taken = set((await ctx.db.execute(select(ProjectIssueTemplate.name).where(
+                ProjectIssueTemplate.project_id == tgt_pid,
+                ProjectIssueTemplate.platform == src.platform))).scalars().all())
+            base = src.name + "_copy"
+            name, i = base, 2
+            while name in taken:
+                name, i = base + str(i), i + 1
+        else:
+            name = src.name
+        new_row = ProjectIssueTemplate(
+            project_id=tgt_pid, platform=src.platform, name=name,
+            description=src.description, title=src.title, content=src.content,
+            fields=list(src.fields or []), internal=False,
+            created_by=ctx.user_id, updated_by=ctx.user_id)
+        ctx.db.add(new_row)
+        await ctx.db.flush()
+        results.append(schemas.IssueTemplateCopyItemOut(
+            project_id=tgt_pid, template_id=new_row.id, name=name, mode=payload.copy_model))
+    await ctx.db.commit()
+    return schemas.IssueTemplateCopyOut(results=results)
+
+
+@service(
     perm="project:template:read", effect="read", name="project_template_enable_config",
     description="模板作用域开关（当前只有项目级；组织级随三级组织模型）",
     http={"method": "GET", "path": "/template-enable-config", "tags": ["project_meta"]},
@@ -687,6 +997,49 @@ async def project_custom_field_get(payload: schemas.CustomFieldGetIn,
     opts = (await _options_map(ctx.db, {f.id})).get(f.id, [])
     counts = await _template_count_for_fields(ctx.db, [f.id])
     return _field_out(f, opts, counts.get(f.id, 0))
+
+
+@service(
+    perm="project:template:create", effect="write", name="project_custom_field_copy",
+    description="复制自定义字段（副本名/键自动加 _copy；选项随行；副本不是系统字段）",
+    http={"method": "POST", "path": "/custom-fields/{field_id}/copy",
+          "tags": ["project_meta"], "status": 201},
+    tool=False,
+)
+async def project_custom_field_copy(payload: schemas.CustomFieldCopyIn,
+                                    ctx) -> schemas.CustomFieldOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:create")
+    assert ctx.db is not None
+    src = await _field(ctx.db, payload.project_id, payload.field_id)
+    existing_names = set((await ctx.db.execute(select(ProjectCustomField.name).where(
+        ProjectCustomField.project_id == src.project_id,
+        ProjectCustomField.scene == src.scene))).scalars().all())
+    existing_keys = set((await ctx.db.execute(select(ProjectCustomField.field_key).where(
+        ProjectCustomField.project_id == src.project_id,
+        ProjectCustomField.scene == src.scene))).scalars().all())
+    base_name = (payload.name or (src.name + "_copy")).strip()
+    name, i = base_name, 2
+    while name in existing_names:
+        name, i = base_name + str(i), i + 1
+    base_key = (src.field_key + "_copy")[:56]
+    key, i = base_key, 2
+    while key in existing_keys:
+        key, i = base_key + str(i), i + 1
+    cp = ProjectCustomField(
+        project_id=src.project_id, scene=src.scene, name=name, field_key=key,
+        type=src.type, description=src.description, sort=src.sort,
+        internal=False, created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(cp)
+    await ctx.db.flush()
+    src_opts = (await _options_map(ctx.db, {src.id})).get(src.id, [])
+    for idx, o in enumerate(src_opts):
+        ctx.db.add(ProjectCustomFieldOption(
+            field_id=cp.id, value=o.value, label=o.label,
+            sort=o.sort if o.sort else idx))
+    await ctx.db.commit()
+    opts = (await _options_map(ctx.db, {cp.id})).get(cp.id, [])
+    return _field_out(cp, opts, 0)
 
 
 @service(

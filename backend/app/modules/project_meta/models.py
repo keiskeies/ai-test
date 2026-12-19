@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -36,6 +36,43 @@ class ProjectTemplate(ProjectScopedMixin, TimestampMixin, Base):
     internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 用例/缺陷模板的基础字段与步骤模型（0132 补齐，对齐 MS TestCaseTemplateEdit）：
+    # step_model 只有 STEP（步骤表格）与 TEXT（步骤描述/预期/实际三段文本）两档；
+    # base_fields 是该模板启用了哪些标准字段（键表见 schemas.BASE_FIELD_DEFS），JSON 存
+    # [{key,label,required,enabled}]。可空 = 存量模板没配过，按场景默认全启用返回。
+    step_model: Mapped[str] = mapped_column(String(16), nullable=False, default="STEP",
+                                            server_default="STEP")
+    base_fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class ProjectIssueTemplate(ProjectScopedMixin, TimestampMixin, Base):
+    """问题（缺陷）平台模板（0132，对齐 MS IssuesTemplateList / IssueTemplateEdit）。
+
+    与 ProjectTemplate(scene=bug) 的分工：ProjectTemplate 是项目内「缺陷表单」的字段组合；
+    本表是第三方缺陷平台（Local/Jira/Zentao/Tapd/AzureDevops）的**问题模板**：标题、
+    富文本正文、平台扩展字段。两表并存不是重复：MS 也正是两套（field_template 与
+    issue_template）。平台取词表 schemas.ISSUE_PLATFORMS，枚外 422 归服务层。
+    """
+
+    __tablename__ = "project_issue_template"
+    __table_args__ = (
+        UniqueConstraint("project_id", "platform", "name",
+                         name="uq_project_issue_template_platform_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    platform: Mapped[str] = mapped_column(String(24), nullable=False, default="Local")
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 平台问题模板的三个内容面：标题模板（纯文本）、正文（富文本/纯文本原样存）、
+    # 扩展字段（JSON 列表 [{key,label,type,required,options,default_value}]，形状不固定
+    # 是因为各平台字段不同——MS 也是整块 options/customFields JSON 落库）。
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

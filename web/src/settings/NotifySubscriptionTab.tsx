@@ -13,7 +13,7 @@
 //    本页不写死任何一类的词。切换对象时清掉草稿的事件——「新建缺陷」的草稿带着
 //    object_type=FUNCTIONAL_CASE 发出去，建出来就是一条词表外的订阅行。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
@@ -24,6 +24,7 @@ import {
   OBJECT_TYPES, eventLabel, eventsFor, notifySubscriptionApi, objectLabel,
   placeholderLabel, placeholdersFor,
   type ChannelSendResult, type NotifyEvent, type NotifyObjectType, type NotifySubscription,
+  type SubscriptionTemplate, type TemplateVariable,
 } from "../api/notifySubscription";
 
 type ChannelRow = { id: string; name: string; type: string };
@@ -46,21 +47,29 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
   const [draftEvent, setDraftEvent] = useState<NotifyEvent | null>(null);
   const [draftChannels, setDraftChannels] = useState<string[]>([]);
   const [draftReceivers, setDraftReceivers] = useState<string[]>([]);
+  // 0132：项目自定义消息模板（按对象+事件 upsert）。列表读不到就降级为空，不拖垮订阅页。
+  const [templates, setTemplates] = useState<SubscriptionTemplate[]>([]);
+  const [tplVars, setTplVars] = useState<TemplateVariable[]>([]);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     try {
-      const [subs, chan, mem] = await Promise.all([
+      const [subs, chan, mem, tpl] = await Promise.all([
         notifySubscriptionApi.list(projectId),
         // 渠道与成员是另外两张脸的读位：读不到就降级成空数据源 + 顶部如实提示，不造假选项。
         get<{ items: ChannelRow[] }>("/notify-channels?size=200", { silent: true })
           .then((r) => r.items).catch(() => [] as ChannelRow[]),
         get<{ items: MemberRow[] }>("/projects/" + projectId + "/members", { silent: true })
           .then((r) => r.items).catch(() => [] as MemberRow[]),
+        notifySubscriptionApi.templates(projectId)
+          .then((r) => ({ items: r.items ?? [], vars: r.variables ?? [] }))
+          .catch(() => ({ items: [] as SubscriptionTemplate[], vars: [] as TemplateVariable[] })),
       ]);
       setItems(subs.items);
       setChannels(chan);
       setMembers(mem);
+      setTemplates(tpl.items);
+      setTplVars(tpl.vars);
       setErr(null);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "订阅读取失败");
@@ -117,13 +126,13 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
   }
 
   // ── 模板预览（读动作）：正文由服务端渲染真模板 + 示例载荷，界面上必须明说「示例」──
-  const [preview, setPreview] = useState<{ row: NotifySubscription; md: string } | null>(null);
+  const [preview, setPreview] = useState<{ row: NotifySubscription; md: string; custom: boolean } | null>(null);
   const [previewErr, setPreviewErr] = useState<string | null>(null);
   async function openPreview(row: NotifySubscription): Promise<void> {
     setPreview(null); setPreviewErr(null);
     try {
       const out = await notifySubscriptionApi.preview(projectId, row.object_type, row.event);
-      setPreview({ row, md: out.markdown });
+      setPreview({ row, md: out.markdown, custom: Boolean(out.custom) });
     } catch (e) {
       setPreviewErr(e instanceof ApiErr ? e.message : "预览没取到，以上方提示为准");
     }
@@ -145,6 +154,70 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
     } catch (e) {
       setTestErr(e instanceof ApiErr ? e.message : "测试发送失败");
     } finally { setSending(null); }
+  }
+
+  // ── 逐行编辑（渠道/接收人/启用）：与新增同一套词表与成员数据源，不带邮箱字段 ──
+  const [editing, setEditing] = useState<{
+    row: NotifySubscription; channels: string[]; receivers: string[]; enabled: boolean;
+  } | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editErr, setEditErr] = useState<string | null>(null);
+  function openEdit(row: NotifySubscription): void {
+    setEditErr(null);
+    setEditing({ row, channels: row.channel_ids ?? [], receivers: row.receivers ?? [],
+      enabled: row.enabled });
+  }
+  async function saveEdit(): Promise<void> {
+    if (!editing || editing.channels.length === 0 || editing.receivers.length === 0) return;
+    setEditBusy(true); setEditErr(null);
+    try {
+      const out = await notifySubscriptionApi.update(projectId, editing.row.id, {
+        channel_ids: editing.channels, receivers: editing.receivers, enabled: editing.enabled,
+      });
+      setItems((prev) => prev.map((s) => (s.id === out.id ? out : s)));
+      setEditing(null);
+      message.success("订阅已保存");
+    } catch (e) {
+      setEditErr(e instanceof ApiErr ? e.message : "保存失败");
+    } finally { setEditBusy(false); }
+  }
+
+  // ── 自定义模板（项目级，按对象+事件唯一）：正文变量用 {{key}}，保存后预览/真发都走它 ──
+  const [tplOpen, setTplOpen] = useState(false);
+  const [tplObject, setTplObject] = useState<NotifyObjectType>(OBJECT_TYPES[0].value);
+  const [tplEvent, setTplEvent] = useState<NotifyEvent | null>(null);
+  const [tplTitle, setTplTitle] = useState("");
+  const [tplContent, setTplContent] = useState("");
+  const [tplEditId, setTplEditId] = useState<string | null>(null);
+  const [tplBusy, setTplBusy] = useState(false);
+  const [tplErr, setTplErr] = useState<string | null>(null);
+  function resetTplForm(): void {
+    setTplEditId(null); setTplTitle(""); setTplContent(""); setTplErr(null);
+  }
+  async function saveTpl(): Promise<void> {
+    if (!tplEvent || !tplContent.trim()) { message.warning("请选择事件并填写模板正文"); return; }
+    setTplBusy(true); setTplErr(null);
+    try {
+      const out = await notifySubscriptionApi.upsertTemplate({
+        project_id: projectId, object_type: tplObject, event: tplEvent,
+        title: tplTitle.trim() || null, content: tplContent,
+      });
+      setTemplates((prev) => [...prev.filter((t) => t.id !== out.id), out]);
+      resetTplForm();
+      message.success("自定义模板已保存");
+    } catch (e) {
+      setTplErr(e instanceof ApiErr ? e.message : "模板保存失败");
+    } finally { setTplBusy(false); }
+  }
+  async function removeTpl(t: SubscriptionTemplate): Promise<void> {
+    try {
+      await notifySubscriptionApi.deleteTemplate(projectId, t.id);
+      setTemplates((prev) => prev.filter((x) => x.id !== t.id));
+      if (tplEditId === t.id) resetTplForm();
+      message.success("已回退内置文案");
+    } catch (e) {
+      setTplErr(e instanceof ApiErr ? e.message : "模板删除失败");
+    }
   }
 
   const chanName = (id: string) => channels.find((c) => c.id === id)?.name ?? id;
@@ -170,6 +243,10 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
           </Typography.Text>
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             onClick={() => void load()} /></Tooltip>
+          {canUpdate && (
+            <Button size="small" data-testid="notify-sub-tpl-open"
+              onClick={() => { resetTplForm(); setTplOpen(true); }}>自定义模板</Button>
+          )}
         </Space>
         {err && <Alert type="error" showIcon data-testid="notify-sub-error" message={err} />}
         {channels.length === 0 && !loading && (
@@ -265,6 +342,8 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
                   primary={{ label: "预览", testId: "notify-sub-preview-" + row.id,
                     onClick: () => void openPreview(row) }}
                   items={[
+                    ...(canUpdate ? [{ key: "edit", label: "编辑",
+                      testId: "notify-sub-edit-" + row.id, onClick: () => openEdit(row) }] : []),
                     ...(canUpdate ? [{ key: "test", label: sending === row.id ? "发送中…" : "测试发送",
                       testId: "notify-sub-test-" + row.id, disabled: sending !== null,
                       onClick: () => void runTestSend(row) }] : []),
@@ -292,6 +371,11 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
             <Alert type="info" showIcon style={{ marginBottom: 8 }}
               data-testid="notify-sub-preview-sample"
               message="以下是示例载荷渲染出来的样式，不是某条真实对象的内容。" />
+            {preview.custom && (
+              <Alert type="success" showIcon style={{ marginBottom: 8 }}
+                data-testid="notify-sub-preview-custom"
+                message="这一条用的项目自定义模板（不是内置模板）。" />
+            )}
             <pre data-testid="notify-sub-preview-md"
               style={{ whiteSpace: "pre-wrap", background: "var(--tp-bg-layout)",
                 padding: 12, borderRadius: "var(--tp-radius-md)", margin: 0 }}>
@@ -341,6 +425,109 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
               ]} />
           </div>
         )}
+      </ModalShell>
+
+      {/* 逐行编辑：只改渠道/接收人/启用；对象与事件是这行的身份，不在这里改（删了重订）。 */}
+      <ModalShell open={editing !== null} centered size="md"
+        onCancel={() => setEditing(null)} title={editing
+          ? "编辑订阅 · " + objectLabel(editing.row.object_type) + " · "
+            + eventLabel(editing.row.object_type, editing.row.event) : ""}
+        okText="保存" cancelText="取消" confirmLoading={editBusy}
+        okButtonProps={{ "data-testid": "notify-sub-edit-save" }}
+        onOk={() => void saveEdit()} data-testid="notify-sub-edit-modal">
+        {editing && (
+          <Space direction="vertical" size={10} style={{ width: "100%" }}>
+            {editErr && <Alert type="error" showIcon message={editErr} />}
+            <div>
+              <Typography.Text strong>渠道</Typography.Text>
+              <Select mode="multiple" style={{ width: "100%" }} data-testid="notify-sub-edit-channels"
+                optionFilterProp="label" value={editing.channels}
+                onChange={(v) => setEditing({ ...editing, channels: v })}
+                options={channels.map((c) => ({ value: c.id, label: c.name + "（" + c.type + "）" }))} />
+            </div>
+            <div>
+              <Typography.Text strong>接收人</Typography.Text>
+              <Select mode="multiple" style={{ width: "100%" }} data-testid="notify-sub-edit-receivers"
+                optionFilterProp="label" value={editing.receivers}
+                onChange={(v) => setEditing({ ...editing, receivers: v })}
+                options={[
+                  { label: "按角色", options: placeholdersFor(editing.row.object_type).map((p) => ({
+                    value: p.value, label: p.label })) },
+                  { label: "项目成员", options: members.map((m) => ({
+                    value: m.user_id, label: m.name ? m.name + "（" + m.user_id + "）" : m.user_id })) },
+                ]} />
+            </div>
+            <Space>
+              <Typography.Text strong>启用</Typography.Text>
+              <Switch data-testid="notify-sub-edit-enabled" checked={editing.enabled}
+                onChange={(v) => setEditing({ ...editing, enabled: v })} />
+            </Space>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              渠道与接收人至少各选一项；接收人只有按角色占位符或本项目成员，没有邮箱字段。
+            </Typography.Text>
+          </Space>
+        )}
+      </ModalShell>
+
+      {/* 自定义模板：按对象+事件唯一，正文用 {{key}} 变量；保存即覆盖该事件的内置文案。 */}
+      <ModalShell open={tplOpen} centered size="lg"
+        onCancel={() => setTplOpen(false)} footer={null} title="自定义消息模板"
+        data-testid="notify-sub-tpl-modal">
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          {tplErr && <Alert type="error" showIcon message={tplErr} />}
+          <Space wrap>
+            <Select<NotifyObjectType> style={{ width: 130 }} data-testid="notify-sub-tpl-object"
+              value={tplObject} onChange={(v) => { setTplObject(v); setTplEvent(null); resetTplForm(); }}
+              options={OBJECT_TYPES.map((o) => ({ value: o.value, label: o.label }))} />
+            <Select<NotifyEvent> style={{ width: 170 }} data-testid="notify-sub-tpl-event"
+              placeholder="事件" value={tplEvent}
+              onChange={(v) => { setTplEvent(v); resetTplForm(); }}
+              options={eventsFor(tplObject).map((e) => ({ value: e.value, label: e.label }))} />
+            <Input style={{ width: 260 }} data-testid="notify-sub-tpl-title"
+              placeholder="标题（可空）" maxLength={200} value={tplTitle}
+              onChange={(e) => setTplTitle(e.target.value)} />
+          </Space>
+          <Input.TextArea rows={6} data-testid="notify-sub-tpl-content"
+            placeholder="模板正文，可用下方变量" value={tplContent}
+            onChange={(e) => setTplContent(e.target.value)} />
+          <Space wrap size={6}>
+            {tplVars.map((v) => (
+              <Button key={v.key} size="small" data-testid={"notify-sub-tpl-var-" + v.key}
+                onClick={() => setTplContent((c) => c + "{{" + v.key + "}}")}>
+                {v.label}（{"{{" + v.key + "}}"}）
+              </Button>
+            ))}
+          </Space>
+          <Space>
+            <Button type="primary" loading={tplBusy} data-testid="notify-sub-tpl-save"
+              disabled={!tplEvent || !tplContent.trim()} onClick={() => void saveTpl()}>
+              {tplEditId ? "保存修改" : "保存模板"}
+            </Button>
+            {tplEditId && <Button onClick={resetTplForm}>取消编辑</Button>}
+          </Space>
+          <Table<SubscriptionTemplate> size="small" rowKey="id" pagination={false}
+            dataSource={templates} locale={{ emptyText: "还没有自定义模板（全部走内置文案）" }}
+            data-testid="notify-sub-tpl-table"
+            columns={[
+              { title: "对象", dataIndex: "object_type", width: 100,
+                render: (v: NotifyObjectType) => objectLabel(v) },
+              { title: "事件", key: "e", width: 140,
+                render: (_: unknown, t: SubscriptionTemplate) => eventLabel(t.object_type, t.event) },
+              { title: "标题", dataIndex: "title", render: (v: string | null) => v || "—" },
+              { title: "正文", dataIndex: "content", ellipsis: true },
+              { title: "", key: "ops", width: 96, render: (_: unknown, t: SubscriptionTemplate) => (
+                <RowActions testId={"notify-sub-tpl-row-actions-" + t.id}
+                  primary={{ label: "编辑", testId: "notify-sub-tpl-edit-" + t.id,
+                    onClick: () => {
+                      setTplObject(t.object_type); setTplEvent(t.event);
+                      setTplTitle(t.title ?? ""); setTplContent(t.content);
+                      setTplEditId(t.id); setTplErr(null);
+                    } }}
+                  items={[{ key: "del", label: "删除", danger: true, testId: "notify-sub-tpl-del-" + t.id,
+                    separatorBefore: true, onClick: () => void removeTpl(t) }]} />
+              ) },
+            ]} />
+        </Space>
       </ModalShell>
     </div>
   );

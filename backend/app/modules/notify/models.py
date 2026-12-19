@@ -19,7 +19,7 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import JSON, Index, SmallInteger, String, UniqueConstraint
+from sqlalchemy import JSON, Index, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -130,6 +130,30 @@ class NotifySubscription(ProjectScopedMixin, TimestampMixin, Base):
     # 占位符（RECEIVER_PLACEHOLDERS 四个词）与项目内用户 id 混存，顺序即保存顺序。
     receivers: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+
+
+class NotifySubscriptionTemplate(TimestampMixin, Base):
+    """项目级自定义消息模板（0132，对齐 MS MxNoticeTemplate.vue）。
+
+    (project_id, object_type, event) 唯一：一条订阅对应的事件至多一份自定义正文。
+    无行 = 用 template.render_object_event 的内置文案（发送/预览/hooks 三处同一判断）。
+    正文只允许 template.CUSTOM_VARIABLES 里的占位符；渲染走纯字符串替换，未知占位符
+    原样保留（不抛、不编值）——与内置模板「缺什么不显什么」同一口径。
+    """
+
+    __tablename__ = "notify_subscription_template"
+    __table_args__ = (
+        UniqueConstraint("project_id", "object_type", "event",
+                         name="uq_notify_sub_tpl_event"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    object_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    event: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 INBOX_STATUS = ("UNREAD", "READ")

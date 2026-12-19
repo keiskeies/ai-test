@@ -52,6 +52,31 @@ export type TemplateField = {
   options: FieldOption[];
 };
 
+/** 0132：模板基础字段（与 backend project_meta/schemas.py BASE_FIELD_DEFS 同源）。 */
+export type BaseField = {
+  key: string;
+  label: string;
+  required: boolean;
+  enabled: boolean;
+};
+
+export const BASE_FIELD_DEFS: { key: string; label: string }[] = [
+  { key: "name", label: "名称" },
+  { key: "precondition", label: "前置条件" },
+  { key: "steps", label: "步骤" },
+  { key: "step_description", label: "步骤描述" },
+  { key: "expected_result", label: "预期结果" },
+  { key: "actual_result", label: "实际结果" },
+  { key: "description", label: "描述" },
+];
+
+export const STEP_MODELS: { value: "STEP" | "TEXT"; label: string }[] = [
+  { value: "STEP", label: "步骤表格" },
+  { value: "TEXT", label: "文本描述" },
+];
+
+export type StepModel = "STEP" | "TEXT";
+
 export type TemplateItem = {
   id: string;
   project_id: string;
@@ -62,6 +87,8 @@ export type TemplateItem = {
   is_default: boolean;
   sort: number;
   field_count: number;
+  step_model?: StepModel;
+  base_fields?: BaseField[];
   created_at: string | null;
   updated_at: string | null;
 };
@@ -82,6 +109,46 @@ export type TemplateFieldInput = {
   required?: boolean;
   sort?: number;
   default_value?: unknown;
+};
+
+export type BaseFieldInput = { key: string; required?: boolean; enabled?: boolean };
+
+export const ISSUE_PLATFORMS: { value: string; label: string }[] = [
+  { value: "Local", label: "TestPilot" },
+  { value: "Jira", label: "Jira" },
+  { value: "Zentao", label: "禅道" },
+  { value: "Tapd", label: "TAPD" },
+  { value: "AzureDevops", label: "Azure DevOps" },
+];
+
+export type IssueTemplateField = {
+  key: string;
+  label: string;
+  type: string;
+  required?: boolean;
+  default_value?: unknown;
+  options?: string[];
+};
+
+export type IssueTemplateItem = {
+  id: string;
+  project_id: string;
+  platform: string;
+  name: string;
+  description: string | null;
+  title: string | null;
+  content: string | null;
+  fields: IssueTemplateField[];
+  internal: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type IssueTemplateCopyItem = {
+  project_id: string;
+  template_id: string;
+  name: string;
+  mode: string;
 };
 
 export type CustomFieldItem = {
@@ -137,11 +204,12 @@ export const projectMetaApi = {
   template: (projectId: string, id: string) =>
     get<TemplateDetail>("/templates/" + encodeURIComponent(id) + qs({ project_id: projectId })),
   createTemplate: (body: { project_id: string; scene: Scene; name: string; description?: string | null;
-                           sort?: number; fields?: TemplateFieldInput[] }) =>
+                           sort?: number; fields?: TemplateFieldInput[];
+                           step_model?: StepModel; base_fields?: BaseFieldInput[] }) =>
     post<TemplateDetail>("/templates", body),
   updateTemplate: (projectId: string, id: string, body: {
     project_id: string; name?: string; description?: string | null; sort?: number;
-    fields?: TemplateFieldInput[];
+    fields?: TemplateFieldInput[]; step_model?: StepModel; base_fields?: BaseFieldInput[];
   }) => patch<TemplateDetail>("/templates/" + encodeURIComponent(id), { ...body, project_id: projectId }),
   deleteTemplate: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/templates/" + encodeURIComponent(id) + "/delete",
@@ -154,6 +222,10 @@ export const projectMetaApi = {
   copyTemplate: (body: { source_project_id: string; source_template_id: string;
                           target_project_id: string }) =>
     post<TemplateCopyOut>("/templates/copy", body),
+  /** 0132：项目内复制模板（副本名自动加 _copy）。 */
+  duplicateTemplate: (projectId: string, id: string) =>
+    post<TemplateDetail>("/templates/" + encodeURIComponent(id) + "/duplicate",
+      { project_id: projectId, template_id: id }),
 
   /** D310：模板作用域（当前只有项目级；组织级随三级组织模型）。只读说明面，
    *  不参与任何写路径——界面上是一枚「项目级」标签，不是一个开关。 */
@@ -170,6 +242,31 @@ export const projectMetaApi = {
   deleteField: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/custom-fields/" + encodeURIComponent(id) + "/delete",
       { project_id: projectId, field_id: id }),
+  /** 0132：复制自定义字段（名/键自动加 _copy）。 */
+  copyField: (projectId: string, id: string) =>
+    post<CustomFieldItem>("/custom-fields/" + encodeURIComponent(id) + "/copy",
+      { project_id: projectId, field_id: id }),
+
+  // 0132：问题（缺陷）平台模板
+  issueTemplates: (projectId: string, opts: { keyword?: string; platform?: string } = {}) =>
+    get<{ items: IssueTemplateItem[] }>("/issue-templates"
+      + qs({ project_id: projectId, ...opts })),
+  createIssueTemplate: (body: { project_id: string; platform: string; name: string;
+    description?: string | null; title?: string | null; content?: string | null;
+    fields?: IssueTemplateField[] }) => post<IssueTemplateItem>("/issue-templates", body),
+  updateIssueTemplate: (projectId: string, id: string, body: {
+    project_id: string; platform?: string; name?: string; description?: string | null;
+    title?: string | null; content?: string | null; fields?: IssueTemplateField[];
+  }) => patch<IssueTemplateItem>("/issue-templates/" + encodeURIComponent(id),
+    { ...body, project_id: projectId }),
+  deleteIssueTemplate: (projectId: string, id: string) =>
+    post<{ ok: boolean }>("/issue-templates/" + encodeURIComponent(id) + "/delete",
+      { project_id: projectId, template_id: id }),
+  copyIssueTemplate: (projectId: string, id: string, body: {
+    copy_model: "append" | "cover"; target_project_ids: string[];
+  }) => post<{ results: IssueTemplateCopyItem[] }>(
+    "/issue-templates/" + encodeURIComponent(id) + "/copy",
+    { project_id: projectId, template_id: id, ...body }),
 
   /** D640 P1：编号配置（前缀/起始/步长）。get 无配置行回默认；set 是 upsert。 */
   numConfig: (projectId: string, scene: Scene) =>

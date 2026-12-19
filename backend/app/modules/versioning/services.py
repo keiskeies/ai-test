@@ -144,7 +144,13 @@ async def version_list(payload: schemas.VersionListIn, ctx) -> ServiceResult:
         stmt = stmt.where(ProjectVersion.name.like("%" + payload.keyword.strip() + "%"))
     if not payload.include_closed:
         stmt = stmt.where(ProjectVersion.status == "open")
-    stmt = stmt.order_by(ProjectVersion.latest.desc(), ProjectVersion.created_at.desc())
+    if payload.status:
+        stmt = stmt.where(ProjectVersion.status == payload.status)
+    if payload.create_user:
+        stmt = stmt.where(ProjectVersion.create_user == payload.create_user)
+    col = getattr(ProjectVersion, payload.order_by)
+    order = col.asc() if payload.order_dir == "asc" else col.desc()
+    stmt = stmt.order_by(ProjectVersion.latest.desc(), order, ProjectVersion.id)
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     items = [await _out(ctx.db, v) for v in page.items]
     return Page(items=items, next_cursor=None, total=page.total)
@@ -274,6 +280,28 @@ async def version_delete(payload: schemas.VersionDeleteIn, ctx) -> OkOut:
     await ctx.db.delete(v)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+@service(perm="project:version:read", effect="read", name="version_delete_check",
+         description="删除前预检（最新版/被引用会拦，先把原因与用量摊开）",
+         http={"method": "GET", "path": "/project-versions/{version_id}/delete-check",
+               "tags": ["versioning"]})
+async def version_delete_check(payload: schemas.VersionGetIn,
+                               ctx) -> schemas.VersionDeleteCheckOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:version:read")
+    assert ctx.db is not None
+    v = await _version(ctx.db, payload.project_id, payload.version_id)
+    usage = await _usage(ctx.db, payload.project_id, v.id)
+    blockers: list[str] = []
+    if v.latest:
+        blockers.append("latest")
+    if sum(usage.values()):
+        blockers.append("in_use")
+    return schemas.VersionDeleteCheckOut(
+        version_id=v.id, can_delete=not blockers, latest=bool(v.latest),
+        in_use=bool(sum(usage.values())), blockers=blockers,
+        usage=schemas.VersionUsageOut(version_id=v.id, total=sum(usage.values()), **usage))
 
 
 @service(perm="project:version:read", effect="read", name="version_usage",
