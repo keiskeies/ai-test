@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy import column as sa_column
@@ -53,7 +54,8 @@ _RUN_RECORD = sa_table("run_record", sa_column("id"), sa_column("project_id"),
 # scenario 一起列进 independence——从 scenario.models import Scenario 会直接把契约跑红，
 # 而这里只需要一条 COUNT，反射五列即可。
 _SCENARIO = sa_table("scenario", sa_column("id"), sa_column("project_id"),
-                     sa_column("status"), sa_column("project_public"), sa_column("owner_id"))
+                     sa_column("status"), sa_column("project_public"), sa_column("owner_id"),
+                     sa_column("version_id"))
 
 
 # D616：定时任务段同样走表名反射（schedule 与 api_test 同在 import-linter 的 independence
@@ -104,6 +106,12 @@ _COUNT_NOTES = {
     # 这边四类）：project_id + subject_type IN (...)，与定时列表按主体筛选一致。
     "schedules": "与 GET /schedule-tasks 默认视图同源：project + subject_type 四类；"
                  "刻意不带可见性（项目级配置，不是内容行）",
+    # P1-10：接口首页仪表盘（覆盖率/完成率）。分子分母都来自接口定义默认视图的同一把尺；
+    # 版本筛选时定义/用例/场景都按该版本过滤（见 api_home_summary 的 version_id 分支）。
+    "completion": "完成率＝状态为 complete 的接口定义 ÷ 接口定义总数（同定义默认视图）；"
+                  "分母为 0 不画率（—）",
+    "coverage": "覆盖率＝有至少一条可见正常用例的接口定义 ÷ 接口定义总数；"
+                "分母为 0 不画率（—）；缺 api:case:read 时该格降级为空+点名",
 }
 
 
@@ -119,6 +127,9 @@ class HomeIn(BaseModel):
     project_id: str
     # 失败率时间窗（自然日，UTC 日界）：前端默认传 7；范围与页面档位表一致。
     days: int = Field(default=7, ge=1, le=90)
+    # P1-10：项目版本筛选（None=全部版本）。与列表页 version_id 同尺：定义/用例/场景
+    # 都按该版本过滤；不传则保持原有全量口径。
+    version_id: str | None = None
 
 
 class HomeRecentItem(BaseModel):
@@ -178,6 +189,13 @@ class ApiHomeOut(BaseModel):
     cases_note: str = _COUNT_NOTES["cases"]
     definitions_note: str = _COUNT_NOTES["definitions"]
     scenarios_note: str = _COUNT_NOTES["scenarios"]
+    # P1-10：仪表盘指标（定义完成度 + 用例覆盖率）。None = 分母为 0 或缺权限位，前端画「—」。
+    completed: int = 0
+    completion_rate: float | None = None   # completed / definitions；definitions==0 ⇒ None
+    covered_definitions: int | None = None  # 缺 api:case:read ⇒ None（不画 0）
+    coverage_rate: float | None = None      # covered / definitions；分母 0 或缺权限 ⇒ None
+    completion_note: str = _COUNT_NOTES["completion"]
+    coverage_note: str = _COUNT_NOTES["coverage"]
     recent: HomeRecentBlock = HomeRecentBlock()
     # D616：定时任务段（MS「接口首页」第④⑥块）。放在 fail_rate 之前——因为 fail_rate
     # 那段缺 api:run:read 时会提前 return，排它后面就是「缺执行位时连定时任务也看不见」，
@@ -210,28 +228,50 @@ async def api_home_summary(payload: HomeIn, ctx) -> ApiHomeOut:
     # ── counts：定义数只吃进门位；用例/场景各吃自己的读位（缺位=None + 点名，不是 0）──
     # 每格 where 与对应列表服务的默认谓词逐字同列（同源红线，见文件头 _COUNT_NOTES）。
     # visible_clause 是列表用的同一个函数，不是手抄的同名表达式。
+    # P1-10：version_id 筛选与列表页同尺（api_definition_list / api_case_list /
+    # scenario_list 都直接 `== payload.version_id`），三格按同一版本口径收窄。
+    ver = payload.version_id
+    def_clauses: list[Any] = [
+        ApiDefinition.project_id == pid,
+        ApiDefinition.status != "recycled",
+        _vis(ApiDefinition, ctx),
+    ]
+    if ver:
+        def_clauses.append(ApiDefinition.version_id == ver)
     out.definitions = int((await db.execute(
-        select(func.count()).select_from(ApiDefinition).where(
-            ApiDefinition.project_id == pid,
-            ApiDefinition.status != "recycled",
-            _vis(ApiDefinition, ctx),
-        )
+        select(func.count()).select_from(ApiDefinition).where(*def_clauses)
     )).scalar_one())
+    out.completed = int((await db.execute(
+        select(func.count()).select_from(ApiDefinition).where(
+            *def_clauses, ApiDefinition.status == "complete")
+    )).scalar_one())
+    if out.definitions > 0:
+        out.completion_rate = out.completed / out.definitions
+    case_clauses: list[Any] = [
+        ApiCase.project_id == pid, ApiCase.status == "normal", _vis(ApiCase, ctx)]
+    if ver:
+        case_clauses.append(ApiCase.version_id == ver)
     if match_perm(ctx.perms, "api:case:read"):
         out.cases = int((await db.execute(
-            select(func.count()).select_from(ApiCase).where(
-                ApiCase.project_id == pid, ApiCase.status == "normal",
-                _vis(ApiCase, ctx),
-            )
+            select(func.count()).select_from(ApiCase).where(*case_clauses)
         )).scalar_one())
+        case_def_ids = select(ApiCase.definition_id).where(*case_clauses)
+        out.covered_definitions = int((await db.execute(
+            select(func.count()).select_from(ApiDefinition).where(
+                *def_clauses, ApiDefinition.id.in_(case_def_ids))
+        )).scalar_one())
+        if out.definitions > 0:
+            out.coverage_rate = out.covered_definitions / out.definitions
     else:
         out.state = _no_perm("api:case:read")
+        out.coverage_note = _no_perm("api:case:read").detail or "缺 api:case:read"
     if match_perm(ctx.perms, "scenario:read"):
+        scn_clauses: list[Any] = [
+            _SCENARIO.c.project_id == pid, _SCENARIO.c.status == "normal", _scn_vis(ctx)]
+        if ver:
+            scn_clauses.append(_SCENARIO.c.version_id == ver)
         out.scenarios = int((await db.execute(
-            select(func.count()).select_from(_SCENARIO).where(
-                _SCENARIO.c.project_id == pid, _SCENARIO.c.status == "normal",
-                _scn_vis(ctx),
-            )
+            select(func.count()).select_from(_SCENARIO).where(*scn_clauses)
         )).scalar_one())
     else:
         out.scenarios_note = _no_perm("scenario:read").detail or "缺 scenario:read"

@@ -1150,24 +1150,26 @@ function ScenariosWorkbench() {
                   render: (v: string | null) => v || "—" },
                 { title: "时间", dataIndex: "created_at", width: 170,
                   render: (v: string | null) => fmtTime(v) || "—" },
-                { title: "操作", key: "ops", width: 160, render: (_: unknown, v: {
+                { title: "操作", key: "ops", width: 110, render: (_: unknown, v: {
                   version_no: number }) => (
                   canUpdate && versionsFor ? (
-                    <Space size={4}>
-                      <Button size="small" type="link"
-                        data-testid={"ui-scenario-version-restore-" + v.version_no}
-                        onClick={() => {
+                    <RowActions
+                      primary={{
+                        label: "回滚", testId: "ui-scenario-version-restore-" + v.version_no,
+                        onClick: () => {
                           Modal.confirm({
                             title: "回滚到 v" + v.version_no + "？",
                             content: "会用该版本快照覆盖当前场景内容（版本号 +1），并重过协议/元素/重名门。",
                             okText: "回滚", cancelText: "取消",
                             onOk: () => restoreVersion(versionsFor, v.version_no),
                           });
-                        }}>回滚</Button>
-                      <Button size="small" type="link" danger
-                        data-testid={"ui-scenario-version-delete-" + v.version_no}
-                        onClick={() => void deleteVersion(versionsFor, v.version_no)}>删除</Button>
-                    </Space>
+                        },
+                      }}
+                      items={[{
+                        key: "delete", label: "删除", danger: true,
+                        testId: "ui-scenario-version-delete-" + v.version_no,
+                        onClick: () => void deleteVersion(versionsFor, v.version_no),
+                      }]} />
                   ) : null
                 ) },
               ]} />

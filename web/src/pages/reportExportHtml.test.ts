@@ -109,3 +109,36 @@ describe("P1⑨ 导出 HTML 概览露出资源池", () => {
     expect(html).toMatch(/资源池[\s\S]{0,200}?—/);
   });
 });
+
+describe("P1-12 导出模板：失败类型与控制台日志段", () => {
+  it("failure_kind 有值 → 概览出「失败类型」词表标签；无 console 不凭空造段", () => {
+    const html = renderReportHtml(mkReport({ failure_kind: "assertion_failed" }));
+    expect(html).toContain("失败类型");
+    expect(html).toContain("断言未通过");
+    expect(html).not.toContain("控制台日志");
+  });
+
+  it("有 console 日志 → 导出控制台日志段（步骤名 + 日志行，值转义）", () => {
+    const html = renderReportHtml(mkReport({
+      console: [{ step_key: "post", row_no: 0, subject_name: "下单<script>",
+        lines: ["a < b", "ok"], offloaded: false }],
+    }));
+    expect(html).toContain("控制台日志");
+    expect(html).toContain("下单&lt;script&gt;");
+    expect(html).toContain("a &lt; b");
+  });
+
+  it("外置日志 → 导出只含 head 并标注已外置/字节/原文件；归档空日志 → 如实说不可读", () => {
+    const html = renderReportHtml(mkReport({
+      console: [{ step_key: "post", row_no: 1, subject_name: "下单", lines: ["head only"],
+        offloaded: true, ref: "r1/post-logs.txt", bytes: 9999 }],
+    }));
+    expect(html).toContain("head only");
+    expect(html).toContain("已外置");
+    expect(html).toContain("9999");
+    expect(html).toContain("r1/post-logs.txt");
+    const arch = renderReportHtml(mkReport({ console: [], console_archived: true }));
+    expect(arch).toContain("控制台日志");
+    expect(arch).toContain("归档");
+  });
+});

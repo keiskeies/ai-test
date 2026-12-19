@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from pydantic import BaseModel
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, func, or_, select
 
 from app.core.errors import ApiError, Page, paginate_desc, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
@@ -137,11 +137,19 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
         stmt = stmt.where(RunRecord.trigger == payload.trigger)
     if payload.status:
         stmt = stmt.where(RunRecord.status == payload.status)
+    # 0138：按对象类型筛（用例 / 场景）；不传 = 沿用旧行为两类一起看。
+    if payload.subject_type:
+        stmt = stmt.where(RunRecord.subject_type == payload.subject_type)
     kw = (payload.keyword or "").strip()
     if kw:
         # 名称列是执行时快照（subject_name），命中它就不必 join ui_case——用例被删后
         # 报告依然按历史名字筛得出（§14 自包含）。autoescape 把 %/_ 按字面量处理。
-        stmt = stmt.where(RunRecord.subject_name.contains(kw, autoescape=True))
+        # 0138：P1-5 重命名后的自有名（title）也一起按字面量匹配——列表显示的是
+        # title ?? subject_name，只搜快照会让改过名的报告按屏上看到的名字搜不到。
+        stmt = stmt.where(or_(
+            RunRecord.subject_name.contains(kw, autoescape=True),
+            RunRecord.title.contains(kw, autoescape=True),
+        ))
     # R70/D177：排序键与时间窗共用这一条 COALESCE。queued/running 与 1A 老行
     # started_at IS NULL，MySQL DESC 把 NULL 排最后 + 游标键吐 "" → 下一页必 400；
     # 窗口若用裸 started_at，NULL 开始行可排序却永不可命中。对外仍回真 started_at。

@@ -11,6 +11,7 @@
 import type { ReportDetail, ReportStepSummary } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ratePct } from "../shared/passRate";
+import { failureKindLabel } from "../shared/failureVocab";
 
 /** HTML 文本里出现的动态值一律转义（报告名/步骤名/错误文本可能含 < > & "）。 */
 function esc(s: string): string {
@@ -48,6 +49,9 @@ function renderOverview(r: ReportDetail): string {
     // P1⑨：本次运行用的资源池（③ 落 request_snapshot，report_services 从快照读）。
     // 没选池 / 存量报告没落池键 → 画「—」，不编（诚实口径）。
     ["资源池", r.resource_pool_name ?? "—"],
+    // P1-12：MS 导出模板的「失败归因」字段（词表唯一真源 shared/failureVocab；
+    // null = 未判定，词表已给诚实展示名，不编其他说法）。
+    ["失败类型", failureKindLabel(r.failure_kind)],
     ["开始", fmtTime(r.started_at) ?? "—"],
     ["结束", fmtTime(r.finished_at) ?? "—"],
     ["耗时", elapsed],
@@ -149,6 +153,31 @@ function renderSteps(r: ReportDetail): string {
     + body + "</table>";
 }
 
+/** P1-12：控制台日志段（与报告详情 Console Tab 同一份 report.console 数据）。
+ *  没有日志且未归档 → 整段省略（不在导出里造一个空标题）；外置日志只导出 head 并明说截断；
+ *  归档报告如实说日志已随保留期不可读。 */
+function renderConsole(r: ReportDetail): string {
+  const entries = r.console ?? [];
+  if (entries.length === 0 && r.console_archived !== true) return "";
+  const title = '<h2 style="margin:24px 0 12px;font-size:16px">控制台日志</h2>';
+  if (entries.length === 0) {
+    return title + '<div style="color:#8c8c8c;font-size:13px">步骤正文已随保留期归档，控制台日志不可读</div>';
+  }
+  const blocks = entries.map((c) => {
+    const name = esc(c.subject_name ?? c.step_key) + (c.row_no > 0 ? "（行 " + c.row_no + "）" : "");
+    const meta = c.offloaded
+      ? '<div style="color:#8c8c8c;font-size:12px;margin-top:4px">日志正文已外置'
+        + (c.bytes != null ? "（共 " + c.bytes + " 字节）" : "") + "，以上仅为开头部分"
+        + (c.ref ? "，原始文件：" + esc(c.ref) : "") + "</div>"
+      : "";
+    return '<div style="margin-bottom:12px">'
+      + '<div style="font-weight:600;font-size:13px;margin-bottom:4px">' + name + "</div>"
+      + '<pre style="margin:0;background:#fafafa;padding:8px;border-radius:4px;font-size:12px;white-space:pre-wrap;word-break:break-all">'
+      + esc(c.lines.join("\n")) + "</pre>" + meta + "</div>";
+  }).join("");
+  return title + blocks;
+}
+
 /** 把一份报告渲染成自包含 HTML 文本（内联样式，可离线打开）。 */
 export function renderReportHtml(r: ReportDetail): string {
   const name = esc(r.title ?? r.subject_name);
@@ -158,7 +187,7 @@ export function renderReportHtml(r: ReportDetail): string {
     + '<div style="max-width:960px;margin:0 auto">'
     + '<h1 style="margin:0 0 4px;font-size:20px">' + name + "</h1>"
     + '<div style="color:#8c8c8c;font-size:12px;margin-bottom:20px">由 TestPilot 报告详情导出 · ' + esc(fmtTime(r.finished_at ?? r.started_at) ?? "时间未知") + "</div>"
-    + renderOverview(r) + renderChart(r) + renderMetrics(r) + renderSteps(r)
+    + renderOverview(r) + renderChart(r) + renderMetrics(r) + renderConsole(r) + renderSteps(r)
     + "</div></body></html>";
 }
 

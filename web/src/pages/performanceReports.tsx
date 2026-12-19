@@ -31,6 +31,8 @@ import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/l
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey } from "../ui/reportColumns";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+// 0138：版本筛选候选（顶栏/用例列表同一份真源；关掉版本管理 → 空 → 控件不出现）。
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 // D603：对比曲线带 echarts，只在打开对比弹窗时才付这份依赖（lazy，不进列表页首屏）。
 const CompareCharts = lazy(() => import("./performance/CompareCharts"));
 
@@ -103,6 +105,8 @@ const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
   // （`performanceReports.d426.test.tsx:101` 那根 th 全等比对钉的就是表头那一侧）。
   { key: "case_name", label: "名称" },
   { key: "status", label: "结果" },
+  // 0138：版本列（执行时抄的用例版本快照，缺省收起，首屏 ≤8 列不破）。
+  { key: "version_name", label: "版本", defaultHidden: true },
   { key: "total_requests", label: "总请求", defaultHidden: true },
   { key: "success", label: "成功", defaultHidden: true },
   { key: "failed", label: "失败", defaultHidden: true },
@@ -283,6 +287,68 @@ function CompareModal({ runIds, projectId, onClose }: {
   );
 }
 
+/** 0138：同用例报告选择弹窗（对位 MS SameTestReports）——从行菜单进来，
+ *  列出同一用例下其它已完成报告，点「对比」直接进两份报告并排对比。
+ *  失败如实说没取到，不把空表伪装成「没有同用例报告」。 */
+function SameCaseComparePicker({ base, projectId, onPick, onClose }: {
+  base: PerfRun;
+  projectId: string;
+  onPick: (otherId: string) => void;
+  onClose: () => void;
+}) {
+  const [rows, setRows] = useState<PerfRun[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setRows(null); setError(null);
+    void perfApi.runs(projectId, base.case_id)
+      .then((page) => {
+        if (!alive) return;
+        const terminal = new Set(["passed", "failed", "error"]);
+        setRows(page.items.filter((r) => r.id !== base.id && terminal.has(r.status)));
+      })
+      .catch((e: unknown) => {
+        if (alive) setError(e instanceof Error ? e.message : "同用例报告加载失败");
+      });
+    return () => { alive = false; };
+  }, [base.id, base.case_id, projectId]);
+  return (
+    <ModalShell open title={"同用例报告对比 · " + (base.name ?? base.case_name)} size="lg"
+      footer={<Button data-testid="perf-same-report-close" onClick={onClose}>关闭</Button>}
+      onCancel={onClose}>
+      <div data-testid="perf-same-report-picker">
+        {error && <Alert type="error" showIcon message={error} />}
+        {!rows && !error && <Typography.Text>正在加载同用例报告…</Typography.Text>}
+        {rows && rows.length === 0 && (
+          <EmptyState variant="first" testId="perf-same-report-empty"
+            title="该用例还没有其它已完成报告"
+            desc="同一用例至少要有两份已完成报告才能并排对比。" />
+        )}
+        {rows && rows.length > 0 && (
+          <Table<PerfRun> rowKey="id" size="small" pagination={false} dataSource={rows}
+            data-testid="perf-same-report-table"
+            columns={[
+              { title: "名称", key: "name",
+                render: (_: unknown, r: PerfRun) => r.name ?? r.case_name },
+              { title: "结果", key: "status", width: 100,
+                render: (_: unknown, r: PerfRun) => STATUS[r.status]?.label ?? r.status },
+              { title: "触发方式", key: "trigger", width: 100,
+                render: (_: unknown, r: PerfRun) => (r.trigger_source
+                  ? TRIGGER_LABELS[r.trigger_source] ?? r.trigger_source : NO_DATA) },
+              { title: "创建时间", key: "created_at", width: 170,
+                render: (_: unknown, r: PerfRun) => fmtTime(r.created_at) ?? NO_DATA },
+              { title: "操作", key: "ops", width: 90,
+                render: (_: unknown, r: PerfRun) => (
+                  <Button size="small" type="link" data-testid={"perf-same-report-pick-" + r.id}
+                    onClick={() => onPick(r.id)}>对比</Button>
+                ) },
+            ]} />
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
 function ReportsWorkbench() {
   const nav = useNavigate();
   const { project, user } = useAuth();
@@ -318,15 +384,22 @@ function ReportsWorkbench() {
   const [sort, setSort] = useState<PerfRunSort | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
+  // 0138：同用例报告选择弹窗的目标行（null = 关）。
+  const [sameCaseFor, setSameCaseFor] = useState<PerfRun | null>(null);
   // P0-3：按用例范围看报告（入口：用例列表「报告数」/ 外部链接 ?case_id=）。空串 = 不按用例筛。
   const [sp] = useSearchParams();
   const [caseScope, setCaseScope] = useState(sp.get("case_id") ?? "");
+  // 0138：按版本筛（入口：URL ?version_id= 进场，或页面下拉）。空串 = 不按版本筛；
+  // 存量 run 的 version_id 是 NULL，不参与版本筛选（后端 services.py 同判据）。
+  const [version, setVersion] = useState(sp.get("version_id") ?? "");
   // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
   const [renaming, setRenaming] = useState<{ run: PerfRun; value: string } | null>(null);
 
   // 列偏好与窄屏判定：必须挂在 !canRead 提前 return 之前（hooks 次序不能分支）。
   const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);
   const narrowCols = useNarrowColumns();
+  // 0138：版本候选（只含 open 版本；无权限/未启用版本管理 → [] → 下拉不画假门）。
+  const versionOpts = useVersionOptionsFetch(pid);
 
   // D602b：筛选下推后的查询条件。keyword/status/creator/trigger/since/until 六项全部
   // 交给 SQL——原来这里是「拉全量再客户端 filter」，报告一多就是先全搬回来再筛，而且
@@ -337,9 +410,10 @@ function ReportsWorkbench() {
     status: status || undefined,
     created_by: creator || undefined,
     trigger_source: trigger || undefined,
+    version_id: version.trim() || undefined,
     since: since ? windowUtc(since, "since") : undefined,
     until: until ? windowUtc(until, "until") : undefined,
-  }), [keyword, status, creator, trigger, since, until]);
+  }), [keyword, status, creator, trigger, version, since, until]);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true); setFailed(false);
@@ -394,7 +468,7 @@ function ReportsWorkbench() {
   // 都引它，改名会牵一整片，而它现在恒等于 rows。
   const filtered = rows;
   // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
-  const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until || caseScope);
+  const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until || caseScope || version);
   // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
   const creatorName = creator
     ? (members.state === "ready" ? members.names[creator] ?? creator.slice(0, 8) : creator.slice(0, 8))
@@ -404,11 +478,11 @@ function ReportsWorkbench() {
     // D604：补开始时刻 / 结束时刻两格。导出**不随可见列变**（列可以收起，导出口径不能漂：
     // 「我导出的是全量口径」这句话得一直成立）。null 出空串不是 NO_DATA —— CSV 是给
     // Excel 看的，"-" 会被当文本参与后续计算，空单元格才是「这一格没有」的正确编码。
-    const headers = ["报告ID", "用例", "结果", "总请求", "成功", "失败", "错误", "RPS", "错误率%",
+    const headers = ["报告ID", "用例", "版本", "结果", "总请求", "成功", "失败", "错误", "RPS", "错误率%",
       "平均ms", "P95ms", "P99ms", "并发", "实际秒", "执行时间", "开始时刻", "结束时刻"];
     const lines = [headers.join(",")];
     for (const r of filtered) {
-      lines.push([r.id, r.case_name, STATUS[r.status]?.label ?? r.status, r.total_requests,
+      lines.push([r.id, r.case_name, r.version_name ?? "", STATUS[r.status]?.label ?? r.status, r.total_requests,
         r.success, r.failed, r.error, r.rps.toFixed(2), (r.error_rate * 100).toFixed(2),
         r.avg_ms.toFixed(2), r.p95_ms.toFixed(2), r.p99_ms.toFixed(2), r.concurrency,
         r.actual_seconds.toFixed(2), fmtTime(r.created_at) ?? "",
@@ -504,6 +578,9 @@ function ReportsWorkbench() {
           <RowActions testId="perf-report-row-actions"
             primary={{ label: "详情", testId: "perf-report-open", onClick: () => openDetail(r) }}
             items={[
+              // 0138：同用例对比选择器（读权限即可，行菜单已有才挂在这张清单里）。
+              { key: "compare-same", label: "同用例对比", testId: "perf-report-compare-same-row",
+                onClick: () => setSameCaseFor(r) },
               ...(canUpdate ? [{ key: "rename", label: "改名", testId: "perf-report-rename",
                 onClick: () => openRename(r) }] : []),
               ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
@@ -573,6 +650,9 @@ function ReportsWorkbench() {
     // D593 前置：触发方式。**null 画哨兵不猜**——0122 加列前跑的存量行没记过来源，
     // 折成「手动执行」就是把「不知道」说成「有人点了执行」。查表拿不到就原样输出原码
     // （全站词表纪律：查不到不编中文），未知档走 NO_DATA。
+    // 0138：版本列（执行时的用例版本名快照）。null 画哨兵，不拿当前版本顶替存量行。
+    { title: "版本", dataIndex: "version_name", key: "version_name", width: 100, defaultHidden: true,
+      render: (v: string | null | undefined) => v || NO_DATA },
     { title: "触发方式", dataIndex: "trigger_source", key: "trigger_source", width: 100, defaultHidden: true,
       render: (v: string | null | undefined) => (v ? TRIGGER_LABELS[v] ?? v : NO_DATA) },
     // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
@@ -619,6 +699,15 @@ function ReportsWorkbench() {
               onChange={(e) => setKeyword(e.target.value)} />
             <Select allowClear placeholder="结果" value={status} style={{ width: 120 }}
               onChange={(v) => setStatus(v)} options={Object.entries(STATUS).map(([value, m]) => ({ value, label: m.label }))} />
+            {/* 0138：版本筛选（候选来自共享版本选项；未启用版本管理 → 空 → 控件不出现）。 */}
+            {versionOpts.length > 0 && (
+              <Select allowClear data-testid="perf-reports-version" style={{ width: 150 }}
+                placeholder="版本" value={version || undefined}
+                options={versionOpts.map((v) => ({
+                  value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                }))}
+                onChange={(v) => { setVersion((v as string | undefined) ?? ""); }} />
+            )}
             {/* D602：创建人 + 时间窗（台账 :129）。创建人选项来自成员表（名字不是 id）；
                 成员表查不到的 id 不会进选项，所以这里不摊 uuid。时间窗用
                 <Input type="date">：since 含当天、until 不含当天（半开区间，见 inWindow）。 */}
@@ -718,15 +807,25 @@ function ReportsWorkbench() {
               : keyword.trim() ? "没有名称包含「" + keyword.trim() + "」的报告"
                 : status ? "没有结果为「" + (STATUS[status]?.label ?? status) + "」的报告"
                   : creator ? "没有「" + creatorName + "」创建的报告"
-                    : since || until ? "所选时间范围内没有报告"
-                      : "还没有性能报告，运行性能用例后自动生成"}
+                    : version ? "所选版本下没有报告"
+                      : since || until ? "所选时间范围内没有报告"
+                        : "还没有性能报告，运行性能用例后自动生成"}
             primary={(!failed && hasFilter)
               ? <Button size="small" data-testid="perf-reports-clear-filters"
                   onClick={() => { setKeyword(""); setStatus(undefined); setCreator(undefined); setTrigger(undefined);
-                    setSince(""); setUntil(""); setCaseScope(""); }}>清除筛选</Button>
+                    setSince(""); setUntil(""); setCaseScope(""); setVersion(""); }}>清除筛选</Button>
               : undefined} /> }} />
       </ListPanel>
       {compareIds && <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />}
+      {sameCaseFor && (
+        <SameCaseComparePicker base={sameCaseFor} projectId={pid}
+          onClose={() => setSameCaseFor(null)}
+          onPick={(otherId) => {
+            const baseId = sameCaseFor.id;
+            setSameCaseFor(null);
+            setCompareIds([baseId, otherId]);
+          }} />
+      )}
       {/* D593 改名弹窗：空串 = 恢复为用例名。≤255 与后端 max_length 同口径。 */}
       {renaming && (
         <ModalShell open title="报告改名"

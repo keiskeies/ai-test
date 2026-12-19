@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Modal, Space, Spin, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import ModalShell from "../../ui/ModalShell";
+import RowActions from "../../ui/RowActions";
 import { perfApi } from "../../api/performance";
 import type { PerfCase, PerfCaseChange, PerfCaseVersion } from "../../api/performance";
 import { fmtTime } from "../../shared/timefmt";
@@ -139,15 +140,17 @@ export default function PerfHistoryModal(props: {
         </Typography.Text>
       );
     } },
-    { title: "操作", key: "ops", width: 150, render: (_: unknown, v: PerfCaseVersion) => (
-      <Space size={4}>
-        <Button size="small" type="link" data-testid={"perf-version-diff-" + v.version_no}
-          onClick={() => setDiffing(v)}>与当前对比</Button>
-        {canDelete && (
-          <Button size="small" type="link" danger data-testid={"perf-version-del-" + v.version_no}
-            onClick={() => void removeVersion(v)}>删除</Button>
-        )}
-      </Space>
+    { title: "操作", key: "ops", width: 110, render: (_: unknown, v: PerfCaseVersion) => (
+      <RowActions
+        primary={{
+          label: "与当前对比", testId: "perf-version-diff-" + v.version_no,
+          onClick: () => setDiffing(v),
+        }}
+        items={canDelete ? [{
+          key: "delete", label: "删除", danger: true,
+          testId: "perf-version-del-" + v.version_no,
+          onClick: () => void removeVersion(v),
+        }] : []} />
     ) },
   ];
 

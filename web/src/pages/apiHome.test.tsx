@@ -43,6 +43,10 @@ function okHome(): ApiHomeOut {
     definitions_note: "口径＝本proj非回收接口定义（与接口管理列表默认视图同尺）",
     cases_note: "口径＝非回收用例 ∩ 存活接口（与接口管理·用例页签同尺）",
     scenarios_note: "口径＝非回收场景（与场景管理列表默认视图同尺）",
+    completed: 30, completion_rate: 30 / 42,
+    completion_note: "完成率口径原文：complete ÷ 定义总数",
+    covered_definitions: 20, coverage_rate: 20 / 42,
+    coverage_note: "覆盖率口径原文：有用例的定义 ÷ 定义总数",
     recent: { state: { ok: true }, days: 7, total: 62,
       items: [{ kind: "api_definition", id: "d1", name: "查询订单", method: "GET",
                 path: "/order/{id}", updated_at: "2026-12-07T18:00:00+00:00" }] },
@@ -289,5 +293,68 @@ describe("接口测试首页聚合消费链", () => {
     await waitFor(() => expect(screen.getByTestId("apihome-no-gate")).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("apihome-no-gate-body")).toBeTruthy());
     expect(homeGets().length).toBe(0);
+  });
+
+  it("P1-10 仪表盘：完成率/覆盖率带 % 与后端口径原文；分母 0 画「—」不是 0%", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-completion-rate")).toBeTruthy());
+    expect(screen.getByTestId("apihome-completion-rate").textContent).toContain("71.4");
+    expect(screen.getByTestId("apihome-completion-rate").textContent).toContain("%");
+    expect(screen.getByTestId("apihome-completed-count").textContent).toContain("30");
+    expect(screen.getByTestId("apihome-coverage-rate").textContent).toContain("47.6");
+    expect(screen.getByTestId("apihome-covered-count").textContent).toContain("20");
+    expect(screen.getByTestId("apihome-note-completion").textContent).toContain("完成率口径原文");
+    expect(screen.getByTestId("apihome-note-coverage").textContent).toContain("覆盖率口径原文");
+  });
+
+  it("P1-10 分母为 0（rate=null）：率格画「—」不画 0%；缺位格不画 0", async () => {
+    stubFetch({
+      completed: 0, completion_rate: null,
+      covered_definitions: null, coverage_rate: null,
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-completion-rate")).toBeTruthy());
+    expect(screen.getByTestId("apihome-completion-rate").textContent).toContain("—");
+    expect(screen.getByTestId("apihome-completion-rate").textContent).not.toContain("0.0");
+    expect(screen.getByTestId("apihome-coverage-rate").textContent).toContain("—");
+    expect(screen.getByTestId("apihome-covered-count").textContent).toContain("—");
+  });
+
+  it("P1-10 版本选择：切版本带 version_id 重拉；选版本时计数格不给错配下钻", async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: (init?.method ?? "GET").toUpperCase() });
+      if (url.includes("/project-version-options")) {
+        return resp(200, [
+          { id: "v1", name: "v1.0.0", latest: true },
+          { id: "v2", name: "v2.0.0", latest: false },
+        ]);
+      }
+      if (url.includes("/api-home")) {
+        const scoped = url.includes("version_id=v2");
+        return resp(200, { ...okHome(), ...(scoped ? { definitions: 5, cases: 2, scenarios: 1 } : {}) });
+      }
+      return resp(200, {});
+    }) as unknown as typeof fetch;
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("apihome-version")).toBeTruthy());
+    expect(screen.getByTestId("apihome-def-count").getAttribute("data-drilldown")).toBe("true");
+    // 展开版本选择器并选 v2.0.0（antd Select 认 mouseDown 展开）
+    const sel = screen.getByTestId("apihome-version").querySelector(".ant-select-selector") as HTMLElement;
+    fireEvent.mouseDown(sel);
+    await waitFor(() => {
+      if (!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")) {
+        throw new Error("版本浮层里一个候选都没有");
+      }
+    });
+    const dds = Array.from(document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    const dd = dds[dds.length - 1] as HTMLElement;
+    fireEvent.click(Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
+      .find((n) => n.textContent === "v2.0.0") as HTMLElement);
+    await waitFor(() => expect(homeGets().some((u) => u.includes("version_id=v2"))).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("apihome-def-count").textContent).toContain("5"));
+    expect(screen.getByTestId("apihome-def-count").getAttribute("data-drilldown")).toBeNull();
+    expect(screen.getByTestId("apihome-version-note")).toBeTruthy();
   });
 });

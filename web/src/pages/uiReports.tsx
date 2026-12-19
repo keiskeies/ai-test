@@ -501,6 +501,7 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
 
 interface Filters {
   keyword: string; // 已提交的关键词（回车/点搜索才生效——逐键打后端是请求风暴）
+  subjectType?: "ui_case" | "ui_scenario";
   status?: string;
   trigger?: string;
   includeDebug: boolean;
@@ -567,7 +568,7 @@ function UiReportsWorkbench() {
   };
   // 空态归因读的 must 是 load() 真拿去编 WHERE 的那几把尺（reports.tsx D417 裁定 A 同尺：
   // days=7 是默认口径、不算「被筛了」；水位线不是默认口径，算）。
-  const isFiltered = !!f.keyword.trim() || !!f.status || !!f.trigger || f.includeDebug
+  const isFiltered = !!f.keyword.trim() || !!f.subjectType || !!f.status || !!f.trigger || f.includeDebug
     || batchSince !== null || f.days !== 7;
   function clearAllFilters(): void {
     setF(DEFAULT_FILTERS); setKwInput(""); setCurrent(1); dropBatchWindow();
@@ -588,6 +589,7 @@ function UiReportsWorkbench() {
       // 拿到 render 里去算会让 query 每次渲染换个新值，useServerList 就无限重取。
       ...(q.batchSince ? { since: q.batchSince } : q.f.days > 0 ? { since: daysAgoIso(q.f.days) } : {}),
       ...(q.f.keyword.trim() ? { keyword: q.f.keyword.trim() } : {}),
+      ...(q.f.subjectType ? { subject_type: q.f.subjectType } : {}),
       ...(q.f.status ? { status: q.f.status } : {}),
       ...(q.f.trigger ? { trigger: q.f.trigger } : {}),
       // include_debug 只 true 才上线（reports.tsx 同形：qs 会把 false 也编码，传了就是第二套默认）
@@ -797,6 +799,9 @@ function UiReportsWorkbench() {
               data-testid="ui-reports-filter-keyword" value={kwInput}
               onChange={(e) => { setKwInput(e.target.value); if (!e.target.value && f.keyword) patch({ keyword: "" }); }}
               onSearch={(v) => patch({ keyword: v })} />
+            <Select data-testid="ui-reports-filter-subject-type" style={{ width: 120 }} allowClear placeholder="类型"
+              value={f.subjectType} onChange={(v) => patch({ subjectType: v })}
+              options={[{ value: "ui_case", label: "用例" }, { value: "ui_scenario", label: "场景" }]} />
             <Select data-testid="ui-reports-filter-status" style={{ width: 128 }} allowClear placeholder="结果"
               value={f.status} onChange={(v) => patch({ status: v })}
               options={Object.entries(STATUSES).map(([k, v]) => ({ value: k, label: v.label }))} />

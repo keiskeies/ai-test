@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Checkbox, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
+import RowActions from "../ui/RowActions";
 import EditorField from "../ui/EditorField";
 import { get, post } from "./client";
 import type { ApiDef } from "./api";
@@ -194,30 +195,38 @@ export default function VersionHistoryTab({ def, canUpdate, canDelete, onChanged
               { title: "版本号", dataIndex: "version", width: 72, render: (v: number) => "v" + v },
               { title: "更新时间", dataIndex: "updated_at", width: 150,
                 render: (v?: string | null) => v ?? "—" },
-              { title: "操作", key: "ops", width: 260, render: (_: unknown, r: VersionRow) => (
-                <Space size={4} wrap>
-                  {onInspect && (
-                    <Button size="small" data-testid={"version-inspect-" + r.id}
-                      onClick={() => onInspect(r.id)}>查看</Button>
-                  )}
-                  <Button size="small" data-testid={"version-left-" + r.id}
-                    type={leftId === r.id ? "primary" : "default"}
-                    onClick={() => setLeftId(r.id)}>左</Button>
-                  <Button size="small" data-testid={"version-right-" + r.id}
-                    type={rightId === r.id ? "primary" : "default"}
-                    onClick={() => setRightId(r.id)}>右</Button>
-                  {canUpdate && (
-                    <Button size="small" disabled={busy || r.is_latest}
-                      data-testid={"version-latest-" + r.id}
-                      onClick={() => void setLatest(r)}>设为最新</Button>
-                  )}
-                  {canDelete && (
-                    <Button size="small" danger disabled={busy || r.id === def.id}
-                      data-testid={"version-delete-" + r.id}
-                      onClick={() => removeRow(r)}>删除</Button>
-                  )}
-                </Space>
-              ) },
+              { title: "操作", key: "ops", width: 110, render: (_: unknown, r: VersionRow) => {
+                const items = [
+                  {
+                    key: "left", label: "选为左侧对比",
+                    testId: "version-left-" + r.id, onClick: () => setLeftId(r.id),
+                  },
+                  {
+                    key: "right", label: "选为右侧对比",
+                    testId: "version-right-" + r.id, onClick: () => setRightId(r.id),
+                  },
+                ];
+                if (canUpdate) items.push({
+                  key: "latest", label: "设为最新",
+                  testId: "version-latest-" + r.id,
+                  disabled: busy || r.is_latest,
+                  onClick: () => void setLatest(r),
+                });
+                if (canDelete) items.push({
+                  key: "delete", label: "删除", danger: true, separatorBefore: true,
+                  testId: "version-delete-" + r.id,
+                  disabled: busy || r.id === def.id,
+                  onClick: () => removeRow(r),
+                });
+                return (
+                  <RowActions
+                    primary={onInspect ? {
+                      label: "查看", testId: "version-inspect-" + r.id,
+                      onClick: () => onInspect(r.id),
+                    } : undefined}
+                    items={items} />
+                );
+              } },
             ]} />
           <Space style={{ marginTop: 12 }} wrap data-testid="version-diff-bar">
             <Typography.Text type="secondary" className="tp-text-sm">

@@ -90,6 +90,8 @@ export interface UiReportDetail {
  *  只有类型别名享受隐式索引签名（api/report.ts 的 ReportListFilter 同因同形）。 */
 export type UiReportListQuery = {
   project_id: string;
+  /** 0138：按对象类型筛（用例 / 场景）；缺省 = 两类都看（存量口径）。 */
+  subject_type?: "ui_case" | "ui_scenario";
   status?: string;
   trigger?: string;
   /** ISO 8601；naive 按 UTC 解读（R62），与报告中心 daysAgoIso 同尺。 */

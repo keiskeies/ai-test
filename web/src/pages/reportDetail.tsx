@@ -169,7 +169,7 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
 // D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
 // 命中口径直接读步骤终态：「错误报告」= status==="error"（请求失败），「未执行」= status==="skip"
 // （跳过）。不引入第二套状态词表——STEP_STATUSES 是唯一真相源（shared/runVocab.ts:77-85）。
-export type StepFilter = "all" | "error" | "skip";
+export type StepFilter = "all" | "error" | "skip" | "console";
 
 /** 0133：MetricChart 的数据形状（MS MetricChart 的通过/失败/错误/跳过四段）。
  *  只从后端 stats 读，不自己造数：任一计数不是数字 / stats 缺失 → null（画「无指标数据」，
@@ -253,7 +253,7 @@ export function MetricChart({ stats }: { stats: Record<string, unknown> | null |
 
 // D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
 export function filterStepRows(steps: ReportStepSummary[], f: StepFilter): ReportStepSummary[] {
-  if (f === "all") return steps;
+  if (f === "all" || f === "console") return steps;
   const byKey = new Map(steps.map((s) => [s.step_key, s]));
   const keep = new Set<string>();
   for (const s of steps) {
@@ -472,7 +472,7 @@ function Detail() {
   // 诚实口径：本仓步骤没有 error_code/un_execute 这两个 MS 专有列，等价物就是步骤终态——
   // 「错误报告」= status==="error"（请求失败，STEP_STATUSES 词表），「未执行」= status==="skip"
   // （跳过）。过滤只作用于左树展示，不动右栏选中态与画布（见下方 filter 的 useEffect 兜底）。
-  const [stepFilter, setStepFilter] = useState<"all" | "error" | "skip">("all");
+  const [stepFilter, setStepFilter] = useState<StepFilter>("all");
   // D422 §4.8.3 消费端（D425 排位依赖的那份读模型）：flaky 推断只在详情页取——
   // 单份报告一次请求；列表侧不拉（⋯ 逐行拉它既贵又会被读成「这一行的稳定性」，D425 §4）。
   const [flaky, setFlaky] = useState<FlakyOut | null>(null);
@@ -601,7 +601,13 @@ function Detail() {
   const hasErrorStep = report.steps.some((s) => s.status === "error");
   const hasSkipStep = report.steps.some((s) => s.status === "skip");
   const stepFilterVisible = hasErrorStep || hasSkipStep;
-  const visibleSteps = stepFilter === "all" ? report.steps : filterStepRows(report.steps, stepFilter);
+  // P1-12：console Tab（MS ApiReportDetail 的 console 腿）。只有后端真给了日志块才画
+  // 「Console」选项；老响应 / 归档报告没有这一键时保持原样（不画永远筛出空集的死钮）。
+  const consoleEntries = report.console ?? [];
+  const hasConsole = consoleEntries.length > 0 || report.console_archived === true;
+  const filterGroupVisible = stepFilterVisible || hasConsole;
+  const visibleSteps = stepFilter === "all" || stepFilter === "console"
+    ? report.steps : filterStepRows(report.steps, stepFilter);
   const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
   const subjType = SUBJECT_TYPES[report.subject_type]; // 未知类型渲染原文，绝不回落成「接口」（R112）
   // L-1：概览卡标题里的对象名 = 回用例/场景详情的去处。路由与前缀的唯一真相源是
@@ -1008,19 +1014,61 @@ function Detail() {
           用 dvh 不用 vh：移动端地址栏收起时 vh 不变而视觉高度变大，滚动区会突然短一截。 */}
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
-          extra={stepFilterVisible ? (
+          extra={filterGroupVisible ? (
             /* D687：错误报告 / 未执行 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
-               报告里没有 error/skip 步时整组不画（见上方 stepFilterVisible）。 */
+               报告里没有 error/skip 步时不为它们画钮；P1-12 起有 console 日志时多一档 Console。 */
             <Radio.Group size="small" value={stepFilter} data-testid="report-step-filter"
               onChange={(e) => setStepFilter(e.target.value as StepFilter)}>
               <Radio.Button value="all">全部</Radio.Button>
               {hasErrorStep && <Radio.Button value="error">错误报告</Radio.Button>}
               {hasSkipStep && <Radio.Button value="skip">未执行</Radio.Button>}
+              {hasConsole && <Radio.Button value="console">Console</Radio.Button>}
             </Radio.Group>
           ) : undefined}
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤清单">
-            {visibleSteps.length === 0 ? (
+            {stepFilter === "console" ? (
+              consoleEntries.length === 0 ? (
+                <div data-testid="report-console-empty" style={{ padding: "12px 12px" }}>
+                  <Typography.Text type="secondary" className="tp-text-sm">
+                    {report.console_archived
+                      ? "步骤正文已随保留期归档，console 日志不可读"
+                      : "这份报告没有 console 日志"}
+                  </Typography.Text>
+                </div>
+              ) : (
+                <div data-testid="report-console" style={{ padding: 8, display: "flex", flexDirection: "column", gap: 10 }}>
+                  {consoleEntries.map((c, i) => (
+                    <div key={c.step_key + ":" + c.row_no + ":" + i} data-testid="report-console-block"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => { setActive(c.step_key); sceneApiStore.getState().select(c.step_key); }}>
+                      <Space size={6} wrap>
+                        <Typography.Text strong className="tp-text-sm">
+                          {c.subject_name ?? c.step_key}
+                        </Typography.Text>
+                        {c.row_no > 0 && (
+                          <Typography.Text className="tp-text-xs tp-tertiary tp-mono">
+                            行 {c.row_no}
+                          </Typography.Text>
+                        )}
+                        {c.offloaded && <Tag style={{ marginInlineEnd: 0 }}>已外置</Tag>}
+                      </Space>
+                      <pre className="tp-text-xs tp-mono" data-testid="report-console-lines"
+                        style={{ margin: "4px 0 0", background: "var(--tp-bg-layout)", padding: 8,
+                          borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                        {c.lines.join("\n")}
+                      </pre>
+                      {c.offloaded && (
+                        <Typography.Text type="secondary" className="tp-text-xs">
+                          日志正文已外置{c.bytes != null ? "（共 " + c.bytes + " 字节）" : ""}，
+                          以上仅为开头部分{c.ref ? "，原始文件：" + c.ref : ""}
+                        </Typography.Text>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : visibleSteps.length === 0 ? (
               <div data-testid="report-step-filter-empty" style={{ padding: "12px 12px" }}>
                 <Typography.Text type="secondary" className="tp-text-sm">
                   {stepFilter === "error" ? "这份报告没有「请求失败」的步骤" : "这份报告没有「跳过」的步骤"}

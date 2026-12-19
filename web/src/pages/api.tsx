@@ -24,6 +24,7 @@ import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
+import ApiDocCard from "./api/ApiDocCard";
 import ShareButton from "../ui/ShareButton";
 import { ApiErr, get, patch, post } from "../api/client";
 import { useVersionOptionsFetch } from "../shared/versionOptions";
@@ -2185,19 +2186,7 @@ function ApiWorkbench() {
                 <Typography.Text type="secondary" className="tp-text-sm">{d.name}</Typography.Text>
               </Space>
             ),
-            children: (
-              <div data-testid="api-doc-card">
-                {d.description ? (
-                  <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ marginBottom: 8 }}>
-                    {d.description}
-                  </Typography.Paragraph>
-                ) : null}
-                <pre className="tp-text-sm tp-mono" style={{ margin: 0, background: "var(--tp-bg-layout)",
-                  padding: 12, borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                  {JSON.stringify(d.request ?? {}, null, 2)}
-                </pre>
-              </div>
-            ),
+            children: <ApiDocCard def={d} />,
           }))}
         />
         </ScrollArea>

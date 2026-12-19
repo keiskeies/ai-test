@@ -70,6 +70,15 @@ export interface ApiHomeOut {
   cases_note: string;
   definitions_note: string;
   scenarios_note: string;
+  /** P1-10 仪表盘：接口定义完成度（complete ÷ 总数，分母 0 ⇒ null 画「—」）。 */
+  completed?: number;
+  completion_rate?: number | null;
+  completion_note?: string;
+  /** P1-10 仪表盘：用例覆盖率（有≥1 可见正常用例的定义 ÷ 定义总数）。
+   *  缺 api:case:read 时 covered_definitions / coverage_rate 为 null（不画 0）。 */
+  covered_definitions?: number | null;
+  coverage_rate?: number | null;
+  coverage_note?: string;
   recent: HomeRecentBlock;
   /**
    * D616：定时任务段。
@@ -97,6 +106,6 @@ function qs(q: Record<string, unknown>): string {
 }
 
 export const apiHomeApi = {
-  home: (projectId: string, days: number) =>
-    get<ApiHomeOut>("/api-home" + qs({ project_id: projectId, days }), { silent: true }),
+  home: (projectId: string, days: number, versionId?: string | null) =>
+    get<ApiHomeOut>("/api-home" + qs({ project_id: projectId, days, version_id: versionId }), { silent: true }),
 };

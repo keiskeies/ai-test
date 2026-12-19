@@ -5,8 +5,9 @@
 // 存储位 run_record.title/hidden（迁移 0113，lead 落）+ 写面 PATCH /reports/{run_id}
 // （execution/report_services.py::report_update，perm=api:run:update）。无 api:run:update 时
 // 行内 ⋯ 的重命名/移除两项整块不渲染（无权限的按钮不渲染，不是置灰）。
-// 勾选后的批量动作只有「导出所选」（exportRowsCsv）；计划里的「批量[删除]」随现实
-// 修正为不做，不做点了就 404/403 的假按钮。
+// 勾选后的批量动作：「导出所选」（exportRowsCsv）与「从列表移除」（隐藏投影，0133）。
+// P1-12 起表头支持跨页全选（useRowSelect 的 fetchAllIds，拉当前筛选下全部 id，上限 500）；
+// 导出所选在勾选跨页时会补齐当前页没见过的行，不拿「本页那几条」冒充满选导出。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Card, Input, Modal, Progress, Select, Space, Switch, Tooltip, Typography, message } from "antd";
@@ -20,6 +21,7 @@ import RowActions from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { exportRowsCsv } from "../shared/batchRun";
+import { fetchAllIds } from "../shared/selectAll";
 import StatBlock from "../ui/StatBlock";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -374,9 +376,8 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
     pid, filters: f, filter: advFilter, current, pageSize,
   }), [pid, f, advFilter, current, pageSize]);
 
-  const fetchPage = useCallback(async (q: ReportQuery) => {
-    const fl = q.filters;
-    const p: Record<string, unknown> = { project_id: q.pid, size: q.pageSize, current: q.current };
+  const buildListParams = useCallback((fl: Filters, filter: FilterDoc, cur: number, size: number) => {
+    const p: Record<string, unknown> = { project_id: pid, size, current: cur };
     if (fl.days > 0) p.since = daysAgoIso(fl.days);
     if (fl.subject) p.subject_id = fl.subject;
     if (fl.subjectType) p.subject_type = fl.subjectType;
@@ -386,10 +387,14 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
     if (fl.createdBy) p.created_by = fl.createdBy;
     if (fl.includeDebug) p.include_debug = true;
     // D215：空条件不上线（与 keyword/since 同口径）；非空才拼 filter JSON 串。
-    if (!isFilterEmpty(q.filter)) p.filter = JSON.stringify(q.filter);
-    const r = await reportApi.list(p as Parameters<typeof reportApi.list>[0]);
+    if (!isFilterEmpty(filter)) p.filter = JSON.stringify(filter);
+    return p as Parameters<typeof reportApi.list>[0];
+  }, [pid]);
+
+  const fetchPage = useCallback(async (q: ReportQuery) => {
+    const r = await reportApi.list(buildListParams(q.filters, q.filter, q.current, q.pageSize));
     return { items: r.items, total: r.total ?? null };
-  }, []);
+  }, [buildListParams]);
 
   const { rows: items, total, loading, error: loadError, reload } = useServerList({
     query,
@@ -398,9 +403,18 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   });
   const failed = loadError !== null;
   // 勾选列全站统一（2026-12-11）：筛选（快捷 + 高级搜索）一变就清空勾选；页码不是筛选轴，
-  // 所以 resetKey 只认这两份条件——切页不清勾选。
+  // 所以 resetKey 只认这两份条件——切页不清勾选。P1-12：补 fetchAllIds → 表头出
+  // 「选择所有数据」范围入口（MS ApiReportList 的 select all data / show data）。
+  const fetchAllIdsForCurrent = useCallback(() => fetchAllIds(
+    async (cur: number) => {
+      const r = await reportApi.list(buildListParams(f, advFilter, cur, 200));
+      return { items: r.items, total: r.total ?? null };
+    },
+    (r) => r.id,
+  ), [buildListParams, f, advFilter]);
   const sel = useRowSelect<ReportRow>({
-    rows: items, getId: (r) => r.id, testIdPrefix: "report",
+    rows: items, getId: (r) => r.id, testIdPrefix: "report", total,
+    fetchAllIds: fetchAllIdsForCurrent,
     resetKey: JSON.stringify(f) + JSON.stringify(advFilter),
   });
   // 勾选跨页保留（resetKey 不含页码），但 items 只有当前页；把见过的行按 id 记下来，
@@ -410,6 +424,33 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   const selectedRows = sel.selected
     .map((id) => seenRows.current.get(id))
     .filter((r): r is ReportRow => r != null);
+
+  /** 导出所选：跨页全选/跨页勾选时补齐当前页没见过的行（按 id 从同筛选分页拉取），
+   *  拉不齐就明说缺了几条，不把半份当全份导出。 */
+  async function exportSelected(): Promise<void> {
+    const ids = sel.selected.slice();
+    if (ids.length === 0) return;
+    let rows = selectedRows;
+    if (rows.length < ids.length) {
+      try {
+        const seen = new Map(seenRows.current);
+        await fetchAllIds(async (cur: number) => {
+          const r = await reportApi.list(buildListParams(f, advFilter, cur, 200));
+          for (const it of r.items) seen.set(it.id, it);
+          return { items: r.items, total: r.total ?? null };
+        }, (r) => r.id);
+        rows = ids.map((rid) => seen.get(rid)).filter((r): r is ReportRow => r != null);
+      } catch {
+        message.error("导出失败：没有取完所选报告，请重试");
+        return;
+      }
+      if (rows.length < ids.length) {
+        message.warning("有 " + (ids.length - rows.length) + " 条所选报告未能取回，只导出取到的 " + rows.length + " 条");
+      }
+    }
+    if (rows.length === 0) return;
+    exportRowsCsv(rows, cols, "测试报告");
+  }
 
   // P1-5 裁定 D 两个动作（后端 report_update，perm=api:run:update）。语义诚实：
   //  「重命名」只加 title（run_record 本体不可变，快照名仍在，历史可追溯）；
@@ -633,7 +674,7 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
           batchMenu={rowSelBatch(sel.bulk, [
             {
               key: "export", label: "导出所选", testId: "report-batch-export",
-              onClick: () => exportRowsCsv(selectedRows, cols, "测试报告"),
+              onClick: () => void exportSelected(),
             },
             ...(canUpdate ? [{
               key: "hide", label: "从列表移除", danger: true, testId: "report-batch-hide",

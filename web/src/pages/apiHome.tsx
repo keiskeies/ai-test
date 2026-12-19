@@ -25,6 +25,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { apiHomeApi, type ApiHomeOut, type HomeScheduleItem, type HomeSectionState } from "../api/apiHome";
 import { homeDrillHref } from "../shared/homeDrilldown";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { scheduleSubjectLabel } from "../shared/scheduleSubject";
 import { fmtTime } from "../shared/timefmt";
 
@@ -55,6 +56,10 @@ function ApiHomeBody() {
   const nav = useNavigate();
 
   const [days, setDays] = useState(7);   // 默认 7 = 后端 HomeIn 缺省，首屏两侧同一把尺
+  // P1-10：版本选择（None=全部版本）。候选走 shared/versionOptions 的唯一一份；
+  // 开关关掉 / 无权限 → 候选为空 → 控件不出现（与列表页同一行为）。
+  const versionOpts = useVersionOptionsFetch(pid);
+  const [versionId, setVersionId] = useState<string | null>(null);
   const [data, setData] = useState<ApiHomeOut | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -63,11 +68,11 @@ function ApiHomeBody() {
     if (noGate) return;   // 没有进门位就不打请求：画一句说明，不拿 0 冒充实测
     setLoading(true); setFailed(false);
     try {
-      setData(await apiHomeApi.home(pid, days));
+      setData(await apiHomeApi.home(pid, days, versionId));
     } catch {
       setData(null); setFailed(true);
     } finally { setLoading(false); }
-  }, [pid, days, noGate]);
+  }, [pid, days, versionId, noGate]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -93,6 +98,17 @@ function ApiHomeBody() {
         <Select data-testid="apihome-days" size="small" style={{ width: 120 }} value={days}
           onChange={(v) => setDays(v)}
           options={DAY_OPTIONS.map((d) => ({ value: d, label: `近 ${d} 天` }))} />
+        {versionOpts.length > 0 && (
+          <>
+            <Typography.Text className="tp-text-sm" type="secondary">版本</Typography.Text>
+            <Select data-testid="apihome-version" size="small" style={{ width: 170 }} allowClear
+              placeholder="全部版本" value={versionId ?? undefined}
+              onChange={(v) => setVersionId(v ?? null)}
+              options={versionOpts.map((v) => ({
+                value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+              }))} />
+          </>
+        )}
       </FilterBar>
 
       {failed && (
@@ -118,14 +134,20 @@ function ApiHomeBody() {
                 无权限的入口不渲染，不是点了没反应）。 */}
             <div className="tp-statstrip" data-testid="apihome-counts-strip">
               <StatBlock size="md" label="接口定义" value={data.definitions} testId="apihome-def-count"
-                to={homeDrillHref("api_def")} />
+                to={versionId ? undefined : homeDrillHref("api_def")} />
               <StatBlock size="md" label="接口用例"
                 value={data.cases === null ? "—" : data.cases} testId="apihome-case-count"
-                to={data.cases === null ? undefined : homeDrillHref("api_case")} />
+                to={data.cases === null || versionId ? undefined : homeDrillHref("api_case")} />
               <StatBlock size="md" label="场景"
                 value={data.scenarios === null ? "—" : data.scenarios} testId="apihome-scenario-count"
-                to={data.scenarios === null ? undefined : homeDrillHref("scenario")} />
+                to={data.scenarios === null || versionId ? undefined : homeDrillHref("scenario")} />
             </div>
+            {versionId && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-version-note"
+                style={{ display: "block", marginTop: 4 }}>
+                当前按所选版本统计；下钻目标页默认是全部版本视图，选择版本时不提供下钻。
+              </Typography.Text>
+            )}
             {(() => {
               // 缺 api:case:read：cases=None，后端在 state 里点名（画 detail，不画 0）。
               const d = degradeText(false, data.state);
@@ -146,6 +168,40 @@ function ApiHomeBody() {
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-note-scenarios">
                 场景：{data.scenarios_note}
               </Typography.Text>
+            </Space>
+          </Card>
+
+          {/* ── P1-10 仪表盘：覆盖率 / 完成率（分母为 0 或缺权限位一律画「—」，不画 0%）── */}
+          <Card size="small" title="覆盖率与完成率" data-testid="apihome-dashboard" style={{ marginBottom: 12 }}
+            extra={<Typography.Text type="secondary" className="tp-text-sm">
+              {versionId ? "按所选版本口径" : "全部版本口径"}
+            </Typography.Text>}>
+            <div className="tp-statstrip" data-testid="apihome-dashboard-strip">
+              <StatBlock size="md" label="接口完成率"
+                value={rateText(data.completion_rate ?? null)}
+                unit={data.completion_rate == null ? undefined : "%"}
+                testId="apihome-completion-rate" />
+              <StatBlock size="md" label="已完成接口"
+                value={data.completed == null ? "—" : data.completed} testId="apihome-completed-count" />
+              <StatBlock size="md" label="接口覆盖率"
+                value={rateText(data.coverage_rate ?? null)}
+                unit={data.coverage_rate == null ? undefined : "%"}
+                testId="apihome-coverage-rate" />
+              <StatBlock size="md" label="有用例的接口"
+                value={data.covered_definitions == null ? "—" : data.covered_definitions}
+                testId="apihome-covered-count" />
+            </div>
+            <Space direction="vertical" size={2} style={{ marginTop: 8 }}>
+              {data.completion_note && (
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-note-completion">
+                  {data.completion_note}
+                </Typography.Text>
+              )}
+              {data.coverage_note && (
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-note-coverage">
+                  {data.coverage_note}
+                </Typography.Text>
+              )}
             </Space>
           </Card>
 
@@ -313,7 +369,7 @@ export default function ApiHomePage() {
   return (
     <div data-testid="page-api-home" className="tp-fill-stack">
       <PageHead title="接口测试首页"
-        desc="接口定义/用例/场景计数、最近更新与窗口内失败率（只读聚合，数字与列表默认视图同源，口径逐格写在页面上）。" />
+        desc="接口定义/用例/场景计数、覆盖率与完成率、最近更新与窗口内失败率（只读聚合，数字与列表默认视图同源，口径逐格写在页面上）。" />
       <ProjectGate>
         <ApiHomeBody />
       </ProjectGate>

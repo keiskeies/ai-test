@@ -1131,9 +1131,10 @@ function CasesList() {
     ) },
   ];
   // 窄档先收列、再套用户偏好（顺序反了会让窄屏收掉的列被偏好逻辑请回来）。
-  // 收的是 owner/upd —— 与 UI_CASE_COL_CHOICES 里那两个 defaultHidden 逐字同一套优先级。
+  // 收的是 owner/upd/step/tags/schedule —— 与 UI_CASE_COL_CHOICES 里 defaultHidden 集逐字同一套优先级。
   const uiCaseShownCols = narrowCols
-    ? uiCaseAllCols.filter((c) => c.key !== "owner" && c.key !== "upd")
+    ? uiCaseAllCols.filter((c) => c.key !== "owner" && c.key !== "upd"
+      && c.key !== "step" && c.key !== "tags" && c.key !== "schedule")
     : uiCaseAllCols;
   const uiCaseColumns = applyColumnPrefs(uiCaseShownCols, colPref);
   // 表宽 = 可见定宽列 + 勾选列 88 + 名称地板 180（尺子是 shared/listFilters.columnsScrollX，

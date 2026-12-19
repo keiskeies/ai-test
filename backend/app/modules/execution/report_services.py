@@ -201,6 +201,60 @@ class StepKnownIssueOut(BaseModel):
     marked_at: str | None = None
 
 
+class ReportConsoleLine(BaseModel):
+    """P1-12：报告 console 聚合的一条步骤日志（MS ApiReportDetail 的 console Tab）。
+
+    形状 = 一步的日志块（不是一行一模型）：日志按步骤分组，前端按步骤名展开/过滤。
+    `offloaded=True` 时正文已外置成制品，这里只带 head 开头 + ref/bytes 让人知道被截了；
+    绝不把 head 冒充完整日志。
+    """
+
+    step_key: str
+    row_no: int = 0
+    subject_name: str | None = None
+    lines: list[str] = Field(default_factory=list)
+    offloaded: bool = False
+    ref: str | None = None
+    bytes: int | None = None
+
+
+def _console_lines(rows: list[RunStepResult]) -> list[ReportConsoleLine]:
+    """从热表步骤明细里抽 logs（detail 已在 report_get 里整行读回，零额外查询）。
+
+    日志有三种存量形态：list[str]、str、外置替身 dict {_ref, truncated, bytes, head}。
+    空/缺失一律跳过（不为没日志的步骤造空块）；外置替身只带 head 并标 offloaded。
+    """
+    out: list[ReportConsoleLine] = []
+    for sr in rows:
+        d = sr.detail if isinstance(sr.detail, dict) else None
+        if not d:
+            continue
+        logs = d.get("logs")
+        if logs is None or logs == [] or logs == "":
+            continue
+        if isinstance(logs, dict) and logs.get("truncated") is True:
+            head = str(logs.get("head") or "")
+            out.append(ReportConsoleLine(
+                step_key=sr.step_key, row_no=sr.row_no, subject_name=sr.subject_name,
+                lines=head.splitlines(), offloaded=True,
+                ref=str(logs.get("_ref")) if logs.get("_ref") is not None else None,
+                bytes=int(logs["bytes"]) if isinstance(logs.get("bytes"), int) else None,
+            ))
+        elif isinstance(logs, list):
+            lines = [str(x) for x in logs]
+            if lines:
+                out.append(ReportConsoleLine(
+                    step_key=sr.step_key, row_no=sr.row_no,
+                    subject_name=sr.subject_name, lines=lines))
+        elif isinstance(logs, str):
+            lines = logs.splitlines()
+            if lines:
+                out.append(ReportConsoleLine(
+                    step_key=sr.step_key, row_no=sr.row_no,
+                    subject_name=sr.subject_name, lines=lines))
+    return out
+
+
 class ReportGetOut(BaseModel):
     id: str
     subject_name: str
@@ -242,6 +296,10 @@ class ReportGetOut(BaseModel):
     # null 的镜像数组）：绝大多数步骤没被标过，逐步给 null 就是把「没有」画成一格内容。
     known_issues: list[StepKnownIssueOut] = Field(default_factory=list)
     artifacts: list[dict] = Field(default_factory=list)
+    # P1-12：console Tab 的日志聚合（按步骤分组；热表步骤才有正文）。
+    console: list[ReportConsoleLine] = Field(default_factory=list)
+    # 热表查空回落冷表时为 True：步骤正文已随保留期 shed，console 日志不可读是归档不是「没日志」。
+    console_archived: bool = False
 
 
 class ReportStepDetailIn(BaseModel):
@@ -424,10 +482,12 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         select(RunStepResult).where(RunStepResult.run_id == payload.run_id)
         .order_by(RunStepResult.step_key, RunStepResult.row_no)
     )).scalars().all()
+    archived = False
     if not rows:
         # D389：热表 run_step_result 查空——run 可能已归档（步骤明细转冷表 run_archive，body
         # 随保留期 shed），回落查冷表出「步骤树形状＋状态＋时延」。冷表也空＝run 本就无步骤，
         # 保持今日 steps=[] 行为（不把这腿误读成「归档」）。
+        archived = True
         rows = (await ctx.db.execute(
             select(RunArchive).where(RunArchive.run_id == payload.run_id)
             .order_by(RunArchive.step_key, RunArchive.row_no)
@@ -490,6 +550,8 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         known_issues=await _known_issues(ctx.db, payload.run_id),
         artifacts=[{"step_key": a.step_key, "kind": a.kind, "ref": a.ref,
                     "bytes": a.bytes, "created_at": iso_dt(a.created_at)} for a in arts],
+        console=_console_lines(rows) if not archived else [],
+        console_archived=archived,
     )
     return out
 

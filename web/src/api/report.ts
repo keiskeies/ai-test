@@ -75,6 +75,18 @@ export interface ReportUpdateResult {
   hidden: number;
 }
 
+/** P1-12：报告 console Tab 的一条步骤日志块（后端 ReportConsoleLine 镜像）。
+ *  按步骤聚合（不是逐行）；offloaded=true 表示日志正文已外置成制品，lines 只有 head 开头。 */
+export interface ReportConsoleEntry {
+  step_key: string;
+  row_no: number;
+  subject_name: string | null;
+  lines: string[];
+  offloaded?: boolean;
+  ref?: string | null;
+  bytes?: number | null;
+}
+
 export interface ReportDetail {
   id: string;
   subject_name: string;
@@ -117,6 +129,10 @@ export interface ReportDetail {
     bytes: number | null;
     created_at: string | null;
   }>;
+  /** P1-12：console 日志聚合（可选：老响应/旧夹具没有这一键 → 页面按空处理）。 */
+  console?: ReportConsoleEntry[];
+  /** 热表查空回落冷表时为 true：console 日志已随保留期 shed，不是「没有日志」。 */
+  console_archived?: boolean;
 }
 
 /** 单步明细（ReportStepDetailOut）：detail = {request, response, assertions, logs, script?}。 */

@@ -26,6 +26,9 @@ REPORT_SUMMARY_MAX = 60_000
 # 批量隐藏一次最多处理的报告数：与批量动作的 500 上限（case_services.MAX_SELECT_ALL）同尺，
 # 防调用方塞超长 body；超过 422 而不是静默截断。
 MAX_BATCH_REPORT_IDS = 500
+# 对象类型筛选词表（0138）：UI 报告页同时收 ui_case 与 ui_scenario 两种 UI 资产，
+# 列表按 subject_type 精确筛；词表外 422，不静默忽略（与 status/trigger 同尺）。
+UI_REPORT_SUBJECT_PATTERN = "^(ui_case|ui_scenario)$"
 
 
 class UiReportListIn(BaseModel):
@@ -33,6 +36,8 @@ class UiReportListIn(BaseModel):
     # 结果/触发筛选词表与执行域同一张（R46/T9）；非法值 422，不静默忽略。
     status: str | None = Field(default=None, pattern=RUN_STATUS_PATTERN)
     trigger: str | None = Field(default=None, pattern=TRIGGER_PATTERN)
+    # 0138：按对象类型筛（用例 / 场景）；None = 两类都看（存量行为）。
+    subject_type: str | None = Field(default=None, pattern=UI_REPORT_SUBJECT_PATTERN)
     # 时间窗口径与报告中心逐字同尺（R70/D177）：窗口与排序共用
     # COALESCE(started_at, created_at)，ISO 闭区间；naive 输入按 UTC 解读（R62）。
     since: str | None = None
