@@ -1,15 +1,23 @@
 """Mock @service（D201）：服务与规则管理；公开匹配在 routes.py。"""
 from __future__ import annotations
 
+import json
 import re
 
+from sqlalchemy import column as sa_column
 from sqlalchemy import func, select
+from sqlalchemy import table as sa_table
 
 from app.core.errors import ApiError, OkOut
 from app.core.service import ensure_project_access, service
-from app.modules.mock import schemas
+from app.modules.mock import render, schemas
 from app.modules.mock.models import MockRule, MockService
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+
+# 跨模块 api_definition（契约 1：mock 不 import api_test 模型）：from_api 响应模式要读
+# 目标定义的响应示例（request.response.examples[].body），只反射必要三列。
+_API_DEF = sa_table("api_definition", sa_column("id"), sa_column("project_id"),
+                    sa_column("status"), sa_column("request"))
 
 # D241：Mock 规则页高级搜索（D47-a 三件套铺到 Mock 规则列表）。白名单只收
 # mock_rule 上**真实、且用户看得懂**的标量列：
@@ -71,8 +79,85 @@ def _rule_out(r: MockRule) -> schemas.RuleOut:
         method=r.method, path=r.path, match_type=r.match_type,
         status_code=r.status_code, headers=r.headers, body=r.body,
         match_req=r.match_req,
+        match_rules=r.match_rules, match_all=bool(r.match_all),
+        request_body_schema=r.request_body_schema,
+        body_type=r.body_type or "raw", body_schema=r.body_schema,
+        from_api_id=r.from_api_id, rsp_encode=r.rsp_encode or "utf-8",
+        variables=r.variables, script=r.script,
         delay_ms=r.delay_ms, priority=r.priority, enabled=r.enabled,
         created_at=schemas.iso(r.created_at), updated_at=schemas.iso(r.updated_at))
+
+
+async def from_api_body(db, project_id: str, from_api_id: str | None) -> str | None:
+    """body_type=from_api：取目标接口定义响应契约里的第一条示例正文（P0-1）。
+
+    读 request.response.examples[].body（与 RequestEditor 响应契约同一份数据）；
+    定义不存在/已回收/没有示例 → None（渲染层会记一条 note，不编正文）。
+    """
+    if not from_api_id:
+        return None
+    row = (await db.execute(select(_API_DEF.c.request).where(
+        _API_DEF.c.id == from_api_id,
+        _API_DEF.c.project_id == project_id,
+        _API_DEF.c.status != "recycled",
+    ).limit(1))).first()
+    if row is None:
+        return None
+    req = row[0] or {}
+    resp = req.get("response") if isinstance(req, dict) else None
+    examples = (resp or {}).get("examples") if isinstance(resp, dict) else None
+    for ex in examples or []:
+        if isinstance(ex, dict) and ex.get("body"):
+            return str(ex["body"])
+    return None
+
+
+def _apply_new_fields(r: MockRule, payload) -> None:
+    """0127 新增列的逐键「给了就改」+ 显式清空位（RuleUpdateIn 口径）。"""
+    if getattr(payload, "match_all", None) is not None:
+        r.match_all = bool(payload.match_all)
+    if getattr(payload, "request_body_schema_clear", False):
+        r.request_body_schema = None
+    elif payload.request_body_schema is not None:
+        r.request_body_schema = payload.request_body_schema
+    if getattr(payload, "body_type", None) is not None:
+        r.body_type = payload.body_type
+    if getattr(payload, "body_schema_clear", False):
+        r.body_schema = None
+    elif payload.body_schema is not None:
+        r.body_schema = payload.body_schema
+    if getattr(payload, "from_api_id_clear", False):
+        r.from_api_id = None
+    elif getattr(payload, "from_api_id", None) is not None:
+        r.from_api_id = payload.from_api_id
+    if getattr(payload, "rsp_encode", None) is not None:
+        r.rsp_encode = payload.rsp_encode
+    if getattr(payload, "match_rules_clear", False):
+        r.match_rules = None
+    elif payload.match_rules is not None:
+        r.match_rules = [c.model_dump(exclude_none=True) for c in payload.match_rules]
+    if getattr(payload, "variables_clear", False):
+        r.variables = None
+    elif payload.variables is not None:
+        r.variables = [v.model_dump(exclude_none=True) for v in payload.variables]
+    if getattr(payload, "script_clear", False):
+        r.script = None
+    elif payload.script is not None:
+        r.script = payload.script
+
+
+def _check_render_config(r: MockRule) -> None:
+    """落库后仍须自洽的渲染配置（PATCH 逐键改时可能出现半套配置）。"""
+    bt = r.body_type or "raw"
+    if bt not in render.RESPONSE_BODY_TYPES:
+        raise ApiError("validation_failed", "body_type 不合法", 422, {"body_type": bt})
+    if bt == "from_api" and not (r.from_api_id or "").strip():
+        raise ApiError("validation_failed", "body_type=from_api 时必须指定 from_api_id", 422)
+    if bt == "json_schema" and not r.body_schema:
+        raise ApiError("validation_failed", "body_type=json_schema 时必须填 body_schema", 422)
+    enc = r.rsp_encode or "utf-8"
+    if enc not in render.RSP_ENCODES:
+        raise ApiError("validation_failed", "rsp_encode 不合法", 422, {"rsp_encode": enc})
 
 
 async def _service_name_taken(db, project_id: str, name: str, exclude: str | None = None) -> bool:
@@ -92,13 +177,12 @@ def check_regex(match_type: str, path: str) -> None:
 
 
 def _req_ctx_ok(cond: dict | None, req_ctx: dict | None) -> bool:
-    """入站请求维度是否满足条件（D357）。cond/req_ctx 形状 ``{"headers": {..}, "params": {..}}``。
+    """入站请求维度是否满足条件（D357 + 0127 扩展 rest/body）。
 
     - cond 为 None/空：该规则无请求维度要求，任何入站请求都满足（今天「纯方法+路径」的行为）。
-    - cond 非空但 req_ctx 缺失（调用方没给入站请求）：视为不满足——声明了请求条件却给不了
-      入站请求，不能假装命中。
-    - 逐键比对：cond 里声明的每个键必须在入站侧存在且值相等。头名大小写不敏感（两侧统一
-      小写，HTTP 头语义如此；入站侧 ASGI/测试里键可能带原样大小写），参数名大小写敏感。
+    - cond 非空但 req_ctx 缺失（调用方没给入站请求）：视为不满足。
+    - 逐键比对：cond 里声明的每个键必须在入站侧存在且值相等。头名大小写不敏感、参数名大小写敏感。
+    - rest：精确比对；body：对象/数组按 JSON 深等、标量按文本等（body_json 优先）。
     """
     if not cond:
         return True
@@ -112,6 +196,20 @@ def _req_ctx_ok(cond: dict | None, req_ctx: dict | None) -> bool:
     for k, v in (cond.get("params") or {}).items():
         if (req_ctx.get("params") or {}).get(k) != v:
             return False
+    for k, v in (cond.get("rest") or {}).items():
+        if (req_ctx.get("rest") or {}).get(k) != v:
+            return False
+    if "body" in cond and cond.get("body") is not None:
+        want_body = cond.get("body")
+        if isinstance(want_body, (dict, list)):
+            if req_ctx.get("body_json") != want_body:
+                return False
+        else:
+            got_raw = req_ctx.get("body")
+            if got_raw is None:
+                return False
+            if str(got_raw) != str(want_body):
+                return False
     return True
 
 
@@ -121,15 +219,20 @@ def match_rule(rules: list[MockRule], method: str, path: str,
 
     D357：`req_ctx`（入站请求维度）非空时，带 `match_req` 条件的规则要逐键满足才算命中；
     无条件的规则行为逐字不变。同级优先下，声明了请求条件者（更具体）排在纯路径规则之前。
+    0127：`match_rules` 条件链（AND/OR）同口径参与判定；带任一种条件的规则都更具体。
     """
-    candidates = []
+    candidates: list[tuple[MockRule, dict | None]] = []
     for r in rules:
         if not r.enabled:
             continue
         if r.method not in (method.upper(), "ANY"):
             continue
-        if r.match_type == "exact" and r.path != path:
-            continue
+        rest_captured: dict | None = None
+        if r.match_type == "exact":
+            if r.path != path:
+                rest_captured = render.match_path_template(r.path, path)
+                if rest_captured is None:
+                    continue
         if r.match_type == "prefix" and not path.startswith(r.path):
             continue
         if r.match_type == "regex":
@@ -138,15 +241,52 @@ def match_rule(rules: list[MockRule], method: str, path: str,
                     continue
             except re.error:
                 continue
-        if not _req_ctx_ok(r.match_req, req_ctx):
+        local_ctx = req_ctx
+        if rest_captured is not None and req_ctx is not None:
+            local_ctx = {**req_ctx, "rest": {**(req_ctx.get("rest") or {}), **rest_captured}}
+        if not _req_ctx_ok(r.match_req, local_ctx):
             continue
-        candidates.append(r)
+        if not render.match_rules_ok(r.match_rules, bool(r.match_all), local_ctx):
+            continue
+        candidates.append((r, rest_captured))
     if not candidates:
         return None
     # `0 if x.match_req else 1`：带请求条件者更具体、同级排前；无请求维度条件时全体为 1，
-    # 排序退化成原来的 (-priority, created_at, id)，逐字不变。
-    candidates.sort(key=lambda x: (-x.priority, 0 if x.match_req else 1, x.created_at, x.id))
-    return candidates[0]
+    # 排序退化成原来的 (-priority, created_at, id)，逐字不变。0127 起 match_rules 同属条件。
+    candidates.sort(key=lambda pair: (
+        -pair[0].priority, 0 if (pair[0].match_req or pair[0].match_rules) else 1,
+        pair[0].created_at, pair[0].id))
+    hit, captured = candidates[0]
+    # 模板路径捕获的 REST 参数回填进调用方的 ctx（dict），后续响应变量能读到
+    if captured and isinstance(req_ctx, dict):
+        req_ctx["rest"] = {**(req_ctx.get("rest") or {}), **captured}
+    return hit
+
+
+def build_req_ctx(headers: dict | None, params: dict | None,
+                  rest: dict | None = None, body: str | None = None) -> dict:
+    """组装 match_rule/render 共用入站上下文（body_json 解析失败 = None，不抛）。"""
+    body_json = None
+    if isinstance(body, str) and body.strip():
+        try:
+            body_json = json.loads(body)
+        except (TypeError, ValueError):
+            body_json = None
+    return {
+        "headers": headers or {},
+        "params": params or {},
+        "rest": rest or {},
+        "body": body,
+        "body_json": body_json,
+    }
+
+
+async def render_rule_response(db, rule: MockRule, req_ctx: dict) -> dict:
+    """按规则渲染响应（from_api 先查示例正文），返回 render.render_response 的结果。"""
+    from_body = None
+    if (rule.body_type or "raw") == "from_api":
+        from_body = await from_api_body(db, rule.project_id, rule.from_api_id)
+    return render.render_response(rule, req_ctx, from_api_body=from_body)
 
 
 @service(
@@ -286,8 +426,19 @@ async def mock_rule_create(payload: schemas.RuleCreateIn, ctx) -> schemas.RuleOu
                  match_type=payload.match_type, status_code=payload.status_code,
                  headers=payload.headers, body=payload.body,
                  match_req=payload.match_req,
+                 match_rules=([c.model_dump(exclude_none=True) for c in payload.match_rules]
+                              if payload.match_rules else None),
+                 match_all=payload.match_all,
+                 request_body_schema=payload.request_body_schema,
+                 body_type=payload.body_type, body_schema=payload.body_schema,
+                 from_api_id=(payload.from_api_id or None),
+                 rsp_encode=payload.rsp_encode,
+                 variables=([v.model_dump(exclude_none=True) for v in payload.variables]
+                            if payload.variables else None),
+                 script=payload.script,
                  delay_ms=payload.delay_ms, priority=payload.priority, enabled=payload.enabled,
                  created_by=ctx.user_id, updated_by=ctx.user_id)
+    _check_render_config(r)
     ctx.db.add(r)
     await ctx.db.commit()
     return _rule_out(r)
@@ -325,7 +476,9 @@ async def mock_rule_update(payload: schemas.RuleUpdateIn, ctx) -> schemas.RuleOu
         r.priority = payload.priority
     if payload.enabled is not None:
         r.enabled = payload.enabled
+    _apply_new_fields(r, payload)
     check_regex(r.match_type, r.path)
+    _check_render_config(r)
     r.updated_by = ctx.user_id
     await ctx.db.commit()
     return _rule_out(r)
@@ -359,9 +512,15 @@ async def mock_rule_test(payload: schemas.RuleTestIn, ctx) -> schemas.RuleTestOu
     rows = (await ctx.db.execute(select(MockRule).where(
         MockRule.project_id == payload.project_id,
         MockRule.service_id == payload.service_id))).scalars().all()
-    req_ctx = {
-        "headers": payload.req_headers or {},
-        "params": payload.req_params or {},
-    }
+    req_ctx = build_req_ctx(payload.req_headers, payload.req_params,
+                            payload.req_rest, payload.req_body)
     hit = match_rule(list(rows), payload.method, payload.path, req_ctx)
-    return schemas.RuleTestOut(matched=hit is not None, rule=_rule_out(hit) if hit else None)
+    if hit is not None:
+        rendered = await render_rule_response(ctx.db, hit, req_ctx)
+        return schemas.RuleTestOut(
+            matched=True, rule=_rule_out(hit),
+            response=schemas.MockResponseOut(**{
+                k: rendered.get(k) for k in (
+                    "status_code", "headers", "body", "body_type", "encode",
+                    "media_type", "notes", "console", "variables")}))
+    return schemas.RuleTestOut(matched=False, rule=None, response=None)

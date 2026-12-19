@@ -55,6 +55,8 @@ const CLEAR = "__clear__";
 const CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "用例" },
   { key: "priority", label: "优先级" },
+  { key: "st", label: "状态", defaultHidden: true },
+  { key: "tg", label: "标签", defaultHidden: true },
   { key: "over", label: "覆盖" },
   { key: "ds", label: "数据集", defaultHidden: true },
   { key: "as", label: "追加断言", defaultHidden: true },
@@ -70,6 +72,36 @@ const CASE_COL_CHOICES: ColumnChoice[] = [
 const CASE_COL_KEYS = CASE_COL_CHOICES.map((c) => c.key);
 // 用例名列是唯一可伸缩列：吃容器盈余而不是被等比摊薄（ApiCaseView 同口径 NAME_FLOOR）。
 const CASE_NAME_FLOOR = 220;
+
+// 0127 P0-2：MS 用例状态词表（与后端 CASE_STATUSES 同串）
+const CASE_STATUS_OPTS = ["Prepare", "Underway", "Completed"];
+const CASE_STATUS_LABEL: Record<string, string> = {
+  Prepare: "未开始", Underway: "进行中", Completed: "已完成",
+};
+const CASE_STATUS_COLOR: Record<string, string> = {
+  Prepare: "default", Underway: "processing", Completed: "success",
+};
+function splitCaseTags(v: string): string[] {
+  return [...new Set(v.split(/[,，]/).map((x) => x.trim()).filter(Boolean))];
+}
+function isAbortErr(e: unknown): boolean {
+  return e instanceof DOMException && e.name === "AbortError";
+}
+/** 批量执行环境选择：默认当前列表环境；受控值由父组件保存，供确认按钮读取。 */
+function BatchRunEnvSelect({ initial, onChange, options }: {
+  initial: string | null; onChange: (v: string | null) => void;
+  options: { value: string; label: string }[];
+}) {
+  const [v, setV] = useState<string | null>(initial);
+  return (
+    <div data-testid="case-batch-run-env" style={{ marginTop: 8 }}>
+      <Select style={{ width: "100%" }} value={v ?? undefined} allowClear
+        placeholder="执行环境（留空使用当前环境）"
+        options={options}
+        onChange={(nv) => { const val = nv ?? null; setV(val); onChange(val); }} />
+    </div>
+  );
+}
 
 // D501：「其他设置」四档也进覆盖层（与后端 protocol_specs.OVERLAY_KEYS["http"] 同字符串）。
 // D502：再加请求级前置/后置等待两档。
@@ -261,6 +293,28 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   const [editing, setEditing] = useState<CaseRow | "new" | null>(null);
   const [name, setName] = useState("");
   const [prio, setPrio] = useState("P2");
+  const [caseStatus, setCaseStatus] = useState("Prepare");
+  const [tagsText, setTagsText] = useState("");
+  const [caseEnvId, setCaseEnvId] = useState<string | null>(null);
+  const [envs, setEnvs] = useState<{ id: string; name: string }[]>([]);
+  const [envsFailed, setEnvsFailed] = useState(false);
+  const [historyCase, setHistoryCase] = useState<CaseRow | null>(null);
+  const [historyRows, setHistoryRows] = useState<{
+    id: string; status: string; trigger?: string | null; env_name?: string | null;
+    elapsed_ms?: number | null; error?: string | null; created_at?: string | null;
+    created_by_name?: string | null }[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncTarget, setSyncTarget] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [batchEnvId, setBatchEnvId] = useState<string | null>(envId);
+  const [editStatus, setEditStatus] = useState<string>(KEEP);
+  const [editTagsAdd, setEditTagsAdd] = useState("");
+  const [editTagsRemove, setEditTagsRemove] = useState("");
+  const debugAbortRef = useRef<AbortController | null>(null);
+  const modalAbortRef = useRef<AbortController | null>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
   const [dsId, setDsId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
   // D399：非 HTTP 的覆盖层单独走原始 JSON（HTTP 仍走 Draft，语义逐字不变）。
@@ -317,6 +371,21 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   const [editVersion, setEditVersion] = useState<string>(KEEP);
   const [editBusy, setEditBusy] = useState(false);
   const versionOpts = useVersionOptionsFetch(def.project_id);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const r = await get<{ items: { id: string; name: string }[] }>(
+          "/envs?project_id=" + encodeURIComponent(def.project_id) + "&size=200", { silent: true });
+        if (!alive) return;
+        setEnvs(r.items ?? []); setEnvsFailed(false);
+      } catch {
+        if (alive) { setEnvs([]); setEnvsFailed(true); }
+      }
+    })();
+    return () => { alive = false; };
+  }, [def.project_id]);
+  const envOptions = envs.map((e) => ({ value: e.id, label: e.name }));
   // 回收 409「被场景引用」的拦截态（D86）：非空即弹窗，force 成功后清空
   const [blocked, setBlocked] = useState<{ case: CaseRow; details: ScenarioBlockDetails } | null>(null);
   const [blocking, setBlocking] = useState(false);
@@ -551,6 +620,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   // 那些压根不在保存 payload 里。
   function caseFingerprint(s: {
     name: string; prio: string; ds: string | null;
+    caseStatusNow: string; tagsNow: string; envNow: string | null;
     draftNow: Draft; rawDraftNow: Record<string, unknown>;
     touchedNow: OverlayKey[]; unsetNow: OverlayKey[]; rawTouchedNow: string[];
     extractorsNow: ExtractorRow[];
@@ -576,6 +646,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     }
     return JSON.stringify({
       name: s.name.trim(), priority: s.prio, dataset_id: s.ds,
+      case_status: s.caseStatusNow, tags: splitCaseTags(s.tagsNow), env_id: s.envNow,
       overlay, unsetKeys, assertions: caseAssertions, extractors: ex,
     });
   }
@@ -590,13 +661,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   const caseDirty = (() => {
     if (editing === null || caseBaselineRef.current === null) return false;
     return caseFingerprint({
-      name, prio, ds: dsId, draftNow: draft, rawDraftNow: rawDraft,
+      name, prio, ds: dsId, caseStatusNow: caseStatus, tagsNow: tagsText,
+      envNow: caseEnvId, draftNow: draft, rawDraftNow: rawDraft,
       touchedNow: touched, unsetNow: unset, rawTouchedNow: rawTouched, extractorsNow: extractors,
     }) !== caseBaselineRef.current;
   })();
 
   function openCreate(): void {
     setEditing("new"); setName(""); setPrio("P2"); setDsId(null);
+    setCaseStatus("Prepare"); setTagsText(""); setCaseEnvId(null);
     // 显示继承来的值（用户看得见将要执行什么），但不写进覆盖层
     const baseDraft: Draft = { ...toDraft(def.request ?? null), assertions: [] };
     setDraft(baseDraft);
@@ -611,13 +684,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     setExtractors([]);
     setTouched([]); setUnset([]); setResult(null); setResultSubject(null);
     caseBaselineRef.current = caseFingerprint({
-      name: "", prio: "P2", ds: null, draftNow: baseDraft, rawDraftNow: baseRaw,
+      name: "", prio: "P2", ds: null, caseStatusNow: "Prepare", tagsNow: "", envNow: null,
+      draftNow: baseDraft, rawDraftNow: baseRaw,
       touchedNow: [], unsetNow: [], rawTouchedNow: [], extractorsNow: [],
     });
   }
 
   function openEdit(c: CaseRow): void {
     setEditing(c); setName(c.name); setPrio(c.priority); setDsId(c.dataset_id);
+    setCaseStatus(c.case_status ?? "Prepare"); setTagsText(c.tags ?? ""); setCaseEnvId(c.env_id ?? null);
     // effective_request 是定义←覆盖的合并结果：编辑时展示真正会发出去的东西
     // 断言列表示例自加的追加断言（定义断言在提示里只读列出）——
     // 这里是两次 setDraft（第二次是函数式更新），基线取的是**两次都跑完**的那一份，
@@ -647,8 +722,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     setTouched(baseTouched);
     setUnset([]); setResult(null); setResultSubject(null);
     caseBaselineRef.current = caseFingerprint({
-      name: c.name, prio: c.priority, ds: c.dataset_id, draftNow: baseDraft,
-      rawDraftNow: baseRaw, touchedNow: baseTouched, unsetNow: [],
+      name: c.name, prio: c.priority, ds: c.dataset_id,
+      caseStatusNow: c.case_status ?? "Prepare", tagsNow: c.tags ?? "", envNow: c.env_id ?? null,
+      draftNow: baseDraft, rawDraftNow: baseRaw, touchedNow: baseTouched, unsetNow: [],
       rawTouchedNow: baseRawTouched, extractorsNow: baseExtractors,
     });
   }
@@ -691,7 +767,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     setRawTouched((t) => t.filter((x) => x !== k));
   }
 
-  async function save(): Promise<void> {
+  async function save(saveCreate = false): Promise<void> {
     const v = name.trim();
     if (!v) { message.warning("用例名不能为空"); return; }
     // 空行（没填变量名）在这里洗掉：后端 Extractor.var 有必填校验，把空行发过去会得到
@@ -726,6 +802,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       if (editing === "new") {
         await post("/api-cases", {
           project_id: def.project_id, definition_id: def.id, name: v, priority: prio,
+          case_status: caseStatus, tags: splitCaseTags(tagsText), env_id: caseEnvId,
           request: Object.keys(overlay).length ? overlay : null,
           assertions: caseAssertions, extractors: ex, dataset_id: dsId,
         });
@@ -733,13 +810,19 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       } else if (editing) {
         await patch<CaseRow>("/api-cases/" + editing.id, {
           project_id: def.project_id, name: v, priority: prio,
+          case_status: caseStatus, tags: splitCaseTags(tagsText),
+          env_id: caseEnvId, env_set: true,
           request: Object.keys(overlay).length ? overlay : null,
           request_unset: unsetKeys,
           assertions: caseAssertions, extractors: ex, dataset_id: dsId, dataset_set: true,
         });
         message.success("用例已保存");
       }
-      setEditing(null);
+      if (saveCreate) {
+        openCreate();
+      } else {
+        setEditing(null);
+      }
       await load();
       onChanged?.();
     } catch { /* toast */ } finally { setSaving(false); }
@@ -805,7 +888,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     try {
       const r = await post<{ runs: BatchRunRow[]; failed: BatchRunFail[] }>(
         "/api-cases/batch-run",
-        { project_id: def.project_id, case_ids: selected, env_id: envId });
+        { project_id: def.project_id, case_ids: selected, env_id: batchEnvId ?? envId });
       setBatchResult(r);
       clearSel();
       await load(); onChanged?.();
@@ -820,11 +903,20 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       message.warning("单次最多批量执行 100 条，请先用筛选缩小范围或分批执行");
       return;
     }
+    setBatchEnvId(envId);
     Modal.confirm({
       centered: true,
       title: "执行选中的 " + selected.length + " 条用例？",
-      content: "每条各自真实发送一次请求并各留一条运行记录。预检不过（有用例已回收或环境不可用）"
-        + "整批一条都不发；预检过了之后单条失败只影响那一条。",
+      content: (
+        <div>
+          <div>每条各自真实发送一次请求并各留一条运行记录。预检不过（有用例已回收或环境不可用）整批一条都不发；预检过了之后单条失败只影响那一条。</div>
+          <BatchRunEnvSelect initial={envId} onChange={setBatchEnvId}
+            options={envOptions} />
+          {envsFailed && (
+            <div style={{ marginTop: 4 }}>环境列表没取到（不是项目里没有），仍沿用当前环境。</div>
+          )}
+        </div>
+      ),
       okText: "开始执行",
       onOk: doBatchRun,
     });
@@ -937,10 +1029,12 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   }
 
   async function debugOne(c: CaseRow): Promise<void> {
+    debugAbortRef.current?.abort();
+    const ac = new AbortController(); debugAbortRef.current = ac;
     setDebugging(c.id);
     try {
       const r = await post<DebugResult>("/api-debug", {
-        project_id: def.project_id, case_id: c.id, env_id: envId });
+        project_id: def.project_id, case_id: c.id, env_id: envId }, { signal: ac.signal });
       setResult(r); setResultSubject(c.name);
       // D509：行调试走的是 case_id，后端 api_debug 照样 save_run（trigger=debug），
       // 所以「执行结果 / 通过率」两格也会变——与 runOne 同一句重拉。
@@ -948,8 +1042,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       // 那条 run 挂在接口名下，不改任何一行的这两格。
       await load(); onChanged?.();
     } catch (e) {
-      setPrecheckFail(e); // 其余错误 client 已 toast
-    } finally { setDebugging(null); }
+      if (isAbortErr(e)) {
+        message.info("已停止等待：请求已中止，后台若仍在执行会继续留在运行记录里");
+      } else {
+        setPrecheckFail(e); // 其余错误 client 已 toast
+      }
+    } finally {
+      if (debugAbortRef.current === ac) debugAbortRef.current = null;
+      setDebugging(null);
+    }
   }
 
   /**
@@ -966,6 +1067,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       message.warning("URL 为空：先把请求补完整再调试");
       return;
     }
+    modalAbortRef.current?.abort();
+    const ac = new AbortController(); modalAbortRef.current = ac;
     setModalDebugging(true);
     try {
       const r = await post<DebugResult>("/api-debug", {
@@ -973,13 +1076,44 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         request: cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>,
         env_id: envId,
         ...(editing && editing !== "new" ? { subject_definition_id: def.id } : {}),
-      });
+      }, { signal: ac.signal });
       setResult(r); setResultSubject(name.trim() !== "" ? name.trim() : def.name);
       onChanged?.();
-    } catch (e) { setPrecheckFail(e, true); /* 其余错误 client 已 toast */ } finally { setModalDebugging(false); }
+    } catch (e) {
+      if (isAbortErr(e)) {
+        message.info("已停止等待：草稿调试请求已中止，后台若仍在执行会继续留在运行记录里");
+      } else {
+        setPrecheckFail(e, true); /* 其余错误 client 已 toast */
+      }
+    } finally {
+      if (modalAbortRef.current === ac) modalAbortRef.current = null;
+      setModalDebugging(false);
+    }
+  }
+
+  /** 0127 P0-2：单用例执行历史（GET /api-cases/{case_id}/exec-history）。 */
+  async function openHistory(c: CaseRow): Promise<void> {
+    setHistoryCase(c);
+    setHistoryRows([]);
+    setHistoryTotal(0);
+    setHistoryBusy(true);
+    try {
+      const r = await get<{ items: typeof historyRows; total: number }>(
+        "/api-cases/" + encodeURIComponent(c.id) + "/exec-history"
+        + "?project_id=" + encodeURIComponent(def.project_id) + "&limit=20",
+        { silent: true });
+      setHistoryRows(r.items ?? []);
+      setHistoryTotal(r.total ?? 0);
+    } catch {
+      message.error("执行历史没取到（不是没有记录）");
+    } finally {
+      setHistoryBusy(false);
+    }
   }
 
   async function runOne(c: CaseRow): Promise<void> {
+    runAbortRef.current?.abort();
+    const ac = new AbortController(); runAbortRef.current = ac;
     setRunning(c.id);
     try {
       const r = await post<{
@@ -987,7 +1121,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         // D356 与 DebugOut 同源的一格：同一条用例的「运行」与「调试」必须给同一个提取结论
         extracted?: Record<string, string> | null;
       }>("/api-cases/" + c.id + "/run",
-        { project_id: def.project_id, case_id: c.id, env_id: envId });
+        { project_id: def.project_id, case_id: c.id, env_id: envId }, { signal: ac.signal });
       const code = r.status === null ? "无响应" : "HTTP " + r.status;
       // 提取器配了却没取到 → 单独说一句。这种情况 passed 已经是 false（提取失败行参与判定），
       // 但只报「断言未通过」会把人引去查断言，而真正的原因是取变量那一步；
@@ -999,7 +1133,37 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
       // D509：跑完必须重拉——「执行结果 / 通过率」两格是后端算的，不重拉就是执行完了
       // 还指着旧值（没跑过的行会永远画「—」）。批量执行一直是 await load()，单条同步。
       await load(); onChanged?.();
-    } catch { /* toast；失败原因由 client 统一弹出 */ } finally { setRunning(null); }
+    } catch (e) {
+      if (isAbortErr(e)) {
+        message.info("已停止等待：运行请求已中止，后台若仍在执行会继续留在运行记录里");
+      } /* 其余失败原因由 client 统一弹出 */
+    } finally {
+      if (runAbortRef.current === ac) runAbortRef.current = null;
+      setRunning(null);
+    }
+  }
+
+  /** 停止等待当前行调试 / 运行 / 弹窗草稿调试（中止前端请求，不谎称后台已取消）。 */
+  function stopActive(): void {
+    debugAbortRef.current?.abort();
+    modalAbortRef.current?.abort();
+    runAbortRef.current?.abort();
+  }
+
+  /** 0127 P0-2：批量同步选中的用例到目标版本。 */
+  async function submitBatchSync(): Promise<void> {
+    if (!syncTarget) { message.warning("请选择目标版本"); return; }
+    setSyncBusy(true);
+    try {
+      const r = await post<{ created: number; updated: number; skipped: unknown[] }>(
+        "/api-cases/batch-sync",
+        { project_id: def.project_id, case_ids: selected, target_version_id: syncTarget });
+      const skipped = r.skipped?.length ?? 0;
+      message.success("同步完成：新建 " + r.created + " 条，覆盖 " + r.updated + " 条"
+        + (skipped ? "，跳过 " + skipped + " 条（目标版本没有对应接口定义）" : ""));
+      setSyncOpen(false);
+      await load(); onChanged?.();
+    } catch { /* toast */ } finally { setSyncBusy(false); }
   }
 
   // D685：批量编辑提交。三项各自独立三态，只把「真动过」的键放进 body；全没动就本地拦
@@ -1008,6 +1172,11 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     const body: Record<string, unknown> = { project_id: def.project_id, case_ids: selected };
     if (editPrio !== KEEP) body.priority = editPrio;
     if (editPublic !== KEEP) body.project_public = editPublic === "public";
+    if (editStatus !== KEEP) body.case_status = editStatus;
+    const addTags = splitCaseTags(editTagsAdd);
+    const rmTags = splitCaseTags(editTagsRemove);
+    if (addTags.length) body.tags_add = addTags;
+    if (rmTags.length) body.tags_remove = rmTags;
     if (editVersion !== KEEP) {
       body.version_set = true;
       body.version_id = editVersion === CLEAR ? null : editVersion;
@@ -1060,9 +1229,14 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
           key: "run", label: "批量执行", testId: "case-batch-run", onClick: batchRun,
         }] : []),
         ...(canUpdate ? [{
+          key: "sync", label: "批量同步到版本", testId: "case-batch-sync",
+          onClick: () => { setSyncTarget(null); setSyncOpen(true); },
+        }] : []),
+        ...(canUpdate ? [{
           key: "edit", label: "批量编辑", testId: "case-batch-edit",
           onClick: () => {
             setEditPrio(KEEP); setEditPublic(KEEP); setEditVersion(KEEP);
+            setEditStatus(KEEP); setEditTagsAdd(""); setEditTagsRemove("");
             setEditOpen(true);
           },
         }] : []),
@@ -1094,6 +1268,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         </Space>
       ) },
       { title: "优先级", key: "priority", dataIndex: "priority", width: 80, render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
+      { title: "状态", key: "st", width: 92, defaultHidden: true, render: (_: unknown, r: CaseRow) => {
+        const st = r.case_status ?? "Prepare";
+        return <Tag color={CASE_STATUS_COLOR[st] ?? "default"}>{CASE_STATUS_LABEL[st] ?? st}</Tag>;
+      } },
+      { title: "标签", key: "tg", width: 140, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+        <span>{splitCaseTags(r.tags ?? "").length
+          ? splitCaseTags(r.tags ?? "").map((t) => <Tag key={t}>{t}</Tag>)
+          : "—"}</span>
+      ) },
       { title: "覆盖", key: "over", width: 140, render: (_: unknown, r: CaseRow) => {
           const keys = OVERLAY_KEYS.filter((k) => k in (r.request ?? {}));
           return keys.length
@@ -1190,6 +1373,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         // 「有 N 个对象引用它，你没有读权限」。页面侧再加一道门会把「我删得掉吗」整项藏掉。
         const refsAct: Act = { key: "refs", label: "查看引用", testId: "case-row-refs",
           onClick: () => setRefsRow(r) };
+        const historyAct: Act = { key: "history", label: "执行历史", testId: "case-history",
+          onClick: () => void openHistory(r) };
         const acts: Act[] = inRecycled ? [
           ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
             onClick: () => void restoreCase(r) }] : []),
@@ -1207,6 +1392,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
             ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
                 onClick: () => void openConvert(r) }] : []),
           refsAct,
+          historyAct,
           // D671 复制挂 canCreate 而不是 canUpdate：复制造的是新资产，后端 api_case_copy
           // 守的位就是 api:case:create。挂在 update 上会同时造出两种错位——「有更新位的人
           // 看得见按钮、点了 403」与「有创建位的人看不见按钮」（pages/api.tsx 的 D670 同裁定）。
@@ -1224,7 +1410,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         // 主操作取**第一个非引用动作**：上面那条退化分支按位置取 `acts[0]` 当主操作，而
         // F-10 把「查看引用」插在中间，直接 `acts[0]` 会让一个只有回收位的人的主操作从
         // 「回收」变成「查看引用」—— 那是改了本站的主操作，而不只是加了一项次要动作。
-        const mainIdx = acts.findIndex((a) => a.key !== "refs");
+        const mainIdx = acts.findIndex((a) => a.key !== "refs" && a.key !== "history");
         if (mainIdx < 0) {
           // 一个写位都没有 ⇒ 这一行只剩「查看引用」，按 §3.1 原样画一颗钮（不进 ⋯）。
           // 这是 F-10 带来的可见变化：以前这种人在这一格什么都没有（`acts` 空 ⇒ null），
@@ -1367,6 +1553,11 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               面板在列表下方，没有一张可当场写回的草稿断言表，在这里画「生成断言」是
               点了没处存的假门。补断言的入口在编辑弹窗里（见下方 case-modal-debug），
               那才是与草稿同屏、点一下当场能存下的位置。 */}
+          {(debugging !== null || running !== null) && (
+            <Button size="small" danger data-testid="case-row-stop" onClick={stopActive}>
+              停止等待
+            </Button>
+          )}
           <DebugPanel result={result} subject={resultSubject} />
         </div>
       )}
@@ -1399,6 +1590,22 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               options={datasets.map((d) => ({ value: d.id, label: d.name + "（" + d.row_count + " 行）" }))}
               onChange={(v) => setDsId(v ?? null)} />
           </Space>
+          <Space wrap>
+            <Select data-testid="case-status" style={{ width: 120 }} value={caseStatus}
+              options={CASE_STATUS_OPTS.map((v) => ({ value: v, label: CASE_STATUS_LABEL[v] ?? v }))}
+              onChange={setCaseStatus} />
+            <Input data-testid="case-tags" style={{ width: 220 }} value={tagsText}
+              placeholder="标签（逗号分隔）" onChange={(e) => setTagsText(e.target.value)} />
+            <Select data-testid="case-env" allowClear style={{ width: 240 }} value={caseEnvId ?? undefined}
+              placeholder={envsFailed ? "环境没取到（不是项目里没有）" : "用例默认环境（留空用列表环境）"}
+              notFoundContent={envsFailed ? "环境没取到（不是项目里没有）" : "没有匹配的环境"}
+              options={envOptions} onChange={(v) => setCaseEnvId(v ?? null)} />
+            {canCreate && (
+              <Button data-testid="case-save-create" loading={saving} onClick={() => void save(true)}>
+                {editing === "new" ? "创建并继续新建" : "保存并新建"}
+              </Button>
+            )}
+          </Space>
           {(isHttp ? touched : rawTouched).length > 0 && (
             <Space wrap size={8}>
               <Typography.Text type="secondary">恢复继承：</Typography.Text>
@@ -1418,6 +1625,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               <Space>
                 <Button size="small" data-testid="case-modal-debug" loading={modalDebugging}
                   onClick={() => void debugDraft()}>调试</Button>
+                {modalDebugging && (
+                  <Button size="small" danger data-testid="case-modal-stop"
+                    onClick={() => modalAbortRef.current?.abort()}>停止等待</Button>
+                )}
                 <Typography.Text type="secondary">
                   按上面未保存的草稿发真实请求；结果与「生成断言」就显示在下面。
                 </Typography.Text>
@@ -1637,6 +1848,68 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               { value: CLEAR, label: "解除版本绑定" },
               ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
             ]} />
+        </EditorField>
+        <EditorField label="用例状态">
+          <Select data-testid="case-edit-status" style={{ width: "100%" }} value={editStatus}
+            onChange={setEditStatus}
+            options={[
+              { value: KEEP, label: "不改动" },
+              ...CASE_STATUS_OPTS.map((v) => ({ value: v, label: CASE_STATUS_LABEL[v] ?? v })),
+            ]} />
+        </EditorField>
+        <EditorField label="追加标签">
+          <Input data-testid="case-edit-tags-add" value={editTagsAdd}
+            placeholder="逗号分隔，已存在则合并" onChange={(e) => setEditTagsAdd(e.target.value)} />
+        </EditorField>
+        <EditorField label="移除标签">
+          <Input data-testid="case-edit-tags-remove" value={editTagsRemove}
+            placeholder="逗号分隔，没有的忽略" onChange={(e) => setEditTagsRemove(e.target.value)} />
+        </EditorField>
+      </ModalShell>
+
+      {/* 0127 P0-2：单用例执行历史（最近 20 条） */}
+      <ModalShell centered open={historyCase !== null} destroyOnHidden size="md"
+        title={"执行历史 · " + (historyCase?.name ?? "")} onCancel={() => setHistoryCase(null)}
+        footer={<Button data-testid="case-history-close" onClick={() => setHistoryCase(null)}>关闭</Button>}>
+        <div data-testid="case-history">
+          {historyBusy ? <Typography.Text type="secondary">加载中…</Typography.Text>
+            : historyRows.length === 0 ? (
+              <Typography.Text type="secondary">还没有执行记录</Typography.Text>
+            ) : (
+              <>
+                <Typography.Text type="secondary">共 {historyTotal} 条，展示最近 {historyRows.length} 条</Typography.Text>
+                <Table size="small" rowKey="id" pagination={false} dataSource={historyRows}
+                  columns={[
+                    { title: "结果", dataIndex: "status", width: 96, render: (v: string) => {
+                      const m = vocabMeta(STATUSES, v);
+                      return <Tag color={m.color}>{m.label}</Tag>;
+                    } },
+                    { title: "触发", dataIndex: "trigger", width: 88, render: (v?: string | null) => v || "—" },
+                    { title: "环境", dataIndex: "env_name", width: 120, render: (v?: string | null) => v || "—" },
+                    { title: "耗时", dataIndex: "elapsed_ms", width: 84,
+                      render: (v?: number | null) => (typeof v === "number" ? v + " ms" : "—") },
+                    { title: "时间", dataIndex: "created_at", width: 150, render: (v?: string | null) => fmtTime(v) },
+                    { title: "错误", dataIndex: "error", render: (v?: string | null) => v || "—" },
+                  ]} />
+              </>
+            )}
+        </div>
+      </ModalShell>
+
+      {/* 0127 P0-2：批量同步到目标版本 */}
+      <ModalShell centered open={syncOpen} destroyOnHidden size="sm"
+        title={"批量同步 " + selected.length + " 条用例到版本"}
+        okText="开始同步" cancelText="取消" confirmLoading={syncBusy}
+        okButtonProps={{ "data-testid": "case-sync-ok" }}
+        onOk={() => void submitBatchSync()} onCancel={() => setSyncOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          按用例名在目标版本对应接口定义下新建或覆盖；目标版本没有对应接口定义的会跳过并如实计数。
+        </Typography.Paragraph>
+        <EditorField label="目标版本">
+          <Select data-testid="case-sync-version" style={{ width: "100%" }} value={syncTarget ?? undefined}
+            placeholder="选择目标版本"
+            options={versionOpts.map((v) => ({ value: v.id, label: v.name }))}
+            onChange={(v) => setSyncTarget(v ?? null)} />
         </EditorField>
       </ModalShell>
     </div>

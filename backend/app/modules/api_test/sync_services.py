@@ -40,10 +40,19 @@ async def _source(ctx, project_id: str, source_id: str) -> ApiSyncSource:
 
 
 def _out(row: ApiSyncSource) -> schemas.SyncSourceOut:
+    # 出参不回显 auth 明文凭据：只回形状布尔（has_auth）+ 模式配置
     return schemas.SyncSourceOut(
         project_id=row.project_id, url=row.url, source=row.source,
         module_id=row.module_id, last_result=row.last_result,
-        created_at=_iso(row.created_at), updated_at=_iso(row.updated_at), id=row.id)
+        created_at=_iso(row.created_at), updated_at=_iso(row.updated_at), id=row.id,
+        auth={"has_auth": bool(row.auth),
+              "auth_type": (row.auth or {}).get("auth_type", "none"),
+              "header_names": sorted((row.auth or {}).get("headers") or {}),
+              "query_names": sorted((row.auth or {}).get("query") or {})}
+        if row.auth else None,
+        import_mode=getattr(row, "import_mode", None) or "incrementalMerge",
+        cover_module=bool(getattr(row, "cover_module", False)),
+        update_version_id=getattr(row, "update_version_id", None))
 
 
 class _SyncCounts(TypedDict):
@@ -61,13 +70,18 @@ async def _run_sync(ctx, src: ApiSyncSource) -> _SyncCounts:
     复用 `api_import_commit` 的整批一事务（任一失败＝整批回滚，现有接口一行不动）；回执
     created/updated/failed + 解析 errors（importers 的人话列表）如实回显。
     """
-    text = await import_services._fetch_url(src.url)  # SSRF 闸在此（§145.3.1）
+    auth = (schemas.UrlAuth.model_validate(src.auth) if src.auth else None)
+    text = await import_services._fetch_url(src.url, auth)  # SSRF 闸在此（§145.3.1）
     outcome = import_services._PARSERS[src.source](text)
     commit_items = [schemas.ImportCommitItem(
         name=it.name, method=it.method, path=it.path, request=it.request,
         strategy="overwrite") for it in outcome.items]
-    payload = schemas.ImportCommitIn(project_id=src.project_id, items=commit_items,
-                                    module_id=src.module_id)
+    payload = schemas.ImportCommitIn(
+        project_id=src.project_id, items=commit_items, module_id=src.module_id,
+        mode=getattr(src, "import_mode", None) or "incrementalMerge",
+        cover_module=bool(getattr(src, "cover_module", False)),
+        update_version_id=getattr(src, "update_version_id", None),
+    )
     result = await import_services.api_import_commit(payload, ctx)
     return {"ok": result.ok, "created": result.created, "updated": result.updated,
             "failed": result.failed, "errors": outcome.errors + [f.reason for f in result.failures]}
@@ -100,8 +114,16 @@ async def api_sync_source_create(payload: schemas.SyncSourceIn, ctx) -> schemas.
     ctx.require("api:def:create")
     assert ctx.db is not None
     import_services._assert_public_host(payload.url)  # 落库前就拦内网，不留到触发才报错
+    if payload.update_version_id:
+        from app.core.versioning import assert_version
+        await assert_version(ctx.db, payload.project_id, payload.update_version_id)
     row = ApiSyncSource(project_id=payload.project_id, url=payload.url, source=payload.source,
-                        module_id=payload.module_id)
+                        module_id=payload.module_id,
+                        auth=(payload.auth.model_dump(exclude_none=True)
+                              if payload.auth else None),
+                        import_mode=payload.import_mode,
+                        cover_module=payload.cover_module,
+                        update_version_id=payload.update_version_id)
     ctx.db.add(row)
     await ctx.db.commit()
     await write_audit(ctx.db, user_id=ctx.user_id, action="api_sync_source.create",
@@ -130,6 +152,20 @@ async def api_sync_source_update(payload: schemas.SyncSourceUpdateIn,
             raise ApiError("validation_failed", "同步源 source 只能是 openapi3 / swagger2", 422)
         row.source = payload.source
     row.module_id = payload.module_id  # 显式可清空（null）
+    # 0127 P0-5：认证/导入模式/覆盖模块/覆盖更新版本
+    if payload.auth_set:
+        row.auth = payload.auth.model_dump(exclude_none=True) if payload.auth else None
+    elif payload.auth is not None:
+        row.auth = payload.auth.model_dump(exclude_none=True)
+    if payload.import_mode is not None:
+        row.import_mode = payload.import_mode
+    if payload.cover_module is not None:
+        row.cover_module = payload.cover_module
+    if payload.update_version_set:
+        if payload.update_version_id:
+            from app.core.versioning import assert_version
+            await assert_version(ctx.db, payload.project_id, payload.update_version_id)
+        row.update_version_id = payload.update_version_id
     await ctx.db.commit()
     return _out(row)
 

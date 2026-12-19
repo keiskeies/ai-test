@@ -15,6 +15,9 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { mockApi, type MockRule, type MockService } from "../api/mock";
+import MockExtrasFields, {
+  EMPTY_MOCK_EXTRAS, assertExtrasValid, extrasFromRule, type MockExtrasDraft,
+} from "../api/MockRuleExtras";
 import { siteOrigin } from "../api/systemParams";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
@@ -98,6 +101,7 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
   const [delay, setDelay] = useState(0);
   const [priority, setPriority] = useState(0);
   const [enabled, setEnabled] = useState(true);
+  const [extras, setExtras] = useState<MockExtrasDraft>(EMPTY_MOCK_EXTRAS);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -111,6 +115,7 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
     setMatchReq(editing?.match_req ? JSON.stringify(editing.match_req, null, 2) : "");
     setDelay(editing?.delay_ms ?? 0);
     setPriority(editing?.priority ?? 0); setEnabled(editing?.enabled ?? true);
+    setExtras(extrasFromRule(editing));
     setErr(null);
   }, [open, editing]);
 
@@ -124,11 +129,14 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
       try { mreq = JSON.parse(matchReq) as typeof mreq; }
       catch { message.warning("匹配条件必须是合法 JSON 对象（形如 {\"headers\":{..},\"params\":{..}}）"); return; }
     } else { mreq = null; }
+    const extraFields = assertExtrasValid(extras);
+    if (extraFields === null) return;
     setBusy(true); setErr(null);
     const payload = {
       project_id: projectId, service_id: serviceId, name: name.trim(),
       method, path: path.trim(), match_type: matchType, status_code: status,
       headers: hdr, body, match_req: mreq, delay_ms: delay, priority, enabled,
+      ...extraFields,
     };
     try {
       if (editing) await mockApi.updateRule(editing.id, projectId, payload);
@@ -185,6 +193,7 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
           <Input.TextArea rows={6} value={body} style={{ fontFamily: "monospace" }}
             onChange={(e) => setBody(e.target.value)} />
         </div>
+        <MockExtrasFields draft={extras} onChange={setExtras} projectId={projectId} />
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
     </ModalShell>
@@ -516,17 +525,27 @@ function MockWorkbench() {
                 data-testid="mock-test-req"
                 onChange={(e) => setTestReq(e.target.value)} />
               <Button onClick={async () => {
-                let req: { req_headers?: Record<string, string>; req_params?: Record<string, string> } | undefined;
+                let req: { req_headers?: Record<string, string>; req_params?: Record<string, string>;
+                           req_rest?: Record<string, string>; req_body?: string } | undefined;
                 if (testReq.trim()) {
-                  let parsed: { headers?: Record<string, string>; params?: Record<string, string> };
+                  let parsed: { headers?: Record<string, string>; params?: Record<string, string>;
+                               rest?: Record<string, string>; body?: unknown };
                   try { parsed = JSON.parse(testReq) as typeof parsed; }
                   catch { setTestResult("入站条件必须是合法 JSON 对象"); return; }
-                  req = { req_headers: parsed.headers, req_params: parsed.params };
+                  req = {
+                    req_headers: parsed.headers, req_params: parsed.params, req_rest: parsed.rest,
+                    ...(parsed.body !== undefined
+                      ? { req_body: typeof parsed.body === "string" ? parsed.body : JSON.stringify(parsed.body) }
+                      : {}),
+                  };
                 }
                 try {
                   const r = await mockApi.testRule(pid, current.id, testMethod, testPath, req);
+                  const rendered = r.response
+                    ? " → " + r.response.status_code + " " + (r.response.body ?? "").slice(0, 120)
+                    : "";
                   setTestResult(r.matched
-                    ? "命中规则：" + (r.rule?.name ?? "") + " → " + r.rule?.status_code
+                    ? "命中规则：" + (r.rule?.name ?? "") + " → " + r.rule?.status_code + rendered
                     : "没有命中任何规则（公开入口会回 404）");
                 } catch (e) { setTestResult(e instanceof ApiErr ? e.message : "测试失败"); }
               }}>测试</Button>

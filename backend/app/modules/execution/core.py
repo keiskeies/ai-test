@@ -51,6 +51,9 @@ class RunResult:
     # 「同一函数 + 同一输入必然同读数」就不成立了。网络失败时它 = 「本来要发出去的那一份」，
     # 与 `_send` 里 error 腿照旧写 detail.request 的既有口径一致（证据要留，结论另给）。
     sent_request: dict | None = None
+    # 0127 P0-4：脚本控制台日志（请求级 setup/teardown 脚本的 print/log 有序输出）。
+    # 环境级脚本日志由 api_test 的调用方追加到同一列表（order：环境 setup → 请求 setup → 请求 teardown → 环境 teardown）。
+    console: list[str] = field(default_factory=list)
 
     def passed(self) -> bool:
         return self.ok and all(a["passed"] for a in self.assertions)
@@ -424,17 +427,21 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     payload = {k: v for k, v in request.items() if k not in ("response", "scripts")}
     render_vars = dict(variables or {})
     rows: list[dict] = []
+    console: list[str] = []
     if phase_runs(sc["setup"]):
         new_vars, logs, err = run_phase({"scripts": request.get("scripts")}, "setup",
                                         variables=render_vars)
+        console.extend(str(x) for x in (logs or []))
         if err:
             # 前置失败一个请求都不发：拿半个模板去打目标系统，坏了也算在目标系统头上。
             # `sent_request` 显式给 None（D368 那道静态门要每个构造点都写这个键）：这一腿
             # 连渲染都没发生，「本来要发出去的那一份」不存在，编一份出来比留空更会骗人。
-            return RunResult(False, None, {}, None, False, 0, 0,
-                             "前置脚本失败：" + err,
-                             [_script_row("setup", False, _script_actual(err, logs))],
-                             sent_request=None)
+            failed = RunResult(False, None, {}, None, False, 0, 0,
+                               "前置脚本失败：" + err,
+                               [_script_row("setup", False, _script_actual(err, logs))],
+                               sent_request=None)
+            failed.console = console
+            return failed
         render_vars = new_vars
         rows.append(_script_row("setup", True, _script_actual("执行成功", logs)))
     # D502：前置等待（对齐 MS 前置操作里的「等待控制器」）。放在前置脚本之后、渲染之前：
@@ -518,6 +525,7 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     rows += evaluate(req.get("assertions") or [], view, variables=render_vars)
     res = RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed,
                     None, rows, sent_request=req)
+    res.console = console
     # D502：后置等待（对齐 MS 后置操作里的「等待控制器」）。放在收到响应之后、后置脚本之前：
     # 等的是「对面把这次请求的影响沉淀下来」，沉淀完再让后置脚本去读。
     post_wait = _wait_ms(request, "post_delay_ms")
@@ -552,8 +560,10 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
             res.ok = False
             res.error = "后置脚本失败：" + td_err
             res.assertions = rows + [_script_row("teardown", False, _script_actual(td_err, td_logs))]
+            res.console = list(res.console) + [str(x) for x in (td_logs or [])]
             return res
         res.assertions = rows + [_script_row("teardown", True, _script_actual("执行成功", td_logs))]
+        res.console = list(res.console) + [str(x) for x in (td_logs or [])]
         # D503：后置 SQL 的变量已经在 res.script_vars 里，脚本变量叠上去而不是覆盖。
         res.script_vars = {**(res.script_vars or {}), **td_vars}
     return res

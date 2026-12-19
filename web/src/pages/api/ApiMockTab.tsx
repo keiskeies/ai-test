@@ -34,6 +34,10 @@ import { useAuth } from "../../auth/store";
 import { can } from "../../auth/perms";
 import { ApiErr } from "../../api/client";
 import { mockApi, mockBindingApi, type BoundRule, type MockService } from "../../api/mock";
+import MockExtrasFields, {
+  EMPTY_MOCK_EXTRAS, assertExtrasValid, extrasFromRule, type MockExtrasDraft,
+} from "../../api/MockRuleExtras";
+import MockTestModal from "../../api/MockTestModal";
 import { siteOrigin } from "../../api/systemParams";
 import type { ApiDef } from "../../api/api";
 
@@ -62,6 +66,7 @@ function BoundRuleModal({ open, projectId, defId, services, editing, def, onClos
   const [delay, setDelay] = useState(0);
   const [priority, setPriority] = useState(0);
   const [enabled, setEnabled] = useState(true);
+  const [extras, setExtras] = useState<MockExtrasDraft>(EMPTY_MOCK_EXTRAS);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -75,6 +80,7 @@ function BoundRuleModal({ open, projectId, defId, services, editing, def, onClos
       setBody(editing.body ?? "");
       setMatchReq(editing.match_req ? JSON.stringify(editing.match_req, null, 2) : "");
       setDelay(editing.delay_ms); setPriority(editing.priority); setEnabled(editing.enabled);
+      setExtras(extrasFromRule(editing));
     } else {
       setServiceId(undefined);   // 服务绝不预选——多服务项目里猜一个就是把 Mock 地址猜错
       setName(def.name + " Mock");
@@ -83,6 +89,7 @@ function BoundRuleModal({ open, projectId, defId, services, editing, def, onClos
       setPath(p.startsWith("/") ? p : "/" + p);
       setMatchType("exact"); setStatus(200); setHeaders("{}"); setBody(""); setMatchReq("");
       setDelay(0); setPriority(0); setEnabled(true);
+      setExtras({ ...EMPTY_MOCK_EXTRAS, matchRules: [], variables: [] });
     }
     setErr(null);
   }, [open, editing, def, defId]);
@@ -103,10 +110,13 @@ function BoundRuleModal({ open, projectId, defId, services, editing, def, onClos
       try { mreq = JSON.parse(matchReq) as typeof mreq; }
       catch { message.warning("匹配条件必须是合法 JSON 对象（形如 {\"headers\":{..},\"params\":{..}}）"); return; }
     } else { mreq = null; }
+    const extraFields = assertExtrasValid(extras);
+    if (extraFields === null) return;
     setBusy(true); setErr(null);
     try {
       const fields = { name: name.trim(), method, path: path.trim(), match_type: matchType,
-        status_code: status, headers: hdr, body, match_req: mreq, delay_ms: delay, priority, enabled };
+        status_code: status, headers: hdr, body, match_req: mreq, delay_ms: delay, priority,
+        enabled, ...extraFields };
       if (editing) await mockBindingApi.updateForDefinition(projectId, editing.id, fields);
       else await mockBindingApi.createForDefinition({ ...fields, project_id: projectId,
         service_id: serviceId!, api_definition_id: defId });
@@ -185,6 +195,8 @@ function BoundRuleModal({ open, projectId, defId, services, editing, def, onClos
           <Input.TextArea rows={6} value={body} style={{ fontFamily: "monospace" }}
             onChange={(e) => setBody(e.target.value)} />
         </div>
+        <MockExtrasFields draft={extras} onChange={setExtras} projectId={projectId}
+          testIdPrefix="apimock-rule" />
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
     </ModalShell>
@@ -207,6 +219,7 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [modal, setModal] = useState<{ editing: BoundRule | null } | null>(null);
+  const [testTarget, setTestTarget] = useState<BoundRule | null>(null);
   // 勾选列全站统一（2026-12-11）：本 Tab 一屏只有一个接口的规则，没有筛选/分页，
   // 换接口（def.id 变）就是换整张表，勾选随之作废。
   const sel = useRowSelect<BoundRule>({
@@ -338,6 +351,9 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
     ) },
     { title: "操作", key: "ops", width: 96, render: (_: unknown, r) => {
       const items = [
+        // 0127 P0-1：单规则测试（复用 mock-rules/test 端点，看命中与渲染响应）
+        { key: "test", testId: "apimock-row-test", label: "测试",
+          onClick: () => setTestTarget(r) },
         ...(canDisable ? [{ key: "toggle", testId: "apimock-row-toggle",
           label: r.enabled ? "停用" : "启用", onClick: () => void toggle(r) }] : []),
         ...(canDelete ? [{ key: "del", testId: "apimock-row-del", label: "删除",
@@ -438,6 +454,13 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
       <BoundRuleModal open={modal !== null} projectId={pid} defId={def.id} services={services}
         editing={modal?.editing ?? null} def={def}
         onClose={() => setModal(null)} onSaved={() => void load()} />
+      {testTarget && (
+        <MockTestModal open projectId={pid} serviceId={testTarget.service_id}
+          title={"测试 Mock 规则「" + testTarget.name + "」"}
+          initialMethod={testTarget.method === "ANY" ? "GET" : testTarget.method}
+          initialPath={testTarget.path.startsWith("/") ? testTarget.path : "/" + testTarget.path}
+          ruleId={testTarget.id} onClose={() => setTestTarget(null)} />
+      )}
     </div>
   );
 }

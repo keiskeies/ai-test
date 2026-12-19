@@ -127,6 +127,10 @@ export interface CaseRow {
   /** 分子（历史 passed 次数）：后端 SQL 数出来的，前端不许用 rate×total 反推。 */
   pass_passed?: number;
   pass_rate?: number | null;
+  /** 0127 P0-2：MS 用例状态 Prepare/Underway/Completed、逗号标签、用例级默认环境。 */
+  case_status?: string;
+  tags?: string | null;
+  env_id?: string | null;
 }
 
 export interface DatasetRow {

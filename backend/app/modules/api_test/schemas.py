@@ -781,6 +781,10 @@ class ApiDefCreateVersionIn(BaseModel):
     project_id: str
     definition_id: str
     version_id: str
+    # 0127 P0-3：保存并同步 / 新建版本时同步 CASE、MOCK、依赖关系（默认 False = 只拉定义）。
+    sync_case: bool = False
+    sync_mock: bool = False
+    sync_relations: bool = False
 
 
 class ApiDefCopyByVersionIn(BaseModel):
@@ -800,6 +804,10 @@ class ApiDefCopyByVersionIn(BaseModel):
     version_id: str
     # 目标定义 1-100 条（与 api_definition_batch_copy 同上限，D698 口径）
     definition_ids: list[str] = Field(min_length=1, max_length=100)
+    # 0127 P0-3：复制内容勾选（对齐 MS VersionSelector 的 selectCase + selectMock）。
+    # copy_case 默认 True 保持 0124 的既有行为（只搬用例）；copy_mock 默认 False。
+    copy_case: bool = True
+    copy_mock: bool = False
 
 
 class ApiDefCopyByVersionOut(BaseModel):
@@ -892,6 +900,74 @@ class DebugOut(BaseModel):
     run_status: str | None = None
 
     fake_error: dict | None = None
+
+    # ── 0127 P0-4：调试结果的请求体 / 大小 / 控制台 ──
+    # request：执行核真正发出去的请求快照（渲染后）；request_size：该快照序列化字节数；
+    # console：脚本日志（请求级前置/后置脚本 + 环境前后置脚本）按发生顺序。
+    request: dict | None = None
+    request_size: int = 0
+    console: list[str] = []
+
+
+# ── 0127 P0-3：接口定义版本历史 / 对比 / 设为最新 / 删除版本 ──
+class ApiDefVersionRowOut(BaseModel):
+    id: str
+    project_id: str
+    ref_id: str | None = None
+    name: str
+    protocol: str = "http"
+    method: str
+    path: str
+    status: str
+    version: int = 1
+    version_id: str | None = None
+    version_name: str | None = None
+    is_latest: bool = False
+    description: str | None = None
+    tags: list[str] = []
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ApiDefVersionsIn(BaseModel):
+    project_id: str
+    definition_id: str
+
+
+class ApiDefVersionsOut(BaseModel):
+    items: list[ApiDefVersionRowOut] = []
+    ref_id: str | None = None
+    current_id: str | None = None
+
+
+class ApiDefVersionDiffIn(BaseModel):
+    project_id: str
+    left_id: str
+    right_id: str
+
+
+class ApiDefVersionDiffOut(BaseModel):
+    left: ApiDefVersionRowOut | None = None
+    right: ApiDefVersionRowOut | None = None
+    fields: list[dict[str, Any]] = []
+    request_changed: bool = False
+    request_diff: list[dict[str, Any]] = []
+
+
+class ApiDefVersionDeleteIn(BaseModel):
+    project_id: str
+    definition_id: str
+
+
+class ApiDefSetLatestIn(BaseModel):
+    project_id: str
+    definition_id: str
+
+
+class ApiDefSetLatestOut(BaseModel):
+    ok: bool = True
+    version_id: str | None = None
+    version_name: str | None = None
 
 
 # —— 执行接口用例（D228）——
@@ -1022,6 +1098,11 @@ class ApiCaseBatchUpdateIn(BaseModel):
     version_id: str | None = None
     version_set: bool = False
 
+    # 0127 P0-2：用例状态 / 标签增删（同 api_definition_batch_update 的 tags_add/tags_remove 口径）
+    case_status: str | None = None
+    tags_add: list[str] | None = None
+    tags_remove: list[str] | None = None
+
     @field_validator("priority")
     @classmethod
     def _p(cls, v: str | None) -> str | None:
@@ -1029,11 +1110,65 @@ class ApiCaseBatchUpdateIn(BaseModel):
             raise ValueError("优先级必须是 P0-P3")
         return v
 
+    @field_validator("case_status")
+    @classmethod
+    def _cs(cls, v: str | None) -> str | None:
+        if v is not None and v not in CASE_STATUSES:
+            raise ValueError("用例状态只能是 " + "/".join(sorted(CASE_STATUSES)))
+        return v
+
+
 class ApiCaseBatchUpdateOut(BaseModel):
-
     ok: bool
-
     affected: int
+
+
+# ══════════ 0127 P0-2：用例执行历史 / 批量同步到版本 ══════════
+
+
+class ApiCaseExecHistoryIn(BaseModel):
+    """单用例执行历史（MS ApiCaseItem 的 execute history 入口）。"""
+
+    project_id: str
+    case_id: str
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class ApiCaseExecRowOut(BaseModel):
+    id: str
+    status: str
+    trigger: str | None = None
+    env_id: str | None = None
+    env_name: str | None = None
+    elapsed_ms: int | None = None
+    error: str | None = None
+    created_at: str | None = None
+    created_by_name: str | None = None
+
+
+class ApiCaseExecHistoryOut(BaseModel):
+    items: list[ApiCaseExecRowOut] = []
+    total: int = 0
+
+
+class ApiCaseBatchSyncIn(BaseModel):
+    """批量同步用例到目标版本（MS xpack batch sync 的等价面）。
+
+    逐条：找该用例所属定义的血缘（ref_id）在目标版本下的定义行；有 → 按 trim 名
+    insert/overwrite 一条用例（口径同 copy_by_version）；没有 → 进 skipped 点名
+    「目标版本没有对应接口定义」（不替用户建定义版本，那要走「创建版本」）。
+    """
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=100)
+    target_version_id: str
+
+
+class ApiCaseBatchSyncOut(BaseModel):
+    ok: bool = True
+    created: int = 0
+    updated: int = 0
+    skipped: list[dict[str, Any]] = []
 
 class ApiCaseBatchRunIn(BaseModel):
 
@@ -1134,6 +1269,9 @@ class ModuleDeleteIn(BaseModel):
 
 # —— 接口用例 + 数据集（T10） ——
 PRIORITIES = {"P0", "P1", "P2", "P3"}
+# 0127（P0-2）：用例状态词表（对齐 MeterSphere API_STATUS：Prepare/Underway/Completed）。
+# 与回收站轴 status（normal/recycled）无关；默认 Prepare（存量回填同值）。
+CASE_STATUSES = {"Prepare", "Underway", "Completed"}
 
 
 # 用例可对定义做的覆盖键（合并、校验、取消覆盖三处共用同一份口径）
@@ -1187,6 +1325,10 @@ class CaseOut(BaseModel):
     definition_id: str
     name: str
     priority: str
+    # 0127 P0-2：用例状态（Prepare/Underway/Completed）、标签、用例级默认环境
+    case_status: str = "Prepare"
+    tags: list[str] = []
+    env_id: str | None = None
     request: dict | None = None
     assertions: list[dict] = []
     # D356：提取器原样回显（与 assertions 同为 list[dict]：存的形状就是读的形状，
@@ -1225,6 +1367,10 @@ class CaseCreateIn(BaseModel):
     project_public: bool = True
 
     version_id: str | None = None
+    # 0127 P0-2：用例状态 / 标签 / 用例级默认环境
+    case_status: str = "Prepare"
+    tags: list[str] = []
+    env_id: str | None = None
 
     @field_validator("priority")
     @classmethod
@@ -1232,6 +1378,19 @@ class CaseCreateIn(BaseModel):
         if v not in PRIORITIES:
             raise ValueError("优先级必须是 P0-P3")
         return v
+
+    @field_validator("case_status")
+    @classmethod
+    def _cs(cls, v: str) -> str:
+        if v not in CASE_STATUSES:
+            raise ValueError("用例状态只能是 " + "/".join(sorted(CASE_STATUSES)))
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, v: list[str]) -> list[str]:
+        out = [str(t).strip() for t in v if str(t).strip()]
+        return list(dict.fromkeys(out))
 
 
 # —— 执行引擎出口（1B T3）：内部服务，不出 HTTP、不进工具箱 ——
@@ -1280,6 +1439,16 @@ class CaseListIn(BaseModel):
     version_id: str | None = None  # D295：按版本筛（None = 全部版本）
     # D333：只看我关注的（视图轴，理由同 ApiDefListIn.followed_by_me——不进 filter 白名单）。
     followed_by_me: bool = False
+    # 0127 P0-2：按用例状态 / 标签筛（None = 不筛）
+    case_status: str | None = None
+    tag: str | None = None
+
+    @field_validator("case_status")
+    @classmethod
+    def _cs(cls, v: str | None) -> str | None:
+        if v is not None and v not in CASE_STATUSES:
+            raise ValueError("用例状态只能是 " + "/".join(sorted(CASE_STATUSES)))
+        return v
 
 
 class CaseListRowOut(CaseOut):
@@ -1387,12 +1556,32 @@ class CaseUpdateIn(BaseModel):
 
     version_set: bool = False
 
+    # 0127 P0-2：用例状态 / 标签（None=不改，[]=清空）/ 用例级默认环境（env_set 三态）
+    case_status: str | None = None
+    tags: list[str] | None = None
+    env_id: str | None = None
+    env_set: bool = False
+
     @field_validator("priority")
     @classmethod
     def _p(cls, v: str | None) -> str | None:
         if v is not None and v not in PRIORITIES:
             raise ValueError("优先级必须是 P0-P3")
         return v
+
+    @field_validator("case_status")
+    @classmethod
+    def _cs(cls, v: str | None) -> str | None:
+        if v is not None and v not in CASE_STATUSES:
+            raise ValueError("用例状态只能是 " + "/".join(sorted(CASE_STATUSES)))
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        return list(dict.fromkeys(str(t).strip() for t in v if str(t).strip()))
 
     @field_validator("request_unset")
     @classmethod
@@ -1502,6 +1691,30 @@ IMPORT_SOURCES = {"openapi3", "swagger2", "postman", "har", "jmeter", "metersphe
 IMPORT_STRATEGIES = {"skip", "overwrite"}
 
 
+class UrlAuth(BaseModel):
+    """0127 P0-5：从 URL 拉取文档时的认证配置（对齐 MS ApiImport 的 authEnable + headers/query/auth）。
+
+    - headers / query：附加到拉取请求上的头与查询参数（可空）；
+    - auth_type：none / basic / bearer；basic 用 username/password，bearer 用 token。
+    只用于后端代拉的 ImportPreview/同步引擎，不回显到任何出参（SyncSourceOut 只回布尔形状）。
+    """
+
+    headers: dict[str, str] | None = None
+    query: dict[str, str] | None = None
+    auth_type: Literal["none", "basic", "bearer"] = "none"
+    username: str | None = None
+    password: str | None = None
+    token: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> UrlAuth:
+        if self.auth_type == "basic" and not (self.username and self.password):
+            raise ValueError("basic 认证需要 username 与 password")
+        if self.auth_type == "bearer" and not self.token:
+            raise ValueError("bearer 认证需要 token")
+        return self
+
+
 class ImportPreviewIn(BaseModel):
     """步骤①：三选一的源 + 文本/URL 二选一（URL 由后端代拉：trust_env=False/5s/2MB）。"""
 
@@ -1509,6 +1722,8 @@ class ImportPreviewIn(BaseModel):
     source: str
     text: str | None = None
     url: str | None = None
+    # 0127 P0-5：URL 认证配置（可空 = 无认证）
+    url_auth: UrlAuth | None = None
 
     @field_validator("source")
     @classmethod
@@ -1563,6 +1778,15 @@ class ImportCommitIn(BaseModel):
     # open+latest，实测口径见 core/versioning.resolve_version_id），覆盖既有接口不动版本。
     # 不填不等于「无版本」——导入不是「先建一批无归属的孤儿再让用户事后挂」。
     version_id: str | None = None
+    # 0127 P0-5（对齐 MS ApiImport 导入模式）：
+    # - mode=incrementalMerge：既有逐条策略（skip/overwrite），默认保持旧行为；
+    #   mode=fullCoverage：忽略逐条 skip，命中键一律覆盖（全量覆盖语义）。
+    # - cover_module：全量模式下把目标模块（payload.module_id，空=根/未分类）里本次
+    #   未出现的接口移入回收站，回执 removed 报数。
+    # - update_version_id：覆盖既有接口时把行更新到该版本（不填 = 保持原版本）。
+    mode: Literal["incrementalMerge", "fullCoverage"] = "incrementalMerge"
+    cover_module: bool = False
+    update_version_id: str | None = None
 
 
 class ImportFailure(BaseModel):
@@ -1576,6 +1800,8 @@ class ImportCommitOut(BaseModel):
     updated: int = 0
     skipped: int = 0
     failed: int = 0
+    # 0127 P0-5：cover_module 全量覆盖时被移入回收站的接口数
+    removed: int = 0
     failures: list[ImportFailure] = []
     produced: list[ProducedRef] = []
 
@@ -1591,6 +1817,11 @@ class SyncSourceIn(BaseModel):
     url: str = Field(min_length=1, max_length=500)
     source: str = "openapi3"
     module_id: str | None = None
+    # 0127 P0-5：认证配置 / 导入模式 / 覆盖模块 / 覆盖更新版本（均可空，存量零回填）
+    auth: UrlAuth | None = None
+    import_mode: Literal["incrementalMerge", "fullCoverage"] = "incrementalMerge"
+    cover_module: bool = False
+    update_version_id: str | None = None
 
     @field_validator("source")
     @classmethod
@@ -1609,6 +1840,10 @@ class SyncSourceOut(BaseModel):
     created_at: str
     updated_at: str
     id: str
+    auth: dict[str, Any] | None = None
+    import_mode: str = "incrementalMerge"
+    cover_module: bool = False
+    update_version_id: str | None = None
 
 
 class SyncSourceUpdateIn(BaseModel):
@@ -1617,6 +1852,12 @@ class SyncSourceUpdateIn(BaseModel):
     url: str | None = Field(default=None, min_length=1, max_length=500)
     source: str | None = None
     module_id: str | None = None
+    auth: UrlAuth | None = None
+    auth_set: bool = False
+    import_mode: Literal["incrementalMerge", "fullCoverage"] | None = None
+    cover_module: bool | None = None
+    update_version_id: str | None = None
+    update_version_set: bool = False
 
 
 class SyncSourceDeleteIn(BaseModel):

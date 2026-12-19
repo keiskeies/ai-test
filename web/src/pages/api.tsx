@@ -6,7 +6,7 @@ import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import { useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import { Alert, Button, Card, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -45,6 +45,7 @@ import { protocolIdentity, useProtocols } from "../api/protocols";
 import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
 import ImportWizard, { downloadBlob } from "../api/ImportWizard";
+import VersionHistoryTab from "../api/VersionHistoryTab";
 import CaseList, { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import ApiMockTab from "./api/ApiMockTab";
@@ -314,6 +315,13 @@ function ApiWorkbench() {
   const [saving, setSaving] = useState(false);
   const [debugging, setDebugging] = useState(false);
   const [result, setResult] = useState<DebugResult | null>(null);
+  const editorDebugAbortRef = useRef<AbortController | null>(null);
+  const [saveSyncOpen, setSaveSyncOpen] = useState(false);
+  const [saveSyncVersion, setSaveSyncVersion] = useState<string | null>(null);
+  const [saveSyncCase, setSaveSyncCase] = useState(false);
+  const [saveSyncMock, setSaveSyncMock] = useState(false);
+  const [saveSyncRelations, setSaveSyncRelations] = useState(false);
+  const [saveSyncBusy, setSaveSyncBusy] = useState(false);
   const [detail, setDetail] = useState<ApiDef | null>(null);
   // 彻底删除（§11.4.18）：不可逆，必须手输接口名才放行
   const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
@@ -907,11 +915,24 @@ function ApiWorkbench() {
     }
   }
 
-  async function save(): Promise<void> {
+  /** 0127 P0-3：版本历史里「查看」某版本行——切到该定义行（不在当前列表时单独拉）。 */
+  function inspectVersion(id: string): void {
+    const hit = defs.find((d) => d.id === id);
+    if (hit) { setDetail(hit); return; }
+    void (async () => {
+      try {
+        const d = await get<ApiDef>("/api-definitions/" + encodeURIComponent(id)
+          + "?project_id=" + encodeURIComponent(pid));
+        setDetail(d);
+      } catch { /* client 已 toast */ }
+    })();
+  }
+
+  async function persistDefinition(): Promise<ApiDef | null> {
     const name = form.name.trim();
     const pathv = form.path.trim();
-    if (!name) { message.warning("接口名必填"); return; }
-    if (editorIsHttp && !pathv) { message.warning("路径必填"); return; }
+    if (!name) { message.warning("接口名必填"); return null; }
+    if (editorIsHttp && !pathv) { message.warning("路径必填"); return null; }
     // 非 HTTP 协议的「身份」字段（主机/端口、地址、连接…）缺了就没法运行，先拦在这里：
     // 后端只会说「配置不合法」，说不出缺的是哪一格。
     if (!editorIsHttp && !protocolIdentity(editorProtocol, rawReq)) {
@@ -921,7 +942,7 @@ function ApiWorkbench() {
         : editorProtocol === "mqtt" ? "连接与主题必填（连接是环境「MQTT 连接」里的 id）"
         : editorProtocol === "amqp" ? "连接必填（环境「AMQP 连接」里的 id）"
         : "数据源必填");
-      return;
+      return null;
     }
     setSaving(true);
     try {
@@ -939,8 +960,9 @@ function ApiWorkbench() {
       const request = !editorIsHttp
         ? rawReq
         : blankDraft ? null : cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>;
+      let saved: ApiDef | null = null;
       if (editing === "new") {
-        await post<ApiDef>("/api-definitions", {
+        saved = await post<ApiDef>("/api-definitions", {
           project_id: pid, name, protocol: editorProtocol,
           method: editorIsHttp ? String(request?.method ?? "GET") : "",
           path: editorIsHttp ? pathv : "",
@@ -977,15 +999,41 @@ function ApiWorkbench() {
             ? { owner_id: form.owner_id, owner_set: true } : {}),
         });
         message.success("已保存 v" + out.version);
+        saved = out;
       } else {
-        return;
+        return null;
       }
+      await reload();
+      return saved;
+    } catch { return null; } finally { setSaving(false); }
+  }
+
+  async function save(): Promise<void> {
+    const out = await persistDefinition();
+    if (out) setEditing(null);
+  }
+
+  /** 0127 P0-3：保存并同步 CASE / MOCK / 依赖关系到目标版本（create-version）。 */
+  async function saveAndSync(): Promise<void> {
+    if (!saveSyncVersion) { message.warning("请选择目标版本"); return; }
+    setSaveSyncBusy(true);
+    try {
+      const out = await persistDefinition();
+      if (!out) return;
+      await post<ApiDef>("/api-definitions/create-version", {
+        project_id: pid, definition_id: out.id, version_id: saveSyncVersion,
+        sync_case: saveSyncCase, sync_mock: saveSyncMock, sync_relations: saveSyncRelations,
+      });
+      message.success("已保存并同步到目标版本");
+      setSaveSyncOpen(false);
       setEditing(null);
       await reload();
-    } catch { /* toast */ } finally { setSaving(false); }
+    } catch { /* client 已 toast */ } finally { setSaveSyncBusy(false); }
   }
 
   async function debugDraft(): Promise<void> {
+    editorDebugAbortRef.current?.abort();
+    const ac = new AbortController(); editorDebugAbortRef.current = ac;
     setDebugging(true);
     try {
       const editingId = editing && editing !== "new" ? editing.id : null;
@@ -996,10 +1044,17 @@ function ApiWorkbench() {
         project_id: pid, protocol: editorProtocol, request, env_id: envId,
         // 编辑既有接口时跑的是未保存草稿：记录仍挂在接口名下，列表徽标才会亮
         ...(editingId ? { subject_definition_id: editingId } : {}),
-      });
+      }, { signal: ac.signal });
       setResult(r);
       await reload();
-    } catch { /* toast */ } finally { setDebugging(false); }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        message.info("已停止等待：调试请求已中止，后台若仍在执行会继续留在运行记录里");
+      }
+    } finally {
+      if (editorDebugAbortRef.current === ac) editorDebugAbortRef.current = null;
+      setDebugging(false);
+    }
   }
 
   // Ctrl/⌘+S 保存草稿（MS 的编辑器就是这个键）。刻意**不**抄 SceneEditor 的 isTypingTarget
@@ -1216,6 +1271,8 @@ function ApiWorkbench() {
   const [copyVerOpen, setCopyVerOpen] = useState(false);
   const [copyVerSource, setCopyVerSource] = useState<string>("__choose__");
   const [copyVerBusy, setCopyVerBusy] = useState(false);
+  const [copyVerCase, setCopyVerCase] = useState(true);
+  const [copyVerMock, setCopyVerMock] = useState(false);
   async function submitBatchCopy(): Promise<void> {
     setBatchCopying(true);
     try {
@@ -1245,8 +1302,9 @@ function ApiWorkbench() {
     if (copyVerSource === "__choose__") return; // 没选源版本不放行（按钮置灰，这里再兜一道）
     setCopyVerBusy(true);
     try {
-      const out = await post<{ copied: { definition_id: string; moved: number }[]; skipped: { definition_id: string; reason: string }[] }>("/api-definitions/copy-by-version", {
+      const out = await post<{ copied: { definition_id: string; moved: number; mock_moved?: number }[]; skipped: { definition_id: string; reason: string }[] }>("/api-definitions/copy-by-version", {
         project_id: pid, version_id: copyVerSource, definition_ids: selected,
+        copy_case: copyVerCase, copy_mock: copyVerMock,
       });
       const movedN = out.copied.reduce((s, c) => s + c.moved, 0);
       if (out.skipped.length === 0) {
@@ -1814,6 +1872,30 @@ function ApiWorkbench() {
         </ListPanel>
     </MasterDetail>
 
+      <ModalShell centered open={saveSyncOpen} destroyOnHidden size="sm"
+        title="保存并同步到版本" okText="保存并同步" cancelText="取消"
+        confirmLoading={saveSyncBusy}
+        okButtonProps={{ "data-testid": "api-save-sync-ok" }}
+        onOk={() => void saveAndSync()} onCancel={() => setSaveSyncOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          先保存当前接口，再把这条血缘复制到目标版本；该版本已有行则覆盖。可勾选把用例、MOCK、依赖关系一起同步过去。
+        </Typography.Paragraph>
+        <EditorField label="目标版本">
+          <Select data-testid="api-save-sync-version" style={{ width: "100%" }}
+            value={saveSyncVersion ?? undefined} placeholder="选择目标版本"
+            options={versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))}
+            onChange={(v) => setSaveSyncVersion(v ?? null)} />
+        </EditorField>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Checkbox data-testid="api-save-sync-case" checked={saveSyncCase}
+            onChange={(e) => setSaveSyncCase(e.target.checked)}>同步用例（CASE）</Checkbox>
+          <Checkbox data-testid="api-save-sync-mock" checked={saveSyncMock}
+            onChange={(e) => setSaveSyncMock(e.target.checked)}>同步 MOCK 规则</Checkbox>
+          <Checkbox data-testid="api-save-sync-relations" checked={saveSyncRelations}
+            onChange={(e) => setSaveSyncRelations(e.target.checked)}>同步依赖关系</Checkbox>
+        </Space>
+      </ModalShell>
+
       {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
       <DrawerShell
         open={editing !== null} onClose={() => setEditing(null)} destroyOnHidden
@@ -1834,6 +1916,17 @@ function ApiWorkbench() {
             </Space>
             {canDebug && (
               <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
+            )}
+            {debugging && (
+              <Button danger data-testid="api-debug-stop"
+                onClick={() => editorDebugAbortRef.current?.abort()}>停止等待</Button>
+            )}
+            {(canCreate || canUpdate) && (
+              <Button data-testid="api-save-sync" disabled={!canCreate && !canUpdate}
+                onClick={() => {
+                  setSaveSyncVersion(null); setSaveSyncCase(false); setSaveSyncMock(false);
+                  setSaveSyncRelations(false); setSaveSyncOpen(true);
+                }}>保存并同步</Button>
             )}
             {/* 保存是表单控件不是权限入口：进编辑器的两条路（新建/详情编辑）已按 create/update 隐藏，
                 可达即有写位；藏掉提交钮反而残缺表单（§11.5.1 的「隐藏」管的是入口，不是提交）。 */}
@@ -2044,6 +2137,7 @@ function ApiWorkbench() {
           <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
             initialTab={deepIntent.defId === detail.id && deepIntent.tab === "case" ? "case" : "def"}
             onChanged={() => void reload()}
+            onInspectVersion={inspectVersion}
             // L-4：同一串深链带来的用例 id。抽屉的用例 Tab 落地后由 CaseList 认这一行
             // （标出来 + 滚过去）。此前 `?tab=case` 只把人丢在用例列表开头，跨页丢了
             // 「我要看哪一条」——那条信息在 ApiCaseView 的行里本来就有。
@@ -2184,18 +2278,24 @@ function ApiWorkbench() {
           文案说清三件事：只搬用例不搬定义；目标无同名插入、有同名覆盖；源版本必选。 */}
       <Modal centered open={copyVerOpen} title={"复制版本数据到 " + selected.length + " 个接口"}
         okText="复制" cancelText="取消" confirmLoading={copyVerBusy} destroyOnHidden
-        okButtonProps={{ "data-testid": "api-copy-by-version-ok", disabled: copyVerSource === "__choose__" }}
+        okButtonProps={{ "data-testid": "api-copy-by-version-ok", disabled: copyVerSource === "__choose__" || (!copyVerCase && !copyVerMock) }}
         onOk={() => void submitCopyByVersion()} onCancel={() => setCopyVerOpen(false)}>
         <Typography.Paragraph type="secondary" className="tp-text-sm">
           把所选源版本里的用例，按用例名搬到这几个接口上：目标没有同名用例就新增，有同名就覆盖（保留它的排序）。
           只搬用例、不搬接口定义本身；回收站里的接口会跳过并点名。
         </Typography.Paragraph>
-        <EditorField label="从哪个版本的用例复制">
+        <EditorField label="从哪个版本复制">
           <Select data-testid="api-copy-by-version-source" style={{ width: "100%" }}
             value={copyVerSource} onChange={setCopyVerSource}
             placeholder="选择源版本"
             options={[{ value: "__choose__", label: "请选择源版本" }, ...versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))]} />
         </EditorField>
+        <Space direction="vertical" style={{ width: "100%", marginTop: 8 }}>
+          <Checkbox data-testid="api-copy-by-version-case" checked={copyVerCase}
+            onChange={(e) => setCopyVerCase(e.target.checked)}>复制用例（CASE）</Checkbox>
+          <Checkbox data-testid="api-copy-by-version-mock" checked={copyVerMock}
+            onChange={(e) => setCopyVerMock(e.target.checked)}>复制 MOCK 规则</Checkbox>
+        </Space>
       </Modal>
 
       {/* D332 批量编辑：四项各自独立三态，「不改动」是显式 KEEP，
@@ -2279,16 +2379,19 @@ function ApiWorkbench() {
 }
 
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
-function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null }: {
+function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null, onInspectVersion }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
-  initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "relations"; onChanged: () => void;
+  initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "relations" | "versions"; onChanged: () => void;
   /** L-4：`?case=` 带进来的用例 id，交给用例 Tab 定位（不透传就是跨页丢上下文）。 */
   locateCaseId?: string | null;
+  onInspectVersion?: (definitionId: string) => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
   const [dbg, setDbg] = useState<DebugResult | null>(null);
   const [running, setRunning] = useState(false);
+  const [dbgHistory, setDbgHistory] = useState<DebugResult[]>([]);
+  const detailAbortRef = useRef<AbortController | null>(null);
   // 保存为用例（D81，蓝图 :1379）：按钮只在调试真出结果后出现（没跑过就没有
   // 「刚调试出来的请求」可存），且按 api:case:create 走隐藏派（D47 口径）。
   const canCreateCase = can(perms, "api:case:create");
@@ -2330,14 +2433,24 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
   }, [tab]);
 
   async function runDebug(): Promise<void> {
+    detailAbortRef.current?.abort();
+    const ac = new AbortController(); detailAbortRef.current = ac;
     setRunning(true);
     try {
       const r = await post<DebugResult>("/api-debug", {
         project_id: def.project_id, definition_id: def.id, env_id: envId,
-      });
+      }, { signal: ac.signal });
       setDbg(r);
+      setDbgHistory((h) => [r, ...h].slice(0, 10));
       onChanged();
-    } catch { /* toast */ } finally { setRunning(false); }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        message.info("已停止等待：调试请求已中止，后台若仍在执行会继续留在运行记录里");
+      }
+    } finally {
+      if (detailAbortRef.current === ac) detailAbortRef.current = null;
+      setRunning(false);
+    }
   }
 
   // 保存为用例（D81，蓝图 :1379「调试按钮 → 响应面板 + [保存为用例]」）。
@@ -2406,6 +2519,8 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
             是关系表，与定义编辑无关，放这里不需要为了看一眼依赖先打开编辑抽屉。 */}
         <Button size="small" type={tab === "relations" ? "primary" : "default"}
           data-testid="detail-tab-relations" onClick={() => setTab("relations")}>依赖关系</Button>
+        <Button size="small" type={tab === "versions" ? "primary" : "default"}
+          data-testid="detail-tab-versions" onClick={() => setTab("versions")}>版本历史</Button>
       </Space>
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
@@ -2431,6 +2546,23 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
             {canDebug && (
               <Button type="primary" data-testid="detail-run" loading={running}
                 onClick={() => void runDebug()}>用当前环境调试</Button>
+            )}
+            {running && (
+              <Button danger data-testid="detail-stop"
+                onClick={() => detailAbortRef.current?.abort()}>停止等待</Button>
+            )}
+            {dbgHistory.length > 0 && (
+              <Select size="small" style={{ width: 230 }} data-testid="detail-debug-history"
+                value={dbg?.run_id ?? undefined} placeholder="调试历史（最近 10 次）"
+                options={dbgHistory.map((r, i) => ({
+                  value: r.run_id || "nohit-" + i,
+                  label: (i === 0 ? "最近 · " : "") + (r.status != null ? "HTTP " + r.status : (r.ok ? "完成" : "失败"))
+                    + " · " + r.elapsed_ms + " ms",
+                }))}
+                onChange={(rid) => {
+                  const hit = dbgHistory.find((r, i) => (r.run_id || "nohit-" + i) === rid);
+                  if (hit) setDbg(hit);
+                }} />
             )}
             <Typography.Text className="tp-text-sm" type="secondary">
               调试会发真实请求并记入运行记录，不会改动定义。
@@ -2540,6 +2672,13 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       {tab === "changes" && <ChangeLogBlock def={def} />}
       {tab === "relations" && (
         <ApiRelationsTab def={def} canEdit={can(perms, "api:def:update")} />
+      )}
+      {tab === "versions" && (
+        <div data-testid="detail-versions">
+          <VersionHistoryTab def={def} canUpdate={can(perms, "api:def:update")}
+            canDelete={can(perms, "api:def:delete")} onChanged={onChanged}
+            onInspect={onInspectVersion} />
+        </div>
       )}
     </div>
   );

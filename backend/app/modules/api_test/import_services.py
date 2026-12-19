@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.core.db import new_id
 from app.core.errors import ApiError
 from app.core.service import ServiceResult, ensure_project_access, service, write_audit
-from app.core.versioning import _find_default, resolve_version_id
+from app.core.versioning import _find_default, assert_version, resolve_version_id
 from app.modules.api_test import (
     importer_har,
     importer_jmeter,
@@ -83,14 +83,27 @@ def _assert_public_host(url: str) -> None:
                            {"url": url, "host": host})
 
 
-async def _fetch_url(url: str) -> str:
+async def _fetch_url(url: str, auth: schemas.UrlAuth | None = None) -> str:
+    """拉取远程文档文本（SSRF 闸 + trust_env=False）；0127 起支持 URL 认证配置。
+
+    auth.headers/query 附加到拉取请求；basic 用 HTTP Basic，bearer 用 Authorization 头
+    （bearer 优先覆盖 auth.headers 里同名头，避免两处冲突时行为不可解释）。
+    """
     if not url.startswith(("http://", "https://")):
         raise ApiError("validation_failed", "URL 只支持 http/https", 422, {"url": url})
     _assert_public_host(url)
+    headers = dict(auth.headers or {}) if auth else {}
+    params = dict(auth.query or {}) if auth else {}
+    basic = None
+    if auth and auth.auth_type == "basic" and auth.username and auth.password is not None:
+        basic = (auth.username, auth.password)
+    if auth and auth.auth_type == "bearer" and auth.token:
+        headers["Authorization"] = "Bearer " + auth.token
     try:
         async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT_S, follow_redirects=False,
                                      trust_env=False) as client:
-            async with client.stream("GET", url) as resp:
+            async with client.stream("GET", url, headers=headers, params=params,
+                                     auth=basic) as resp:
                 if resp.status_code != 200:
                     raise ApiError("validation_failed", f"URL 拉取失败：HTTP {resp.status_code}", 422)
                 chunks: list[bytes] = []
@@ -124,7 +137,8 @@ async def api_import_preview(payload: schemas.ImportPreviewIn, ctx) -> ServiceRe
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:def:create")
     assert ctx.db is not None
-    text = payload.text if payload.text is not None else await _fetch_url(payload.url or "")
+    text = payload.text if payload.text is not None else await _fetch_url(
+        payload.url or "", payload.url_auth)
     outcome = _PARSERS[payload.source](text)
     rows = (
         await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
@@ -183,13 +197,20 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
     # 唯一约束含回收站行，占名一并算；0124 后约束是 (project_id, name, version_id)，
     # 故只把**同版本**的行算进 name_taken（跨版本同名合法，不该拦导入）。
     name_taken = {d.name for d in rows if d.version_id == target_vid}
+    # 0127 P0-5：覆盖既有接口时更新到的版本（给了就校验归属；不给 = 保持原版本）
+    update_vid = payload.update_version_id
+    if update_vid:
+        await assert_version(ctx.db, payload.project_id, update_vid)
+    if payload.cover_module and payload.mode != "fullCoverage":
+        raise ApiError("validation_failed", "cover_module 只在 fullCoverage 模式下生效", 422)
 
     failures: list[schemas.ImportFailure] = []
     planned: list[tuple[schemas.ImportCommitItem, ApiDefinition | None, bool]] = []  # (条目, 覆盖目标, 是否跳过)
     batch_names: set[str] = set()
     for item in payload.items:
-        # skip 就是 skip——哪怕条目其实是新增也不建它：界面勾了「跳过」还落库 = 骗人
-        if item.strategy == "skip":
+        # skip 就是 skip——哪怕条目其实是新增也不建它：界面勾了「跳过」还落库 = 骗人。
+        # 0127：fullCoverage 全量覆盖模式下忽略逐条 skip（命中键一律覆盖）。
+        if item.strategy == "skip" and payload.mode != "fullCoverage":
             planned.append((item, None, True))
             continue
         target = by_id.get(item.definition_id) if item.definition_id else by_key.get(_key(item.method, item.path))
@@ -230,11 +251,14 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
 
     created = updated = skipped = 0
     produced: list[schemas.ProducedRef] = []
+    touched_ids: set[str] = set()
+    touched_keys: set[tuple[str, str]] = set()
     try:
         for item, target, is_skip in planned:
             if is_skip:
                 skipped += 1
                 continue
+            touched_keys.add(_key(item.method, item.path))
             if target is None:
                 # D295 的口径必须与新建同源：没点名版本 = 落项目默认版本（open+latest），
                 # 不是 version_id=NULL。此前导入这条路漏了这一步，231 条 KBook 接口全成了
@@ -254,18 +278,23 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
                                         status="complete", owner_id=ctx.user_id, project_public=True)
                 ctx.db.add(new_def)
                 await ctx.db.flush()
+                touched_ids.add(new_def.id)
                 created += 1
                 produced.append(schemas.ProducedRef(kind="api_definition", id=new_def.id, name=new_def.name,
                                                     link="/api/definition/" + new_def.id))
             else:
                 before = {"request": target.request, "method": target.method, "path": target.path,
-                          "version": target.version}
+                          "version": target.version, "version_id": target.version_id}
                 target.request = item.request
                 target.method = item.request["method"]
                 target.path = item.path
                 target.status = "complete"
                 target.version += 1
+                # 0127：全量/增量都支持把覆盖后的行更新到指定版本（不给 = 保持原版本）
+                if update_vid:
+                    target.version_id = update_vid
                 await ctx.db.flush()
+                touched_ids.add(target.id)
                 updated += 1
                 # D26 兜底：覆盖 = last-write-wins，变更历史靠这条 diff（before/after）
                 await write_audit(ctx.db, user_id=ctx.user_id, action="api_import_commit",
@@ -275,6 +304,24 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
                                                   "path": target.path, "version": target.version}})
                 produced.append(schemas.ProducedRef(kind="api_definition", id=target.id, name=target.name,
                                                     link="/api/definition/" + target.id))
+        # 0127 P0-5：cover_module——目标模块里本次没出现的 HTTP 接口移入回收站（软删，可恢复）
+        removed = 0
+        if payload.cover_module and payload.mode == "fullCoverage":
+            module_filter = (ApiDefinition.module_id.is_(None) if payload.module_id is None
+                             else ApiDefinition.module_id == payload.module_id)
+            scope_rows = (await ctx.db.execute(select(ApiDefinition).where(
+                ApiDefinition.project_id == payload.project_id,
+                ApiDefinition.status != "recycled",
+                ApiDefinition.protocol == "http",
+                module_filter,
+            ))).scalars().all()
+            import_keys = {_key(i.method, i.path) for i in payload.items}
+            for d in scope_rows:
+                if d.id in touched_ids or _key(d.method, d.path) in import_keys:
+                    continue
+                d.status = "recycled"
+                d.version += 1
+                removed += 1
         await ctx.db.commit()  # 唯一的 commit 点：没走到这里 = 整批未落库
     except Exception as e:  # noqa: BLE001 —— 半途炸 = 整批回滚，现有接口一行不动
         await ctx.db.rollback()
@@ -283,4 +330,4 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
             failures=[schemas.ImportFailure(name="整批", reason="落库失败，整批已回滚：" + str(e)[:200])],
         )
     return schemas.ImportCommitOut(ok=True, created=created, updated=updated, skipped=skipped,
-                                   failed=0, failures=[], produced=produced)
+                                   failed=0, removed=removed, failures=[], produced=produced)

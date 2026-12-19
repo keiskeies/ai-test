@@ -1,13 +1,18 @@
 // 调试结果面板（§11.4.4 子集）：状态徽标 + 耗时 + 断言卡 + 响应体折叠。
 // 「调试失败 → 让 Pilot 分析（带响应体）」是蓝图 :1426 的出口，走 D84 诚实切片：
 // 只把现场拼成草稿预填进 Pilot 输入框，发不发由人决定。
-import { Alert, Button, Card, Collapse, Tag, Tooltip, Typography } from "antd";
+import { useEffect, useState } from "react";
+import { Alert, Button, Card, Collapse, Select, Tag, Tooltip, Typography } from "antd";
 import { CheckCircleFilled, CloseCircleFilled } from "../ui/icons";
 import { usePilot } from "../agent/store";
 import { assertTypeLabel, statusColor } from "./req";
 import type { Assertion } from "./req";
 import { MAX_DEPTH, MAX_SUGGEST, suggestAssertions } from "./suggestAssertions";
 import { askPilotAboutDebug, debugFailedForPilot } from "./debugPilot";
+import {
+  BODY_FORMATS, detectBodyFormat, formatBodyText, formatBytes, imageSrc, toTable,
+  type BodyFormat,
+} from "./bodyView";
 
 
 export interface DebugResult {
@@ -29,12 +34,13 @@ export interface DebugResult {
    */
   extracted?: Record<string, string> | null;
   env_name: string | null;
+  /** 0127 P0-4：执行核真正发出去的请求快照（渲染后）、快照字节数、脚本控制台日志。 */
+  request?: Record<string, unknown> | null;
+  request_size?: number;
+  console?: string[];
+  run_status?: string | null;
+  fake_error?: Record<string, unknown> | null;
 }
-
-const pretty = (t: string | null): string => {
-  if (t == null) return "（无响应体）";
-  try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; }
-};
 
 /**
  * 「让 Pilot 分析」钮。单独成组件是历史形状：它曾把 useNavigate 关在这里，好让本文件被
@@ -112,6 +118,9 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
    */
   assertionTypeLabels?: Record<string, string>;
 }) {
+  const [bodyFormat, setBodyFormat] = useState<BodyFormat>("auto");
+  // 换一条结果（换 run_id）把格式选择拨回「自动」，避免上一条手选的图片模式套到文本响应上
+  useEffect(() => { setBodyFormat("auto"); }, [result?.run_id]);
   if (!result) {
     // 空态收成一行（旧版是居中大 Empty：在满屏编辑器里占出一块没有信息的白板）。
     // 说的还是同一件事：点「调试」才会发真实请求，结果落在这里。
@@ -180,6 +189,11 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
           <Typography.Text type="secondary">{result.elapsed_ms} ms</Typography.Text>
           {result.env_name && <Tag>{result.env_name}</Tag>}
           {assertTag}
+          {typeof result.request_size === "number" && result.request_size >= 0 && (
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="debug-sizes">
+              请求 {formatBytes(result.request_size)} · 响应 {formatBytes(result.body_size)}
+            </Typography.Text>
+          )}
           {(runHref || onApplyAssertions || (subject && debugFailedForPilot(result))) && (
             <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
               {runHref && (
@@ -265,18 +279,86 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
             </div>
           )
       )}
-      <Collapse size="small" items={[
-        { key: "body", label: "响应体" + (result.truncated ? "（已截断）" : "") , children: (
-          <pre data-testid="debug-body" className="tp-mono" style={{ maxHeight: 320, overflow: "auto", margin: 0 }}>
-            {pretty(result.body_text)}
-          </pre>
-        ) },
-        { key: "headers", label: "响应头", children: (
-          <pre className="tp-mono" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
-            {Object.entries(result.headers ?? {}).map(([k, v]) => k + ": " + v).join("\n") || "（无）"}
-          </pre>
-        ) },
-      ]} />
+      {(() => {
+        const ct = (result.headers ?? {})["content-type"] ?? (result.headers ?? {})["Content-Type"];
+        const eff = bodyFormat === "auto" ? detectBodyFormat(result.body_text, ct) : bodyFormat;
+        const bodyText = formatBodyText(result.body_text, bodyFormat, ct);
+        const table = eff === "table" ? toTable(result.body_text, ct) : null;
+        const img = eff === "picture" ? imageSrc(result.body_text) : null;
+        const consoleLines = result.console ?? [];
+        return (
+          <Collapse size="small" items={[
+            { key: "body", label: "响应体" + (result.truncated ? "（已截断）" : ""), children: (
+              <>
+                <Select size="small" data-testid="debug-body-format" style={{ width: 110,
+                  marginBottom: 6 }} value={bodyFormat} onChange={setBodyFormat}
+                  options={BODY_FORMATS} />
+                {eff === "picture" && img ? (
+                  <img data-testid="debug-body-img" src={img} alt="响应图片"
+                    style={{ maxWidth: "100%", maxHeight: 320, display: "block" }} />
+                ) : eff === "picture" ? (
+                  <Typography.Text type="secondary" data-testid="debug-body-img-note"
+                    className="tp-text-sm">
+                    响应不是可预览的图片（需要 data:image/... 或图片 URL），已按文本显示。
+                  </Typography.Text>
+                ) : null}
+                {eff === "table" && table ? (
+                  <div style={{ maxHeight: 320, overflow: "auto" }}>
+                    <table data-testid="debug-body-table" className="tp-text-sm"
+                      style={{ borderCollapse: "collapse", width: "100%" }}>
+                      <thead>
+                        <tr>{table.columns.map((c) => (
+                          <th key={c} style={{ border: "1px solid var(--tp-border)",
+                            padding: "2px 6px", textAlign: "left" }}>{c}</th>
+                        ))}</tr>
+                      </thead>
+                      <tbody>
+                        {table.rows.map((r, i) => (
+                          <tr key={i}>{r.map((cell, j) => (
+                            <td key={j} style={{ border: "1px solid var(--tp-border)",
+                              padding: "2px 6px", wordBreak: "break-all" }}>{cell}</td>
+                          ))}</tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <>
+                    {eff === "table" && !table && (
+                      <Typography.Text type="secondary" data-testid="debug-body-table-note"
+                        className="tp-text-sm" style={{ display: "block" }}>
+                        正文不是 JSON 数组/对象，表格视图不适用，已按文本显示。
+                      </Typography.Text>
+                    )}
+                    <pre data-testid="debug-body" className="tp-mono"
+                      style={{ maxHeight: 320, overflow: "auto", margin: 0 }}>
+                      {bodyText || "（无响应体）"}
+                    </pre>
+                  </>
+                )}
+              </>
+            ) },
+            { key: "headers", label: "响应头", children: (
+              <pre className="tp-mono" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
+                {Object.entries(result.headers ?? {}).map(([k, v]) => k + ": " + v).join("\n") || "（无）"}
+              </pre>
+            ) },
+            { key: "console", label: "控制台" + (consoleLines.length ? "（" + consoleLines.length + "）" : ""),
+              children: (
+                <pre data-testid="debug-console" className="tp-mono"
+                  style={{ maxHeight: 160, overflow: "auto", margin: 0 }}>
+                  {consoleLines.join("\n") || "（无脚本输出）"}
+                </pre>
+              ) },
+            { key: "request", label: "请求体", children: (
+              <pre data-testid="debug-request" className="tp-mono"
+                style={{ maxHeight: 240, overflow: "auto", margin: 0 }}>
+                {result.request ? JSON.stringify(result.request, null, 2) : "（未记录请求快照）"}
+              </pre>
+            ) },
+          ]} />
+        );
+      })()}
     </Card>
   );
 }

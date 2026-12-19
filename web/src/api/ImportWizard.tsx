@@ -32,7 +32,7 @@ export interface PreviewOut {
 export interface ImportFailure { name: string; reason: string }
 export interface CommitOut {
   ok: boolean; created: number; updated: number; skipped: number;
-  failed: number; failures: ImportFailure[];
+  failed: number; removed?: number; failures: ImportFailure[];
 }
 
 /** 落盘公共手法：任意 blob → <a download> 点击一次即走（api.tsx 的 OpenAPI3 导出共用这份）。 */
@@ -121,10 +121,23 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
   // 冲突条目的策略：索引 -> 是否跳过（缺省 = 覆盖）
   const [skipMap, setSkipMap] = useState<Record<number, boolean>>({});
   const [receipt, setReceipt] = useState<CommitOut | null>(null);
+  // 0127 P0-5：导入模式 / 覆盖模块 / 覆盖更新版本 / URL 认证
+  const [importMode, setImportMode] = useState<"incrementalMerge" | "fullCoverage">("incrementalMerge");
+  const [coverModule, setCoverModule] = useState(false);
+  const [updateVersionId, setUpdateVersionId] = useState<string | undefined>(undefined);
+  const [urlAuthType, setUrlAuthType] = useState<"none" | "basic" | "bearer">("none");
+  const [urlAuthUser, setUrlAuthUser] = useState("");
+  const [urlAuthPass, setUrlAuthPass] = useState("");
+  const [urlAuthToken, setUrlAuthToken] = useState("");
+  const [urlAuthHeaders, setUrlAuthHeaders] = useState("");
+  const [urlAuthQuery, setUrlAuthQuery] = useState("");
 
   const reset = () => {
     setStep(0); setPreview(null); setSkipMap({}); setReceipt(null); setText(""); setUrl("");
     setVersionId((versions ?? []).find((v) => v.latest)?.id);
+    setImportMode("incrementalMerge"); setCoverModule(false); setUpdateVersionId(undefined);
+    setUrlAuthType("none"); setUrlAuthUser(""); setUrlAuthPass(""); setUrlAuthToken("");
+    setUrlAuthHeaders(""); setUrlAuthQuery("");
   };
 
   // 候选到手（或换项目）就把默认版本落进 state：此前只在 reset 里设，首次打开时
@@ -139,10 +152,27 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
     let overwrite = 0; let skip = 0;
     preview.items.forEach((it, i) => {
       if (!it.exists) return;
-      if (skipMap[i]) skip += 1; else overwrite += 1;
+      if (importMode === "incrementalMerge" && skipMap[i]) skip += 1; else overwrite += 1;
     });
     return { fresh: preview.new_count, overwrite, skip };
-  }, [preview, skipMap]);
+  }, [preview, skipMap, importMode]);
+
+  function parseJsonMap(raw: string, label: string): Record<string, string> | null | "bad" {
+    if (!raw.trim()) return null;
+    try {
+      const v = JSON.parse(raw) as unknown;
+      if (!v || typeof v !== "object" || Array.isArray(v)) {
+        message.warning(label + "必须是 JSON 对象（键值都是字符串）");
+        return "bad";
+      }
+      const out: Record<string, string> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) out[k] = String(val);
+      return out;
+    } catch {
+      message.warning(label + "不是合法 JSON");
+      return "bad";
+    }
+  }
 
   async function parse() {
     if (!text && !url) { message.warning("先粘贴文本或填 URL"); return; }
@@ -153,10 +183,33 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
       message.warning("文本框和 URL 二选一：两处都填了，请先清空其中一个");
       return;
     }
+    // URL 认证配置（文本源不发送；只有填了 URL 才带上）
+    let urlAuth: Record<string, unknown> | undefined;
+    if (url.trim()) {
+      const headers = parseJsonMap(urlAuthHeaders, "附加请求头");
+      if (headers === "bad") return;
+      const query = parseJsonMap(urlAuthQuery, "附加查询参数");
+      if (query === "bad") return;
+      if (urlAuthType === "basic" && (!urlAuthUser.trim() || !urlAuthPass)) {
+        message.warning("Basic 认证需要填写用户名和密码"); return;
+      }
+      if (urlAuthType === "bearer" && !urlAuthToken.trim()) {
+        message.warning("Bearer 认证需要填写 Token"); return;
+      }
+      const hasAny = urlAuthType !== "none" || headers !== null || query !== null;
+      if (hasAny) {
+        urlAuth = {
+          headers, query, auth_type: urlAuthType,
+          ...(urlAuthType === "basic" ? { username: urlAuthUser, password: urlAuthPass } : {}),
+          ...(urlAuthType === "bearer" ? { token: urlAuthToken } : {}),
+        };
+      }
+    }
     setBusy(true);
     try {
       const p = await post<PreviewOut>("/api-import-preview", {
         project_id: projectId, source, ...(text ? { text } : { url }),
+        ...(urlAuth ? { url_auth: urlAuth } : {}),
       });
       setPreview(p); setSkipMap({}); setStep(1);
     } catch { /* toast 在 client */ } finally { setBusy(false); }
@@ -169,13 +222,17 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
       const items = preview.items.map((it, i) => ({
         name: it.name, method: it.method, path: it.path, request: it.request,
         // 新条目恒建（skip 只属于冲突条目）；冲突条目按逐条勾选（D26：无「新版本」）
-        strategy: it.exists && skipMap[i] ? "skip" : "overwrite",
+        // fullCoverage：忽略逐条 skip，命中键一律覆盖（与后端一致）。
+        strategy: it.exists && importMode === "incrementalMerge" && skipMap[i] ? "skip" : "overwrite",
         ...(it.definition_id ? { definition_id: it.definition_id } : {}),
       }));
       const r = await post<CommitOut>("/api-import-commit", {
         project_id: projectId, items,
         // 不选就不传：后端 resolve_version_id 会落项目默认版本，与新建接口同一口径。
         ...(versionId ? { version_id: versionId } : {}),
+        mode: importMode,
+        cover_module: importMode === "fullCoverage" && coverModule,
+        ...(updateVersionId ? { update_version_id: updateVersionId } : {}),
       });
       setReceipt(r); setStep(2);
       if (r.ok) message.success("导入成功 " + (r.created + r.updated) + " 条");
@@ -264,10 +321,75 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
                   value: v.id, label: v.latest ? v.name + "（最新）" : v.name,
                 }))} />
               <Typography.Text type="secondary" className="tp-text-sm">
-                新增接口挂到这个版本；覆盖既有接口不改它的版本
+                新增接口挂到这个版本；{importMode === "fullCoverage" ? "覆盖既有接口并改挂到该版本" : "覆盖既有接口不改它的版本"}
               </Typography.Text>
             </Space>
           )}
+          <Space direction="vertical" size={4} data-testid="iw-mode-row">
+            <Radio.Group data-testid="iw-mode" value={importMode}
+              onChange={(e) => setImportMode(e.target.value)}>
+              <Space wrap size={12}>
+                <Radio value="incrementalMerge">增量合并</Radio>
+                <Radio value="fullCoverage">全量覆盖</Radio>
+              </Space>
+            </Radio.Group>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              {importMode === "incrementalMerge"
+                ? "冲突条目按下方逐条勾选（默认覆盖，可勾选跳过）。"
+                : "忽略逐条跳过，命中的既有接口一律覆盖。"}
+            </Typography.Text>
+            {importMode === "fullCoverage" && (
+              <Space direction="vertical" size={2}>
+                <Checkbox data-testid="iw-cover-module" checked={coverModule}
+                  onChange={(e) => setCoverModule(e.target.checked)}>
+                  覆盖模块（本次未出现的接口移入回收站）
+                </Checkbox>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  作用范围是归属模块；本向导未选模块时为根 / 未分类。
+                </Typography.Text>
+              </Space>
+            )}
+            {(versions?.length ?? 0) > 0 && (
+              <Space size={8} data-testid="iw-version-update-row">
+                <Typography.Text>覆盖更新版本</Typography.Text>
+                <Select data-testid="iw-version-update" style={{ minWidth: 200 }} allowClear
+                  placeholder="保持既有接口原版本"
+                  value={updateVersionId}
+                  onChange={(v) => setUpdateVersionId(v ?? undefined)}
+                  options={versions!.map((v) => ({
+                    value: v.id, label: v.latest ? v.name + "（最新）" : v.name,
+                  }))} />
+              </Space>
+            )}
+          </Space>
+          <Space direction="vertical" size={4} data-testid="iw-url-auth">
+            <Typography.Text>URL 认证（仅填 URL 时生效）</Typography.Text>
+            <Space wrap size={8}>
+              <Select data-testid="iw-url-auth-type" style={{ width: 150 }} value={urlAuthType}
+                onChange={(v) => setUrlAuthType(v)}
+                options={[
+                  { value: "none", label: "无认证" },
+                  { value: "basic", label: "Basic" },
+                  { value: "bearer", label: "Bearer Token" },
+                ]} />
+              {urlAuthType === "basic" && (
+                <>
+                  <Input data-testid="iw-url-auth-user" style={{ width: 150 }} placeholder="用户名"
+                    value={urlAuthUser} onChange={(e) => setUrlAuthUser(e.target.value)} />
+                  <Input data-testid="iw-url-auth-pass" style={{ width: 150 }} placeholder="密码"
+                    type="password" value={urlAuthPass} onChange={(e) => setUrlAuthPass(e.target.value)} />
+                </>
+              )}
+              {urlAuthType === "bearer" && (
+                <Input data-testid="iw-url-auth-token" style={{ width: 260 }} placeholder="Token"
+                  type="password" value={urlAuthToken} onChange={(e) => setUrlAuthToken(e.target.value)} />
+              )}
+            </Space>
+            <Input data-testid="iw-url-auth-headers" placeholder='附加请求头 JSON，如 {"X-Key":"abc"}'
+              value={urlAuthHeaders} onChange={(e) => setUrlAuthHeaders(e.target.value)} />
+            <Input data-testid="iw-url-auth-query" placeholder='附加查询参数 JSON，如 {"env":"dev"}'
+              value={urlAuthQuery} onChange={(e) => setUrlAuthQuery(e.target.value)} />
+          </Space>
         </Space>
       )}
 
@@ -306,6 +428,7 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
               { title: "冲突", width: 176, render: (_v, _r, i) => (
                 _r.exists
                   ? <Checkbox data-testid={"iw-skip-" + i} checked={!!skipMap[i]}
+                      disabled={importMode === "fullCoverage"}
                       onChange={(e) => setSkipMap({ ...skipMap, [i]: e.target.checked })}>
                       跳过（不勾 = 覆盖）
                     </Checkbox>
@@ -320,7 +443,8 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
           <Typography.Text data-testid="iw-receipt" className="tp-text-lg">
             {receipt.ok
               ? <>成功 {receipt.created + receipt.updated} · 失败 {receipt.failed}
-                  （新增 {receipt.created} · 覆盖 {receipt.updated} · 跳过 {receipt.skipped}）</>
+                  （新增 {receipt.created} · 覆盖 {receipt.updated} · 跳过 {receipt.skipped}
+                  {(receipt.removed ?? 0) > 0 ? " · 移入回收站 " + receipt.removed : ""}）</>
               : <>成功 0 · 失败 {receipt.failed}——整批已回滚，现有接口一行未动</>}
           </Typography.Text>
           {reportLines.length > 0 && (

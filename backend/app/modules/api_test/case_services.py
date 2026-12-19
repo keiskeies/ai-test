@@ -21,7 +21,19 @@ from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import OVERLAY_KEYS as PROTOCOL_OVERLAY_KEYS
+from app.shared.tags import join_tags, split_tags
 from app.shared.visibility import assert_row_visible, visible_clause
+
+# 0127 P0-2：用例级默认环境的归属校验（表名反射，契约 1 零横向 import env 模型）。
+_ENVIRONMENT = table("environment", column("id"), column("project_id"), column("name"))
+
+
+async def _env(db, project_id: str, env_id: str) -> None:
+    """校验 env_id 属于本项目（口径同 scenario.services._env）。"""
+    hit = (await db.execute(select(_ENVIRONMENT.c.id).where(
+        _ENVIRONMENT.c.id == env_id, _ENVIRONMENT.c.project_id == project_id))).first()
+    if hit is None:
+        raise ApiError("not_found", "环境不存在", 404, {"env_id": env_id})
 
 if TYPE_CHECKING:  # 只给类型检查器看：运行期不需要，也别把 db 层拉进依赖图
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -304,6 +316,9 @@ async def _case_out(db, c: ApiCase, produced: bool = False,
         id=c.id, project_id=c.project_id, definition_id=c.definition_id, name=c.name,
         priority=c.priority, request=c.request, assertions=list(c.assertions or []),
         extractors=list(c.extractors or []),
+        case_status=getattr(c, "case_status", None) or "Prepare",
+        tags=split_tags(getattr(c, "tags", None)),
+        env_id=getattr(c, "env_id", None),
         dataset_id=c.dataset_id, sort=c.sort, owner_id=c.owner_id,
         owner_name=onames.get(c.owner_id or ""),
         created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
@@ -332,6 +347,8 @@ async def api_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.CaseOut
         raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": payload.definition_id})
     if payload.dataset_id:
         await _dataset(ctx.db, payload.project_id, payload.dataset_id)
+    if payload.env_id:
+        await _env(ctx.db, payload.project_id, payload.env_id)
     protocol = getattr(defn, "protocol", "http") or "http"
     c = ApiCase(project_id=payload.project_id, definition_id=payload.definition_id,
                   name=payload.name, priority=payload.priority,
@@ -341,6 +358,9 @@ async def api_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.CaseOut
                   extractors=[e.model_dump(exclude_none=True, by_alias=True)
                               for e in payload.extractors],
                   dataset_id=payload.dataset_id, sort=payload.sort,
+                  case_status=payload.case_status,
+                  tags=join_tags(payload.tags),
+                  env_id=payload.env_id,
 
                   # D295：用例不传版本时随定义（同属一个迭代），定义也没版本才取项目默认版本
 
@@ -381,6 +401,11 @@ async def api_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResult:
     if payload.version_id:
 
         stmt = stmt.where(ApiCase.version_id == payload.version_id)
+    # 0127 P0-2：用例状态 / 标签筛选（标签用 FIND_IN_SET 精确匹配，不用 LIKE）
+    if payload.case_status:
+        stmt = stmt.where(ApiCase.case_status == payload.case_status)
+    if payload.tag:
+        stmt = stmt.where(func.find_in_set(payload.tag, ApiCase.tags) > 0)
     # D333：只看我关注的（视图轴）。子查询按 (user, project) 收，所以「我在 A 项目关注的
     # 用例」不会漏进 B 项目的列表。
     if payload.followed_by_me:
@@ -700,8 +725,10 @@ async def api_case_batch_update(payload: schemas.ApiCaseBatchUpdateIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:case:update")
     assert ctx.db is not None
-    if payload.priority is None and payload.project_public is None and not payload.version_set:
-        raise ApiError("empty_update", "至少指定优先级、可见性或所属版本", 422, {})
+    has_tags_change = bool(payload.tags_add or payload.tags_remove)
+    if (payload.priority is None and payload.project_public is None and not payload.version_set
+            and payload.case_status is None and not has_tags_change):
+        raise ApiError("empty_update", "至少指定优先级、可见性、所属版本、状态或标签", 422, {})
     uniq = list(dict.fromkeys(payload.case_ids))
     if len(uniq) != len(payload.case_ids):
         raise ApiError("validation_failed", "case_ids 不能重复", 422,
@@ -736,6 +763,14 @@ async def api_case_batch_update(payload: schemas.ApiCaseBatchUpdateIn,
             r.project_public = payload.project_public
         if payload.version_set:
             r.version_id = payload.version_id
+        if payload.case_status is not None:
+            r.case_status = payload.case_status
+        if has_tags_change:
+            cur = split_tags(r.tags)
+            add = [str(t).strip() for t in (payload.tags_add or []) if str(t).strip()]
+            rem = {str(t).strip() for t in (payload.tags_remove or []) if str(t).strip()}
+            nxt = [t for t in dict.fromkeys(cur + add) if t not in rem]
+            r.tags = join_tags(nxt)
     await ctx.db.commit()
     return schemas.ApiCaseBatchUpdateOut(ok=True, affected=len(rows))
 
@@ -788,6 +823,15 @@ async def api_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.CaseOut
         c.sort = payload.sort
     if payload.project_public is not None:
         c.project_public = payload.project_public
+    # 0127 P0-2：用例状态 / 标签（None=不改，[]=清空）/ 用例级默认环境（env_set 三态）
+    if payload.case_status is not None:
+        c.case_status = payload.case_status
+    if payload.tags is not None:
+        c.tags = join_tags(payload.tags)
+    if payload.env_set:
+        if payload.env_id:
+            await _env(ctx.db, payload.project_id, payload.env_id)
+        c.env_id = payload.env_id
 
     # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
 
@@ -1562,3 +1606,150 @@ async def api_case_resolve(payload: schemas.CaseResolveIn, ctx) -> schemas.CaseR
         # 环境超时不得悄悄覆盖它（否则「环境配了 3s」会让所有用例跟着超时）
         timeout_explicit="timeout_ms" in req,
     )
+
+
+# ══════════ 0127 P0-2：用例执行历史 / 批量同步到版本 ══════════
+# 执行历史读 run_record（表名反射，契约 1：api_test 不 import execution 模型；
+# 该表由 execution 域写入，这里只读 subject_type=api_case 的历史行）。
+_RUN_HISTORY_TABLE = table(
+    "run_record",
+    column("id"), column("project_id"), column("subject_type"), column("subject_id"),
+    column("status"), column("trigger"), column("env_id"), column("env_name"),
+    column("elapsed_ms"), column("error"), column("created_at"), column("created_by"),
+    column("hidden"),
+)
+
+
+def _iso_any(v) -> str | None:
+    """反射表读出的时间列：datetime 走统一 iso；已是字符串原样返回（不猜时区）。"""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    return schemas.iso(v)
+
+
+@service(
+    perm="api:case:read", effect="read", name="api_case_exec_history",
+    description="单条接口用例的执行历史（最近 N 条 run_record：状态/触发/环境/耗时/时间）",
+    http={"method": "GET", "path": "/api-cases/{case_id}/exec-history", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_case_exec_history(payload: schemas.ApiCaseExecHistoryIn,
+                                ctx) -> schemas.ApiCaseExecHistoryOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:read")
+    assert ctx.db is not None
+    # 用例必须存在、可见、且所属定义未回收（与 api_case_get 同口径）
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    T = _RUN_HISTORY_TABLE
+    base = ((T.c.project_id == payload.project_id) & (T.c.subject_type == "api_case")
+            & (T.c.subject_id == payload.case_id))
+    total = int((await ctx.db.execute(
+        select(func.count()).select_from(T).where(base))).scalar_one())
+    rows = (await ctx.db.execute(
+        select(T).where(base).order_by(T.c.created_at.desc(), T.c.id.desc())
+        .limit(payload.limit))).mappings().all()
+    from app.modules.api_test.services import _user_names
+    uid_map = await _user_names(ctx.db, {r["created_by"] for r in rows if r.get("created_by")})
+    items = [schemas.ApiCaseExecRowOut(
+        id=str(r["id"]), status=str(r["status"]), trigger=r.get("trigger"),
+        env_id=r.get("env_id"), env_name=r.get("env_name"),
+        elapsed_ms=r.get("elapsed_ms"), error=r.get("error"),
+        created_at=_iso_any(r.get("created_at")),
+        created_by_name=uid_map.get(r.get("created_by") or ""),
+    ) for r in rows]
+    return schemas.ApiCaseExecHistoryOut(items=items, total=total)
+
+
+@service(
+    perm="api:case:update", effect="write", name="api_case_batch_sync",
+    description="批量把用例按名同步到目标版本：目标定义血缘在目标版本下须已有定义行"
+                "（无则跳过点名）；同版本同名覆盖、否则新建；不替用户建定义版本",
+    http={"method": "POST", "path": "/api-cases/batch-sync", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_case_batch_sync(payload: schemas.ApiCaseBatchSyncIn,
+                              ctx) -> schemas.ApiCaseBatchSyncOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:update")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    await assert_version(ctx.db, payload.project_id, payload.target_version_id)
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422, {"case_ids": payload.case_ids})
+    rows = (await ctx.db.execute(select(ApiCase).where(
+        ApiCase.project_id == payload.project_id,
+        ApiCase.id.in_(uniq),
+    ).order_by(ApiCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status == "recycled"]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+
+    # 所属定义（取血缘 ref_id）
+    def_ids = list({r.definition_id for r in rows})
+    defs = (await ctx.db.execute(select(ApiDefinition).where(
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.id.in_(def_ids)))).scalars().all()
+    def_by_id = {d.id: d for d in defs}
+    ref_ids = {d.ref_id or d.id for d in defs}
+    # 目标版本行：同血缘在 target_version 下的非回收定义
+    targets = (await ctx.db.execute(select(ApiDefinition).where(
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.version_id == payload.target_version_id,
+        ApiDefinition.status != "recycled",
+        ApiDefinition.ref_id.in_(ref_ids),
+    ))).scalars().all() if ref_ids else []
+    target_by_ref = {t.ref_id or t.id: t for t in targets}
+    target_def_ids = [t.id for t in targets]
+    # 目标版本已有用例索引（definition_id, trim 名）
+    existing = {}
+    if target_def_ids:
+        tgt_cases = (await ctx.db.execute(select(ApiCase).where(
+            ApiCase.definition_id.in_(target_def_ids),
+            ApiCase.status != "recycled"))).scalars().all()
+        for tc in tgt_cases:
+            existing[(tc.definition_id, (tc.name or "").strip())] = tc
+
+    out = schemas.ApiCaseBatchSyncOut()
+    for c in rows:
+        assert_row_visible(c, ctx, what="用例不存在")
+        defn = def_by_id.get(c.definition_id)
+        if defn is None:
+            out.skipped.append({"case_id": c.id, "reason": "用例所属接口定义不存在"})
+            continue
+        tgt_def = target_by_ref.get(defn.ref_id or defn.id)
+        if tgt_def is None:
+            out.skipped.append({"case_id": c.id,
+                                "reason": "目标版本下没有这条接口定义（请先给接口创建该版本）"})
+            continue
+        key = (tgt_def.id, (c.name or "").strip())
+        hit = existing.get(key)
+        if hit is not None:
+            hit.priority = c.priority
+            hit.case_status = c.case_status
+            hit.tags = c.tags
+            hit.env_id = c.env_id
+            hit.request = c.request
+            hit.assertions = c.assertions
+            hit.extractors = c.extractors
+            hit.dataset_id = c.dataset_id
+            hit.project_public = c.project_public
+            hit.version_id = tgt_def.version_id
+            out.updated += 1
+        else:
+            new_case = ApiCase(
+                project_id=payload.project_id, definition_id=tgt_def.id, name=c.name,
+                priority=c.priority, case_status=c.case_status, tags=c.tags, env_id=c.env_id,
+                request=c.request, assertions=c.assertions, extractors=c.extractors,
+                dataset_id=c.dataset_id, sort=c.sort, owner_id=c.owner_id,
+                project_public=c.project_public, status="normal",
+                version_id=tgt_def.version_id,
+            )
+            ctx.db.add(new_case)
+            existing[key] = new_case
+            out.created += 1
+    await ctx.db.commit()
+    return out

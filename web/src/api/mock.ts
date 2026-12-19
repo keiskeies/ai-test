@@ -13,6 +13,45 @@ export type MockService = {
   updated_at: string | null;
 };
 
+export type MockMatchLocation = "header" | "query" | "rest" | "body";
+export type MockMatchRange =
+  | "eq" | "not_eq" | "contain" | "regular"
+  | "length_eq" | "length_not_eq" | "length_gt" | "length_lt";
+
+/** 0127 P0-1：请求条件链的一行（多位置 + 匹配范围 + body 的 text/json 类型）。 */
+export type MockCondition = {
+  location: MockMatchLocation;
+  key: string;
+  match_range: MockMatchRange;
+  value: string;
+  type: "text" | "json" | "file";
+  description?: string;
+};
+
+/** 0127 P0-1：响应变量（渲染时解析为 ${name}）。 */
+export type MockVariable = {
+  name: string;
+  value: string;
+  range_type: MockMatchRange | "";
+  type: "text" | "json" | "file";
+  description?: string;
+};
+
+export type MockBodyType = "raw" | "json" | "xml" | "from_api" | "json_schema";
+
+/** 试匹配回执里渲染后的响应（后端 schemas.MockResponseOut 镜像）。 */
+export type MockRenderedResponse = {
+  status_code: number;
+  headers: Record<string, string>;
+  body: string;
+  body_type: MockBodyType;
+  encode: string;
+  media_type: string;
+  notes: string[];
+  console: string[];
+  variables: Record<string, string>;
+};
+
 export type MockRule = {
   id: string;
   project_id: string;
@@ -25,10 +64,25 @@ export type MockRule = {
   headers: Record<string, string> | null;
   body: string | null;
   // D357：入站请求维度匹配条件（「按请求头/参数分流」）；与响应侧 headers/body 分开。
-  match_req: { headers?: Record<string, string>; params?: Record<string, string> } | null;
+  match_req: {
+    headers?: Record<string, string>;
+    params?: Record<string, string>;
+    rest?: Record<string, string>;
+    body?: unknown;
+  } | null;
   delay_ms: number;
   priority: number;
   enabled: boolean;
+  // 0127 P0-1 新字段（老接口没回也会被后端以默认值补齐，这里全部可选以兼容手写夹具）
+  match_rules?: MockCondition[] | null;
+  match_all?: boolean;
+  request_body_schema?: Record<string, unknown> | null;
+  body_type?: MockBodyType;
+  body_schema?: Record<string, unknown> | null;
+  from_api_id?: string | null;
+  rsp_encode?: "utf-8" | "base64";
+  variables?: MockVariable[] | null;
+  script?: string | null;
   created_at: string | null;
   updated_at: string | null;
 };
@@ -55,10 +109,31 @@ export type RuleBody = {
   status_code: number;
   headers?: Record<string, string> | null;
   body?: string | null;
-  match_req?: { headers?: Record<string, string>; params?: Record<string, string> } | null;
+  match_req?: {
+    headers?: Record<string, string>;
+    params?: Record<string, string>;
+    rest?: Record<string, string>;
+    body?: unknown;
+  } | null;
   delay_ms?: number;
   priority?: number;
   enabled?: boolean;
+  // 0127 P0-1
+  match_rules?: MockCondition[] | null;
+  match_all?: boolean;
+  request_body_schema?: Record<string, unknown> | null;
+  body_type?: MockBodyType;
+  body_schema?: Record<string, unknown> | null;
+  from_api_id?: string | null;
+  rsp_encode?: "utf-8" | "base64";
+  variables?: MockVariable[] | null;
+  script?: string | null;
+  match_rules_clear?: boolean;
+  variables_clear?: boolean;
+  script_clear?: boolean;
+  body_schema_clear?: boolean;
+  request_body_schema_clear?: boolean;
+  from_api_id_clear?: boolean;
 };
 
 export const mockApi = {
@@ -84,10 +159,11 @@ export const mockApi = {
     post<{ ok: boolean }>("/mock-rules/" + enc(id) + "/delete",
       { project_id: projectId, rule_id: id }),
   testRule: (projectId: string, serviceId: string, method: string, path: string,
-             req?: { req_headers?: Record<string, string>; req_params?: Record<string, string> }) =>
-    post<{ matched: boolean; rule: MockRule | null }>("/mock-rules/test",
-      { project_id: projectId, service_id: serviceId, method, path,
-        ...req }),
+             req?: { req_headers?: Record<string, string>; req_params?: Record<string, string>;
+                     req_rest?: Record<string, string>; req_body?: string }) =>
+    post<{ matched: boolean; rule: MockRule | null; response: MockRenderedResponse | null }>(
+      "/mock-rules/test",
+      { project_id: projectId, service_id: serviceId, method, path, ...req }),
 };
 
 // ═══ 单接口 MOCK Tab 的绑定面（Phase 2.3 / G14，api_binding_services.py 为准）═══

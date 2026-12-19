@@ -86,6 +86,16 @@ class ApiSyncSource(ProjectScopedMixin, TimestampMixin, Base):
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="openapi3")  # openapi3/swagger2
     module_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # 新建接口的归属；空=根节点
     last_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 最近一次同步回执（created/updated/errors）
+    # 0127（P0-5）：对齐 MS 同步任务配置。
+    # - auth：URL 认证配置 {headers, query, auth_type, username, password, token}（可空=无认证）。
+    # - import_mode：incrementalMerge（逐条跳过/覆盖）/ fullCoverage（整模块全量覆盖）。
+    # - cover_module：全量模式下是否回收目标模块里本次未出现的接口。
+    # - update_version_id：覆盖既有接口时把行更新到哪个版本（可空 = 不动版本）。
+    auth: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    import_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="incrementalMerge",
+                                             server_default="incrementalMerge")
+    cover_module: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    update_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class ApiCase(ProjectScopedMixin, TimestampMixin, Base):
@@ -108,6 +118,15 @@ class ApiCase(ProjectScopedMixin, TimestampMixin, Base):
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")  # normal/recycled
+    # 0127（P0-2）：对齐 MeterSphere 的用例能力。
+    # - case_status：用例状态（Prepare/Underway/Completed，词表见 schemas.CASE_STATUSES）。
+    #   与 status（normal/recycled 回收站轴）是两根轴，互不替代。
+    # - tags：逗号串（同 api_definition.tags 的存法，出参 split 成数组）。
+    # - env_id：用例级默认环境（可空；空 = 执行时按模块链解析默认环境，存量零回填）。
+    case_status: Mapped[str] = mapped_column(String(16), nullable=False, default="Prepare",
+                                             server_default="Prepare")
+    tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    env_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # D295：版本（接口用例可独立于定义绑版本；新建取定义版本或默认版本）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 

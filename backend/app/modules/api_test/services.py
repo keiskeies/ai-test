@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -1684,6 +1685,8 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
                            ssl_context=ssl_ctx,
                            # D503：请求级前置/后置 SQL 的数据源来自**环境** databases。
                            databases=env.get("databases") or [])
+    # 0127 P0-4：环境前置脚本日志排在请求级脚本日志之前（时间顺序）
+    result.console = list(setup_logs or []) + list(getattr(result, "console", []) or [])
     # 提取器（D356 + D397 环境级）：网络失败时不作用——没有响应就没有「从响应里取」，而
     # ok=False 已经把这次执行判负了，再补一条「提取失败」只会把「靶场没起」说成「提取器写错」。
     #
@@ -1722,6 +1725,9 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
         variables, teardown_logs, teardown_err = run_phase(
             {"scripts": env.get("scripts") or {}}, "teardown", variables=variables,
             last_response=_resp_view(result))
+        # 0127 P0-4：环境后置脚本日志追加到控制台（时间顺序在请求级脚本之后）
+        result.console = list(getattr(result, "console", []) or []) + \
+            [str(x) for x in (teardown_logs or [])]
         if teardown_err:
             result.assertions = list(result.assertions or []) + [{
                 "type": "env_script", "path": "teardown", "passed": False,
@@ -1859,13 +1865,16 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             # 但这一格与 api_case_run 共用同一个 save_run 构造点，管道要两处都铺满。
             report_id=ctx.report_id)
         await ctx.db.commit()
+        req_size = len(json.dumps(req, ensure_ascii=False, default=str).encode("utf-8"))
         return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                                 status=result.status, headers=result.headers,
                                 body_text=result.body_text, truncated=result.truncated,
                                 body_size=result.body_size, elapsed_ms=result.elapsed_ms,
                                 error=result.error, assertions=result.assertions,
                                 env_name=env_name, run_status=rec.status,
-                                fake_error=result.fake_error, extracted=result.extracted)
+                                fake_error=result.fake_error, extracted=result.extracted,
+                                request=req, request_size=req_size,
+                                console=list(getattr(result, "console", []) or []))
     else:
         protocol = _write_protocol(payload.protocol)
         raw = payload.request
@@ -1927,11 +1936,14 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             # 永远不是计划成员，但构造点共用就共用同一格管道：拿 ctx 的值，不在这儿写死 None。
             report_id=ctx.report_id)
     await ctx.db.commit()
+    req_size = len(json.dumps(req, ensure_ascii=False, default=str).encode("utf-8"))
     return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                              status=result.status, headers=result.headers,
                              body_text=result.body_text, truncated=result.truncated,
                              body_size=result.body_size, elapsed_ms=result.elapsed_ms,
                              error=result.error, assertions=result.assertions,
                              env_name=env["env_name"], run_status=rec.status,
-                             fake_error=result.fake_error, extracted=result.extracted)
+                             fake_error=result.fake_error, extracted=result.extracted,
+                             request=req, request_size=req_size,
+                             console=list(getattr(result, "console", []) or []))
 

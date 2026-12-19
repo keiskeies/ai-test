@@ -34,7 +34,14 @@ from app.core.errors import ApiError, OkOut
 from app.core.service import ensure_project_access, service
 from app.modules.mock import schemas
 from app.modules.mock.models import MockRule, MockService
-from app.modules.mock.services import _rule, _rule_out, _service, check_regex
+from app.modules.mock.services import (
+    _apply_new_fields,
+    _check_render_config,
+    _rule,
+    _rule_out,
+    _service,
+    check_regex,
+)
 from app.shared.visibility import visible_clause
 
 # 跨模块 api_definition：表名反射（契约 1：mock 与 api_test 互不 import 模型；
@@ -152,9 +159,20 @@ async def mock_rule_create_for_definition(payload: DefinitionRuleCreateIn, ctx) 
                  name=payload.name, method=payload.method.upper(), path=payload.path,
                  match_type=payload.match_type, status_code=payload.status_code,
                  headers=payload.headers, body=payload.body, match_req=payload.match_req,
+                 match_rules=([c.model_dump(exclude_none=True) for c in payload.match_rules]
+                              if payload.match_rules else None),
+                 match_all=payload.match_all,
+                 request_body_schema=payload.request_body_schema,
+                 body_type=payload.body_type, body_schema=payload.body_schema,
+                 from_api_id=(payload.from_api_id or None),
+                 rsp_encode=payload.rsp_encode,
+                 variables=([v.model_dump(exclude_none=True) for v in payload.variables]
+                            if payload.variables else None),
+                 script=payload.script,
                  delay_ms=payload.delay_ms, priority=payload.priority, enabled=payload.enabled,
                  api_definition_id=payload.api_definition_id,
                  created_by=ctx.user_id, updated_by=ctx.user_id)
+    _check_render_config(r)
     db.add(r)
     await db.commit()
     return await _bound_out(db, r)
@@ -233,7 +251,10 @@ async def mock_rule_update_for_definition(payload: schemas.RuleUpdateIn, ctx) ->
         r.priority = payload.priority
     if payload.enabled is not None:
         r.enabled = payload.enabled
+    # 0127：多位置条件 / 响应格式 / 变量 / 后置脚本（None=不改 + 显式清空位）
+    _apply_new_fields(r, payload)
     check_regex(r.match_type, r.path)
+    _check_render_config(r)
     r.updated_by = ctx.user_id
     await ctx.db.commit()
     return await _bound_out(ctx.db, r)
