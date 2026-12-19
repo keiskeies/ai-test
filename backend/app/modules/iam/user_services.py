@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import func, select
 
 from app.core.errors import ApiError, OkOut, Page, paginate
 from app.core.security import hash_password, verify_password
 from app.core.service import ServiceResult, service
 from app.modules.iam import schemas, user_importers
-from app.modules.iam.models import User
+from app.modules.iam.models import (
+    OrgMember,
+    OrgUserGroupMember,
+    ProjectMember,
+    User,
+    UserApiKey,
+    UserGroup,
+    UserGroupMember,
+    WorkspaceMember,
+)
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 
 # D244：平台用户页高级搜索（D47-a 三件套铺到本页）。白名单只收页面上看得见的
@@ -75,7 +85,7 @@ async def user_create(payload: schemas.UserCreateIn, ctx) -> schemas.UserOut:
     if dup is not None:
         raise ApiError("conflict", "账号已存在", 409, {"account": payload.account})
     u = User(account=payload.account, name=payload.name, email=payload.email,
-             password_hash=hash_password(payload.password),
+             phone=payload.phone, password_hash=hash_password(payload.password),
              is_system_admin=payload.is_system_admin, status="active")
     ctx.db.add(u)
     await ctx.db.commit()
@@ -96,6 +106,8 @@ async def user_update(payload: schemas.UserUpdateIn, ctx) -> schemas.UserOut:
         u.name = payload.name
     if payload.email is not None:
         u.email = payload.email
+    if payload.phone is not None:
+        u.phone = payload.phone.strip() or None
     if payload.password is not None:
         u.password_hash = hash_password(payload.password)
     await ctx.db.commit()
@@ -124,6 +136,165 @@ async def user_status(payload: schemas.UserStatusIn, ctx) -> schemas.UserOut:
     u.status = payload.status
     await ctx.db.commit()
     return _out(u)
+
+
+@service(
+    perm="system:user:delete", effect="destructive", name="user_delete",
+    description="删除平台用户（仅系统管理员；不可删自己与最后一个可用管理员；成员/组/密钥关系一并清理）",
+    http={"method": "POST", "path": "/system/users/{user_id}/delete", "tags": ["system"]},
+    tool=False, resident=False,
+)
+async def user_delete(payload: schemas.UserDeleteIn, ctx) -> OkOut:
+    ctx.require("system:user:delete")
+    assert ctx.db is not None
+    db = ctx.db
+    if payload.user_id == ctx.user_id:
+        raise ApiError("invalid_input", "不能删除自己的账号", 400)
+    u = await _get_user(db, payload.user_id)
+    if u.is_system_admin:
+        others = (await db.execute(select(func.count(User.id)).where(
+            User.is_system_admin.is_(True), User.status == "active",
+            User.id != u.id))).scalar_one()
+        if int(others) == 0:
+            raise ApiError("invalid_input", "这是最后一个可用的系统管理员，不能删除", 400)
+    # 关系清理：成员身份、组织/用户组成员、API Key 属于账号附属数据；历史审计行保留
+    # （审计里 user_name 通过 join 取不到时回 null，不删历史事实）。
+    await db.execute(sa_delete(UserGroupMember).where(UserGroupMember.user_id == u.id))
+    await db.execute(sa_delete(OrgUserGroupMember).where(OrgUserGroupMember.user_id == u.id))
+    await db.execute(sa_delete(ProjectMember).where(ProjectMember.user_id == u.id))
+    await db.execute(sa_delete(WorkspaceMember).where(WorkspaceMember.user_id == u.id))
+    await db.execute(sa_delete(OrgMember).where(OrgMember.user_id == u.id))
+    await db.execute(sa_delete(UserApiKey).where(UserApiKey.user_id == u.id))
+    await db.delete(u)
+    await db.commit()
+    return OkOut(ok=True)
+
+
+async def _user_groups_out(db, user_id: str) -> schemas.UserGroupsOut:
+    rows = (await db.execute(
+        select(UserGroup)
+        .join(UserGroupMember, UserGroupMember.group_id == UserGroup.id)
+        .where(UserGroupMember.user_id == user_id)
+        .order_by(UserGroup.type, UserGroup.name)
+    )).scalars().all()
+    items = [schemas.GroupRefOut(id=g.id, name=g.name, type=g.type,
+                                 scope_id=g.scope_id, is_global=bool(g.is_global))
+             for g in rows]
+    return schemas.UserGroupsOut(user_id=user_id, group_ids=[g.id for g in items], items=items)
+
+
+async def _check_group_scope_for_user(db, group: UserGroup, user_id: str) -> str | None:
+    """返回拒绝原因（None = 允许）：组不制造作用域外的隐形成员（SYSTEM 组除外）。"""
+    if group.type == "WORKSPACE":
+        m = (await db.execute(select(WorkspaceMember.id).where(
+            WorkspaceMember.workspace_id == group.scope_id,
+            WorkspaceMember.user_id == user_id))).scalar_one_or_none()
+        if m is None:
+            return "该用户不是工作空间成员，不能加入该工作空间用户组"
+    elif group.type == "PROJECT":
+        m = (await db.execute(select(ProjectMember.id).where(
+            ProjectMember.project_id == group.scope_id,
+            ProjectMember.user_id == user_id))).scalar_one_or_none()
+        if m is None:
+            return "该用户不是项目成员，不能加入该项目用户组"
+    return None
+
+
+@service(
+    perm="system:user:read", effect="read", name="user_groups_get",
+    description="查看平台用户所属的用户组（系统/工作空间/项目三类；仅系统管理员）",
+    http={"method": "GET", "path": "/system/users/{user_id}/groups", "tags": ["system"]},
+    tool=False, resident=False,
+)
+async def user_groups_get(payload: schemas.UserGroupsIn, ctx) -> schemas.UserGroupsOut:
+    ctx.require("system:user:read")
+    assert ctx.db is not None
+    await _get_user(ctx.db, payload.user_id)
+    return await _user_groups_out(ctx.db, payload.user_id)
+
+
+@service(
+    perm="system:user:update", effect="write", name="user_groups_set",
+    description="整体替换平台用户的多组归属（仅系统管理员；空间/项目组要求用户已是对应成员）",
+    http={"method": "POST", "path": "/system/users/{user_id}/groups", "tags": ["system"]},
+    tool=False, resident=False,
+)
+async def user_groups_set(payload: schemas.UserGroupsSetIn, ctx) -> schemas.UserGroupsOut:
+    ctx.require("system:user:update")
+    assert ctx.db is not None
+    db = ctx.db
+    await _get_user(db, payload.user_id)
+    wanted = list(dict.fromkeys(payload.group_ids))
+    groups = (await db.execute(select(UserGroup).where(
+        UserGroup.id.in_(wanted)))).scalars().all() if wanted else []
+    by_id = {g.id: g for g in groups}
+    unknown = [gid for gid in wanted if gid not in by_id]
+    if unknown:
+        raise ApiError("not_found", "用户组不存在", 404, {"group_ids": unknown})
+    for g in groups:
+        reason = await _check_group_scope_for_user(db, g, payload.user_id)
+        if reason is not None:
+            raise ApiError("not_in_group_scope", reason, 409,
+                           {"group_id": g.id, "user_id": payload.user_id})
+    cur = (await db.execute(select(UserGroupMember).where(
+        UserGroupMember.user_id == payload.user_id))).scalars().all()
+    have = {m.group_id for m in cur}
+    for m in cur:
+        if m.group_id not in by_id:
+            await db.delete(m)
+    for gid in by_id:
+        if gid not in have:
+            db.add(UserGroupMember(group_id=gid, user_id=payload.user_id))
+    await db.commit()
+    return await _user_groups_out(db, payload.user_id)
+
+
+@service(
+    perm="system:user:update", effect="write", name="user_groups_batch_add",
+    description="批量把用户加入用户组（仅系统管理员；非法/不存在逐条记失败，其余照加）",
+    http={"method": "POST", "path": "/system/users/groups/batch-add", "tags": ["system"]},
+    tool=False, resident=False,
+)
+async def user_groups_batch_add(payload: schemas.UserGroupsBatchAddIn,
+                                ctx) -> schemas.UserGroupsBatchOut:
+    ctx.require("system:user:update")
+    assert ctx.db is not None
+    db = ctx.db
+    gids = list(dict.fromkeys(payload.group_ids))
+    groups = (await db.execute(select(UserGroup).where(
+        UserGroup.id.in_(gids)))).scalars().all()
+    by_id = {g.id: g for g in groups}
+    unknown = [gid for gid in gids if gid not in by_id]
+    if unknown:
+        raise ApiError("not_found", "用户组不存在", 404, {"group_ids": unknown})
+    uids = list(dict.fromkeys(payload.user_ids))
+    users = {u.id: u for u in (await db.execute(select(User).where(
+        User.id.in_(uids)))).scalars().all()}
+    existing = {(m.user_id, m.group_id) for m in (await db.execute(
+        select(UserGroupMember).where(UserGroupMember.user_id.in_(uids)))).scalars().all()}
+    added = skipped = 0
+    failures: list[schemas.UserGroupsBatchFailure] = []
+    for uid in uids:
+        if uid not in users:
+            for gid in gids:
+                failures.append(schemas.UserGroupsBatchFailure(
+                    user_id=uid, group_id=gid, reason="用户不存在，已跳过"))
+            continue
+        for gid in gids:
+            g = by_id[gid]
+            reason = await _check_group_scope_for_user(db, g, uid)
+            if reason is not None:
+                failures.append(schemas.UserGroupsBatchFailure(
+                    user_id=uid, group_id=gid, reason=reason))
+                continue
+            if (uid, gid) in existing:
+                skipped += 1
+                continue
+            db.add(UserGroupMember(group_id=gid, user_id=uid))
+            existing.add((uid, gid))
+            added += 1
+    await db.commit()
+    return schemas.UserGroupsBatchOut(added=added, skipped=skipped, failures=failures)
 
 
 @service(

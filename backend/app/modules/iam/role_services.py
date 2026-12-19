@@ -218,3 +218,8 @@ def _check_perms(perms: list[str]) -> list[str]:
     if not out:
         raise ApiError("validation_failed", "权限位集合不能为空（一个位都没有的角色没意义）", 422)
     return out
+
+
+# 0130：用户组服务（SYSTEM/WORKSPACE/PROJECT）不在 main._SERVICE_MODULES 清单里，
+# 由已登记的 role_services 末尾传递导入，保证 create_app() 后路由/权限点都被装配。
+from app.modules.iam import group_services  # noqa: E402,F401

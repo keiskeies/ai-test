@@ -24,6 +24,8 @@ class ProfileOut(BaseModel):
     account: str
     name: str
     email: str | None = None
+    # 0130：手机号（个人资料编辑项，对齐 MS PersonFromSetting）。
+    phone: str | None = None
     is_system_admin: bool = False
     prefs: dict[str, Any] = {}
     created_at: str | None = None
@@ -32,6 +34,8 @@ class ProfileOut(BaseModel):
 class ProfileUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     email: str | None = Field(default=None, max_length=255)
+    # None = 不改；"" = 清除；非空写入。
+    phone: str | None = Field(default=None, max_length=32)
     prefs: dict[str, Any] | None = None
 
 
@@ -66,6 +70,12 @@ class ApiKeyOut(BaseModel):
     last_used_at: str | None = None
     expires_at: str | None = None
     revoked_at: str | None = None
+    # 0130：状态展示与启停（status: active/disabled/revoked/expired；只存 sha256，
+    # 因此密钥展示只能是「前缀 + 省略号」这一档，不假装能还原明文/密钥全文）。
+    status: str = "active"
+    active: bool = True
+    disabled_at: str | None = None
+    key_display: str = ""
 
 
 class ApiKeyListOut(BaseModel):
@@ -88,3 +98,8 @@ class ApiKeyRevokeIn(BaseModel):
 
 class ApiKeyRevokeOut(BaseModel):
     ok: bool = True
+
+
+class ApiKeyStatusIn(BaseModel):
+    key_id: str
+    enabled: bool

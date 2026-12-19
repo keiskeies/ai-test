@@ -35,11 +35,14 @@ def _hash_key(token: str) -> str:
 
 
 async def resolve_api_key(db, token: str) -> User | None:
-    """Bearer `tp_...` → 用户；吊销/过期/账号停用一律 None（调用方统一 401）。"""
+    """Bearer `tp_...` → 用户；吊销/禁用/过期/账号停用一律 None（调用方统一 401）。"""
     row = (await db.execute(select(UserApiKey).where(
         UserApiKey.key_hash == _hash_key(token),
         UserApiKey.revoked_at.is_(None)))).scalar_one_or_none()
     if row is None:
+        return None
+    # 0130：临时禁用位（disabled_at 非空）与吊销一样拒绝，但可再启用。
+    if row.disabled_at is not None:
         return None
     now = datetime.now(UTC)
     if row.expires_at is not None and row.expires_at.replace(tzinfo=UTC) <= now:
@@ -55,16 +58,28 @@ async def resolve_api_key(db, token: str) -> User | None:
 def _profile(user: User) -> schemas.ProfileOut:
     return schemas.ProfileOut(
         id=user.id, account=user.account, name=user.name, email=user.email,
-        is_system_admin=user.is_system_admin, prefs=user.prefs or {},
+        phone=user.phone, is_system_admin=user.is_system_admin, prefs=user.prefs or {},
         created_at=schemas.iso(user.created_at),
     )
 
 
+def _key_status(k: UserApiKey) -> str:
+    if k.revoked_at is not None:
+        return "revoked"
+    if k.disabled_at is not None:
+        return "disabled"
+    if k.expires_at is not None and k.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
+        return "expired"
+    return "active"
+
+
 def _key_out(k: UserApiKey) -> schemas.ApiKeyOut:
+    status = _key_status(k)
     return schemas.ApiKeyOut(
         id=k.id, name=k.name, prefix=k.prefix, created_at=schemas.iso(k.created_at),
         last_used_at=schemas.iso(k.last_used_at), expires_at=schemas.iso(k.expires_at),
-        revoked_at=schemas.iso(k.revoked_at),
+        revoked_at=schemas.iso(k.revoked_at), status=status, active=status == "active",
+        disabled_at=schemas.iso(k.disabled_at), key_display=k.prefix + "...",
     )
 
 
@@ -97,6 +112,8 @@ async def personal_profile_update(payload: schemas.ProfileUpdateIn, ctx) -> sche
         user.name = payload.name
     if payload.email is not None:
         user.email = payload.email
+    if payload.phone is not None:
+        user.phone = payload.phone.strip() or None
     if payload.prefs is not None:
         user.prefs = {**(user.prefs or {}), **payload.prefs}
     await ctx.db.commit()
@@ -197,3 +214,32 @@ async def personal_api_key_revoke(payload: schemas.ApiKeyRevokeIn,
         row.revoked_at = datetime.now(UTC)
         await ctx.db.commit()
     return schemas.ApiKeyRevokeOut(ok=True)
+
+
+@service(
+    perm="auth:self", effect="write", name="personal_api_key_status",
+    description="启用/停用自己的 API Key（吊销后的不可再启用；只能操作自己的）",
+    http={"method": "POST", "path": "/personal/api-keys/{key_id}/status", "tags": ["personal"]},
+    dynamic_perm=True, tool=False,
+)
+async def personal_api_key_status(payload: schemas.ApiKeyStatusIn,
+                                  ctx) -> schemas.ApiKeyOut:
+    assert ctx.db is not None
+    row = (await ctx.db.execute(select(UserApiKey).where(
+        UserApiKey.id == payload.key_id,
+        UserApiKey.user_id == ctx.user_id))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "API Key 不存在", 404, {"key_id": payload.key_id})
+    if row.revoked_at is not None:
+        raise ApiError("revoked", "已吊销的 API Key 不可再启用或停用", 409,
+                       {"key_id": row.id})
+    if payload.enabled:
+        if row.disabled_at is not None:
+            row.disabled_at = None
+            await ctx.db.commit()
+    else:
+        if row.disabled_at is None:
+            row.disabled_at = datetime.now(UTC)
+            await ctx.db.commit()
+    await ctx.db.refresh(row)
+    return _key_out(row)

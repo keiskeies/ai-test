@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func as sa_func
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,7 @@ from app.core.service import ensure_project_access, service
 from app.modules.iam import schemas
 from app.modules.iam.models import (
     DEFAULT_ORG_CODE,
+    PROJECT_GROUP_DENY_PREFIXES,
     CustomRole,
     Org,
     OrgMember,
@@ -24,6 +26,8 @@ from app.modules.iam.models import (
     ProjectMember,
     RoleTemplate,
     User,
+    UserGroup,
+    UserGroupMember,
 )
 from app.modules.iam.roles import BUILTIN_ROLES, match_perm, role_by_code
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
@@ -53,8 +57,68 @@ register(MEMBER_LIST_FILTER)
 
 
 def _project_scoped(perms: set[str]) -> set[str]:
-    """非系统管理员的项目权限集合一律不含 system:*（内置模板与将来自定义角色都适用）。"""
+    """非系统管理员的项目权限集合一律不含 system:*（内置模板与自定义角色都适用）。"""
     return perms | {PLATFORM_DENY}
+
+
+async def _project_group_perms(db: AsyncSession, user_id: str, project_id: str) -> set[str]:
+    """用户在项目用户组（type=PROJECT, scope_id=project_id）里的权限位并集（0130）。
+
+    防御性过滤：即便库里被手写进 system:/auth: 前缀也一律丢弃——项目组不允许承载
+    平台治理位（与 _project_scoped 的 -system:* 同一方向）。
+    """
+    rows = (await db.execute(
+        select(UserGroup.perms)
+        .join(UserGroupMember, UserGroupMember.group_id == UserGroup.id)
+        .where(UserGroup.type == "PROJECT", UserGroup.scope_id == project_id,
+               UserGroupMember.user_id == user_id)
+    )).scalars().all()
+    out: set[str] = set()
+    for perms in rows:
+        for p in perms or []:
+            if isinstance(p, str) and not p.startswith(PROJECT_GROUP_DENY_PREFIXES):
+                out.add(p)
+    return out
+
+
+async def project_group_perms_map(db: AsyncSession, user_id: str,
+                                  project_ids: list[str]) -> dict[str, set[str]]:
+    """一次查完用户在若干项目里的组权限并集（列表页避免 N+1）。"""
+    if not project_ids:
+        return {}
+    rows = (await db.execute(
+        select(UserGroup.scope_id, UserGroup.perms)
+        .join(UserGroupMember, UserGroupMember.group_id == UserGroup.id)
+        .where(UserGroup.type == "PROJECT", UserGroup.scope_id.in_(project_ids),
+               UserGroupMember.user_id == user_id)
+    )).all()
+    out: dict[str, set[str]] = {}
+    for pid, perms in rows:
+        bucket = out.setdefault(pid, set())
+        for p in perms or []:
+            if isinstance(p, str) and not p.startswith(PROJECT_GROUP_DENY_PREFIXES):
+                bucket.add(p)
+    return out
+
+
+async def project_group_refs(db: AsyncSession, project_id: str,
+                             user_ids: list[str]) -> dict[str, list[schemas.GroupRefOut]]:
+    """批量取若干成员在本项目内的 PROJECT 用户组标签（成员页列）。"""
+    if not user_ids:
+        return {}
+    rows = (await db.execute(
+        select(UserGroupMember.user_id, UserGroup.id, UserGroup.name,
+               UserGroup.type, UserGroup.scope_id, UserGroup.is_global)
+        .join(UserGroup, UserGroup.id == UserGroupMember.group_id)
+        .where(UserGroup.type == "PROJECT", UserGroup.scope_id == project_id,
+               UserGroupMember.user_id.in_(user_ids))
+        .order_by(UserGroup.name)
+    )).all()
+    out: dict[str, list[schemas.GroupRefOut]] = {}
+    for uid, gid, gname, gtype, gscope, gglobal in rows:
+        out.setdefault(uid, []).append(schemas.GroupRefOut(
+            id=gid, name=gname, type=gtype, scope_id=gscope, is_global=bool(gglobal)))
+    return out
 
 
 def forbidden() -> ApiError:
@@ -101,7 +165,9 @@ async def perms_for(db: AsyncSession, user: User, project_id: str | None) -> set
     perms = await _raw_perms_of(db, m.role_code)
     if perms is None:
         return set()
-    return _project_scoped(set(perms))
+    # 0130：项目用户组多组归属的权限并集（角色位 ∪ 组位，仍统一套 _project_scoped）。
+    group_perms = await _project_group_perms(db, user.id, project_id)
+    return _project_scoped(set(perms) | group_perms)
 
 
 def require_perm(patterns: set[str], perm: str) -> None:
@@ -291,6 +357,12 @@ async def _patterns_map(db: AsyncSession, user: User, ids: list[str]) -> dict[st
         for pid, code, _perms in rows:
             if code in cmap:
                 out[pid] = sorted(_project_scoped(set(cmap[code])))
+    # 0130：项目用户组多组归属并入（组位 ∪ 角色位）。
+    gmap = await project_group_perms_map(db, user.id, ids)
+    for pid, gperms in gmap.items():
+        if pid in out and gperms:
+            base = set(out[pid]) - {PLATFORM_DENY}
+            out[pid] = sorted(_project_scoped(base | gperms))
     return out
 
 def role_of(perms: set[str]) -> str | None:
@@ -301,7 +373,7 @@ async def list_members(db: AsyncSession, user: User, project_id: str,
                        adv_filter: str | None = None) -> list[schemas.MemberOut]:
     await ensure_member(db, user, project_id)
     stmt = (
-        select(ProjectMember, User.account, User.name)
+        select(ProjectMember, User.account, User.name, User.email, User.phone)
         .join(User, User.id == ProjectMember.user_id)
         .where(ProjectMember.project_id == project_id)
     )
@@ -309,9 +381,15 @@ async def list_members(db: AsyncSession, user: User, project_id: str,
     # 空条件 = 常真，等价于没传。
     stmt = stmt.where(MEMBER_LIST_FILTER.parse(adv_filter))
     rows = (await db.execute(stmt)).all()
+    uid_list = [m.user_id for m, _acc, _nm, _em, _ph in rows]
+    gmap = await project_group_refs(db, project_id, uid_list)
     return [
-        schemas.MemberOut(id=m.id, project_id=m.project_id, user_id=m.user_id, role_code=m.role_code, account=acc, name=nm)
-        for m, acc, nm in rows
+        schemas.MemberOut(id=m.id, project_id=m.project_id, user_id=m.user_id,
+                          role_code=m.role_code, account=acc, name=nm, email=email,
+                          phone=phone,
+                          group_ids=[g.id for g in gmap.get(m.user_id, [])],
+                          groups=gmap.get(m.user_id, []))
+        for m, acc, nm, email, phone in rows
     ]
 
 
@@ -347,6 +425,27 @@ async def _require_another_admin(db: AsyncSession, project_id: str, except_user_
             {"project_id": project_id, "user_id": except_user_id},
         )
 
+async def _set_member_project_groups(db: AsyncSession, project_id: str, user_id: str,
+                                     group_ids: list[str]) -> None:
+    """替换成员在本项目 PROJECT 用户组内的归属（其余项目的组关系不动）。"""
+    proj_groups = (await db.execute(select(UserGroup).where(
+        UserGroup.type == "PROJECT", UserGroup.scope_id == project_id))).scalars().all()
+    by_id = {g.id: g for g in proj_groups}
+    unknown = [gid for gid in group_ids if gid not in by_id]
+    if unknown:
+        raise ApiError("not_found", "项目用户组不存在", 404, {"group_ids": unknown})
+    wanted = set(group_ids)
+    cur = (await db.execute(select(UserGroupMember).where(
+        UserGroupMember.user_id == user_id,
+        UserGroupMember.group_id.in_(list(by_id.keys()))))).scalars().all() if by_id else []
+    have = {m.group_id for m in cur}
+    for m in cur:
+        if m.group_id not in wanted:
+            await db.delete(m)
+    for gid in wanted - have:
+        db.add(UserGroupMember(group_id=gid, user_id=user_id))
+
+
 async def set_member(db: AsyncSession, user: User, project_id: str, member_user_id: str,
                      payload: schemas.MemberIn) -> schemas.MemberOut:
     _, _, perms = await ensure_member(db, user, project_id)
@@ -372,9 +471,15 @@ async def set_member(db: AsyncSession, user: User, project_id: str, member_user_
         if m.role_code == "PROJECT_ADMIN" and payload.role_code != "PROJECT_ADMIN":
             await _require_another_admin(db, project_id, member_user_id, exempt_system_admin=True)
         m.role_code = payload.role_code
+    await db.flush()
+    if payload.group_ids is not None:
+        await _set_member_project_groups(db, project_id, member_user_id, payload.group_ids)
     await db.commit()
+    gmap = await project_group_refs(db, project_id, [member_user_id])
+    groups = gmap.get(member_user_id, [])
     return schemas.MemberOut(id=m.id, project_id=m.project_id, user_id=m.user_id, role_code=m.role_code,
-                             account=target.account, name=target.name)
+                             account=target.account, name=target.name, email=target.email,
+                             phone=target.phone, group_ids=[g.id for g in groups], groups=groups)
 
 
 async def remove_member(db: AsyncSession, user: User, project_id: str, member_user_id: str) -> None:
@@ -391,6 +496,11 @@ async def remove_member(db: AsyncSession, user: User, project_id: str, member_us
         raise ApiError("not_found", "该用户不是项目成员", 404)
     if m.role_code == "PROJECT_ADMIN":
         await _require_another_admin(db, project_id, member_user_id, exempt_system_admin=True)
+    # 0130：移出项目时清掉其在本项目 PROJECT 组里的归属（组不是第二套成员制）。
+    await db.execute(sa_delete(UserGroupMember).where(
+        UserGroupMember.user_id == member_user_id,
+        UserGroupMember.group_id.in_(select(UserGroup.id).where(
+            UserGroup.type == "PROJECT", UserGroup.scope_id == project_id))))
     await db.delete(m)
     await db.commit()
 
@@ -408,7 +518,8 @@ async def perms_for_user(db: AsyncSession, user_id: str, is_admin: bool, project
     if m is None:
         return None
     perms = await _raw_perms_of(db, m.role_code)
-    return _project_scoped(set(perms or []))
+    group_perms = await _project_group_perms(db, user_id, project_id)
+    return _project_scoped(set(perms or []) | group_perms)
 
 
 @service(

@@ -236,6 +236,140 @@ class LicenseOut(BaseModel):
     expires_at: str | None = None
     features: dict[str, bool] = {}
     note: str
+    # 0130：授权管理扩展字段（只增不改——老字段语义与社区版回退值保持原样）。
+    status: str | None = None
+    valid: bool | None = None
+    corporation: str | None = None
+    product: str | None = None
+    license_version: str | None = None
+    serial_no: str | None = None
+    count: int | None = None
+    remark: str | None = None
+    errors: list[str] = []
+    has_license: bool = False
+    updated_at: str | None = None
+    updated_by: str | None = None
+
+
+class LicenseValidateIn(BaseModel):
+    # 支持原始 JSON 或 Base64(JSON)；上限 200K 字符（授权体是纯文本元数据，不会更大）。
+    license_code: str = Field(min_length=1, max_length=200_000)
+
+
+class LicenseValidateOut(BaseModel):
+    valid: bool
+    errors: list[str] = []
+    edition: str | None = None
+    corporation: str | None = None
+    product: str | None = None
+    license_version: str | None = None
+    serial_no: str | None = None
+    expires_at: str | None = None
+    expired: bool = False
+    count: int | None = None
+    remark: str | None = None
+    features: dict[str, bool] = {}
+    status: str = "invalid"
+
+
+class LicenseUpdateIn(LicenseValidateIn):
+    pass
+
+
+# ══════════ 模块开关 / 显示品牌 / 全局邮件（对齐 MS 系统参数设置）══════════
+class SystemModulesIn(BaseModel):
+    pass
+
+
+class SystemModulesUpdateIn(BaseModel):
+    # 只提交要改的模块开关；未知模块键 422，不静默忽略。
+    modules: dict[str, bool]
+
+
+class SystemModulesOut(BaseModel):
+    modules: dict[str, bool] = {}
+    updated_at: str | None = None
+
+
+class SystemDisplayIn(BaseModel):
+    pass
+
+
+class SystemDisplayUpdateIn(BaseModel):
+    logo: str | None = Field(default=None, max_length=2000)
+    sys_title: str | None = Field(default=None, max_length=100)
+    login_image: str | None = Field(default=None, max_length=2000)
+    login_logo: str | None = Field(default=None, max_length=2000)
+    login_title: str | None = Field(default=None, max_length=100)
+    page_title: str | None = Field(default=None, max_length=100)
+    theme_style: str | None = Field(default=None, pattern="^(theme-default|theme-light|theme-customize)$")
+    theme_color: str | None = Field(default=None, pattern="^(#[0-9a-fA-F]{6})?$")
+    css: str | None = Field(default=None, max_length=20_000)
+
+
+class SystemDisplayOut(BaseModel):
+    logo: str = ""
+    sys_title: str = ""
+    login_image: str = ""
+    login_logo: str = ""
+    login_title: str = ""
+    page_title: str = ""
+    theme_style: str = "theme-default"
+    theme_color: str = ""
+    css: str = ""
+    updated_at: str | None = None
+
+
+class SmtpConfigIn(BaseModel):
+    pass
+
+
+class SmtpConfigUpdateIn(BaseModel):
+    host: str | None = Field(default=None, max_length=255)
+    # HTTP 包装层会把默认值重新灌回 model_fields_set，无法区分「没传」与「显式 null」：
+    # 一律按值判定，None = 保留原值（端口不提供单独清除语义，改为重配新端口）。
+    port: int | None = Field(default=None, ge=1, le=65535)
+    account: str | None = Field(default=None, max_length=255)
+    # 口令三态：None = 保留原值；"" = 清除；非空 = Fernet 加密落库。永不回显。
+    password: str | None = Field(default=None, max_length=500)
+    from_addr: str | None = Field(default=None, max_length=255)
+    recipient: str | None = Field(default=None, max_length=1000)
+    ssl: bool | None = None
+    tls: bool | None = None
+
+
+class SmtpConfigOut(BaseModel):
+    host: str = ""
+    port: int | None = None
+    account: str = ""
+    has_password: bool = False
+    password_hint: str | None = None
+    from_addr: str = ""
+    recipient: str = ""
+    ssl: bool = False
+    tls: bool = False
+    updated_at: str | None = None
+
+
+class SmtpTestIn(BaseModel):
+    """测试连接/测试发信：只覆盖本次传入的字段，其余取已存配置；结果不落库。"""
+
+    host: str | None = Field(default=None, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    account: str | None = Field(default=None, max_length=255)
+    password: str | None = Field(default=None, max_length=500)
+    from_addr: str | None = Field(default=None, max_length=255)
+    recipient: str | None = Field(default=None, max_length=1000)
+    ssl: bool | None = None
+    tls: bool | None = None
+    # True = 连上并登录后再发一封测试邮件；False = 只验证连接与登录。
+    send_test: bool = True
+
+
+class SmtpTestOut(BaseModel):
+    ok: bool
+    message: str
+    sent_to: str | None = None
 
 
 # ══════════ 系统参数 ══════════

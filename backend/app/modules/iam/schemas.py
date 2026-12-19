@@ -17,6 +17,8 @@ class UserOut(BaseModel):
     account: str
     name: str
     email: str | None = None
+    # 0130：手机号（设计 §3.4 P1 的 users.phone 一直有列，出参此前没吐）。
+    phone: str | None = None
     is_system_admin: bool = False
     status: str = "active"
     # D691（缺口 S5）：用户来源（0116 认证源四列之一）。词表 local/ldap/cas/oidc/oauth2
@@ -48,6 +50,8 @@ class UserCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=8, max_length=128)
     email: str | None = None
+    # 0130：手机号（P1 用户管理字段补齐；可空）。
+    phone: str | None = Field(default=None, max_length=32)
     is_system_admin: bool = False
 
 
@@ -67,12 +71,51 @@ class UserUpdateIn(BaseModel):
     user_id: str
     name: str | None = Field(default=None, min_length=1, max_length=128)
     email: str | None = None
+    # 0130：phone=None 保持原值；phone="" 清除；非空写入（与 email 的既有口径一致）。
+    phone: str | None = Field(default=None, max_length=32)
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class PasswordChangeIn(BaseModel):
     old_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+# ── 0130 用户删除 / 用户组分配 ───────────────────────────────────────────────
+class UserDeleteIn(BaseModel):
+    user_id: str
+
+
+class UserGroupsIn(BaseModel):
+    user_id: str
+
+
+class UserGroupsSetIn(BaseModel):
+    user_id: str
+    group_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class UserGroupsOut(BaseModel):
+    user_id: str
+    group_ids: list[str] = Field(default_factory=list)
+    items: list[GroupRefOut] = Field(default_factory=list)
+
+
+class UserGroupsBatchAddIn(BaseModel):
+    user_ids: list[str] = Field(min_length=1, max_length=200)
+    group_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class UserGroupsBatchFailure(BaseModel):
+    user_id: str
+    group_id: str
+    reason: str
+
+
+class UserGroupsBatchOut(BaseModel):
+    added: int = 0
+    skipped: int = 0
+    failures: list[UserGroupsBatchFailure] = Field(default_factory=list)
 
 
 class RoleTemplateListIn(BaseModel):
@@ -234,6 +277,18 @@ class ProjectOut(BaseModel):
 
 class MemberIn(BaseModel):
     role_code: str = Field(min_length=1, max_length=32)
+    # 0130：项目用户组多组归属（可选；None = 不改组归属，[] = 清空本项目内组归属）。
+    group_ids: list[str] | None = Field(default=None, max_length=100)
+
+
+class GroupRefOut(BaseModel):
+    """用户组引用（成员行内嵌的组标签：id/名称/类型/作用域）。"""
+
+    id: str
+    name: str
+    type: str
+    scope_id: str | None = None
+    is_global: bool = False
 
 
 class MemberOut(BaseModel):
@@ -243,6 +298,11 @@ class MemberOut(BaseModel):
     role_code: str
     account: str | None = None
     name: str | None = None
+    # 0130：成员页补齐 ID/邮箱/电话/项目用户组标签（对齐 MS Member.vue 列）。
+    email: str | None = None
+    phone: str | None = None
+    group_ids: list[str] = Field(default_factory=list)
+    groups: list[GroupRefOut] = Field(default_factory=list)
 
 
 class RoleOut(BaseModel):
@@ -332,3 +392,19 @@ class LoginOptionsOut(BaseModel):
     """登录页可用 SSO 入口清单（公开，无需鉴权）。entries 空 = 只显示本地登录。"""
 
     entries: list[LoginOptionItem] = Field(default_factory=list)
+
+
+class AuthProviderTestConnectIn(BaseModel):
+    """0130：认证源测试连接（可携带未保存的 config 覆盖；敏感键可传明文或打码占位）。"""
+
+    provider_type: str = Field(min_length=1, max_length=16)
+    config: dict[str, Any] | None = None
+
+
+class AuthProviderTestLoginIn(BaseModel):
+    """0130：认证源测试登录（用适配器 authenticate；占位适配器如实返回未通过）。"""
+
+    provider_type: str = Field(min_length=1, max_length=16)
+    account: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    config: dict[str, Any] | None = None

@@ -21,11 +21,14 @@ from app.core.db import new_id
 from app.core.errors import ApiError
 from app.core.service import service
 from app.modules.iam import workspace_schemas as schemas
+from app.modules.iam.access import workspace_caps, workspace_role
 from app.modules.iam.models import (
     WORKSPACE_ROLES,
     Org,
     Project,
     User,
+    UserGroup,
+    UserGroupMember,
     Workspace,
     WorkspaceMember,
     WorkspaceQuota,
@@ -75,7 +78,7 @@ async def _require_read(db: AsyncSession, ctx, workspace_id: str) -> Workspace:
 
 
 async def _require_admin(db: AsyncSession, ctx, workspace_id: str) -> Workspace:
-    """系统管理员或该空间 WORKSPACE_ADMIN 才能管理。"""
+    """系统管理员或该空间 WORKSPACE_ADMIN 才能管理（保留旧调用口径）。"""
     ws = await _workspace(db, workspace_id)
     if ctx.is_system_admin:
         return ws
@@ -83,6 +86,65 @@ async def _require_admin(db: AsyncSession, ctx, workspace_id: str) -> Workspace:
     if m is None or m.role_code != "WORKSPACE_ADMIN":
         raise _forbidden()
     return ws
+
+
+async def _require_cap(db: AsyncSession, ctx, workspace_id: str, cap: str) -> Workspace:
+    """系统管理员 / 空间管理员 / 持该 WORKSPACE 用户组 cap 的空间成员（0130）。"""
+    ws = await _workspace(db, workspace_id)
+    if ctx.is_system_admin:
+        return ws
+    role = await workspace_role(db, ws.id, ctx.user_id)
+    if role is None:
+        raise _forbidden()
+    if role == "WORKSPACE_ADMIN":
+        return ws
+    caps = await workspace_caps(db, ctx, ws.id) or set()
+    if cap not in caps:
+        raise _forbidden()
+    return ws
+
+
+async def _member_groups(db: AsyncSession, workspace_id: str,
+                         user_ids: list[str]) -> dict[str, list[schemas.GroupRefOut]]:
+    """批量取成员的用户组标签：SYSTEM 组 + 本空间 WORKSPACE 组。"""
+    if not user_ids:
+        return {}
+    rows = (await db.execute(
+        select(UserGroupMember.user_id, UserGroup.id, UserGroup.name,
+               UserGroup.type, UserGroup.scope_id, UserGroup.is_global)
+        .join(UserGroup, UserGroup.id == UserGroupMember.group_id)
+        .where(UserGroupMember.user_id.in_(user_ids),
+               ((UserGroup.type == "WORKSPACE") & (UserGroup.scope_id == workspace_id))
+               | (UserGroup.type == "SYSTEM"))
+        .order_by(UserGroup.name)
+    )).all()
+    out: dict[str, list[schemas.GroupRefOut]] = {}
+    for uid, gid, gname, gtype, gscope, gglobal in rows:
+        out.setdefault(uid, []).append(schemas.GroupRefOut(
+            id=gid, name=gname, type=gtype, scope_id=gscope, is_global=bool(gglobal)))
+    return out
+
+
+async def _set_workspace_member_groups(db: AsyncSession, workspace_id: str, user_id: str,
+                                       group_ids: list[str]) -> None:
+    """替换成员在本空间 WORKSPACE 用户组里的归属（只动本空间的组，不碰 SYSTEM/项目组）。"""
+    groups = (await db.execute(select(UserGroup).where(
+        UserGroup.type == "WORKSPACE",
+        UserGroup.scope_id == workspace_id))).scalars().all()
+    by_id = {g.id: g for g in groups}
+    unknown = [gid for gid in group_ids if gid not in by_id]
+    if unknown:
+        raise ApiError("not_found", "本工作空间的用户组不存在", 404, {"group_ids": unknown})
+    wanted = set(group_ids)
+    cur = (await db.execute(select(UserGroupMember).where(
+        UserGroupMember.user_id == user_id,
+        UserGroupMember.group_id.in_(list(by_id.keys()))))).scalars().all() if by_id else []
+    have = {m.group_id for m in cur}
+    for m in cur:
+        if m.group_id not in wanted:
+            await db.delete(m)
+    for gid in wanted - have:
+        db.add(UserGroupMember(group_id=gid, user_id=user_id))
 
 
 async def _ws_counts(db: AsyncSession, workspace_id: str) -> tuple[int, int]:
@@ -214,7 +276,7 @@ async def workspace_create(payload: schemas.WorkspaceIn, ctx) -> dict:
 async def workspace_update(payload: schemas.WorkspaceUpdateIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
-    ws = await _require_admin(db, ctx, payload.workspace_id)
+    ws = await _require_cap(db, ctx, payload.workspace_id, "system:workspace:update")
     if payload.name != ws.name:
         dup = (await db.execute(select(Workspace.id).where(
             Workspace.org_id == ws.org_id, Workspace.name == payload.name,
@@ -262,32 +324,59 @@ async def workspace_member_list(payload: schemas.WorkspaceMemberListIn, ctx) -> 
     db = ctx.db
     ws = await _require_read(db, ctx, payload.workspace_id)
     rows = (await db.execute(
-        select(WorkspaceMember, User.account, User.name)
+        select(WorkspaceMember, User.account, User.name, User.email, User.phone)
         .join(User, User.id == WorkspaceMember.user_id)
         .where(WorkspaceMember.workspace_id == ws.id)
         .order_by(WorkspaceMember.created_at, WorkspaceMember.id)
     )).all()
-    return {"items": [schemas.WorkspaceMemberOut(
+    gmap = await _member_groups(db, ws.id, [m.user_id for m, *_rest in rows])
+    items = []
+    for m, account, name, email, phone in rows:
+        groups = gmap.get(m.user_id, [])
+        items.append(schemas.WorkspaceMemberOut(
+            id=m.id, workspace_id=m.workspace_id, user_id=m.user_id, role_code=m.role_code,
+            account=account, name=name, email=email, phone=phone,
+            group_ids=[g.id for g in groups], groups=groups).model_dump())
+    return {"items": items}
+
+
+async def _member_out_with_groups(db: AsyncSession, ws_id: str, m: WorkspaceMember,
+                                  target: User, quota_warning: str | None = None) -> dict:
+    gmap = await _member_groups(db, ws_id, [target.id])
+    groups = gmap.get(target.id, [])
+    return schemas.WorkspaceMemberOut(
         id=m.id, workspace_id=m.workspace_id, user_id=m.user_id, role_code=m.role_code,
-        account=account, name=name).model_dump() for m, account, name in rows]}
+        account=target.account, name=target.name, email=target.email, phone=target.phone,
+        group_ids=[g.id for g in groups], groups=groups,
+        quota_warning=quota_warning).model_dump()
 
 
 @service(
     perm="system:workspace:member:manage", effect="write", name="workspace_member_set",
-    description="添加/调整工作空间成员角色（系统管理员或该空间管理员）",
+    description="添加/调整工作空间成员角色与组归属（系统管理员或该空间管理员/持成员管理位）",
     http={"method": "POST", "path": "/system/workspaces/members/set", "tags": ["system"]},
     tool=False, dynamic_perm=True,
 )
 async def workspace_member_set(payload: schemas.WorkspaceMemberSetIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
-    ws = await _require_admin(db, ctx, payload.workspace_id)
+    ws = await _require_cap(db, ctx, payload.workspace_id,
+                            "system:workspace:member:manage")
     target = (await db.execute(
         select(User).where(User.account == payload.account))).scalar_one_or_none()
     if target is None:
         raise ApiError("not_found", "用户不存在", 404, {"account": payload.account})
     if payload.role_code not in WORKSPACE_ROLES:
         raise ApiError("bad_request", "工作空间角色不合法", 400, {"role_code": payload.role_code})
+    if payload.group_ids is not None:
+        # 先校验组归属合法性：非法组在任何写入之前拒绝（不留半截状态）。
+        allowed = set((await db.execute(select(UserGroup.id).where(
+            UserGroup.type == "WORKSPACE",
+            UserGroup.scope_id == ws.id))).scalars().all())
+        unknown = [gid for gid in payload.group_ids if gid not in allowed]
+        if unknown:
+            raise ApiError("not_found", "本工作空间的用户组不存在", 404,
+                           {"group_ids": unknown})
     m = await _member(db, ws.id, target.id)
     warning: str | None = None
     if m is None:
@@ -303,10 +392,11 @@ async def workspace_member_set(payload: schemas.WorkspaceMemberSetIn, ctx) -> di
             if await _admin_count(db, ws.id) <= 1:
                 raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
         m.role_code = payload.role_code
+    await db.flush()
+    if payload.group_ids is not None:
+        await _set_workspace_member_groups(db, ws.id, target.id, payload.group_ids)
     await db.commit()
-    return schemas.WorkspaceMemberOut(
-        id=m.id, workspace_id=m.workspace_id, user_id=m.user_id, role_code=m.role_code,
-        account=target.account, name=target.name, quota_warning=warning).model_dump()
+    return await _member_out_with_groups(db, ws.id, m, target, warning)
 
 
 @service(
@@ -318,15 +408,136 @@ async def workspace_member_set(payload: schemas.WorkspaceMemberSetIn, ctx) -> di
 async def workspace_member_remove(payload: schemas.WorkspaceMemberRemoveIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
-    ws = await _require_admin(db, ctx, payload.workspace_id)
+    ws = await _require_cap(db, ctx, payload.workspace_id,
+                            "system:workspace:member:manage")
     m = await _member(db, ws.id, payload.user_id)
     if m is None:
         raise ApiError("not_found", "该用户不是工作空间成员", 404)
     if m.role_code == "WORKSPACE_ADMIN" and await _admin_count(db, ws.id) <= 1:
         raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
+    # 0130：移出空间时清掉其在本空间 WORKSPACE 用户组里的归属。
+    await db.execute(sa_delete(UserGroupMember).where(
+        UserGroupMember.user_id == payload.user_id,
+        UserGroupMember.group_id.in_(select(UserGroup.id).where(
+            UserGroup.type == "WORKSPACE", UserGroup.scope_id == ws.id))))
     await db.delete(m)
     await db.commit()
     return {"ok": True}
+
+
+@service(
+    perm="system:workspace:member:manage", effect="write", name="workspace_member_batch_set",
+    description="批量添加/调整空间成员角色（一次事务；未知账号逐条报失败，成员数配额整批核验）",
+    http={"method": "POST", "path": "/system/workspaces/members/batch-set",
+          "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_batch_set(payload: schemas.WorkspaceMemberBatchSetIn,
+                                     ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_cap(db, ctx, payload.workspace_id,
+                            "system:workspace:member:manage")
+    if payload.role_code not in WORKSPACE_ROLES:
+        raise ApiError("bad_request", "工作空间角色不合法", 400, {"role_code": payload.role_code})
+    if payload.group_ids is not None:
+        allowed = set((await db.execute(select(UserGroup.id).where(
+            UserGroup.type == "WORKSPACE",
+            UserGroup.scope_id == ws.id))).scalars().all())
+        unknown_groups = [gid for gid in payload.group_ids if gid not in allowed]
+        if unknown_groups:
+            raise ApiError("not_found", "本工作空间的用户组不存在", 404,
+                           {"group_ids": unknown_groups})
+    accounts = list(dict.fromkeys(a.strip() for a in payload.accounts if a.strip()))
+    failures: list[schemas.WorkspaceMemberBatchFailure] = []
+    if not accounts:
+        raise ApiError("bad_request", "账号列表不能为空", 400)
+    users = {u.account: u for u in (await db.execute(
+        select(User).where(User.account.in_(accounts)))).scalars().all()}
+    members = {m.user_id: m for m in (await db.execute(
+        select(WorkspaceMember).where(WorkspaceMember.workspace_id == ws.id))).scalars().all()}
+    planned: list[tuple[User, WorkspaceMember | None]] = []
+    for acc in accounts:
+        u = users.get(acc)
+        if u is None:
+            failures.append(schemas.WorkspaceMemberBatchFailure(
+                account=acc, reason="用户不存在，已跳过"))
+            continue
+        planned.append((u, members.get(u.id)))
+    new_count = sum(1 for _u, m in planned if m is None)
+    admin_after = sum(1 for m in members.values() if m.role_code == "WORKSPACE_ADMIN")
+    admin_after += sum(1 for _u, m in planned
+                       if m is None and payload.role_code == "WORKSPACE_ADMIN")
+    admin_after -= sum(1 for _u, m in planned
+                       if m is not None and m.role_code == "WORKSPACE_ADMIN"
+                       and payload.role_code != "WORKSPACE_ADMIN")
+    if admin_after <= 0:
+        raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
+    warning: str | None = None
+    if new_count:
+        check = await check_quota(db, workspace_id=ws.id, kind="member", adding=new_count)
+        warning = check.warning
+    created = updated = 0
+    items: list[dict] = []
+    for u, m in planned:
+        if m is None:
+            m = WorkspaceMember(workspace_id=ws.id, user_id=u.id,
+                                role_code=payload.role_code)
+            db.add(m)
+            created += 1
+        else:
+            m.role_code = payload.role_code
+            updated += 1
+        await db.flush()
+        if payload.group_ids is not None:
+            await _set_workspace_member_groups(db, ws.id, u.id, payload.group_ids)
+            await db.flush()
+        items.append(await _member_out_with_groups(db, ws.id, m, u, warning))
+    await db.commit()
+    return {"items": items, "created": created, "updated": updated,
+            "failures": [f.model_dump() for f in failures], "quota_warning": warning}
+
+
+@service(
+    perm="system:workspace:member:manage", effect="destructive",
+    name="workspace_member_batch_remove",
+    description="批量移出工作空间成员（一次事务；不存在的记为 not_member；最后一名管理员保护）",
+    http={"method": "POST", "path": "/system/workspaces/members/batch-remove",
+          "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_batch_remove(payload: schemas.WorkspaceMemberBatchRemoveIn,
+                                        ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_cap(db, ctx, payload.workspace_id,
+                            "system:workspace:member:manage")
+    uids = list(dict.fromkeys(payload.user_ids))
+    rows = (await db.execute(select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == ws.id,
+        WorkspaceMember.user_id.in_(uids)))).scalars().all()
+    found = {m.user_id: m for m in rows}
+    remain_admins = int((await db.execute(select(func.count(WorkspaceMember.id)).where(
+        WorkspaceMember.workspace_id == ws.id,
+        WorkspaceMember.role_code == "WORKSPACE_ADMIN"))).scalar_one())
+    remain_admins -= sum(1 for m in rows if m.role_code == "WORKSPACE_ADMIN")
+    if remain_admins <= 0 and any(m.role_code == "WORKSPACE_ADMIN" for m in rows):
+        raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
+    removed: list[str] = []
+    not_member: list[str] = []
+    for uid in uids:
+        m = found.get(uid)
+        if m is None:
+            not_member.append(uid)
+            continue
+        await db.execute(sa_delete(UserGroupMember).where(
+            UserGroupMember.user_id == uid,
+            UserGroupMember.group_id.in_(select(UserGroup.id).where(
+                UserGroup.type == "WORKSPACE", UserGroup.scope_id == ws.id))))
+        await db.delete(m)
+        removed.append(uid)
+    await db.commit()
+    return {"ok": True, "removed": removed, "not_member": not_member}
 
 
 @service(
@@ -357,7 +568,7 @@ async def workspace_project_list(payload: schemas.WorkspaceProjectListIn, ctx) -
 async def workspace_project_assign(payload: schemas.WorkspaceProjectAssignIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
-    ws = await _require_admin(db, ctx, payload.workspace_id)
+    ws = await _require_cap(db, ctx, payload.workspace_id, "system:workspace:update")
     proj = (await db.execute(
         select(Project).where(Project.id == payload.target_project_id))).scalar_one_or_none()
     if proj is None:
@@ -389,7 +600,7 @@ async def workspace_project_assign(payload: schemas.WorkspaceProjectAssignIn, ct
 async def workspace_project_unassign(payload: schemas.WorkspaceProjectAssignIn, ctx) -> dict:
     assert ctx.db is not None
     db = ctx.db
-    ws = await _require_admin(db, ctx, payload.workspace_id)
+    ws = await _require_cap(db, ctx, payload.workspace_id, "system:workspace:update")
     proj = (await db.execute(
         select(Project).where(Project.id == payload.target_project_id))).scalar_one_or_none()
     if proj is None or proj.workspace_id != ws.id:

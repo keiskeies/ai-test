@@ -13,16 +13,24 @@
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 from sqlalchemy import select
 
 from app.core.errors import ApiError
 from app.core.security import dec_key, enc_key, mask_key
 from app.core.service import service
 from app.modules.iam import schemas
-from app.modules.iam.auth_providers import AUTH_PROVIDER_REGISTRY
+from app.modules.iam.auth_providers import AUTH_PROVIDER_REGISTRY, get_provider
 from app.modules.iam.models import AuthProviderConfig
+
+# 测试连接出站超时（秒）：探测用户填的地址必须有界，避免请求线程被不可达主机挂住。
+PROBE_TIMEOUT_SECONDS = 5.0
+# LDAP 默认端口（IANA 标准：ldap 389 / ldaps 636）——配置未写端口时按协议默认连。
+LDAP_DEFAULT_PORTS = {"ldap": 389, "ldaps": 636}
 
 # D24 敏感键判定（与 notify/senders.py 同款词表）：键名（小写）含以下任一片段即「值需加密」。
 SENSITIVE_SUBSTRINGS = ("token", "secret", "password", "api_key", "apikey", "credential")
@@ -214,3 +222,140 @@ async def login_options(db) -> schemas.LoginOptionsOut:
             provider_type=r.provider_type, name=r.name, sort_order=r.sort_order)
             for r in rows]
     )
+
+
+# ── 0130：认证源测试连接 / 测试登录（不落库；不打真 HTTP 的适配器 stub 语义保持不变）──
+
+
+def _merge_probe_config(stored_raw: dict[str, Any], incoming: dict[str, Any] | None) -> dict[str, Any]:
+    """把已存配置（敏感值已加密）解成明文，再叠上本次传入的未保存覆盖值。
+
+    打码回显原样送回 = 视为未改（保留已存明文），与 merge_config_for_update 同口径。
+    """
+    masked = mask_config(stored_raw)
+    out: dict[str, Any] = {}
+    for k, v in stored_raw.items():
+        if is_sensitive_key(k) and isinstance(v, str) and v:
+            try:
+                out[k] = dec_key(v)
+            except ApiError:
+                out[k] = ""
+        else:
+            out[k] = v
+    for k, v in (incoming or {}).items():
+        if k in stored_raw and v == masked.get(k):
+            continue
+        out[k] = v
+    return out
+
+
+async def _probe_config(db, provider_type: str, incoming: dict[str, Any] | None) -> dict[str, Any]:
+    if provider_type not in AUTH_PROVIDER_REGISTRY:
+        raise ApiError("invalid_input", "未知的认证提供者类型", 422,
+                       {"provider_type": provider_type})
+    row = (await db.execute(select(AuthProviderConfig).where(
+        AuthProviderConfig.provider_type == provider_type))).scalar_one_or_none()
+    stored = (row.config or {}) if row is not None else {}
+    return _merge_probe_config(stored, incoming)
+
+
+async def _probe_tcp(host: str, port: int, timeout: float) -> None:
+    """TCP 连通性探测（单测可 monkeypatch 本函数；不发送任何 LDAP 协议报文）。"""
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    writer.close()
+    del reader
+    try:
+        await writer.wait_closed()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _probe_http(url: str, timeout: float) -> int:
+    """HTTP GET 探测（单测可 monkeypatch 本函数；不跟随重定向、不发送凭据）。"""
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        resp = await client.get(url)
+        return int(resp.status_code)
+
+
+def _ldap_target(config: dict[str, Any]) -> tuple[str, int]:
+    raw = str(config.get("url") or "").strip()
+    if not raw:
+        raise ApiError("invalid_input", "LDAP 配置缺少 url（如 ldap://host:389）", 422, {})
+    p = urlparse(raw)
+    scheme = (p.scheme or "").lower()
+    if scheme not in LDAP_DEFAULT_PORTS or not p.hostname:
+        raise ApiError("invalid_input", "LDAP url 必须是 ldap:// 或 ldaps:// 且带主机名", 422,
+                       {"url": raw})
+    try:
+        port = p.port or LDAP_DEFAULT_PORTS[scheme]
+    except ValueError as e:
+        raise ApiError("invalid_input", "LDAP url 端口不合法", 422, {"url": raw}) from e
+    return p.hostname, int(port)
+
+
+def _sso_url(provider_type: str, config: dict[str, Any]) -> str:
+    key = {"cas": "server_url", "oidc": "issuer", "oauth2": "authorize_url"}[provider_type]
+    raw = str(config.get(key) or config.get("url") or "").strip()
+    if not raw:
+        raise ApiError("invalid_input", f"{provider_type} 配置缺少 {key}", 422, {key: None})
+    p = urlparse(raw)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise ApiError("invalid_input", f"{key} 必须是 http(s) URL", 422, {key: raw})
+    return raw
+
+
+@service(
+    perm="system:auth:update", effect="write", name="auth_provider_test_connect",
+    description="测试认证源连接（可带未保存 config；LDAP 仅 TCP 连通性探测，CAS/OIDC/OAuth2 探测 HTTP）",
+    http={"method": "POST", "path": "/system/auth-providers/{provider_type}/test-connect",
+          "tags": ["system"]},
+    tool=False,
+)
+async def auth_provider_test_connect(payload: schemas.AuthProviderTestConnectIn,
+                                     ctx) -> dict:
+    ctx.require("system:auth:update")
+    assert ctx.db is not None
+    config = await _probe_config(ctx.db, payload.provider_type, payload.config)
+    if payload.provider_type == "ldap":
+        host, port = _ldap_target(config)
+        target = f"{host}:{port}"
+        try:
+            await _probe_tcp(host, port, PROBE_TIMEOUT_SECONDS)
+        except Exception as e:  # noqa: BLE001 —— 出站失败转成可读结果，不抛 500
+            return {"ok": False, "provider_type": "ldap", "target": target,
+                    "message": "连接失败：" + type(e).__name__ + "：" + str(e)[:200]}
+        return {"ok": True, "provider_type": "ldap", "target": target,
+                "message": "TCP 连接成功（仅验证主机端口可达，未执行 LDAP 绑定校验）"}
+    url = _sso_url(payload.provider_type, config)
+    try:
+        status = await _probe_http(url, PROBE_TIMEOUT_SECONDS)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "provider_type": payload.provider_type, "target": url,
+                "message": "连接失败：" + type(e).__name__ + "：" + str(e)[:200]}
+    ok = 200 <= status < 400
+    return {"ok": ok, "provider_type": payload.provider_type, "target": url,
+            "status": status,
+            "message": ("连接成功：HTTP " + str(status)) if ok
+                       else ("连接可达但返回异常状态：HTTP " + str(status))}
+
+
+@service(
+    perm="system:auth:update", effect="write", name="auth_provider_test_login",
+    description="测试认证源登录（调用适配器 authenticate；占位适配器如实返回未通过）",
+    http={"method": "POST", "path": "/system/auth-providers/{provider_type}/test-login",
+          "tags": ["system"]},
+    tool=False,
+)
+async def auth_provider_test_login(payload: schemas.AuthProviderTestLoginIn, ctx) -> dict:
+    ctx.require("system:auth:update")
+    assert ctx.db is not None
+    config = await _probe_config(ctx.db, payload.provider_type, payload.config)
+    adapter = get_provider(payload.provider_type, config)
+    result = await adapter.authenticate(payload.account, payload.password)
+    if result is None:
+        return {"ok": False, "provider_type": payload.provider_type, "user": None,
+                "message": "认证未通过（当前认证源适配器为占位实现或凭据不正确，未接真实认证服务器）"}
+    return {"ok": True, "provider_type": payload.provider_type,
+            "user": {"external_id": result.external_id, "name": result.name,
+                     "email": result.email},
+            "message": "认证成功"}

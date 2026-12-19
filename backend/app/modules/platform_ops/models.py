@@ -12,7 +12,7 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -87,10 +87,42 @@ class Plugin(ProjectScopedMixin, TimestampMixin, Base):
 
 
 class SystemParameter(TimestampMixin, Base):
-    """平台级基础参数（站点/监控/浏览器网格/帮助文档），不保存任何密钥。"""
+    """平台级基础参数（站点/监控/浏览器网格/帮助文档），不保存任何密钥。
+
+    0130 起同一个 kv 表还承载三个 JSON 配置块（词表见 services 的 *_PARAM_KEY）：
+    `system_modules`（模块开关）、`system_display`（显示品牌，含 CSS 原文）、
+    `smtp_config`（全局邮件，口令走 Fernet 密文 `password_enc`，不存明文）。
+    """
 
     __tablename__ = "system_parameter"
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class SystemLicense(TimestampMixin, Base):
+    """授权码存储（对齐 MS License.java，本地只校验结构与有效期）。
+
+    全表最多一行（id 恒为 "current"）：没有行 = 从未上传过授权，按社区版口径读。
+    `license_code` 存上传的原文（JSON 或 Base64 JSON），`valid` 是上次保存/校验的结论；
+    是否过期在读取时按 `expires_at` 现算，不把「保存时有效」冒充成「永远有效」。
+    """
+
+    __tablename__ = "system_license"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    license_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    edition: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    corporation: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    product: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    license_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    serial_no: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    remark: Mapped[str | None] = mapped_column(Text, nullable=True)
+    features: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    errors: Mapped[list | None] = mapped_column(JSON, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

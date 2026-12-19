@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, UtcDateTime, new_id
@@ -116,6 +116,50 @@ class WorkspaceQuota(TimestampMixin, Base):
     limits: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     enabled_modules: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     hard_enforce: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 0130（对齐 MS Quota.java）：并发/压测时长/VUM 上限与资源池绑定。新列全部可空，
+    # 存量行为 NULL = 当时没配过（按未设/不限读，不编默认数字）。
+    max_threads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    vum_total: Mapped[float | None] = mapped_column(Float, nullable=True)
+    vum_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # True = 使用平台默认（偏离值清空，生效值回落 system_parameter 默认）；None/False = 有偏离配置。
+    use_default: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # 资源池 id 逗号分隔串（对齐 MS resourcePool 字段；空/None = 不绑定）。
+    resource_pool: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+
+
+class ProjectQuota(TimestampMixin, Base):
+    """项目级配额（0130；对齐 MS Quota projectId 维度）：一枚项目最多一行。"""
+
+    __tablename__ = "project_quota"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    limits: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    enabled_modules: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    max_threads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    vum_total: Mapped[float | None] = mapped_column(Float, nullable=True)
+    vum_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+    use_default: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    resource_pool: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class ProjectQuotaDefault(TimestampMixin, Base):
+    """工作空间下的项目默认配额（0130；对齐 MS 项目默认配额 prefix+workspaceId）。"""
+
+    __tablename__ = "project_quota_default"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    limits: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    enabled_modules: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    max_threads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    vum_total: Mapped[float | None] = mapped_column(Float, nullable=True)
+    resource_pool: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
@@ -247,6 +291,8 @@ class UserApiKey(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    # 0130：临时禁用位（NULL = 启用；非 NULL = 禁用，可再启用；revoked_at 是永久吊销不可逆）。
+    disabled_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class OrgUserGroup(TimestampMixin, Base):
@@ -279,3 +325,60 @@ class OrgUserGroupMember(TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     group_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+
+
+# ── 0130 用户组（对齐 MS Group.java / UserGroup.java / GroupPermission）──────────
+GROUP_TYPES: tuple[str, ...] = ("SYSTEM", "WORKSPACE", "PROJECT")
+
+# 工作空间级用户组可承载的管理位（白名单，schema 层 Literal 与此逐字一致）。
+# 只决定「谁能在本空间做什么」；不放宽项目数据权限（项目可见性仍是 project_member）。
+WORKSPACE_GROUP_PERMS: tuple[str, ...] = (
+    "system:workspace:read",
+    "system:workspace:update",
+    "system:workspace:member:manage",
+    "system:workspace:quota:manage",
+    "system:workspace:audit:read",
+)
+
+# 项目级用户组不允许授予的前缀：system:*（平台治理位，项目角色一律 -system:* 拒绝）
+# 与 auth:*（自助位），以及通配符 "*"（一票全权，MS 项目组权限树只给具体菜单/操作位）。
+PROJECT_GROUP_DENY_PREFIXES: tuple[str, ...] = ("system:", "auth:")
+
+
+class UserGroup(TimestampMixin, Base):
+    """系统/工作空间/项目三类用户组（0130）。
+
+    - type ∈ GROUP_TYPES；SYSTEM 组 scope_id 为空（全局）；WORKSPACE/PROJECT 组 scope_id
+      分别为 workspace_id / project_id。
+    - perms 是权限位字符串数组：SYSTEM 组存平台权限位（当前仅登记，平台 perms 解析器由
+      core/service.py 收口，见交付报告 NEEDS SHARED）；WORKSPACE 组限于
+      WORKSPACE_GROUP_PERMS；PROJECT 组限于非 system:/auth: 的具体项目权限位（并入
+      project_services.perms_for，能力取并集）。
+    - 名称在同一 (type, scope_id) 内唯一由服务层保证（scope_id 可空，DB 唯一约束在
+      MySQL 上不约束 NULL，故不建 DB 唯一约束）。
+    - is_global=True 是受保护组（MS「全局」开关）：不允许删除。
+    """
+
+    __tablename__ = "user_group"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    scope_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    is_global: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    perms: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class UserGroupMember(TimestampMixin, Base):
+    """用户组成员（0130）。PROJECT 组要求目标已是项目成员，WORKSPACE 组要求已是空间成员。"""
+
+    __tablename__ = "user_group_member"
+    __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_user_group_member"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    group_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    # MS UserGroup.userId 的 sourceId：成员来源（如同步/手工/组织），可空 = 未记录来源。
+    source_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

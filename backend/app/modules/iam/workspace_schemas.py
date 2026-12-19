@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.modules.iam.schemas import GroupRefOut
+
 # 逐字等于 iam.models.WORKSPACE_ROLES（测试钉死两边一致）。
 WorkspaceRole = Literal["WORKSPACE_ADMIN", "WORKSPACE_MEMBER"]
 
@@ -65,6 +67,11 @@ class WorkspaceMemberOut(BaseModel):
     role_code: str
     account: str | None = None
     name: str | None = None
+    # 0130：对齐 MS 成员弹窗列（邮箱/手机号/用户组标签）。
+    email: str | None = None
+    phone: str | None = None
+    group_ids: list[str] = Field(default_factory=list)
+    groups: list[GroupRefOut] = Field(default_factory=list)
     # 6.2 软告警通道：成员数超限但未开硬拦截时给一句可读提示（不阻断）；None = 无告警。
     quota_warning: str | None = None
 
@@ -74,8 +81,28 @@ class WorkspaceMemberSetIn(BaseModel):
     workspace_id: str
     account: str = Field(min_length=1, max_length=64)
     role_code: WorkspaceRole
+    # 0130：本工作空间内 WORKSPACE 用户组归属；None = 不改，[] = 清空本空间的组归属。
+    group_ids: list[str] | None = Field(default=None, max_length=100)
     # 配额口径（6.2）：仅新增成员时计成员数配额；改角色不计数。
     # （不是 R157 的「当前项目作用域」入参——本模块没有项目作用域。）
+
+
+class WorkspaceMemberBatchSetIn(BaseModel):
+    workspace_id: str
+    accounts: list[str] = Field(min_length=1, max_length=200)
+    role_code: WorkspaceRole
+    group_ids: list[str] | None = Field(default=None, max_length=100)
+
+
+class WorkspaceMemberBatchRemoveIn(BaseModel):
+    workspace_id: str
+    user_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class WorkspaceMemberBatchFailure(BaseModel):
+    account: str | None = None
+    user_id: str | None = None
+    reason: str
 
 
 class WorkspaceMemberRemoveIn(BaseModel):

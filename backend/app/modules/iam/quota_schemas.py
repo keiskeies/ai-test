@@ -1,11 +1,13 @@
-"""工作空间配额 schemas（计划 6.2 / G1，D9 先软后硬）。
+"""工作空间 / 项目配额 schemas（计划 6.2 / G1，D9 先软后硬；0130 对齐 MS Quota.java）。
 
 `quota.check()` 的唯一入口是 `quota_services.check_quota`（同形注册表服务
 `workspace_quota_check`，跨模块走 REGISTRY 不 import——与 defect 调 org_cap_check 同口径）。
-词表只有 QUOTA_KEYS 五格；计划 §2.2 里的 并发/压测时长/VUM 在本仓**没有**存储与
-计数口径，未实现（不编数字、不造词表），已回报 leader。
+0130 起词表对齐 MS：模块开关为 workstation/track/api/ui/performance/report；配额字段补齐
+max_threads/duration/vum_total/vum_used/use_default/资源池绑定；新增项目配额与项目默认配额。
 """
 from __future__ import annotations
+
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,15 @@ class WorkspaceQuotaOut(BaseModel):
     # 当前已超限的键（界面红字提示；软模式下也只有这里说话）。
     exceeded: list[str] = Field(default_factory=list)
     updated_by: str | None = None
+    # 0130 扩展字段（对齐 MS：并发/时长/VUM/资源池绑定/是否使用默认）。
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    use_default: bool = False
+    resource_pool: list[str] = Field(default_factory=list)
+    # 平台默认的扩展值（max_threads/duration/vum_total/resource_pool），供界面展示依据。
+    defaults_extra: dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkspaceQuotaUpdateIn(BaseModel):
@@ -37,6 +48,20 @@ class WorkspaceQuotaUpdateIn(BaseModel):
     limits: dict[str, int | None] | None = None
     enabled_modules: dict[str, bool] | None = None
     hard_enforce: bool | None = None
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    use_default: bool | None = None
+    resource_pool: list[str] | None = None
+
+
+class WorkspaceQuotaResetIn(BaseModel):
+    workspace_id: str
+
+
+class WorkspaceQuotaDeleteIn(BaseModel):
+    workspace_id: str
 
 
 class QuotaDefaultGetIn(BaseModel):
@@ -46,11 +71,19 @@ class QuotaDefaultGetIn(BaseModel):
 class QuotaDefaultOut(BaseModel):
     limits: dict[str, int | None] = Field(default_factory=dict)
     enabled_modules: dict[str, bool] = Field(default_factory=dict)
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    resource_pool: list[str] = Field(default_factory=list)
 
 
 class QuotaDefaultUpdateIn(BaseModel):
     limits: dict[str, int | None] | None = None
     enabled_modules: dict[str, bool] | None = None
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    resource_pool: list[str] | None = None
 
 
 class WorkspaceQuotaListIn(BaseModel):
@@ -69,6 +102,12 @@ class WorkspaceQuotaRowOut(BaseModel):
     my_role: str | None = None
     # 本空间的偏离值（不是生效值；列表页只给概览，编辑抽屉里给生效值）。
     limits: dict[str, int | None] = Field(default_factory=dict)
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    use_default: bool = False
+    resource_pool: list[str] = Field(default_factory=list)
 
 
 class QuotaCheckIn(BaseModel):
@@ -78,6 +117,7 @@ class QuotaCheckIn(BaseModel):
     project_id，这里故意不叫 project_id——它不是 R157 的「当前项目作用域」入参
     （本口不授予任何项目数据权限），只是「这笔新增落在哪个项目」的定位键。
     """
+
     workspace_id: str | None = None
     target_project_id: str | None = None
     kind: str = Field(min_length=1, max_length=32)
@@ -95,3 +135,109 @@ class QuotaCheckOut(BaseModel):
     usage: int | None = None
     limit: int | None = None
     hard_enforce: bool = False
+
+
+# ══════════ 项目配额（0130，对齐 MS MxProjectQuota）══════════
+# 全部用 target_project_id 而非 project_id：授权来自「系统管理员或该项目所属空间管理员」
+# （不是项目成员制），与 workspace_project_assign 同口径，避免误接成 R157 项目作用域口。
+class ProjectQuotaGetIn(BaseModel):
+    target_project_id: str
+
+
+class ProjectQuotaOut(BaseModel):
+    project_id: str
+    project_name: str | None = None
+    workspace_id: str | None = None
+    # 是否存在项目配额行；False = 从未配置过（不受项目级配额约束，只受空间配额约束）。
+    configured: bool = False
+    use_default: bool = True
+    limits: dict[str, int | None] = Field(default_factory=dict)
+    enabled_modules: dict[str, bool] = Field(default_factory=dict)
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    resource_pool: list[str] = Field(default_factory=list)
+    hard_enforce: bool = False
+    # 该工作空间的项目默认配额（无论本项目是否 configured 都给，供界面「使用默认」预览）。
+    defaults: dict[str, Any] = Field(default_factory=dict)
+    usage: dict[str, int] = Field(default_factory=dict)
+    exceeded: list[str] = Field(default_factory=list)
+    updated_by: str | None = None
+    updated_at: str | None = None
+
+
+class ProjectQuotaUpdateIn(BaseModel):
+    target_project_id: str
+    limits: dict[str, int | None] | None = None
+    enabled_modules: dict[str, bool] | None = None
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    use_default: bool | None = None
+    resource_pool: list[str] | None = None
+
+
+class ProjectQuotaResetIn(BaseModel):
+    target_project_id: str
+
+
+class ProjectQuotaDeleteIn(BaseModel):
+    target_project_id: str
+
+
+class ProjectQuotaListIn(BaseModel):
+    workspace_id: str | None = None
+    q: str = Field(default="", max_length=100)
+    only_configured: bool = False
+
+
+class ProjectQuotaRowOut(BaseModel):
+    project_id: str
+    project_name: str
+    workspace_id: str | None = None
+    workspace_name: str | None = None
+    configured: bool = False
+    use_default: bool = True
+    limits: dict[str, int | None] = Field(default_factory=dict)
+    enabled_modules: dict[str, bool] = Field(default_factory=dict)
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    vum_used: float | None = None
+    resource_pool: list[str] = Field(default_factory=list)
+    hard_enforce: bool = False
+    usage: dict[str, int] = Field(default_factory=dict)
+    exceeded: list[str] = Field(default_factory=list)
+    updated_by: str | None = None
+
+
+class ProjectQuotaListOut(BaseModel):
+    items: list[ProjectQuotaRowOut] = Field(default_factory=list)
+
+
+class ProjectQuotaDefaultGetIn(BaseModel):
+    workspace_id: str
+
+
+class ProjectQuotaDefaultOut(BaseModel):
+    workspace_id: str
+    limits: dict[str, int | None] = Field(default_factory=dict)
+    enabled_modules: dict[str, bool] = Field(default_factory=dict)
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    resource_pool: list[str] = Field(default_factory=list)
+    updated_by: str | None = None
+    updated_at: str | None = None
+
+
+class ProjectQuotaDefaultUpdateIn(BaseModel):
+    workspace_id: str
+    limits: dict[str, int | None] | None = None
+    enabled_modules: dict[str, bool] | None = None
+    max_threads: int | None = None
+    duration: int | None = None
+    vum_total: float | None = None
+    resource_pool: list[str] | None = None
