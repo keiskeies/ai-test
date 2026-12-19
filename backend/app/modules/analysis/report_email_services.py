@@ -38,7 +38,7 @@ from app.modules.analysis import report_email_schemas as re_schemas
 
 # analysis 是 composition 模块（D343）：正向读 notify 的发送器与模型是合法的（见模块头）。
 from app.modules.analysis.datasets import CALIBER_VERSION, DATASETS, CatalogError, compute_report
-from app.modules.analysis.models import ReportDefinition
+from app.modules.analysis.models import EnterpriseReport, ReportDefinition
 from app.modules.notify import senders
 from app.modules.notify.models import NotifyChannel
 from app.shared.daywindow import window_start_utc, window_until_naive
@@ -442,7 +442,27 @@ async def analysis_report_email_send(
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("analysis:update")
     assert ctx.db is not None
-    definition = await _get_def(ctx.db, payload.project_id, payload.definition_id)
+    try:
+        definition = await _get_def(ctx.db, payload.project_id, payload.definition_id)
+    except ApiError as e:
+        # 0129/0131：schedule 的 report_email 调度主体既可能是报表定义，也可能是企业报表
+        # （`enterprise_report`）。这里先按报表定义找；找不到（404）再看是不是企业报表 id，
+        # 两者都没有则原样抛 404（保住既有「定义不存在」语义）。
+        if e.code != "not_found":
+            raise
+        enterprise = (await ctx.db.execute(
+            select(EnterpriseReport).where(
+                EnterpriseReport.id == payload.definition_id,
+                EnterpriseReport.project_id == payload.project_id,
+            )
+        )).scalar_one_or_none()
+        if enterprise is None:
+            raise
+        from app.modules.analysis.enterprise_report_services import (
+            send_scheduled_enterprise_report,
+        )
+        return await send_scheduled_enterprise_report(
+            ctx, enterprise, list(payload.channel_ids or []))
     stub = _is_stub()
     fired_at = utc_now_iso()
     # 外发是生成类动作：缺内容位直接抛 ApiError，由 schedule 的 try/except 收成 reason
@@ -528,3 +548,10 @@ async def analysis_report_email_recipients_set(
     return re_schemas.ReportEmailRecipientsOut(
         project_id=payload.project_id, definition_id=payload.definition_id,
         recipients=recipients, cc=cc)
+
+
+# ── 0129/0131：企业报表服务随本已登记模块一起注册（main.py 的 _SERVICE_MODULES 不可改，
+# 也不新增模块条目；import 在文件末尾，确保上面被复用的 STUB_RECEIPT/_clean_emails/
+# _is_stub/TEST_BANNER 已定义，且无循环 import——enterprise_report_services 反向只做函数内
+# 局部 import）。 ────────────────────────────────────────────────────────────────
+from app.modules.analysis import enterprise_report_services  # noqa: E402,F401

@@ -1,19 +1,24 @@
-"""分析域模型（D343 / 审计 A2）：只有 saved-reports 一张表 `analysis_report`。
+"""分析域模型（D343 / 审计 A2 起步；0129/0131 补齐报表统计对齐）。
 
-MS `report-stat` 的「报表存档」对位——存的是**查询配置 + 展示配置**（两份 JSON），
-不是数据本身：列表页点开一份存档时按存下的配置**实时重查**（对齐 MS
-`ReportStatisticsService` 存配置不存数据的语义）。存档因此**没有结果快照列**——
-存一张算出来的数等于造一份会随用例/计划演化的腐数据（§140.3 口径）。
+四张表，各管一种「报表」语义，不合并：
 
-不发邮件（MS 企业版特性，审计 §2 已排除）；企业版报表（ENTERPRISE_REPORT 权限位
-0 条）同样不做。
+- `analysis_report`（D343）：分析页「存当前视图」的查询+展示配置（不解析内层）。
+- `report_definition`（0096 / G09）：报表构建器的查询意图（dataset/dims/measures/filters，
+  后端必须解析才能生成 SQL），与 `report_snapshot`（不可变账本）配对。
+- `statistics_report`（0129/0131）：项目统计历史报表（对位 MS `report_statistics`）——
+  存「统计查询配置 + 当时展示数据」，动态时间在读取时重算（MS reportHasUpdated 同义）。
+- `enterprise_report` / `enterprise_report_send_record`（0129/0131）：企业报表定义与发送
+  记录（对位 MS `EnterpriseTestReport` / `EnterpriseTestReportSendRecord`）。发送走本地
+  既有 notify senders（EMAIL 渠道 / stub 开关），调度复用 schedule 的 report_email 主体。
 """
 from __future__ import annotations
+
+from datetime import datetime
 
 from sqlalchemy import JSON, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
+from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
 
 class AnalysisReport(ProjectScopedMixin, TimestampMixin, Base):
@@ -101,3 +106,76 @@ class ReportSnapshot(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+
+
+class StatisticsReport(ProjectScopedMixin, Base):
+    """项目统计历史报表（0129/0131，对位 MS report_statistics）。
+
+    与 `AnalysisReport` 的分工：`AnalysisReport` 是分析看板（固定图种）的选项包，后端不解析；
+    本表存的是**项目统计报表**（用例统计 / 用例分析）的查询请求 `select_option`（就是
+    `statistics_schemas.CaseCountIn` / `CaseAnalysisIn` 的形状）+ 保存时刻的展示数据
+    `data_option`（`{kind, result, chart_type}`，前端渲染所需的最小快照）。
+    动态时间（select_option.time_type == "dynamicTime"）在读取时按当前时间重算（MS
+    `ReportStatisticsService.reportHasUpdated` 同义），固定时间原样回放。两张表都「存配置」，
+    但本表额外存展示快照是为了对齐 MS 的 report data 语义（历史报表是「当时那张图」）。
+    """
+
+    __tablename__ = "statistics_report"
+    __table_args__ = (
+        Index("ix_statistics_report_project_type", "project_id", "report_type"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # TEST_CASE_COUNT / TEST_CASE_ANALYSIS（statistics_schemas.REPORT_TYPES）。
+    report_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    select_option: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    data_option: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class EnterpriseReport(ProjectScopedMixin, Base):
+    """企业报表定义（0129/0131，对位 MS EnterpriseTestReport）。
+
+    status 三态与 MS `EnterpriseReportStatus` 逐字同：NEW（草稿，从未发成功）/
+    SENDED（至少成功发送过一次；MS 列表对 SENDED 禁用编辑，本仓服务端同样 409 拦下）/
+    SEND_FAILED（尝试发送但失败：无 EMAIL 渠道或 SMTP 回执失败）。
+    收件人/抄送存邮箱数组 JSON；报表内容存 steps 数组 JSON（形状见 enterprise_report_schemas）。
+    `last_send_time` 只记真实成功发送的时刻（stub 模式不算成功发送，保持 NULL）。
+    """
+
+    __tablename__ = "enterprise_report"
+    __table_args__ = (Index("ix_enterprise_report_project_created", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="NEW", server_default="NEW")
+    addressee: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    duplicated: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    report_content: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    last_send_time: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class EnterpriseReportSendRecord(Base):
+    """企业报表发送记录（0129/0131，对位 MS EnterpriseTestReportSendRecord）。
+
+    只在**真实发送成功**时写一行（stub 模式不真发，不写记录——不拿假回执充历史）；
+    随报表删除级联删净（应用层显式删，全仓无外键）。
+    """
+
+    __tablename__ = "enterprise_report_send_record"
+    __table_args__ = (
+        Index("ix_enterprise_report_send_record_report", "report_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    report_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    addressee: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    duplicated: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    report_content: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)

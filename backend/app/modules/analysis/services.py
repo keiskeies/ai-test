@@ -287,3 +287,8 @@ async def analysis_report_delete(payload: schemas.AnalysisReportDeleteIn, ctx) -
     await ctx.db.delete(row)
     await ctx.db.commit()
     return schemas.AnalysisReportListOut(items=[])
+
+
+# ── 0129/0131：项目统计与历史报表服务随本已登记模块一起注册（main.py 的 _SERVICE_MODULES
+# 不可改；statistics_services 只依赖 schemas/models/datasets/core，不反向 import 本文件）。 ──
+from app.modules.analysis import statistics_services  # noqa: E402,F401

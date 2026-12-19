@@ -42,6 +42,9 @@ const AnalysisTrendChart = lazy(() => import("./analysisTrendChart"));
 // G09：构建器抽屉与渲染分发都吃 echarts（抽屉里还嵌一层 lazy），同样不进首屏 main chunk。
 const ReportDrawer = lazy(() => import("./analysis/ReportDrawer"));
 const ReportChartTable = lazy(() => import("./analysis/ReportChartTable"));
+// 0129/0131：项目统计（用例统计/用例分析 + 历史报表）与企业报表（定义/预览/发送/调度）。
+const ProjectStatistics = lazy(() => import("./analysis/ProjectStatistics"));
+const EnterpriseReports = lazy(() => import("./analysis/EnterpriseReports"));
 
 const DIM_LABELS: Record<CaseCountDim, string> = {
   module: "按模块", priority: "按优先级", case_status: "按用例状态",
@@ -789,13 +792,42 @@ function AnalysisWorkbench() {
   );
 }
 
+// 0129/0131 外壳：三块工作区（分析看板 = 原 D343 看板，保持默认与既有锚点不变；
+// 项目统计 = MS 四类用例统计/分析与历史报表；企业报表 = 定义/预览/测试发送/定时调度）。
+function AnalysisShell() {
+  const { project } = useAuth();
+  const [mode, setMode] = useState<"dashboard" | "project-stat" | "enterprise">("dashboard");
+  return (
+    <>
+      <div style={{ marginBottom: 12 }}>
+        <Segmented data-testid="an-mode" value={mode}
+          onChange={(v) => setMode(v as "dashboard" | "project-stat" | "enterprise")}
+          options={[
+            { value: "dashboard", label: "分析看板" },
+            { value: "project-stat", label: "项目统计" },
+            { value: "enterprise", label: "企业报表" },
+          ]} />
+      </div>
+      {mode === "dashboard" ? <AnalysisWorkbench /> : mode === "project-stat" ? (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
+          <ProjectStatistics projectId={project!.id} projectName={project!.name} />
+        </Suspense>
+      ) : (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
+          <EnterpriseReports projectId={project!.id} />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 export default function AnalysisPage() {
   return (
     <div data-testid="page-analysis" className="tp-fill-stack">
       <PageHead title="分析"
         desc="用例趋势、用例数交叉分析与计划通过率跨计划序列（我方扩展）；存的是查询配置，不存快照。" />
       <ProjectGate>
-        <AnalysisWorkbench />
+        <AnalysisShell />
       </ProjectGate>
     </div>
   );

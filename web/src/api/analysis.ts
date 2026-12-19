@@ -360,6 +360,275 @@ export interface ReportEmailRecipientsOut {
   cc: string[];
 }
 
+// ── 0129/0131：项目统计（statistics_services.py 为准，对位 MS report-stat projectstatistics）──
+//
+// 四类用例（testCase/apiCase/scenarioCase/loadCase，与 MS TestCaseCountService 同口径）；
+// 计数 null = 该类未取数/口径排除/缺内容位（画「—」不画 0）。
+
+export const CASE_TYPE_KEYS = ["testCase", "apiCase", "scenarioCase", "loadCase"] as const;
+export type CaseTypeKey = typeof CASE_TYPE_KEYS[number];
+export const CASE_TYPE_LABELS: Record<string, string> = {
+  testCase: "功能用例", apiCase: "接口用例", scenarioCase: "场景用例", loadCase: "性能用例",
+};
+export type CaseCountXAxis = "creator" | "maintainer" | "casetype" | "casestatus" | "caselevel";
+export type CaseCountOrder = "default" | "desc" | "asc";
+export type FilterJoin = "And" | "Or";
+
+export interface OptionItem { id: string; label: string }
+
+export interface ProjectStatInitOut {
+  casetype: OptionItem[];
+  caselevel: OptionItem[];
+  casestatus: OptionItem[];
+  creator: OptionItem[];
+  maintainer: OptionItem[];
+  notes: string[];
+}
+
+export interface CaseCountFilter { type: string; values: string[] }
+
+export interface CaseCountQuery {
+  project_id: string;
+  xaxis: CaseCountXAxis;
+  yaxis?: string[];
+  time_type?: "fixedTime" | "dynamicTime";
+  times?: number[] | null;
+  time_filter?: { time_range: number; time_range_unit: "day" | "month" | "year" };
+  order?: CaseCountOrder;
+  filter_type?: FilterJoin;
+  filters?: CaseCountFilter[];
+}
+
+export interface CaseCountGroup {
+  key: string;
+  label: string;
+  counts: Record<string, number | null>;
+  total: number | null;
+}
+
+export interface CaseCountSeries {
+  type: string;
+  label: string;
+  values: Array<number | null>;
+}
+
+export interface ExclusionItem {
+  type: string;
+  label: string;
+  reason: string;
+  perm?: string | null;
+}
+
+export interface CaseCountOut {
+  project_id: string;
+  xaxis: string;
+  yaxis: string[];
+  categories: string[];
+  groups: CaseCountGroup[];
+  series: CaseCountSeries[];
+  excluded: ExclusionItem[];
+  unavailable: ExclusionItem[];
+  computed_types: string[];
+  total_partial: boolean;
+  scanned: number;
+  window: Record<string, unknown>;
+  note: string;
+  caliber: string[];
+}
+
+export interface CaseAnalysisQuery {
+  project_id: string;
+  create_case?: boolean;
+  update_case?: boolean;
+  times?: number[] | null;
+  projects?: string[];
+  modules?: string[];
+  prioritys?: string[];
+  users?: string[];
+}
+
+export interface CaseAnalysisChild {
+  user_id: string;
+  name: string;
+  create_count: number;
+  update_count: number;
+}
+
+export interface CaseAnalysisRow {
+  date: string;
+  create_count: number;
+  update_count: number;
+  children: CaseAnalysisChild[];
+}
+
+export interface CaseAnalysisSeries {
+  key: string;
+  name: string;
+  kind: "create" | "update";
+  user_id?: string | null;
+  values: number[];
+}
+
+export interface CaseAnalysisOut {
+  project_id: string;
+  projects: string[];
+  dates: string[];
+  rows: CaseAnalysisRow[];
+  series: CaseAnalysisSeries[];
+  total_create: number;
+  total_update: number;
+  window: Record<string, unknown>;
+  note: string;
+  caliber: string[];
+}
+
+export type StatisticsReportType = "TEST_CASE_COUNT" | "TEST_CASE_ANALYSIS";
+
+export interface StatisticsHistoryItem {
+  id: string;
+  project_id: string;
+  name: string;
+  report_type: StatisticsReportType | string;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  is_mine: boolean;
+}
+
+export interface StatisticsHistoryOut extends StatisticsHistoryItem {
+  select_option: Record<string, unknown>;
+  data_option: Record<string, unknown>;
+  recomputed: boolean;
+  note: string;
+}
+
+export interface StatisticsHistoryCreateIn {
+  project_id: string;
+  name?: string | null;
+  report_type: StatisticsReportType;
+  select_option: Record<string, unknown>;
+  data_option: Record<string, unknown>;
+}
+
+export interface StatisticsHistoryUpdateIn {
+  project_id: string;
+  name?: string;
+  select_option?: Record<string, unknown>;
+  data_option?: Record<string, unknown>;
+  report_type?: StatisticsReportType;
+}
+
+// ── 0129/0131：企业报表（enterprise_report_services.py 为准，对位 MS enterprisereport）──
+
+export interface EnterpriseReportStep {
+  name: string;
+  type: "txt" | "report";
+  preview_context?: string;
+  report_record_id?: string | null;
+}
+
+export type EnterpriseReportStatus = "NEW" | "SENDED" | "SEND_FAILED";
+export type EnterpriseScheduleStatus = "OPEN" | "SHUT" | "NOTSET";
+
+export interface EnterpriseReportItem {
+  id: string;
+  project_id: string;
+  name: string;
+  status: EnterpriseReportStatus | string;
+  addressee: string[];
+  duplicated: string[];
+  report_content: EnterpriseReportStep[];
+  last_send_time: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  is_mine: boolean;
+  schedule_status: EnterpriseScheduleStatus | string;
+  schedule_id: string | null;
+  schedule_is_open: boolean;
+  schedule_cron: string | null;
+  schedule_execute_time: string | null;
+  schedule_last_run: Record<string, unknown> | null;
+}
+
+export interface EnterpriseReportListOut {
+  items: EnterpriseReportItem[];
+  total: number;
+  current: number;
+  size: number;
+}
+
+export interface EnterpriseReportIn {
+  project_id: string;
+  name: string;
+  addressee?: string[];
+  duplicated?: string[];
+  report_content?: EnterpriseReportStep[];
+  status?: "NEW" | "send";
+}
+
+export interface EnterpriseReportActionOut {
+  report: EnterpriseReportItem;
+  sent: boolean;
+  stub: boolean;
+  error: string | null;
+  errors: string[];
+}
+
+export interface EnterpriseReportSendRecordItem {
+  id: string;
+  report_id: string;
+  addressee: string[];
+  duplicated: string[];
+  report_content: EnterpriseReportStep[];
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+}
+
+export interface EnterpriseReportPreviewOut {
+  project_id: string;
+  subject: string;
+  markdown: string;
+  notes: string[];
+}
+
+export interface EnterpriseReportTestSendOut {
+  project_id: string;
+  report_id: string;
+  stub: boolean;
+  subject: string;
+  recipients: string[];
+  sent: boolean;
+  ok: boolean;
+  errors: string[];
+}
+
+export interface EnterpriseReportUserGroup {
+  group_name: string;
+  emails: string[];
+  members: Array<{ user_id: string; name: string; email: string | null }>;
+}
+
+export interface EnterpriseReportGroupsOut {
+  project_id: string;
+  groups: EnterpriseReportUserGroup[];
+  note: string;
+}
+
+export interface EnterpriseReportScheduleOut {
+  project_id: string;
+  report_id: string;
+  status: EnterpriseScheduleStatus | string;
+  schedule_id: string | null;
+  cron: string | null;
+  enabled: boolean;
+  channel_ids: string[];
+  execute_time: string | null;
+  last_run: Record<string, unknown> | null;
+}
+
 export const analysisApi = {
   caseTrend: (projectId: string, days = 30) =>
     get<CaseTrendOut>("/analysis/case-trend" + qs({ project_id: projectId, days }), { silent: true }),
@@ -435,4 +704,74 @@ export const analysisApi = {
     put<ReportEmailRecipientsOut>("/analysis/report-definitions/" + enc(definitionId)
       + "/email-recipients", { project_id: projectId, definition_id: definitionId,
         recipients, cc }),
+
+  // ── 0129/0131 项目统计 ──
+  projectStatInit: (projectId: string) =>
+    get<ProjectStatInitOut>("/analysis/project-statistics/init" + qs({ project_id: projectId }),
+      { silent: true }),
+  caseCountReport: (body: CaseCountQuery) =>
+    post<CaseCountOut>("/analysis/project-statistics/case-count", body),
+  caseAnalysisReport: (body: CaseAnalysisQuery) =>
+    post<CaseAnalysisOut>("/analysis/project-statistics/case-analysis", body),
+
+  // ── 0129/0131 历史报表（保存的项目统计配置 + 展示数据）──
+  statisticsHistoryList: (projectId: string, params?: {
+    report_type?: string; name?: string; tab?: "all" | "mine" }) =>
+    get<{ items: StatisticsHistoryItem[] }>("/analysis/statistics-history"
+      + qs({ project_id: projectId, ...(params ?? {}) })),
+  statisticsHistoryCreate: (body: StatisticsHistoryCreateIn) =>
+    post<StatisticsHistoryOut>("/analysis/statistics-history", body),
+  statisticsHistoryGet: (projectId: string, reportId: string) =>
+    get<StatisticsHistoryOut>("/analysis/statistics-history/" + enc(reportId)
+      + qs({ project_id: projectId })),
+  statisticsHistoryUpdate: (projectId: string, reportId: string,
+    body: Omit<StatisticsHistoryUpdateIn, "project_id">) =>
+    post<StatisticsHistoryOut>("/analysis/statistics-history/" + enc(reportId) + "/update",
+      { ...body, project_id: projectId }),
+  statisticsHistoryDelete: (projectId: string, reportId: string) =>
+    post<{ items: never[] }>("/analysis/statistics-history/" + enc(reportId) + "/delete",
+      { project_id: projectId, report_id: reportId }),
+
+  // ── 0129/0131 企业报表 ──
+  enterpriseReports: (projectId: string, params?: {
+    name?: string; schedule_status?: string; current?: number; size?: number }) =>
+    get<EnterpriseReportListOut>("/analysis/enterprise-reports"
+      + qs({ project_id: projectId, ...(params ?? {}) })),
+  enterpriseReportGet: (projectId: string, reportId: string) =>
+    get<EnterpriseReportItem>("/analysis/enterprise-reports/" + enc(reportId)
+      + qs({ project_id: projectId })),
+  enterpriseReportCreate: (body: EnterpriseReportIn) =>
+    post<EnterpriseReportActionOut>("/analysis/enterprise-reports", body),
+  enterpriseReportUpdate: (reportId: string, body: EnterpriseReportIn) =>
+    post<EnterpriseReportActionOut>("/analysis/enterprise-reports/" + enc(reportId) + "/update",
+      { ...body, report_id: reportId }),
+  enterpriseReportDelete: (projectId: string, reportId: string) =>
+    post<{ ok: boolean }>("/analysis/enterprise-reports/" + enc(reportId) + "/delete",
+      { project_id: projectId, report_id: reportId }),
+  enterpriseReportBatchDelete: (projectId: string, ids: string[]) =>
+    post<{ ok: boolean }>("/analysis/enterprise-reports/batch-delete",
+      { project_id: projectId, ids }),
+  enterpriseReportCopy: (projectId: string, reportId: string) =>
+    post<EnterpriseReportItem>("/analysis/enterprise-reports/" + enc(reportId) + "/copy",
+      { project_id: projectId, report_id: reportId }),
+  enterpriseReportSendRecords: (projectId: string, reportId: string) =>
+    get<{ report_id: string; items: EnterpriseReportSendRecordItem[] }>(
+      "/analysis/enterprise-reports/" + enc(reportId) + "/send-records"
+      + qs({ project_id: projectId })),
+  enterpriseReportPreview: (body: {
+    project_id: string; name?: string; report_content: EnterpriseReportStep[] }) =>
+    post<EnterpriseReportPreviewOut>("/analysis/enterprise-reports/preview", body),
+  enterpriseReportTestSend: (projectId: string, reportId: string, to: string[]) =>
+    post<EnterpriseReportTestSendOut>("/analysis/enterprise-reports/" + enc(reportId)
+      + "/test-send", { project_id: projectId, report_id: reportId, to }),
+  enterpriseReportGroups: (projectId: string) =>
+    get<EnterpriseReportGroupsOut>("/analysis/enterprise-reports/user-groups"
+      + qs({ project_id: projectId }), { silent: true }),
+  enterpriseReportScheduleGet: (projectId: string, reportId: string) =>
+    get<EnterpriseReportScheduleOut>("/analysis/enterprise-reports/" + enc(reportId)
+      + "/schedule" + qs({ project_id: projectId })),
+  enterpriseReportScheduleSet: (projectId: string, reportId: string,
+    body: { cron: string; enabled: number; channel_ids: string[] }) =>
+    post<EnterpriseReportScheduleOut>("/analysis/enterprise-reports/" + enc(reportId) + "/schedule",
+      { project_id: projectId, report_id: reportId, ...body }),
 };
