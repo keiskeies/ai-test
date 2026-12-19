@@ -45,7 +45,8 @@ async def test_quota_defaults_are_unlimited_and_vocab_is_pinned() -> None:
 
     assert set(QUOTA_DEFAULT_LIMITS) == set(QUOTA_KEYS)
     assert all(v is None for v in QUOTA_DEFAULT_LIMITS.values())  # 默认 = 不限（不编数字）
-    assert set(QUOTA_MODULES) == {"api", "performance", "ui", "functional", "defect"}
+    # 0130：模块开关词表对齐 MS 六模块（workstation/track/api/ui/performance/report）。
+    assert set(QUOTA_MODULES) == {"workstation", "track", "api", "ui", "performance", "report"}
 
 
 async def test_quota_soft_warning_does_not_block_then_hard_blocks(client, make_user) -> None:
@@ -253,9 +254,14 @@ async def test_check_quota_is_the_single_entry_point() -> None:
 
     quota_services = [s for s in REGISTRY.all()
                       if "quota" in s.name and s.name != "workspace_quota_check"]
+    # 0130 追加：工作空间配额重置/删除 + 项目配额（查询/设置/重置/删除/列表）与项目默认配额。
     assert {s.name for s in quota_services} == {
         "workspace_quota_get", "workspace_quota_update", "workspace_quota_list",
-        "quota_default_get", "quota_default_update"}
+        "workspace_quota_reset", "workspace_quota_delete",
+        "quota_default_get", "quota_default_update",
+        "project_quota_get", "project_quota_update", "project_quota_reset",
+        "project_quota_delete", "project_quota_list",
+        "project_quota_default_get", "project_quota_default_update"}
     import inspect
     import pathlib
 
