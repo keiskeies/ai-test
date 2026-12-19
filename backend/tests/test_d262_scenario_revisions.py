@@ -155,3 +155,49 @@ async def test_purge_removes_revision_rows(client, make_user, session) -> None:
     left = await session.scalar(select(func.count()).select_from(ScenarioRevision)
                                 .where(ScenarioRevision.scenario_id == s["id"]))
     assert left == 0
+
+
+# ══════════ D694（缺口 B3）：场景版本对比 ══════════
+async def test_revision_diff_two_versions(client, make_user) -> None:
+    """对比两个版本：合并区间内流水的 changed 摘要，输出字段级 before/after。"""
+    _, h, pid = await _setup(client, make_user, "d694a")
+    s = await _mk(client, h, pid, name="原始名", priority="P2")
+    r1 = await _upd(client, h, pid, s, name="新名字", priority="P0")
+    assert r1.status_code == 200, r1.text
+    r2 = await _upd(client, h, pid, r1.json(), fail_fast=False)
+    assert r2.status_code == 200, r2.text
+    # 对比 version 1 → 3（区间 (1,3] 含两次更新的流水）
+    got = await client.post(_BASE + "/scenarios/" + s["id"] + "/revision-diff",
+                            json={"project_id": pid, "scenario_id": s["id"],
+                                  "left_version": 1, "right_version": 3}, headers=h)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["left_version"] == 1 and body["right_version"] == 3
+    by_field = {f["field"]: f for f in body["fields"]}
+    assert by_field["name"]["before"] == "原始名" and by_field["name"]["after"] == "新名字"
+    assert by_field["priority"]["before"] == "P2" and by_field["priority"]["after"] == "P0"
+    assert by_field["fail_fast"]["after"] is False
+
+
+async def test_revision_diff_same_version_422(client, make_user) -> None:
+    """两个版本相同 → 422（无需对比）。"""
+    _, h, pid = await _setup(client, make_user, "d694b")
+    s = await _mk(client, h, pid, name="同版本")
+    got = await client.post(_BASE + "/scenarios/" + s["id"] + "/revision-diff",
+                            json={"project_id": pid, "scenario_id": s["id"],
+                                  "left_version": 1, "right_version": 1}, headers=h)
+    assert got.status_code == 422, got.text
+
+
+async def test_revision_diff_reversed_versions(client, make_user) -> None:
+    """版本顺序写反（right < left）也按区间合并（sorted 取 lo/hi）。"""
+    _, h, pid = await _setup(client, make_user, "d694c")
+    s = await _mk(client, h, pid, name="原始名")
+    r1 = await _upd(client, h, pid, s, name="新名字")
+    assert r1.status_code == 200, r1.text
+    got = await client.post(_BASE + "/scenarios/" + s["id"] + "/revision-diff",
+                            json={"project_id": pid, "scenario_id": s["id"],
+                                  "left_version": 2, "right_version": 1}, headers=h)
+    assert got.status_code == 200, got.text
+    by_field = {f["field"]: f for f in got.json()["fields"]}
+    assert by_field["name"]["before"] == "原始名" and by_field["name"]["after"] == "新名字"

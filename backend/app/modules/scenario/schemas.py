@@ -246,6 +246,37 @@ class ScenarioRevisionOut(BaseModel):
     created_at: str | None = None
 
 
+class ScenarioRevisionDiffIn(BaseModel):
+    """场景版本对比（D694，缺口 B3）：对比同一场景两个版本之间的变更摘要。
+
+    scenario_revision 是 append-only 流水（每行 changed=[{field,before,after}]），
+    对比 = 合并 (left_version, right_version] 区间内各行的 changed 摘要。
+    """
+
+    project_id: str
+    scenario_id: str
+    left_version: int = Field(ge=1)
+    right_version: int = Field(ge=1)
+
+
+class ScenarioRevisionDiffField(BaseModel):
+    """一个字段在两个版本间的变化（before/after 来自流水摘要，敏感字段只含键名/步骤数）。"""
+
+    field: str
+    before: Any = None
+    after: Any = None
+    changed: bool = False
+
+
+class ScenarioRevisionDiffOut(BaseModel):
+    """版本对比出参：left/right 版本号 + 区间内字段级变化列表。"""
+
+    scenario_id: str
+    left_version: int
+    right_version: int
+    fields: list[ScenarioRevisionDiffField] = Field(default_factory=list)
+
+
 class ScenarioPurgeIn(BaseModel):
     """彻底删除场景（R53）：confirm_name 与场景名逐字相等，仅回收站可 purge。"""
 

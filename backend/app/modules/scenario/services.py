@@ -697,6 +697,61 @@ async def scenario_revisions(payload: schemas.ScenarioRevisionListIn, ctx) -> Se
 
 
 @service(
+    perm="scenario:read", effect="read", name="scenario_revision_diff",
+    description="场景版本对比（D694，缺口 B3）：合并 (left,right] 区间内流水的 changed 摘要，输出字段级 before/after",
+    http={"method": "POST", "path": "/scenarios/{scenario_id}/revision-diff", "tags": ["scenario"]},
+    resident=False,
+)
+async def scenario_revision_diff(
+        payload: schemas.ScenarioRevisionDiffIn, ctx) -> schemas.ScenarioRevisionDiffOut:
+    """D694（缺口 B3）：场景版本对比。
+
+    scenario_revision 是 append-only 流水（每行 changed=[{field,before,after}] 摘要）。
+    对比 = 取 (left_version, right_version] 区间内各行的 changed，按字段合并：
+    同一字段多次变更时，before 取最早一次的 before、after 取最晚一次的 after。
+    可见性口径与 scenario_revisions 逐字一致（同项目 + 行级可见；回收站 404）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:read")
+    assert ctx.db is not None
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    lo, hi = sorted([payload.left_version, payload.right_version])
+    if lo == hi:
+        raise ApiError("same_version", "两个版本相同，无需对比", 422)
+    rows = (await ctx.db.execute(
+        select(ScenarioRevision)
+        .where(ScenarioRevision.project_id == payload.project_id,
+               ScenarioRevision.scenario_id == s.id,
+               ScenarioRevision.version > lo, ScenarioRevision.version <= hi)
+        .order_by(ScenarioRevision.version.asc(), ScenarioRevision.id.asc())
+    )).scalars().all()
+    # 按字段合并：before 取最早、after 取最晚（同一字段多次变更）。
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for r in rows:
+        for ch in (r.changed or []):
+            if not isinstance(ch, dict):
+                continue
+            field = str(ch.get("field") or "")
+            if not field:
+                continue
+            if field not in merged:
+                merged[field] = {"before": ch.get("before"), "after": ch.get("after")}
+                order.append(field)
+            else:
+                merged[field]["after"] = ch.get("after")  # 最晚一次覆盖
+    fields = [schemas.ScenarioRevisionDiffField(
+        field=f, before=merged[f]["before"], after=merged[f]["after"],
+        changed=(merged[f]["before"] != merged[f]["after"])) for f in order]
+    return schemas.ScenarioRevisionDiffOut(
+        scenario_id=s.id, left_version=payload.left_version,
+        right_version=payload.right_version, fields=fields)
+
+
+@service(
     perm="scenario:delete", effect="destructive", name="scenario_delete",
     description="把场景放入回收站（软删；已回收再删 404；被别的未回收场景当子场景引用 → 409 列出引用者，force=true 才放行）",
     http={"method": "POST", "path": "/scenarios/{scenario_id}/delete", "tags": ["scenario"]},

@@ -219,6 +219,14 @@ export type ScenarioRevisionRow = {
   created_at: string | null;
 };
 
+// D694（缺口 B3）：场景版本对比出参（字段名与后端 schemas.ScenarioRevisionDiffOut 逐字一致）。
+export type ScenarioRevisionDiffOut = {
+  scenario_id: string;
+  left_version: number;
+  right_version: number;
+  fields: { field: string; before: unknown; after: unknown; changed: boolean }[];
+};
+
 function qs(o: Record<string, unknown>): string {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(o)) {
@@ -291,6 +299,14 @@ export const sceneApi = {
     get<Page<ScenarioRevisionRow>>(
       "/scenarios/" + enc(scenarioId) + "/revisions?"
       + qs({ project_id: projectId, ...params })),
+
+  /** D694（缺口 B3）：场景版本对比——合并 (left,right] 区间流水的字段级 before/after。 */
+  revisionDiff: (projectId: string, scenarioId: string,
+    leftVersion: number, rightVersion: number) =>
+    post<ScenarioRevisionDiffOut>("/scenarios/" + enc(scenarioId) + "/revision-diff",
+      { project_id: projectId, scenario_id: scenarioId,
+        left_version: leftVersion, right_version: rightVersion }),
+
 
   /** 软删进回收站（已回收再删 404）。 */
   remove: (projectId: string, scenarioId: string) =>

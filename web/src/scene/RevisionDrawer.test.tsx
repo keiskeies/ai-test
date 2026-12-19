@@ -2,7 +2,7 @@
 // 键名的降级格式）②空态与失败态分开说（空 = 真没改过；失败 = 没取到，可重试）③错误
 // 文案来自 Error.message，不是自己编一句。antd Drawer 渲染到 body，用 screen 查询即可。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import RevisionDrawer from "./RevisionDrawer";
 import type { ScenarioRevisionRow } from "../api/scene";
@@ -13,10 +13,11 @@ const mm = (q: string) => ({ matches: false, media: q, onchange: null, addListen
   dispatchEvent: () => false });
 Object.defineProperty(window, "matchMedia", { writable: true, value: mm });
 
-const h = vi.hoisted(() => ({ revisions: vi.fn() }));
+const h = vi.hoisted(() => ({ revisions: vi.fn(), revisionDiff: vi.fn() }));
 vi.mock("../api/scene", async (orig) => {
   const mod = await orig<typeof import("../api/scene")>();
-  return { ...mod, sceneApi: { ...mod.sceneApi, revisions: h.revisions } };
+  return { ...mod, sceneApi: { ...mod.sceneApi, revisions: h.revisions,
+    revisionDiff: h.revisionDiff } };
 });
 
 const ROW: ScenarioRevisionRow = {
@@ -73,5 +74,43 @@ describe("RevisionDrawer", () => {
     fireEvent.click(screen.getByTestId("scene-revisions-retry"));
     expect(await screen.findByText("v3")).toBeTruthy();
     expect(screen.queryByText("网络断了")).toBeNull();
+  });
+
+  // D694（缺口 B3）：版本对比——选两个版本，合并区间流水的字段级 before/after。
+  // antd Select 浮层交互照 AutomationLinks.test.tsx 的 pickOption（mouseDown 展开 + 按 label 点）。
+  it("版本对比：选左/右版本点对比，展示区间字段级变化", async () => {
+    h.revisions.mockResolvedValue(page([ROW, QUIET]));
+    h.revisionDiff.mockResolvedValue({
+      scenario_id: "s1", left_version: 2, right_version: 3,
+      fields: [
+        { field: "name", before: "旧名", after: "新名", changed: true },
+        { field: "priority", before: "P2", after: "P0", changed: true },
+      ],
+    });
+    mount();
+    await screen.findByText("v3");
+    const pick = async (testId: string, label: string) => {
+      const sel = screen.getByTestId(testId).querySelector(".ant-select-selector") as HTMLElement;
+      fireEvent.mouseDown(sel);
+      await waitFor(() => {
+        if (!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")) {
+          throw new Error("浮层里一个候选都没有");
+        }
+      });
+      const dds = Array.from(document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+      const dd = dds[dds.length - 1] as HTMLElement;
+      const opt = Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
+        .find((n) => n.textContent === label);
+      if (!opt) throw new Error("浮层里没有「" + label + "」");
+      fireEvent.click(opt);
+    };
+    await pick("scene-revision-diff-left", "v2");
+    await pick("scene-revision-diff-right", "v3");
+    fireEvent.click(screen.getByTestId("scene-revision-diff-go"));
+    // 对比结果：字段级 before/after（限定在 diff-fields 内，避免与历史列表的「旧名→新名」撞）
+    const fields = await screen.findByTestId("scene-revision-diff-fields");
+    expect(within(fields).getByText("旧名")).toBeTruthy();
+    expect(within(fields).getByText("新名")).toBeTruthy();
+    expect(h.revisionDiff).toHaveBeenCalledWith("p1", "s1", 2, 3);
   });
 });
