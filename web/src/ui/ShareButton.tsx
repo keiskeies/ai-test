@@ -16,7 +16,7 @@ import ModalShell from "./ModalShell";
 
 export default function ShareButton({ projectId, targetType, targetId, title }: {
   projectId: string;
-  targetType: "report" | "plan_report" | "api_doc" | "perf_report";
+  targetType: "report" | "plan_report" | "api_doc" | "perf_report" | "ui_report";
   targetId: string;
   title: string;
 }) {

@@ -20,6 +20,7 @@ import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import DrawerShell from "../ui/DrawerShell";
+import ShareButton from "../ui/ShareButton";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -161,6 +162,8 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
   const [detail, setDetail] = useState<UiReportDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [nonce, setNonce] = useState(0);
+  // D688：公开分享门票 = share:link:create（与 reportDetail.tsx:382 同一位）。无权限不渲染钮。
+  const canShare = can(perms, "share:link:create");
   useEffect(() => {
     let dead = false;
     setDetail(null); setFailed(false);
@@ -198,7 +201,13 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
 
   return (
     <DrawerShell open destroyOnHidden title={detail?.subject_name ?? "报告详情"}
-      onClose={onClose} data-testid="ui-report-drawer">
+      onClose={onClose} data-testid="ui-report-drawer"
+      footer={detail && canShare ? (
+        /* D688：UI 报告的公开分享。targetType="ui_report"（后端 share 模块单列这一类，
+           payload 带命令级明细，与本页 ReportDrawer 同口径）。无 share:link:create 不渲染。 */
+        <ShareButton projectId={pid} targetType="ui_report" targetId={detail.id}
+          title={detail.subject_name} />
+      ) : undefined}>
       {failed && (
         <Alert type="error" showIcon message="报告详情没取到" description="可能是权限或网络问题"
           action={<Button size="small" onClick={() => setNonce((n) => n + 1)}>重试</Button>} />

@@ -32,6 +32,7 @@ import { fmtTime } from "../shared/timefmt";
 /** 目标类型的中文词表：查不到原样输出原码，不编中文（词表纪律）。 */
 const TARGET_LABEL: Record<ShareLink["target_type"], string> = {
   report: "报告", plan_report: "计划报告", api_doc: "接口文档", perf_report: "压测报告",
+  ui_report: "UI 报告", // D688：UI 测试报告分享（词表与 share/models.py TARGET_TYPES 同步）。
 };
 
 export default function ShareManagePage() {

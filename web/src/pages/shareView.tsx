@@ -5,7 +5,7 @@ import { Alert, Button, Card, Descriptions, Input, Space, Table, Tag, Typography
 import { useParams } from "react-router-dom";
 import { ApiErr } from "../api/client";
 import { shareApi, type SharePayload } from "../api/share";
-import { LINK_RESULTS, STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
+import { LINK_RESULTS, STATUSES, STEP_STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
@@ -46,6 +46,60 @@ function ReportBody({ report }: { report: Record<string, unknown> }) {
         ]} />
       <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
         这是分享创建者选择公开的一份运行报告快照。截图/制品等原始字节不在分享范围内。
+      </Typography.Paragraph>
+    </>
+  );
+}
+
+// D688：UI 测试报告的公开快照。= run_record 汇总（同 ReportBody 的口径）+ 命令级明细表
+// （run_step_result，一命令一行）。命令名直出原码不翻译（分享页不引命令词表，查不到不猜）。
+function UiReportBody({ report }: { report: Record<string, unknown> }) {
+  const stats = (report.stats ?? {}) as Record<string, number | undefined>;
+  const st = vocabMeta(STATUSES, String(report.status ?? ""));
+  const subj = SUBJECT_TYPES[String(report.subject_type ?? "")];
+  const steps = (report.steps ?? []) as Array<Record<string, unknown>>;
+  return (
+    <>
+      <Space wrap size={6}>
+        <Typography.Text strong data-testid="share-ui-report-name">{String(report.subject_name ?? "")}</Typography.Text>
+        <Tag color={subj?.color ?? "default"}>{subj?.label ?? String(report.subject_type ?? "")}</Tag>
+        <Tag color={st.color} data-testid="share-ui-report-status">{st.label}</Tag>
+      </Space>
+      {typeof report.error === "string" && report.error !== "" && (
+        <Alert type="error" showIcon style={{ marginTop: 8 }} message="运行结论" description={report.error} />
+      )}
+      <Descriptions size="small" column={{ xs: 1, md: 3 }} colon={false} style={{ marginTop: 12 }}
+        items={[
+          { key: "total", label: "命令", children: String(stats.total ?? "—") },
+          { key: "pass", label: "通过", children: String(stats.pass ?? "—") },
+          { key: "fail", label: "失败", children: String(stats.fail ?? "—") },
+          { key: "skip", label: "跳过", children: String(stats.skip ?? "—") },
+          { key: "error", label: "错误", children: String(stats.error ?? "—") },
+          { key: "ms", label: "耗时", children: report.elapsed_ms == null ? "—" : report.elapsed_ms + " ms" },
+          { key: "st", label: "开始", children: fmtTime(report.started_at as string | null) ?? "—" },
+          { key: "fi", label: "结束", children: fmtTime(report.finished_at as string | null) ?? "—" },
+        ]} />
+      <Typography.Text strong>命令步骤</Typography.Text>
+      {/* 老行没写命令步就是空列表——空表说明文字，不演成「0 步通过」（同 uiReports 口径）。 */}
+      <Table size="small" style={{ marginTop: 8 }} pagination={false}
+        rowKey={(s) => String(s.step_key ?? "")}
+        dataSource={steps}
+        locale={{ emptyText: "这一轮没有留下命令级明细" }}
+        columns={[
+          { title: "#", key: "idx", width: 44, render: (_, __, i) => i + 1 },
+          { title: "命令", dataIndex: "kind", key: "kind", render: (v: unknown) => (
+            <Typography.Text className="tp-text-sm tp-mono">{String(v ?? "")}</Typography.Text>) },
+          { title: "状态", dataIndex: "status", key: "status", width: 96, render: (v: unknown) => {
+            const m = vocabMeta(STEP_STATUSES, String(v ?? ""));
+            return <Tag color={m.color}>{m.label}</Tag>; } },
+          { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed", width: 90, align: "right",
+            render: (v: unknown) => (v == null ? "—" : String(v) + " ms") },
+          { title: "信息", dataIndex: "message", key: "message", render: (v: unknown) => (
+            v ? <Typography.Text className="tp-text-sm">{String(v)}</Typography.Text>
+              : <Typography.Text type="secondary" className="tp-text-sm">-</Typography.Text>) },
+        ]} />
+      <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+        这是分享创建者选择公开的一份 UI 测试报告快照。截图/制品等原始字节不在分享范围内。
       </Typography.Paragraph>
     </>
   );
@@ -300,6 +354,7 @@ export default function ShareViewPage() {
           <SkeletonDetail testId="share-loading" rows={4} />
         )}
         {data && report && data.type === "report" && <ReportBody report={report} />}
+        {data && report && data.type === "ui_report" && <UiReportBody report={report} />}
         {data && report && data.type === "plan_report" && <PlanReportBody report={report} />}
         {data && report && data.type === "perf_report" && <PerfReportBody report={report} />}
         {/* D621：按 data.type 分支，与上面三条一致。原先写 data && definition 是**按数据

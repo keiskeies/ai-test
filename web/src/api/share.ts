@@ -6,7 +6,7 @@ export type ShareLink = {
   id: string;
   token: string;
   share_path: string;
-  target_type: "report" | "plan_report" | "api_doc" | "perf_report";
+  target_type: "report" | "plan_report" | "api_doc" | "perf_report" | "ui_report";
   target_id: string;
   title: string;
   has_password: boolean;
@@ -20,7 +20,7 @@ export type ShareLink = {
 };
 
 export type SharePayload = {
-  type: "report" | "plan_report" | "api_doc" | "perf_report";
+  type: "report" | "plan_report" | "api_doc" | "perf_report" | "ui_report";
   title: string;
   report?: Record<string, unknown>;
   definition?: Record<string, unknown>;
