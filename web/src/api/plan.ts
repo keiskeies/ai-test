@@ -51,6 +51,9 @@ export type PlanReportListRow = {
   /** Phase 1.2：报告总结。与详情 PlanReportOut.summary 同一列——列表/预览/详情三个读面
    *  一份真相。NULL = 从未写过，与 "" (写过又清空) 是两件事，所以类型保留 null 不用 undefined 兜。 */
   summary?: string | null;
+  /** 0135：触发方式（manual/schedule/agent）/ 执行容器耗时 ms；null = 当时没记过（画「—」） */
+  trigger_mode?: string | null;
+  elapsed_ms?: number | null;
   created_by?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
@@ -649,10 +652,28 @@ export type PlanReportCrossRow = {
   pass_rate: number;
   execute_rate: number;
   summary: string | null;
+  trigger_mode?: string | null;
+  elapsed_ms?: number | null;
   created_by: string | null;
   created_by_name: string | null;
   created_at: string | null;
   updated_at: string | null;
+};
+
+/** 0135：报告分区开关与分区聚合（镜像后端 PlanReportComponentsOut / PlanReportSectionsOut） */
+export type PlanReportComponentsOut = {
+  report_id: string;
+  components: Record<string, boolean>;
+  note: string;
+};
+export type PlanReportBreakdownRow = {
+  subject_type: string; result: string; executing: boolean; count: number;
+};
+export type PlanReportSectionsOut = {
+  report_id: string;
+  components: Record<string, boolean>;
+  breakdown: PlanReportBreakdownRow[];
+  note: string;
 };
 
 export const planApi = {
@@ -955,4 +976,25 @@ export const planApi = {
       test_plan_name: opts?.testPlanName,
       creator: opts?.creator,
     })),
+
+  /** 0135：批量删除报告（跨计划中心勾选删除；perm testplan:report:delete）。 */
+  batchDeleteReports: (projectId: string, reportIds: string[]) =>
+    post<{ ok: boolean; deleted: number; skipped: number }>("/plan-reports/batch-delete",
+      { project_id: projectId, report_ids: reportIds }),
+
+  /** 0135：报告分区开关读取（perm testplan:report:read）。 */
+  reportComponents: (reportId: string, projectId: string) =>
+    get<PlanReportComponentsOut>("/plan-reports/" + enc(reportId) + "/components?"
+      + qs({ project_id: projectId }), { silent: true }),
+
+  /** 0135：报告分区开关保存（perm testplan:report:update）。 */
+  updateReportComponents: (reportId: string, projectId: string,
+                           components: Record<string, boolean>) =>
+    patch<PlanReportComponentsOut>("/plan-reports/" + enc(reportId) + "/components",
+      { project_id: projectId, report_id: reportId, components }),
+
+  /** 0135：报告详情分区数据（六段开关 + 快照明细按类型/结论聚合；perm testplan:report:read）。 */
+  reportSections: (reportId: string, projectId: string) =>
+    get<PlanReportSectionsOut>("/plan-reports/" + enc(reportId) + "/sections?"
+      + qs({ project_id: projectId }), { silent: true }),
 };

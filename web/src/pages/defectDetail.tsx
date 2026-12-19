@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Divider, Input, Select, Space, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
+import ReactMarkdown from "react-markdown";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { tpv } from "../theme";
@@ -16,6 +17,7 @@ import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
+import { fileApi } from "../api/filelib";
 import { projectMetaApi, type TemplateDetail } from "../api/projectMeta";
 import { objectChangeApi, type ObjectChangeRow } from "../api/objectChange";
 import CustomFieldForm from "../ui/CustomFields";
@@ -24,6 +26,7 @@ import {
   CASE_TYPE_LABELS, defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, severityMeta,
   statusMeta, SEVERITY_OPTIONS,
   type DefectCaseOption, type DefectComment, type DefectFlow, type DefectLink, type DefectRow,
+  type DefectPlatformTransitions,
 } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
@@ -31,6 +34,15 @@ import { SkeletonDetail } from "../ui/Skeleton";
 import DefectSceneCard from "./defectSceneCard";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
+
+/** 本域统一的富文本渲染（缺陷描述预览与评论共用；ReactMarkdown 渲染，不拼 HTML）。 */
+function RichText({ text, testId }: { text: string; testId?: string }) {
+  return (
+    <div className="tp-md tp-text-sm" data-testid={testId}>
+      <ReactMarkdown>{text}</ReactMarkdown>
+    </div>
+  );
+}
 
 function CommentNode({ c, canComment, meId, onReply, onChanged }: {
   c: DefectComment;
@@ -78,9 +90,9 @@ function CommentNode({ c, canComment, meId, onReply, onChanged }: {
         </Space>
       ) : (
         <>
-          <Typography.Paragraph style={{ margin: "6px 0", whiteSpace: "pre-wrap" }}>
-            {c.content}
-          </Typography.Paragraph>
+          <div style={{ margin: "6px 0" }} data-testid="defect-comment-content">
+            <RichText text={c.content} />
+          </div>
           <Space size={4}>
             {canComment && !c.parent_id && (
               <Button size="small" type="link" onClick={() => onReply(c)}>回复</Button>
@@ -159,6 +171,17 @@ function Detail({ id }: { id: string }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [linkBusy, setLinkBusy] = useState(false);
 
+  // 0135：附件关联已有文件（fileApi.linkAttachments；取消关联走现有附件卡「移除」= unlinkAttachment）。
+  const canWriteAttach = can(perms, "file:attachment:create");
+  const [attKey, setAttKey] = useState(0);
+  const [relOpen, setRelOpen] = useState(false);
+  const [relFiles, setRelFiles] = useState<{ id: string; name: string; blobId: string }[]>([]);
+  const [relPicked, setRelPicked] = useState<string[]>([]);
+  const [relBusy, setRelBusy] = useState(false);
+  const [relErr, setRelErr] = useState<string | null>(null);
+  // 0135：平台状态流转只读面（适配器 transitions；占位适配器为空表，只展示已同步平台状态）。
+  const [pt, setPt] = useState<DefectPlatformTransitions | null>(null);
+
   // D344：对象变更时间线（谁在什么时候把什么从 A 改成 B）。只读，随详情页加载拉一次；
   // 保存后重拉一次（save 里调），让「刚才那次改了什么」当场可见。
   const [history, setHistory] = useState<ObjectChangeRow[]>([]);
@@ -203,6 +226,39 @@ function Detail({ id }: { id: string }) {
     } finally { setLoading(false); }
   }, [pid, id]);
   useEffect(() => { void load(); }, [load]);
+
+  // 平台状态流转是附属信息：失败不拖垮详情（保持 null → 不渲染该卡）。
+  useEffect(() => {
+    let alive = true;
+    defectApi.platformTransitions(pid, id)
+      .then((out) => { if (alive) setPt(out); })
+      .catch(() => { if (alive) setPt(null); });
+    return () => { alive = false; };
+  }, [pid, id]);
+
+  async function openRelateFiles(): Promise<void> {
+    setRelOpen(true); setRelPicked([]); setRelErr(null);
+    try {
+      const out = await fileApi.list({ project_id: pid, current: 1, size: 100 });
+      setRelFiles((out.items ?? []).map((f) => ({
+        id: f.id, name: f.name, blobId: f.blob?.id ?? "",
+      })).filter((f) => f.blobId));
+    } catch (e) {
+      setRelFiles([]);
+      setRelErr(e instanceof ApiErr ? e.message : "文件库列表没取到");
+    }
+  }
+
+  async function submitRelateFiles(): Promise<void> {
+    if (!row || relPicked.length === 0) return;
+    setRelBusy(true);
+    try {
+      const out = await fileApi.linkAttachments(pid, "bug", row.id, relPicked);
+      message.success("已关联 " + out.created + " 个文件" + (out.skipped ? "（跳过重复 " + out.skipped + "）" : ""));
+      setRelOpen(false); setRelPicked([]);
+      setAttKey((k) => k + 1); // 重挂附件卡重新拉取列表（不改共享组件接口）
+    } catch { /* client 已 toast */ } finally { setRelBusy(false); }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -365,9 +421,18 @@ function Detail({ id }: { id: string }) {
               disabled={!canUpdate} onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div>
-            <Typography.Text strong>描述（纯文本）</Typography.Text>
+            <Typography.Text strong>描述（Markdown）</Typography.Text>
             <Input.TextArea data-testid="defect-detail-description" rows={4} value={description}
               disabled={!canUpdate} onChange={(e) => setDescription(e.target.value)} />
+            {/* 本域统一富文本渲染：编辑仍是 Markdown 文本，展示走 RichText（描述与评论同一组件）。 */}
+            {description.trim() && (
+              <div data-testid="defect-detail-description-preview"
+                style={{ marginTop: 8, padding: 8, background: tpv.bg.layout,
+                  borderRadius: "var(--tp-radius-md)" }}>
+                <Typography.Text type="secondary" className="tp-text-sm">预览</Typography.Text>
+                <RichText text={description} />
+              </div>
+            )}
           </div>
           <Space size={16} wrap>
             <div>
@@ -443,10 +508,54 @@ function Detail({ id }: { id: string }) {
       <DefectSceneCard projectId={pid} defectId={row.id} />
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-        <Attachments projectId={pid} targetType="bug" targetId={row.id}
-          canWrite={can(perms, "file:attachment:create")}
+        <Space style={{ marginBottom: 8 }} wrap>
+          <Typography.Title level={5} style={{ margin: 0 }}>附件</Typography.Title>
+          {canWriteAttach && (
+            <Button size="small" data-testid="defect-attach-relate-open"
+              onClick={() => void openRelateFiles()}>关联已有文件</Button>
+          )}
+        </Space>
+        <Attachments key={attKey} projectId={pid} targetType="bug" targetId={row.id}
+          canWrite={canWriteAttach}
           canDelete={can(perms, "file:attachment:delete")} />
       </div>
+
+      {/* 0135：第三方平台身份与平台状态流转只读面（local 缺陷不渲染该卡；无平台数据也不画假空）。 */}
+      {pt && pt.platform && (
+        <div className="tp-card" style={{ padding: 16, marginBottom: 12 }} data-testid="defect-platform-card">
+          <Typography.Title level={5} style={{ marginTop: 0 }}>第三方平台</Typography.Title>
+          <Space direction="vertical" size={6} style={{ width: "100%" }}>
+            <Space size={8} wrap>
+              <Tag data-testid="defect-platform-name">{pt.platform}</Tag>
+              {pt.external_key && <Typography.Text className="tp-text-sm">外部单号 {pt.external_key}</Typography.Text>}
+              <span data-testid="defect-platform-status">
+                平台状态：
+                {pt.platform_status
+                  ? <Tag>{pt.platform_status}</Tag>
+                  : <Typography.Text type="secondary" className="tp-text-sm">未同步（—）</Typography.Text>}
+              </span>
+              <Tag color={pt.configured ? "green" : "default"}>
+                {pt.configured ? "本项目已配置该平台" : "本项目未配置该平台连接"}
+              </Tag>
+            </Space>
+            {pt.transitions.length > 0 ? (
+              <Space size={6} wrap data-testid="defect-platform-transitions">
+                <Typography.Text className="tp-text-sm">平台可流转：</Typography.Text>
+                {pt.transitions.map((t, i) => (
+                  <Tag key={t.from_key + "->" + t.to_key + i}>
+                    {t.from_key} → {t.to_key}
+                  </Tag>
+                ))}
+              </Space>
+            ) : (
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="defect-platform-transitions-empty">
+                暂无可流转的平台状态（{pt.note}）
+              </Typography.Text>
+            )}
+          </Space>
+        </div>
+      )}
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Space style={{ marginBottom: 8 }} wrap>
@@ -602,6 +711,26 @@ function Detail({ id }: { id: string }) {
               placeholder="选择要关联的用例" optionFilterProp="label"
               options={options.map((o) => ({ value: o.id, label: o.name }))} />
           )}
+        </Space>
+      </ModalShell>
+
+      {/* 0135：关联已有文件（列文件库现有文件 → linkAttachments 挂到本缺陷；取消关联在附件卡「移除」）。 */}
+      <ModalShell centered open={relOpen} onCancel={() => setRelOpen(false)} size="md"
+        title="关联已有文件" okText={"关联" + (relPicked.length ? "（" + relPicked.length + "）" : "")}
+        cancelText="取消" okButtonProps={{ loading: relBusy, disabled: relPicked.length === 0 }}
+        onOk={() => void submitRelateFiles()}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          {relErr && <Alert type="error" showIcon message={relErr} />}
+          {relFiles.length === 0 && !relErr ? (
+            <EmptyState compact title="文件库里还没有可关联的文件" />
+          ) : (
+            <Select mode="multiple" style={{ width: "100%" }} value={relPicked} onChange={setRelPicked}
+              placeholder="选择文件库里的文件" optionFilterProp="label"
+              options={relFiles.map((f) => ({ value: f.blobId, label: f.name }))} />
+          )}
+          <Typography.Text type="secondary" className="tp-text-sm">
+            关联的是文件内容（重复关联会被跳过）；取消关联请在附件卡逐条「移除」。
+          </Typography.Text>
         </Space>
       </ModalShell>
     </DetailPage>

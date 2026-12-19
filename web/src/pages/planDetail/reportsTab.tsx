@@ -11,7 +11,8 @@ import { ApiErr } from "../../api/client";
 import { planApi, type PlanReportListRow } from "../../api/plan";
 import { can } from "../../auth/perms";
 import { ratePct } from "../../shared/passRate";
-import { PLAN_DISPLAY } from "../../shared/runVocab";
+import { fmtDuration } from "../../shared/numfmt";
+import { PLAN_DISPLAY, TRIGGERS } from "../../shared/runVocab";
 import { ListPager } from "../../shared/listPagination";
 import SectionCard from "../../ui/SectionCard";
 import RowActions from "../../ui/RowActions";
@@ -195,10 +196,23 @@ export default function ReportsTab({
   const countsCol: ColumnsType<PlanReportListRow>[number] = { title: "过/败", key: "counts", width: 80, align: "right",
     render: (_: unknown, r) => (
       <Typography.Text className="tp-text-sm tp-num">{r.passed + " / " + r.failed}</Typography.Text>) };
+  // 0135：触发方式 / 耗时（后端 PlanReportListRowOut 新增字段；空值画「—」不编默认）。
+  const triggerCol: ColumnsType<PlanReportListRow>[number] = { title: "触发方式", key: "trigger",
+    width: 100, render: (_: unknown, r) => {
+      const v = r.trigger_mode;
+      if (!v) return <span data-testid={"plan-report-trigger-" + r.id}>—</span>;
+      const m = TRIGGERS[v];
+      return <span data-testid={"plan-report-trigger-" + r.id}>{m ? m.icon + " " + m.label : v}</span>;
+    } };
+  const elapsedCol: ColumnsType<PlanReportListRow>[number] = { title: "耗时", key: "elapsed",
+    width: 90, align: "right", render: (_: unknown, r) => (
+      <span className="tp-num" data-testid={"plan-report-elapsed-" + r.id}>
+        {r.elapsed_ms == null ? "—" : fmtDuration(r.elapsed_ms)}
+      </span>) };
   // 模板出的顺序是 名称 / 结果 / 通过率 / 创建时间 / 操作，本页那两根专属列插在通过率之后
   //（保持今天的相对位置：执行率、过/败 一直在通过率与时间之间）。
   const reportColumns: ColumnsType<PlanReportListRow> = [
-    ...planCols.slice(0, 3), execCol, countsCol, ...planCols.slice(3),
+    ...planCols.slice(0, 3), execCol, countsCol, triggerCol, elapsedCol, ...planCols.slice(3),
   ];
 
   if (!canReportRead) {

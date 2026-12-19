@@ -94,6 +94,13 @@ export const trackApi = {
     get<TrackFailedTopOut>("/track/failed-top" + qs({ project_id: projectId }), { silent: true }),
   schedules: (projectId: string) =>
     get<TrackSchedulesOut>("/track/schedules" + qs({ project_id: projectId }), { silent: true }),
+  caseMaintenance: (projectId: string) =>
+    get<TrackCaseMaintenanceOut>("/track/case-maintenance" + qs({ project_id: projectId }),
+      { silent: true }),
+  reviewList: (projectId: string, scope: "reviewer" | "creator", current = 1, size = 10) =>
+    get<TrackReviewListOut>("/track/review-list" + qs({
+      project_id: projectId, scope, current, size,
+    }), { silent: true }),
 };
 
 // ═══ G13 扩展 slice ④–⑪（后端 app/modules/track/services.py 为准）═══
@@ -173,7 +180,9 @@ export interface TrackFailedTopOut {
 
 // ⑪ 启用中定时任务（本仓无「运行中」瞬时态：启用中 + 最近回执；last_ok null＝从没触发过）
 export interface TrackScheduleItem {
-  id: string; name: string; subject_type: string; cron: string;
+  id: string; name: string; subject_type: string;
+  subject_id?: string;
+  cron: string;
   last_fired_at: string | null;
   last_ok: boolean | null;
   consecutive_failures: number;
@@ -182,5 +191,36 @@ export interface TrackSchedulesOut {
   state: TrackSectionState;
   items: TrackScheduleItem[];
   enabled_total: number;
+  note: string;
+}
+
+// ⑫ 用例维护趋势（未回收功能用例近 7 天按上海日历日分桶；created/updated 两列不互斥）
+export interface TrackCaseTrendBucket {
+  date: string; created: number; updated: number;
+}
+export interface TrackCaseMaintenanceOut {
+  state: TrackSectionState;
+  days: number;
+  items: TrackCaseTrendBucket[];
+  total_created: number;
+  total_updated: number;
+  note: string;
+}
+
+// ⑬ 评审列表（我评审的 / 我创建的；结论分布 pass/fail/pending + other）
+export interface TrackReviewItem {
+  id: string; num: number; name: string;
+  status: string; stage: string;
+  creator_name: string;
+  reviewer_names: string[];
+  case_count: number; pass_count: number; fail_count: number;
+  pending_count: number; other_count: number;
+  created_at: string | null; end_at: string | null;
+}
+export interface TrackReviewListOut {
+  state: TrackSectionState;
+  scope: string;
+  items: TrackReviewItem[];
+  total: number;
   note: string;
 }

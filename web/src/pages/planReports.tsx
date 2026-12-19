@@ -28,7 +28,8 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { planApi, type PlanReportCrossRow } from "../api/plan";
-import { PLAN_DISPLAY } from "../shared/runVocab";
+import { PLAN_DISPLAY, TRIGGERS } from "../shared/runVocab";
+import { fmtDuration } from "../shared/numfmt";
 import { fmtTime } from "../shared/timefmt";
 import { ratePct } from "../shared/passRate";
 import { ListPager } from "../shared/listPagination";
@@ -52,10 +53,17 @@ function PlanReportsWorkbench() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canRead = can(perms, "testplan:report:read");
   const canDelete = can(perms, "testplan:report:delete");
+  const canUpdate = can(perms, "testplan:report:update");
 
   const [current, setCurrent] = useState(1);
   const [size, setSize] = useState(50);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  // 0135：行内改名 + 批量删除
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // query 必须 memo 化（useServerList 靠引用变不发请求）；筛选项空串归一成 undefined。
   const query = useMemo(() => ({
@@ -91,17 +99,70 @@ function PlanReportsWorkbench() {
     });
   }, [pid, reload]);
 
+  const saveRename = useCallback(async (r: PlanReportCrossRow) => {
+    const name = editName.trim();
+    if (!name) { message.warning("报告名不能为空"); return; }
+    if (name === r.name) { setEditingId(null); return; }
+    setRenaming(true);
+    try {
+      await planApi.renameReport(r.id, { project_id: pid, name });
+      message.success("报告已改名");
+      setEditingId(null);
+      await reload();
+    } catch { /* client 已 toast */ } finally { setRenaming(false); }
+  }, [editName, pid, reload]);
+
+  const batchDelete = useCallback(() => {
+    if (!selected.length) return;
+    Modal.confirm({
+      title: `删除所选 ${selected.length} 份报告？`,
+      content: "每份报告的头与明细同事务删除，别的报告不受影响。此操作不可恢复。",
+      okText: "删除", okButtonProps: { danger: true }, cancelText: "取消",
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const out = await planApi.batchDeleteReports(pid, selected);
+          message.success(`已删除 ${out.deleted} 份` + (out.skipped ? `（跳过 ${out.skipped} 份）` : ""));
+          setSelected([]);
+          await reload();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }, [pid, reload, selected]);
+
   const columns: ColumnsType<PlanReportCrossRow> = useMemo(() => {
     const cols: ColumnsType<PlanReportCrossRow> = [
       { title: "报告名称", dataIndex: "name", key: "name", width: 220,
-        render: (_v, r) => (
+        render: (_v, r) => (editingId === r.id ? (
+          <Space size={4} data-testid={"plan-report-rename-cell-" + r.id}>
+            <Input size="small" defaultValue={r.name} maxLength={200} autoFocus
+              data-testid={"plan-report-rename-input-" + r.id}
+              onChange={(e) => setEditName(e.target.value)}
+              onPressEnter={() => void saveRename(r)} />
+            <Button size="small" type="primary" loading={renaming}
+              data-testid={"plan-report-rename-save-" + r.id}
+              onClick={() => void saveRename(r)}>保存</Button>
+            <Button size="small" data-testid={"plan-report-rename-cancel-" + r.id}
+              onClick={() => setEditingId(null)}>取消</Button>
+          </Space>
+        ) : (
           <a data-testid={`plan-report-row-name-${r.id}`} onClick={() => openDetail(r)}>{r.name}</a>
-        ) },
+        )) },
       { title: "所属计划", dataIndex: "plan_name", key: "plan_name", width: 160,
         // 孤儿报告（计划已删）plan_name 为 null：画「—」不编名（口径②）。
         render: (v: string | null) => (v ?? "—") },
       { title: "状态", dataIndex: "status", key: "status", width: 100,
         render: (v: string) => statusTag(v) },
+      { title: "触发方式", dataIndex: "trigger_mode", key: "trigger_mode", width: 100,
+        // 0135：触发方式（manual/schedule/agent）；空键/空值 = 当时没记过，画「—」不编「手动」。
+        render: (v: string | null | undefined) => {
+          if (!v) return "—";
+          const m = TRIGGERS[v];
+          return <span data-testid={"plan-report-trigger-" + v}>{m ? m.icon + " " + m.label : v}</span>;
+        } },
+      { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed_ms", width: 100,
+        // 0135：执行容器耗时；null/缺键 = 没有可算的 run 窗口（事后快照/仅人工），画「—」。
+        render: (v: number | null | undefined) => (v == null ? "—" : fmtDuration(v)) },
       { title: "用例数", dataIndex: "total", key: "total", width: 90,
         render: (v: number) => String(v) },
       { title: "通过", dataIndex: "passed", key: "passed", width: 80,
@@ -118,17 +179,25 @@ function PlanReportsWorkbench() {
       { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170,
         render: (v: string | null) => (fmtTime(v) ?? "—") },
     ];
-    if (canDelete) {
+    if (canDelete || canUpdate) {
       cols.push({ title: "操作", key: "ops", width: 110,
         render: (_v, r) => (
           <RowActions testId={`plan-report-row-actions-${r.id}`}
             primary={{ label: "查看", onClick: () => openDetail(r), testId: `plan-report-view-${r.id}` }}
-            items={[{ key: "delete", label: "删除", danger: true, separatorBefore: true,
-              onClick: () => remove(r), testId: `plan-report-delete-${r.id}` }]} />
+            items={[
+              ...(canUpdate ? [{
+                key: "rename", label: "重命名", testId: `plan-report-rename-${r.id}`,
+                onClick: () => { setEditingId(r.id); setEditName(r.name); },
+              }] : []),
+              ...(canDelete ? [{
+                key: "delete", label: "删除", danger: true, separatorBefore: true,
+                onClick: () => remove(r), testId: `plan-report-delete-${r.id}`,
+              }] : []),
+            ]} />
         ) });
     }
     return cols;
-  }, [openDetail, remove, canDelete]);
+  }, [openDetail, remove, canDelete, canUpdate, editingId, editName, renaming, saveRename]);
 
   if (!canRead) {
     return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：testplan:report:read", 403,
@@ -149,11 +218,19 @@ function PlanReportsWorkbench() {
               onChange={(e) => { setFilters((f) => ({ ...f, creator: e.target.value })); setCurrent(1); }} />
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
               onClick={() => void reload()} /></Tooltip>
+            {canDelete && selected.length > 0 && (
+              <Button danger loading={batchBusy} data-testid="plan-reports-batch-delete"
+                onClick={batchDelete}>删除所选（{selected.length}）</Button>
+            )}
           </Space>
         </>
       )}>
         <AdminTable<PlanReportCrossRow> rowKey="id" loading={loading} dataSource={rows} columns={columns}
-          scroll={{ x: columnsScrollX(columns, 0, 220) }}
+          rowSelection={canDelete ? {
+            selectedRowKeys: selected,
+            onChange: (keys) => setSelected(keys.map(String)),
+          } : undefined}
+          scroll={{ x: columnsScrollX(columns, canDelete ? 1 : 0, 220) }}
           locale={{ emptyText: (
             <EmptyState
               variant={error ? "error" : hasFilter ? "filtered" : "first"}

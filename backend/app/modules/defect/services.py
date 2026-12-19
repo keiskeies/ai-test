@@ -45,6 +45,7 @@ from app.modules.defect import flow as defect_flow
 from app.modules.defect import schemas
 from app.modules.defect.models import (
     DEFECT_CASE_TYPES,
+    DEFECT_END_STATUSES,
     Defect,
     DefectCaseLink,
     DefectComment,
@@ -462,6 +463,10 @@ async def defect_list(payload: schemas.DefectListIn, ctx) -> ServiceResult:
         stmt = stmt.where(Defect.platform_status == payload.platform_status)
     if payload.created_by:
         stmt = stmt.where(Defect.created_by == payload.created_by)
+    if payload.unclosed:
+        # 0135：首页「未结」下钻——终态词表（DEFECT_END_STATUSES）之外都算未结，与 track_bug
+        # 的 unclosed 同一把尺（不手抄词表）。
+        stmt = stmt.where(Defect.status.notin_(DEFECT_END_STATUSES))
     if payload.tag:
         # 逗号分隔存储 → find_in_set 做精确标签匹配（like '%tag%' 会把 bug1 命中 bug10）
         stmt = stmt.where(func.find_in_set(payload.tag, Defect.tags) > 0)
@@ -1932,4 +1937,42 @@ async def defect_platform_sync(payload: schemas.DefectPlatformSyncIn, ctx) -> sc
         platform=payload.platform, synced=created + updated, stub=True,
         scanned=len(external), created=created, updated=updated, skipped=skipped,
     )
+
+
+@service(
+    perm="defect:defect:read", effect="read", name="defect_platform_transitions",
+    description="缺陷的平台状态流转只读面：platform/platform_status/external_key + 适配器 transitions()。"
+                "占位适配器（未接真实平台）transitions 为空列表，前端只展示已同步平台状态与诚实说明，不造假流转",
+    http={"method": "GET", "path": "/defects/{defect_id}/platform-transitions", "tags": ["defect"]},
+)
+async def defect_platform_transitions(payload: schemas.DefectPlatformTransitionsIn,
+                                      ctx) -> schemas.DefectPlatformTransitionsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:read")
+    assert ctx.db is not None
+    row = await _defect(ctx.db, payload.project_id, payload.defect_id)
+    out = schemas.DefectPlatformTransitionsOut(
+        defect_id=row.id, platform=row.platform, external_key=row.external_key,
+        platform_status=row.platform_status,
+    )
+    if not row.platform:
+        out.note = "本地缺陷未关联第三方平台；platform_status 为空是「未同步」这一档"
+        return out
+    cfg = await _platform_config(ctx.db, payload.project_id)
+    out.configured = cfg is not None and cfg.get("platform") == row.platform
+    try:
+        from app.modules.defect.platforms import get_adapter
+
+        adapter = get_adapter(row.platform, cfg if out.configured else None)
+        edges = await adapter.transitions()
+    except Exception:  # noqa: BLE001 - 平台目录/适配器缺失时如实回空表，不把详情拖垮
+        edges = []
+    for e in edges or []:
+        frm = e.get("from_key", e.get("from"))
+        to = e.get("to_key", e.get("to"))
+        if frm is None or to is None:
+            continue
+        out.transitions.append(schemas.DefectPlatformTransition(
+            from_key=str(frm), to_key=str(to)))
+    return out
 

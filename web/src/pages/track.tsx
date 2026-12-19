@@ -19,16 +19,22 @@
 // 率类卡（覆盖/评审/通过）：分母口径写在卡面正文（不藏 tooltip）；分母 0 → 后端回 null → 画「—」。
 // perm 门在**页内**（`can(perms, "track:read")`，同 analysis 不在路由层）。
 import { useCallback, useEffect, useState } from "react";
-import { Card, Col, Row, Space, Table, Tag, Typography } from "antd";
+import { useNavigate } from "react-router-dom";
+import { Button, Card, Col, Row, Space, Table, Tag, Typography } from "antd";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
+import { patch } from "../api/client";
+import { REVIEW_STAGE_META, REVIEW_STATUS_META } from "../api/review";
+import { ListPager } from "../shared/listPagination";
 import {
-  trackApi, type TrackBugOut, type TrackCoverageOut, type TrackFailedOut, type TrackFailedTopOut,
-  type TrackMyReviewOut, type TrackOwnerOut, type TrackPassRateOut, type TrackPriorityOut,
-  type TrackRelevanceOut, type TrackReviewRateOut, type TrackSchedulesOut, type TrackSectionState,
+  trackApi, type TrackBugOut, type TrackCaseMaintenanceOut, type TrackCoverageOut,
+  type TrackFailedOut, type TrackFailedTopOut, type TrackMyReviewOut, type TrackOwnerOut,
+  type TrackPassRateOut, type TrackPriorityOut, type TrackRelevanceOut,
+  type TrackReviewItem, type TrackReviewListOut, type TrackReviewRateOut,
+  type TrackSchedulesOut, type TrackSectionState,
 } from "../api/track";
 
 /** 一段 slice 的「没取到」文案：请求失败优先，其次后端点名，都没有则 null（画正常数据）。 */
@@ -49,10 +55,12 @@ function relTotal(buckets: { count: number }[]): number {
 }
 
 function TrackBody() {
+  const nav = useNavigate();
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const noGate = !can(perms, "track:read");
+  const canCloseTask = can(perms, "schedule:task:update");
 
   const [bug, setBug] = useState<TrackBugOut | null>(null);
   const [bugErr, setBugErr] = useState(false);
@@ -77,17 +85,29 @@ function TrackBody() {
   const [ftopErr, setFtopErr] = useState(false);
   const [sch, setSch] = useState<TrackSchedulesOut | null>(null);
   const [schErr, setSchErr] = useState(false);
+  // ⑫ 用例维护趋势（近 7 天新建/更新）
+  const [maint, setMaint] = useState<TrackCaseMaintenanceOut | null>(null);
+  const [maintErr, setMaintErr] = useState(false);
+  // ⑬ 评审列表（我评审的 / 我创建的）
+  const [revScope, setRevScope] = useState<"reviewer" | "creator">("reviewer");
+  const [revPage, setRevPage] = useState(1);
+  const [revSize, setRevSize] = useState(10);
+  const [rev, setRev] = useState<TrackReviewListOut | null>(null);
+  const [revErr, setRevErr] = useState(false);
+  const [closingId, setClosingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (noGate) return;   // 没有进门位就不打这些请求：画一句说明，不拿 0 冒充实测
     setBugErr(false); setRelErr(false); setFailErr(false);
     setPrioErr(false); setCovErr(false); setOwnErr(false); setRrateErr(false);
     setMrevErr(false); setPasErr(false); setFtopErr(false); setSchErr(false);
+    setMaintErr(false);
     const settled = await Promise.allSettled([
       trackApi.bug(pid), trackApi.relevance(pid), trackApi.failedCases(pid),
       trackApi.priority(pid), trackApi.coverage(pid), trackApi.owner(pid),
       trackApi.reviewRate(pid), trackApi.myReview(pid), trackApi.passRate(pid),
       trackApi.failedTop(pid), trackApi.schedules(pid),
+      trackApi.caseMaintenance(pid),
     ]);
     // 一条 rejected 只把自己置 err，别的一律不受影响（Promise.allSettled 的本意）。
     const apply = <T,>(
@@ -109,9 +129,30 @@ function TrackBody() {
     apply(settled[8], setPas, setPasErr);
     apply(settled[9], setFtop, setFtopErr);
     apply(settled[10], setSch, setSchErr);
+    apply(settled[11], setMaint, setMaintErr);
   }, [pid, noGate]);
 
+  // ⑬ 评审表独立取数（换 scope/翻页只重取这张表，不重刷整页）
+  useEffect(() => {
+    if (noGate) return;
+    let alive = true;
+    setRevErr(false);
+    trackApi.reviewList(pid, revScope, revPage, revSize)
+      .then((r) => { if (alive) setRev(r); })
+      .catch(() => { if (alive) { setRev(null); setRevErr(true); } });
+    return () => { alive = false; };
+  }, [pid, noGate, revScope, revPage, revSize]);
+
   useEffect(() => { void load(); }, [load]);
+
+  async function closeTask(id: string): Promise<void> {
+    setClosingId(id);
+    try {
+      await patch("/schedule-tasks/" + encodeURIComponent(id), { project_id: pid, enabled: 0 });
+      const next = await trackApi.schedules(pid);
+      setSch(next);
+    } catch { /* client 已 toast */ } finally { setClosingId(null); }
+  }
 
   if (noGate) {
     return (
@@ -133,6 +174,11 @@ function TrackBody() {
   const pasDeg = degradeText(pasErr, pas?.state);
   const ftopDeg = degradeText(ftopErr, ftop?.state);
   const schDeg = degradeText(schErr, sch?.state);
+  const maintDeg = degradeText(maintErr, maint?.state);
+  const revDeg = degradeText(revErr, rev?.state);
+  const maintItems = Array.isArray(maint?.items) ? maint.items : [];
+  const maintMax = Math.max(1, ...maintItems.map((b) => Math.max(b.created, b.updated)));
+  const revItems = Array.isArray(rev?.items) ? rev.items : [];
 
   return (
     <div data-testid="track-body">
@@ -149,8 +195,13 @@ function TrackBody() {
                     按分隔规矩应走底色（.tp-statstrip 的竖线 + 无边框），不再各套一张卡。
                     条要**横跨整张卡**：只占 3/8 宽时右侧空出一大块，竖线又短，读起来像残表。 */}
                 <div className="tp-statstrip" data-testid="tk-bug-strip">
-                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total" />
-                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed" />
+                  {/* 下钻（L-2）：总数→/defects；未结→/defects?unclosed=1（后端 DefectListIn.unclosed
+                      与 track_bug.unclosed 同一把尺 DEFECT_END_STATUSES）。遗留率/本周新建没有对应
+                      过滤维度，不挂假链接。 */}
+                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total"
+                    to="/defects" />
+                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed"
+                    to="/defects?unclosed=1" />
                   <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
                     unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
                   <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
@@ -158,7 +209,9 @@ function TrackBody() {
                 {bug.statuses.length > 0 && (
                   <Space size={8} wrap data-testid="tk-bug-statuses" style={{ marginTop: 16 }}>
                     {Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => (
-                      <Tag key={s} data-testid={"tk-bug-status-" + s}>{s} · {n}</Tag>
+                      <Tag key={s} data-testid={"tk-bug-status-" + s} style={{ cursor: "pointer" }}
+                        onClick={() => nav("/defects?status=" + encodeURIComponent(s))}
+                        title={"查看状态为 " + s + " 的缺陷"}>{s} · {n}</Tag>
                     ))}
                   </Space>
                 )}
@@ -326,6 +379,121 @@ function TrackBody() {
                 <StatBlock size="md" label="待我评审（用例行数）" value={mrev.case_count} testId="tk-myreview-cases" />
               </div>
             )}
+            {mrev && !mrevDeg && (
+              <Button size="small" type="link" data-testid="tk-myreview-drill"
+                onClick={() => nav("/reviews")}>打开评审列表</Button>
+            )}
+          </Card>
+        </Col>
+
+        {/* ⑬ 评审列表（我评审的 / 我创建的）：只列当前登录人的评审，行名进 /reviews/:id。 */}
+        <Col span={24}>
+          <Card size="small" title="评审列表" data-testid="tk-reviewlist"
+            extra={<Space size={8}>
+              <Button size="small" type={revScope === "reviewer" ? "primary" : "default"}
+                data-testid="tk-reviewlist-scope-reviewer"
+                onClick={() => { setRevScope("reviewer"); setRevPage(1); }}>我评审的</Button>
+              <Button size="small" type={revScope === "creator" ? "primary" : "default"}
+                data-testid="tk-reviewlist-scope-creator"
+                onClick={() => { setRevScope("creator"); setRevPage(1); }}>我创建的</Button>
+              <Typography.Text type="secondary" className="tp-text-sm">当前登录人</Typography.Text>
+            </Space>}>
+            {revDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-reviewlist-degrade">
+                {revDeg}
+              </Typography.Text>
+            ) : rev && revItems.length === 0 ? (
+              <EmptyState testId="tk-reviewlist-empty"
+                title={revScope === "reviewer" ? "没有指派我评审的评审" : "我还没有创建过评审"} />
+            ) : rev ? (
+              <>
+                <Table<TrackReviewItem> size="small" rowKey={(r) => r.id}
+                  data-testid="tk-reviewlist-table" pagination={false} dataSource={revItems}
+                  columns={[
+                    { title: "名称", key: "n",
+                      render: (_, r) => (
+                        <a data-testid={"tk-reviewlist-name-" + r.id}
+                          onClick={() => nav("/reviews/" + r.id)}>{r.name}</a>) },
+                    { title: "状态", key: "st", width: 110,
+                      render: (_, r) => {
+                        const sm = REVIEW_STATUS_META[r.status];
+                        const gm = REVIEW_STAGE_META[r.stage];
+                        return <Space size={4} wrap>
+                          <Tag color={sm?.color} data-testid={"tk-reviewlist-status-" + r.id}>
+                            {sm?.label ?? r.status}
+                          </Tag>
+                          {gm && <Tag data-testid={"tk-reviewlist-stage-" + r.id}>{gm.label}</Tag>}
+                        </Space>;
+                      } },
+                    { title: "创建人", dataIndex: "creator_name", key: "cb", width: 100,
+                      render: (v: string) => v || "—" },
+                    { title: "评审人", key: "rv", width: 180,
+                      render: (_, r) => (r.reviewer_names?.length ? r.reviewer_names.join("、") : "—") },
+                    { title: "结果分布", key: "dist", width: 220,
+                      render: (_, r) => (
+                        <Space size={4} wrap data-testid={"tk-reviewlist-dist-" + r.id}>
+                          <Tag color="green">通过 {r.pass_count}</Tag>
+                          <Tag color="red">不通过 {r.fail_count}</Tag>
+                          <Tag>待评审 {r.pending_count}</Tag>
+                          {r.other_count > 0 && <Tag>其他 {r.other_count}</Tag>}
+                        </Space>) },
+                    { title: "用例数", dataIndex: "case_count", key: "cc", width: 80 },
+                  ]} />
+                <ListPager current={revPage} pageSize={revSize} total={rev.total}
+                  onPage={setRevPage}
+                  onPageSize={(s) => { setRevSize(s); setRevPage(1); }} />
+              </>
+            ) : null}
+          </Card>
+        </Col>
+
+        {/* ⑫ 用例维护趋势：未回收功能用例近 7 天按上海日历日的新建/更新（两列不互斥）。 */}
+        <Col span={24}>
+          <Card size="small" title="用例维护趋势" data-testid="tk-maint"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">
+              未回收功能用例 · 近 {maint?.days ?? 7} 天（上海日历日）
+            </Typography.Text>}>
+            {maintDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-maint-degrade">
+                {maintDeg}
+              </Typography.Text>
+            ) : maint && maintItems.length === 0 ? (
+              <EmptyState testId="tk-maint-empty" title="近 7 天没有功能用例维护记录" />
+            ) : maint ? (
+              <>
+                <div className="tp-statstrip" data-testid="tk-maint-strip">
+                  <StatBlock size="md" label="新建合计" value={maint.total_created} testId="tk-maint-total-created" />
+                  <StatBlock size="md" label="更新合计" value={maint.total_updated} testId="tk-maint-total-updated" />
+                </div>
+                <Table<{ date: string; created: number; updated: number }> size="small"
+                  rowKey={(r) => r.date} pagination={false} dataSource={maintItems}
+                  data-testid="tk-maint-table"
+                  columns={[
+                    { title: "日期", dataIndex: "date", key: "d", width: 110,
+                      render: (v: string) => (
+                        <span data-testid={"tk-maint-date-" + v}>{v}</span>) },
+                    { title: "新建", key: "c", width: 220,
+                      render: (_, r) => (
+                        <Space size={6}>
+                          <span data-testid={"tk-maint-created-" + r.date}>{r.created}</span>
+                          <span style={{ display: "inline-block", height: 8, minWidth: 2,
+                            width: Math.round((r.created / maintMax) * 120),
+                            background: "var(--tp-primary-400, #1677ff)", borderRadius: 2 }} />
+                        </Space>) },
+                    { title: "更新", key: "u", width: 220,
+                      render: (_, r) => (
+                        <Space size={6}>
+                          <span data-testid={"tk-maint-updated-" + r.date}>{r.updated}</span>
+                          <span style={{ display: "inline-block", height: 8, minWidth: 2,
+                            width: Math.round((r.updated / maintMax) * 120),
+                            background: "var(--tp-primary-200, #91caff)", borderRadius: 2 }} />
+                        </Space>) },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-maint-note">
+                  {maint.note}
+                </Typography.Text>
+              </>
+            ) : null}
           </Card>
         </Col>
 
@@ -346,6 +514,8 @@ function TrackBody() {
                   分母＝{pas.plan_with_report}/{pas.plan_total} 个有报告计划的最近一次快照 total 之和（{pas.total} 条）；
                   没生成过报告的计划不进分母{pas.rate === null ? "，分母为 0 时无率可画，「—」不代表 0%" : ""}
                 </Typography.Text>
+                <Button size="small" type="link" data-testid="tk-pass-drill"
+                  onClick={() => nav("/plan-reports")}>查看计划报告</Button>
               </>
             )}
           </Card>
@@ -381,7 +551,11 @@ function TrackBody() {
 
         <Col span={24}>
           <Card size="small" title="启用中的定时任务" data-testid="tk-schedule"
-            extra={<Typography.Text type="secondary" className="tp-text-sm">本仓无「运行中」瞬时态 · 列表为启用中 + 最近回执</Typography.Text>}>
+            extra={<Space size={8}>
+              <Typography.Text type="secondary" className="tp-text-sm">本仓无「运行中」瞬时态 · 列表为启用中 + 最近回执</Typography.Text>
+              <Button size="small" type="link" data-testid="tk-schedule-drill"
+                onClick={() => nav("/schedules")}>打开调度</Button>
+            </Space>}>
             {schDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-degrade">{schDeg}</Typography.Text>
             ) : sch && sch.items.length === 0 ? (
@@ -393,7 +567,11 @@ function TrackBody() {
                   data-testid="tk-schedule-table" pagination={false} dataSource={sch.items}
                   columns={[
                     { title: "名称", dataIndex: "name", key: "n" },
-                    { title: "对象", dataIndex: "subject_type", key: "s", width: 90 },
+                    { title: "对象", key: "s", width: 110,
+                      render: (_, r) => (
+                        <span data-testid={"tk-schedule-subject-" + r.id}>
+                          {r.subject_type + (r.subject_id ? " · " + r.subject_id.slice(0, 8) : "")}
+                        </span>) },
                     { title: "Cron", dataIndex: "cron", key: "c", width: 120 },
                     { title: "最近触发", key: "f", width: 200,
                       // 回执三态如实画：null＝从没触发过（不代表失败），true/false＝最近一次成败
@@ -403,6 +581,12 @@ function TrackBody() {
                             {r.last_ok ? "成" : "败"}{r.last_fired_at ? " · " + r.last_fired_at : ""}
                             {r.consecutive_failures > 0 ? ` · 连败 ${r.consecutive_failures}` : ""}
                           </Tag> },
+                    ...(canCloseTask ? [{ title: "操作", key: "ops", width: 88,
+                      render: (_: unknown, r: TrackSchedulesOut["items"][number]) => (
+                        <Button size="small" danger loading={closingId === r.id}
+                          data-testid={"tk-schedule-close-" + r.id}
+                          onClick={() => void closeTask(r.id)}>关闭</Button>
+                      ) }] : []),
                   ]} />
                 <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-total">
                   启用中 {sch.enabled_total} 个（榜上列最近更新的 {sch.items.length} 个）

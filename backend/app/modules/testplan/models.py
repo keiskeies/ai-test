@@ -495,6 +495,14 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
                                                   server_default="0")
     is_adb_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                    server_default="0")
+    # 0135：触发方式（manual/schedule/agent，写入方 = 建报告行时按当前入口
+    # `core.service.trigger_from_entry(ctx.entry)` 抄一次）。可空：存量行 = 「当时没记过」，
+    # 读侧画「—」，不回填编默认值。
+    trigger_mode: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    # 0135：执行容器报告的实际执行耗时（毫秒）。写入方 = `_finalize_report` 收尾时按本报告
+    # 名下 run_record 的 min(started_at) → max(finished_at) 现算覆盖（幂等，只写实有值）；
+    # 无 run 的报告（事后快照 / 仅人工功能用例）保持 NULL，读侧画「—」。
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 

@@ -75,6 +75,8 @@ class DefectListIn(BaseModel):
     platform: str | None = Field(default=None, max_length=32)
     platform_status: str | None = Field(default=None, max_length=64)
     created_by: str | None = None
+    # 0135：首页「未结」卡下钻用：只返回 status 不在 DEFECT_END_STATUSES 的未结缺陷
+    unclosed: bool = False
     recycled: bool = False
     followed_by_me: bool = False
     # D216：高级搜索条件组（JSON 串，形状见 shared/filters.py）。与上面各快捷筛选
@@ -664,4 +666,33 @@ class DefectPlatformSyncOut(BaseModel):
     created: int = 0
     updated: int = 0
     skipped: int = 0
+
+
+class DefectPlatformTransition(BaseModel):
+    """平台侧一条状态转移边（来自适配器 transitions()）。"""
+
+    from_key: str
+    to_key: str
+
+
+class DefectPlatformTransitionsIn(BaseModel):
+    project_id: str
+    defect_id: str
+
+
+class DefectPlatformTransitionsOut(BaseModel):
+    """缺陷详情「平台状态流转」只读面。
+
+    诚实口径：平台状态（platform_status）是同步时落库的平台原样值；可用流转边来自适配器
+    transitions()——一期适配器是占位骨架（未接真实平台），返回空列表时 transitions 为空，
+    前端只展示已同步的平台状态与「暂无可流转」说明，不提供假的下拉。
+    """
+
+    defect_id: str
+    platform: str | None = None
+    external_key: str | None = None
+    platform_status: str | None = None
+    configured: bool = False
+    transitions: list[DefectPlatformTransition] = []
+    note: str = "transitions 来自平台适配器；占位适配器（未接真实平台）返回空列表时不提供流转入口"
 

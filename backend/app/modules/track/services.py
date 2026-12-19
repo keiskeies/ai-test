@@ -25,7 +25,7 @@ pass-rate/failed-top/schedules），全部收在本文件（main.py 已登记本
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 from sqlalchemy import String, and_, column, func, or_, select, table
@@ -35,7 +35,12 @@ from app.core.service import ensure_project_access, service
 from app.modules.defect.models import DEFECT_END_STATUSES, DEFECT_STATUSES, Defect
 from app.modules.execution.timefmt import APP_USER
 from app.modules.functional.models import PRIORITIES, FunctionalCase, FunctionalCaseAutomationLink
-from app.modules.review.models import CaseReview, CaseReviewCase, CaseReviewReviewer
+from app.modules.review.models import (
+    REVIEW_STAGES,
+    CaseReview,
+    CaseReviewCase,
+    CaseReviewReviewer,
+)
 from app.modules.review.queries import my_todo_review_ids
 from app.modules.schedule.models import ScheduleTask
 from app.modules.testplan.models import (
@@ -51,7 +56,13 @@ from app.modules.testplan.services import (
     RUN_RECORD,
 )
 from app.modules.track import schemas
-from app.shared.daywindow import window_start_utc
+from app.shared.daywindow import (
+    DEFAULT_WINDOW_DAYS,
+    DISPLAY_TZ,
+    day_local,
+    window_start_utc,
+    window_until_naive,
+)
 
 # slice ② 的 4 显示类＝本仓 6 类 subject_type 里 MS 那 4 张卡（见 schemas.TRACK_DISPLAY_TYPES）。
 # 失败判定按 type 分三路（§210.58.2 第 3 条）：接口/场景/UI/ADB 走 run_record（非 debug 失败），
@@ -644,9 +655,172 @@ async def track_schedules(payload: schemas.TrackIn, ctx) -> BaseModel:
         fired = receipt.get("fired_at")
         ok = receipt.get("ok")
         out.items.append(schemas.TrackScheduleItem(
-            id=row.id, name=row.name, subject_type=row.subject_type, cron=row.cron,
+            id=row.id, name=row.name, subject_type=row.subject_type,
+            subject_id=row.subject_id, cron=row.cron,
             last_fired_at=str(fired) if fired is not None else None,
             last_ok=bool(ok) if isinstance(ok, bool) else None,
             consecutive_failures=int(row.consecutive_failures),
+        ))
+    return out
+
+
+# ═══════════ ⑫ /track/case-maintenance（功能用例维护趋势）═══════════
+@service(
+    perm="track:read", effect="read", name="track_case_maintenance",
+    description="未回收功能用例近 7 天维护趋势（上海日历日分桶）：created 取 created_at、"
+                "updated 取 updated_at（同一天可能既新建又被更新，两列不互斥）；窗口天数复用 "
+                "shared.daywindow.DEFAULT_WINDOW_DAYS。缺 functional:case:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/case-maintenance", "tags": ["track"]},
+    resident=False,
+)
+async def track_case_maintenance(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackCaseMaintenanceOut(days=DEFAULT_WINDOW_DAYS)
+    if not match_perm(ctx.perms, "functional:case:read"):
+        out.state = _no_perm("functional:case:read")
+        return out
+
+    now = datetime.now(UTC)
+    start = window_start_utc(now, days=DEFAULT_WINDOW_DAYS)
+    until = window_until_naive(now)
+    today_local = now.astimezone(DISPLAY_TZ).date()
+    days = [(today_local - timedelta(days=i)).strftime("%Y-%m-%d")
+            for i in range(DEFAULT_WINDOW_DAYS - 1, -1, -1)]
+    created_map: dict[str, int] = {d: 0 for d in days}
+    updated_map: dict[str, int] = {d: 0 for d in days}
+    created_rows = (await db.execute(
+        select(FunctionalCase.created_at).where(
+            FunctionalCase.project_id == pid,
+            FunctionalCase.status != "recycled",
+            FunctionalCase.created_at >= start,
+            FunctionalCase.created_at <= until,
+        )
+    )).scalars().all()
+    for ts in created_rows:
+        if ts is None:
+            continue
+        d = day_local(ts)
+        if d in created_map:
+            created_map[d] += 1
+    updated_rows = (await db.execute(
+        select(FunctionalCase.updated_at).where(
+            FunctionalCase.project_id == pid,
+            FunctionalCase.status != "recycled",
+            FunctionalCase.updated_at >= start,
+            FunctionalCase.updated_at <= until,
+        )
+    )).scalars().all()
+    for ts in updated_rows:
+        if ts is None:
+            continue
+        d = day_local(ts)
+        if d in updated_map:
+            updated_map[d] += 1
+    for d in days:
+        out.items.append(schemas.TrackCaseTrendBucket(
+            date=d, created=created_map[d], updated=updated_map[d]))
+        out.total_created += created_map[d]
+        out.total_updated += updated_map[d]
+    return out
+
+
+# ═══════════ ⑬ /track/review-list（我评审的 / 我创建的 评审表）═══════════
+@service(
+    perm="track:read", effect="read", name="track_review_list",
+    description="评审列表（首页 ReviewList 对位）：scope=reviewer 我是评审人的评审（case_review_reviewer）、"
+                "scope=creator 我创建的评审；行带状态/阶段/创建人/评审人/结论分布（通过/不通过/待评审/词表外）"
+                "与分页 total。缺 review:review:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/review-list", "tags": ["track"]},
+    resident=False,
+)
+async def track_review_list(payload: schemas.TrackReviewListIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackReviewListOut(scope=payload.scope)
+    if not match_perm(ctx.perms, "review:review:read"):
+        out.state = _no_perm("review:review:read")
+        return out
+
+    base = select(CaseReview).where(CaseReview.project_id == pid)
+    if payload.scope == "reviewer":
+        mine = select(CaseReviewReviewer.review_id).where(
+            CaseReviewReviewer.project_id == pid,
+            CaseReviewReviewer.user_id == ctx.user_id,
+        )
+        base = base.where(CaseReview.id.in_(mine))
+    else:
+        base = base.where(CaseReview.created_by == ctx.user_id)
+    total = int((await db.execute(
+        select(func.count()).select_from(base.order_by(None).subquery())
+    )).scalar_one())
+    out.total = total
+    if total == 0:
+        return out
+    rows = (await db.execute(
+        base.order_by(CaseReview.created_at.desc(), CaseReview.id)
+        .offset((payload.current - 1) * payload.size).limit(payload.size)
+    )).scalars().all()
+    ids = [r.id for r in rows]
+
+    # 结论分布一次 GROUP BY 取齐（不逐评审 N+1）
+    dist: dict[str, dict[str, int]] = {}
+    if ids:
+        for rid, result, n in (await db.execute(
+            select(CaseReviewCase.review_id, CaseReviewCase.result, func.count())
+            .where(CaseReviewCase.project_id == pid, CaseReviewCase.review_id.in_(ids))
+            .group_by(CaseReviewCase.review_id, CaseReviewCase.result)
+        )).all():
+            bucket = dist.setdefault(str(rid), {})
+            bucket[str(result)] = int(n)
+    # 评审人名一次取齐（review_id → distinct user_id）
+    reviewer_ids: dict[str, set[str]] = {}
+    if ids:
+        for rid, uid in (await db.execute(
+            select(CaseReviewReviewer.review_id, CaseReviewReviewer.user_id)
+            .where(CaseReviewReviewer.project_id == pid, CaseReviewReviewer.review_id.in_(ids))
+            .distinct()
+        )).all():
+            reviewer_ids.setdefault(str(rid), set()).add(str(uid))
+    all_users: set[str] = set()
+    for uids in reviewer_ids.values():
+        all_users |= uids
+    all_users |= {r.created_by for r in rows if r.created_by}
+    names = await _user_names(db, all_users)
+
+    for r in rows:
+        bucket = dist.get(r.id, {})
+        case_count = sum(bucket.values())
+        pass_n = bucket.get("pass", 0)
+        fail_n = bucket.get("fail", 0)
+        pending_n = bucket.get("pending", 0)
+        other_n = case_count - pass_n - fail_n - pending_n
+        resolved = pass_n + fail_n
+        if not r.started:
+            status = "not_started"
+        elif case_count > 0 and resolved == case_count:
+            status = "completed"
+        else:
+            status = "in_review"
+        if r.stage in REVIEW_STAGES:
+            stage = r.stage
+        else:
+            stage = {"not_started": "prepare", "in_review": "underway",
+                     "completed": "completed"}.get(status, "prepare")
+        rnames = sorted(names.get(u, u) for u in reviewer_ids.get(r.id, set()))
+        out.items.append(schemas.TrackReviewItem(
+            id=r.id, num=r.num, name=r.name, status=status, stage=stage,
+            creator_name=names.get(r.created_by or "", r.created_by or ""),
+            reviewer_names=rnames,
+            case_count=case_count, pass_count=pass_n, fail_count=fail_n,
+            pending_count=pending_n, other_count=other_n,
+            created_at=r.created_at.isoformat() if r.created_at else None,
+            end_at=r.end_at.isoformat() if r.end_at else None,
         ))
     return out

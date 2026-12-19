@@ -317,6 +317,8 @@ export type DefectListQuery = {
   platform?: string;
   platform_status?: string;
   created_by?: string;
+  /** 0135：首页「未结」卡下钻（status 不在终态词表） */
+  unclosed?: boolean;
   // D216：高级搜索条件组（JSON 串）。与上面各快捷筛选并行 AND，空串=没筛选。
   filter?: string;
 };
@@ -380,6 +382,16 @@ function qs(q: Record<string, unknown>): string {
   const s = sp.toString();
   return s ? "?" + s : "";
 }
+
+export type DefectPlatformTransitions = {
+  defect_id: string;
+  platform: string | null;
+  external_key: string | null;
+  platform_status: string | null;
+  configured: boolean;
+  transitions: Array<{ from_key: string; to_key: string }>;
+  note: string;
+};
 
 export const defectApi = {
   list: (q: DefectListQuery) => get<DefectPage>("/defects" + qs(q)),
@@ -475,6 +487,10 @@ export const defectApi = {
     postForm<{ created: number; updated?: number; rows: number }>("/defects/import", form),
 
   // ── 缺口⑧：第三方缺陷平台集成（后端 app/modules/defect/services.py 三服务）──────
+  /** 0135：缺陷平台状态流转只读面（platform/platform_status/transitions；占位适配器为空表）。 */
+  platformTransitions: (projectId: string, defectId: string) =>
+    get<DefectPlatformTransitions>("/defects/" + encodeURIComponent(defectId)
+      + "/platform-transitions" + qs({ project_id: projectId }), { silent: true }),
   /** 平台目录：注册表全量 + 本项目是否已配置（configured）。GET /defects/platforms。 */
   platforms: (projectId: string) =>
     get<DefectPlatformList>("/defects/platforms" + qs({ project_id: projectId })),

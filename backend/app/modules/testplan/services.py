@@ -116,7 +116,13 @@ from sqlalchemy import update as sa_update
 from app.core.db import new_id
 from app.core.errors import ApiError, OkOut, Page, paginate_page
 from app.core.permissions import match_perm
-from app.core.service import ServiceResult, ensure_project_access, object_event, service
+from app.core.service import (
+    ServiceResult,
+    ensure_project_access,
+    object_event,
+    service,
+    trigger_from_entry,
+)
 from app.modules.testplan import schemas
 from app.modules.testplan.models import (
     PLAN_ENVIRONMENT_TYPES,
@@ -333,6 +339,15 @@ PERF_RUN = table(
     column("case_id"),
     column("project_id"),
     column("status"),
+)
+# 0135：执行容器耗时计算只读 report_id 名下 run 的真实起止时刻（列对 execution/models.py
+# RunRecord 现核：started_at/finished_at 是执行真实窗口，可空）。
+RUN_RECORD_TIMED = table(
+    "run_record",
+    column("project_id"),
+    column("report_id"),
+    column("started_at"),
+    column("finished_at"),
 )
 # D207：计划缺陷清单跨域反射（defect 域已落地，但契约 1 禁止 import；与服务侧口径逐列现核）。
 # 只带列表投影 + 谓词用到的列：recycled 是回收站轴（回收站里的缺陷不该出现在计划清单里），
@@ -3567,6 +3582,9 @@ def _report_row(r: PlanReport) -> schemas.PlanReportListRowOut:
         # 快照冻结族 = status + 七个计数 + 明细行——summary 不在那一族里（models docstring），
         # 它的读面就是列表行/详情/预览/导出正文四个，各面读同一列，没有第二份真相。
         summary=r.summary,
+        # 0135：触发方式/耗时（可空 = 当时没记过，前端画「—」）。
+        trigger_mode=r.trigger_mode,
+        elapsed_ms=r.elapsed_ms,
         created_by=r.created_by,
         created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at),
@@ -3707,6 +3725,9 @@ async def plan_report_create(payload: schemas.PlanReportCreateIn, ctx) -> schema
         fake_error=fake,
         executed=executed,
         executing=executing,
+        # 0135：触发方式按当前请求入口抄一次（manual/schedule/agent）。事后快照报告
+        # 也可能由定时报告任务生成（schedule → plan_report_create），所以不能写死 manual。
+        trigger_mode=trigger_from_entry(ctx.entry),
         created_by=ctx.user_id,
     )
     # report_id 回填走内存对象（默认值在 flush 时才生成，而这里需要**先**知道 id 才能给
@@ -4082,6 +4103,8 @@ def _cross_row(
         pass_rate=base.pass_rate,
         execute_rate=base.execute_rate,
         summary=base.summary,
+        trigger_mode=base.trigger_mode,
+        elapsed_ms=base.elapsed_ms,
         created_by=base.created_by,
         created_by_name=user_names.get(r.created_by) if r.created_by else None,
         created_at=base.created_at,
@@ -4163,6 +4186,111 @@ async def plan_report_delete(payload: schemas.PlanReportDeleteIn, ctx) -> OkOut:
     await ctx.db.delete(r)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+def _components_of(r: PlanReport) -> dict[str, bool]:
+    """0135：报告六段分区开关。存量行 components 为 NULL → 回落全开（默认六段）；
+    JSON 里只认识的六键进结果，未知键忽略（读侧不因脏键炸）。"""
+    raw = r.components if isinstance(r.components, dict) else {}
+    return {k: bool(raw.get(k, True)) for k in PLAN_REPORT_COMPONENTS}
+
+
+@service(
+    perm="testplan:report:delete", effect="destructive", name="plan_report_batch_delete",
+    description="批量删除计划报告（跨计划中心勾选删除；逐份级联删明细，只按 report_id；"
+                "不属于本项目的 id 计入 skipped 如实回），幂等：已不存在的 id 不算失败",
+    http={"method": "POST", "path": "/plan-reports/batch-delete", "tags": ["testplan"], "status": 200},
+)
+async def plan_report_batch_delete(payload: schemas.PlanReportBatchDeleteIn,
+                                   ctx) -> schemas.PlanReportBatchDeleteOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:delete")
+    assert ctx.db is not None
+    wanted = list(dict.fromkeys(payload.report_ids))
+    rows = (await ctx.db.execute(
+        select(PlanReport).where(
+            PlanReport.project_id == payload.project_id, PlanReport.id.in_(wanted))
+    )).scalars().all()
+    if rows:
+        ids = [r.id for r in rows]
+        await ctx.db.execute(sa_delete(PlanReportItem).where(PlanReportItem.report_id.in_(ids)))
+        for r in rows:
+            await ctx.db.delete(r)
+        await ctx.db.commit()
+    return schemas.PlanReportBatchDeleteOut(
+        ok=True, deleted=len(rows), skipped=len(wanted) - len(rows))
+
+
+@service(
+    perm="testplan:report:read", effect="read", name="plan_report_components_get",
+    description="读取计划报告的六段分区开关（存量行回落全开）",
+    http={"method": "GET", "path": "/plan-reports/{report_id}/components", "tags": ["testplan"],
+          "status": 200},
+)
+async def plan_report_components_get(payload: schemas.PlanReportGetIn,
+                                     ctx) -> schemas.PlanReportComponentsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:read")
+    assert ctx.db is not None
+    r = await _report(ctx.db, payload.project_id, payload.report_id)
+    return schemas.PlanReportComponentsOut(report_id=r.id, components=_components_of(r))
+
+
+@service(
+    perm="testplan:report:update", effect="write", name="plan_report_components_update",
+    description="保存计划报告的六段分区开关（只改 components 元数据，不动快照计数与明细）",
+    http={"method": "PATCH", "path": "/plan-reports/{report_id}/components", "tags": ["testplan"],
+          "status": 200},
+)
+async def plan_report_components_update(payload: schemas.PlanReportComponentsUpdateIn,
+                                        ctx) -> schemas.PlanReportComponentsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:update")
+    assert ctx.db is not None
+    unknown = sorted(set(payload.components) - set(PLAN_REPORT_COMPONENTS))
+    if unknown:
+        raise ApiError("unknown_component", "未知的报告分区：" + ", ".join(unknown), 422,
+                       {"unknown": unknown, "known": list(PLAN_REPORT_COMPONENTS)})
+    r = await _report(ctx.db, payload.project_id, payload.report_id)
+    merged = _components_of(r)
+    for k, v in payload.components.items():
+        merged[k] = bool(v)
+    r.components = merged
+    await ctx.db.commit()
+    return schemas.PlanReportComponentsOut(report_id=r.id, components=merged)
+
+
+@service(
+    perm="testplan:report:read", effect="read", name="plan_report_sections_get",
+    description="报告详情分区数据：六段开关 + 快照明细按 subject_type/result/executing 分组计数"
+                "（只读 plan_report_item 快照行，不回查实时 run/资产表）",
+    http={"method": "GET", "path": "/plan-reports/{report_id}/sections", "tags": ["testplan"],
+          "status": 200},
+)
+async def plan_report_sections_get(payload: schemas.PlanReportGetIn,
+                                   ctx) -> schemas.PlanReportSectionsOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:read")
+    assert ctx.db is not None
+    r = await _report(ctx.db, payload.project_id, payload.report_id)
+    rows = (await ctx.db.execute(
+        select(
+            PlanReportItem.subject_type, PlanReportItem.result,
+            PlanReportItem.executing, func.count(),
+        ).where(
+            PlanReportItem.report_id == r.id,
+            PlanReportItem.project_id == payload.project_id,
+        ).group_by(PlanReportItem.subject_type, PlanReportItem.result, PlanReportItem.executing)
+    )).all()
+    return schemas.PlanReportSectionsOut(
+        report_id=r.id,
+        components=_components_of(r),
+        breakdown=[
+            schemas.PlanReportBreakdownRow(
+                subject_type=str(st), result=str(res), executing=bool(ex), count=int(n))
+            for st, res, ex, n in rows
+        ],
+    )
 
 
 @service(
@@ -4653,19 +4781,36 @@ async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) ->
         cancelled += int(cancel)
         executing += int(ing)
     total = len(agg)
+    # 0135：执行容器耗时 = 本报告名下 run 的真实起止窗口（只读实有 started_at/finished_at 的行；
+    # 没有任何带时刻的 run → 保持 NULL，不写 0 冒充「跑了 0 毫秒」）。幂等：每次收尾重算覆盖。
+    span = (await db.execute(
+        select(func.min(RUN_RECORD_TIMED.c.started_at), func.max(RUN_RECORD_TIMED.c.finished_at)).where(
+            RUN_RECORD_TIMED.c.project_id == project_id,
+            RUN_RECORD_TIMED.c.report_id == report_id,
+            RUN_RECORD_TIMED.c.started_at.is_not(None),
+            RUN_RECORD_TIMED.c.finished_at.is_not(None),
+        )
+    )).first()
+    elapsed_ms: int | None = None
+    if span is not None and span[0] is not None and span[1] is not None:
+        delta = span[1] - span[0]
+        elapsed_ms = max(0, int(delta.total_seconds() * 1000))
+    final_values: dict[str, Any] = dict(
+        total=total, passed=passed, failed=failed, cancelled=cancelled,
+        fake_error=fake, executed=executed, executing=executing,
+        # 裁决 11③：status 跟着一起刷，并且**只能**由 _plan_display 产出。
+        # 这条 UPDATE 因此是 plan_report.status 的第二个写入方 —— 与 plan_report_create
+        # 那份「生成后逐字节冻结」的口径怎么共存，写在 models.PlanReport 的 status 列旁：
+        # 冻结的是「事后快照」那类行，本函数只刷「执行容器」那类行（谁建的行决定，
+        # 不由列值判断），而那类行的这一格本来就是活的。
+        status=_plan_display(p.archived, total, executed, passed),
+    )
+    if elapsed_ms is not None:
+        final_values["elapsed_ms"] = elapsed_ms
     await db.execute(
         sa_update(PlanReport)
         .where(PlanReport.id == report_id)
-        .values(
-            total=total, passed=passed, failed=failed, cancelled=cancelled,
-            fake_error=fake, executed=executed, executing=executing,
-            # 裁决 11③：status 跟着一起刷，并且**只能**由 _plan_display 产出。
-            # 这条 UPDATE 因此是 plan_report.status 的第二个写入方 —— 与 plan_report_create
-            # 那份「生成后逐字节冻结」的口径怎么共存，写在 models.PlanReport 的 status 列旁：
-            # 冻结的是「事后快照」那类行，本函数只刷「执行容器」那类行（谁建的行决定，
-            # 不由列值判断），而那类行的这一格本来就是活的。
-            status=_plan_display(p.archived, total, executed, passed),
-        )
+        .values(**final_values)
     )
 
     # ── ②：明细按 uq(report_id, link_id) upsert
@@ -5056,6 +5201,8 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                 executed=executed,
                 executing=executing,
                 created_by=ctx.user_id,
+                # 0135：触发方式按当前入口抄一次（HTTP 手动 / schedule 定时 / agent）。
+                trigger_mode=trigger_from_entry(ctx.entry),
                 run_info=_run_info_snapshot(
                     pool[0] if pool else None,
                     pool[1] if pool else None,

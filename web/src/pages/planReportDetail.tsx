@@ -42,7 +42,7 @@
 // 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-report-detail" + PageHead 标题「计划报告详情」。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Card, Descriptions, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Checkbox, Descriptions, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -51,7 +51,9 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
-import { planApi, type PlanReportItemOut, type PlanReportOut } from "../api/plan";
+import {
+  planApi, type PlanReportBreakdownRow, type PlanReportItemOut, type PlanReportOut,
+} from "../api/plan";
 import { downloadBlob } from "../api/ImportWizard";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -117,6 +119,100 @@ function ItemResultCell({ it }: { it: PlanReportItemOut }) {
   );
 }
 
+// ── 0135：报告内容分区（六段开关 + 左侧目录 + 分组分析）────────────────────────
+// 键序与后端 testplan/services.PLAN_REPORT_COMPONENTS 逐字同源（overview/summary/
+// functional/api/ui/perf）。存量报告 components 为 NULL 时后端回落全开 ⇒ 前端默认全开。
+type ReportSectionKey = "overview" | "summary" | "functional" | "api" | "ui" | "perf";
+const REPORT_SECTIONS: Array<{ key: ReportSectionKey; label: string; subjects: string[] }> = [
+  { key: "overview", label: "概览", subjects: [] },
+  { key: "summary", label: "报告总结", subjects: [] },
+  { key: "functional", label: "功能用例", subjects: ["functional_case"] },
+  // 接口分区覆盖接口用例 + 场景用例；UI 分区覆盖 UI 用例 + ADB 用例（本仓 subject_type 词表）。
+  { key: "api", label: "接口/场景", subjects: ["api_case", "scenario"] },
+  { key: "ui", label: "UI/ADB", subjects: ["ui_case", "adb_case"] },
+  { key: "perf", label: "压测分析", subjects: ["perf_case"] },
+];
+const DEFAULT_COMPONENTS: Record<ReportSectionKey, boolean> = {
+  overview: true, summary: true, functional: true, api: true, ui: true, perf: true,
+};
+
+/** 快照分组计数（来自 /sections 的 breakdown；没有它时如实回落当前页明细并标注 scope）。 */
+function breakdownOfRows(rows: PlanReportBreakdownRow[], subjects: string[]) {
+  const byKey: Record<string, { result: string; executing: boolean; count: number }[]> = {};
+  for (const st of subjects) byKey[st] = [];
+  for (const r of rows) {
+    if (!subjects.includes(r.subject_type)) continue;
+    byKey[r.subject_type].push({ result: r.result, executing: r.executing, count: r.count });
+  }
+  return byKey;
+}
+
+function SectionBreakdown({ sectionKey, title, subjects, breakdown, pageItems, full }: {
+  sectionKey: ReportSectionKey;
+  title: string;
+  subjects: string[];
+  breakdown: PlanReportBreakdownRow[] | null;
+  pageItems: PlanReportItemOut[];
+  full: boolean;
+}) {
+  // 有快照 breakdown 用它（全量快照明细）；拿不到时只用当前页明细并明说「当前页」。
+  const groups = breakdown
+    ? breakdownOfRows(breakdown, subjects)
+    : subjects.reduce<Record<string, { result: string; executing: boolean; count: number }[]>>(
+        (acc, st) => {
+          const m: Record<string, { executing: boolean; count: number }> = {};
+          for (const it of pageItems) {
+            if (it.subject_type !== st) continue;
+            const k = it.executing ? "__exec__" : it.result;
+            m[k] = { executing: it.executing, count: (m[k]?.count ?? 0) + 1 };
+          }
+          acc[st] = Object.entries(m).map(([result, v]) => ({
+            result: result === "__exec__" ? "none" : result,
+            executing: v.executing, count: v.count,
+          }));
+          return acc;
+        }, {});
+  const total = Object.values(groups).reduce((s, arr) => s + arr.reduce((x, r) => x + r.count, 0), 0);
+  return (
+    <Card size="small" id={"pr-sec-" + sectionKey} data-testid={"plan-report-section-" + sectionKey}
+      title={title}
+      extra={<Typography.Text type="secondary" className="tp-text-sm">
+        {full ? "快照全量分组" : "按当前页明细分组（全量分组未取到）"}
+      </Typography.Text>}>
+      {total === 0 ? (
+        <Typography.Text type="secondary" className="tp-text-sm"
+          data-testid={"plan-report-section-" + sectionKey + "-empty"}>
+          该分区在快照明细里没有用例
+        </Typography.Text>
+      ) : (
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          {subjects.map((st) => {
+            const arr = groups[st] ?? [];
+            if (arr.length === 0) return null;
+            const meta = SUBJECT_TYPES[st];
+            return (
+              <Space key={st} size={8} wrap data-testid={"plan-report-section-" + sectionKey + "-" + st}>
+                <Tag style={{ marginInlineEnd: 0 }} color={meta?.color ?? "default"}>
+                  {meta?.label ?? st}
+                </Tag>
+                {arr.map((r) => {
+                  const rm = vocabMeta(LINK_RESULTS, r.result);
+                  return (
+                    <Tag key={r.result + (r.executing ? "-exec" : "")} color={r.executing ? "processing" : rm.color}
+                      data-testid={"plan-report-section-" + sectionKey + "-" + st + "-" + r.result}>
+                      {r.executing ? "执行中" : rm.label} {r.count}
+                    </Tag>
+                  );
+                })}
+              </Space>
+            );
+          })}
+        </Space>
+      )}
+    </Card>
+  );
+}
+
 // ── 页体 ─────────────────────────────────────────────────────────────────────
 
 function Detail() {
@@ -128,6 +224,7 @@ function Detail() {
   const mayRead = can(perms, "testplan:report:read");
   const canDelete = can(perms, "testplan:report:delete");
   const canShare = can(perms, "share:link:create");
+  const canCreate = can(perms, "testplan:report:create");
   // 口径 ⑨：总结写位与改名同位（裁定 L4），缺位编辑器整个不渲染（不是禁用）。
   const canUpdateSummary = can(perms, "testplan:report:update");
 
@@ -143,6 +240,13 @@ function Detail() {
   const [pageSize, setPageSize] = useState(50); // = 后端 PlanReportItemListIn size 默认
   const [itemsError, setItemsError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  // 0135：分区开关与快照分组；拉不到（旧后端/未桩）保持默认全开 + 当前页分组（不冒充全量）。
+  const [components, setComponents] = useState<Record<ReportSectionKey, boolean>>({ ...DEFAULT_COMPONENTS });
+  const [breakdown, setBreakdown] = useState<PlanReportBreakdownRow[] | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [cfgDraft, setCfgDraft] = useState<Record<ReportSectionKey, boolean>>({ ...DEFAULT_COMPONENTS });
+  const [cfgSaving, setCfgSaving] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
 
   // load* 一律读 current/pageSize 放进依赖、自己绝不写它们（D127 守卫，planDetail.tsx 同款）。
 
@@ -174,6 +278,67 @@ function Detail() {
     }
   }, [projectId, id, current, pageSize]);
   useEffect(() => { if (mayRead) void loadItems(); }, [mayRead, loadItems]);
+
+  const reportId = report?.id ?? null;
+  useEffect(() => {
+    if (!mayRead || !reportId) return;
+    let alive = true;
+    planApi.reportSections(reportId, projectId)
+      .then((s) => {
+        if (!alive) return;
+        const merged = { ...DEFAULT_COMPONENTS };
+        for (const sec of REPORT_SECTIONS) {
+          const v = s?.components?.[sec.key];
+          if (typeof v === "boolean") merged[sec.key] = v;
+        }
+        setComponents(merged);
+        setCfgDraft(merged);
+        setBreakdown(Array.isArray(s?.breakdown) ? s.breakdown : null);
+      })
+      .catch(() => { /* 分区接口不可用：保持全开 + 当前页分组，不阻断报告正文 */ });
+    return () => { alive = false; };
+  }, [mayRead, reportId, projectId]);
+
+  async function openConfig(): Promise<void> {
+    setCfgDraft({ ...components });
+    setConfigOpen(true);
+    if (!reportId) return;
+    try {
+      const c = await planApi.reportComponents(reportId, projectId);
+      const merged = { ...DEFAULT_COMPONENTS };
+      for (const sec of REPORT_SECTIONS) {
+        const v = c?.components?.[sec.key];
+        if (typeof v === "boolean") merged[sec.key] = v;
+      }
+      setCfgDraft(merged);
+    } catch { /* 读失败沿用当前状态 */ }
+  }
+
+  async function saveConfig(): Promise<void> {
+    if (!reportId) return;
+    setCfgSaving(true);
+    try {
+      const out = await planApi.updateReportComponents(reportId, projectId, cfgDraft);
+      const merged = { ...DEFAULT_COMPONENTS };
+      for (const sec of REPORT_SECTIONS) {
+        const v = out?.components?.[sec.key];
+        if (typeof v === "boolean") merged[sec.key] = v;
+      }
+      setComponents(merged);
+      setConfigOpen(false);
+      message.success("报告配置已保存");
+    } catch { /* client 已 toast */ } finally { setCfgSaving(false); }
+  }
+
+  async function saveSnapshot(): Promise<void> {
+    if (!report) return;
+    setSavingSnapshot(true);
+    try {
+      const out = await planApi.createReport(report.plan_id, { project_id: projectId });
+      message.success("已按当前结论生成新快照报告");
+      nav("/plan-reports/" + out.id);
+    } catch { /* client 已 toast */ } finally { setSavingSnapshot(false); }
+  }
 
   function removeReport(): void {
     if (!report) return;
@@ -323,6 +488,15 @@ function Detail() {
             onClick={() => void exportReport()}>导出 HTML</Button>
           {canShare && <ShareButton projectId={projectId} targetType="plan_report"
             targetId={report.id} title={report.name} />}
+          {canUpdateSummary && (
+            <Button data-testid="plan-report-config-open" onClick={() => void openConfig()}>
+              报告配置
+            </Button>
+          )}
+          {canCreate && (
+            <Button data-testid="plan-report-detail-save-snapshot" loading={savingSnapshot}
+              onClick={() => void saveSnapshot()}>生成新快照</Button>
+          )}
           {/* 删除钮缺 :delete **不渲染**（不是禁用）；确认与善后见 removeReport（口径 ⑦）。 */}
           {canDelete && (
             <Button danger data-testid="plan-report-detail-delete" onClick={removeReport}>删除报告</Button>
@@ -330,7 +504,21 @@ function Detail() {
         </Space>
       </Space>
 
-      <Card size="small" data-testid="plan-report-detail-overview"
+      {/* 0135：左侧目录导航（页面内锚点；只列已开启分区 + 始终保留的明细表）。 */}
+      <Card size="small" data-testid="plan-report-nav">
+        <Space size={16} wrap>
+          <Typography.Text type="secondary" className="tp-text-sm">目录</Typography.Text>
+          {REPORT_SECTIONS.filter((s) => components[s.key]).map((s) => (
+            <a key={s.key} href={"#pr-sec-" + s.key} data-testid={"plan-report-nav-" + s.key}>
+              {s.label}
+            </a>
+          ))}
+          <a href="#pr-sec-items" data-testid="plan-report-nav-items">全部明细</a>
+        </Space>
+      </Card>
+
+      {components.overview && (
+      <Card size="small" id="pr-sec-overview" data-testid="plan-report-detail-overview"
         title={
           <Space wrap size={6}>
             <Typography.Text strong>{report.name}</Typography.Text>
@@ -411,20 +599,37 @@ function Detail() {
                 )}
               </span>) },
           ]} />
-        {/* 口径 ⑨：总结块（三态 + 缺位不渲染的编辑器）。保存成功用回包写回本地这一份，
-            不重走 GET——updated_at 也跟着换成回包的新值，页面不许有第二真相。 */}
-        <ReportSummaryBlock
-          reportId={report.id}
-          projectId={projectId}
-          summary={report.summary}
-          canUpdate={canUpdateSummary}
-          idPrefix="plan-report-summary"
-          onSaved={(summary, updated_at) => setReport((prev) =>
-            (prev === null ? prev : { ...prev, summary, updated_at }))}
-        />
+        {/* 报告总结（0135 从概览卡拆出为独立分区，开关随 components.summary）。 */}
       </Card>
+      )}
 
-      <Card size="small" title="明细（生成时刻的副本）" data-testid="plan-report-detail-items">
+      {components.summary && (
+        <Card size="small" id="pr-sec-summary" data-testid="plan-report-detail-summary"
+          title={<Typography.Text strong>报告总结</Typography.Text>}>
+          {/* 口径 ⑨：总结块（三态 + 缺位不渲染的编辑器）。保存成功用回包写回本地这一份，
+              不重走 GET——updated_at 也跟着换成回包的新值，页面不许有第二真相。 */}
+          <ReportSummaryBlock
+            reportId={report.id}
+            projectId={projectId}
+            summary={report.summary}
+            canUpdate={canUpdateSummary}
+            idPrefix="plan-report-summary"
+            onSaved={(summary, updated_at) => setReport((prev) =>
+              (prev === null ? prev : { ...prev, summary, updated_at }))}
+          />
+        </Card>
+      )}
+
+      {/* 0135：功能 / 接口 / UI / 压测分区（快照明细按 subject_type + result 分组；有 breakdown
+          用全量快照，取不到时如实标注「按当前页明细分组」）。 */}
+      {REPORT_SECTIONS.filter((s) => s.key !== "overview" && s.key !== "summary" && components[s.key])
+        .map((s) => (
+          <SectionBreakdown key={s.key} sectionKey={s.key} title={s.label} subjects={s.subjects}
+            breakdown={breakdown} pageItems={items} full={breakdown !== null} />
+        ))}
+
+      <Card size="small" id="pr-sec-items" title="明细（生成时刻的副本）"
+        data-testid="plan-report-detail-items">
         {itemsError && (
           <Alert type="error" showIcon style={{ marginBottom: 8 }} data-testid="plan-report-detail-items-error"
             message="明细列表加载失败" description={<EchoBlock text={itemsError} />} />
@@ -445,6 +650,28 @@ function Detail() {
             onPage={setCurrent} onPageSize={setPageSize} />
         </div>
       </Card>
+
+      {/* 0135：报告配置弹窗（层级 checkbox 选择展示分区；保存走 PATCH /plan-reports/{id}/components）。 */}
+      <Modal title="报告配置" centered open={configOpen} onCancel={() => setConfigOpen(false)}
+        data-testid="plan-report-config-modal"
+        footer={[
+          <Button key="cancel" onClick={() => setConfigOpen(false)}>取消</Button>,
+          <Button key="save" type="primary" loading={cfgSaving} data-testid="plan-report-config-save"
+            onClick={() => void saveConfig()}>保存</Button>,
+        ]}>
+        <Space direction="vertical" size={8} data-testid="plan-report-config-list">
+          <Typography.Text type="secondary" className="tp-text-sm">
+            选择报告详情要展示的分区（明细表始终保留；关掉的分区只隐藏、不改报告快照）。
+          </Typography.Text>
+          {REPORT_SECTIONS.map((s) => (
+            <Checkbox key={s.key} checked={cfgDraft[s.key]}
+              data-testid={"plan-report-config-" + s.key}
+              onChange={(e) => setCfgDraft((prev) => ({ ...prev, [s.key]: e.target.checked }))}>
+              {s.label}
+            </Checkbox>
+          ))}
+        </Space>
+      </Modal>
     </div>
   );
 }

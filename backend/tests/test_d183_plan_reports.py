@@ -186,11 +186,17 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
     # - is_*_executing 四格：写方 = T3 翻转（T8 兜底收敛），读方 = 报告页轮询。
     #   这四格是**执行态**而不是快照内容，与上面那条「内容列不可变」不同轴 —— 但它们会顶
     #   updated_at，所以本文件那条 updated_at ≡ created_at 的证人断言的适用面由 T3 重定。
+    # 0135 再加两格（列表触发方式 / 耗时列，对齐 MS TestPlanReportList 的 triggerMode/runTime）：
+    # - trigger_mode：写方 = plan_report_create（entry 触发）/ plan_execute（投递建容器时同记），
+    #   读方 = 列表行 / 计划内报告表；存量行 NULL = 当时没记过，不猜。
+    # - elapsed_ms：写方 = _finalize_report（按该报告 run_record 的 min(started_at)→max(finished_at)），
+    #   读方 = 列表行 / 计划内报告表；未跑到或存量行 NULL = 没计时，不编 0。
     assert got["head"] == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
                            "failed", "fake_error", "cancelled", "executed", "executing",
                            "summary", "run_info", "components",
                            "is_api_executing", "is_scene_executing",
                            "is_ui_executing", "is_adb_executing",
+                           "trigger_mode", "elapsed_ms",
                            "created_by", "created_at", "updated_at"}, \
         "报告头列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["head"]))
     # dispatch_run_id（0108 / S-2 / D683）：这份报告作为执行容器为这条关联投出去的那条 run。
@@ -683,8 +689,10 @@ async def test_report_list_page_number_semantics(client, session, make_user) -> 
     # 十八键 = 再加 cancelled（D363：取消计数，同样头/列表/详情同一份投影）
     # 十九键 = 再加 summary（Phase 1.2 / 0098：报告总结，列表/预览/详情三个读面同一列，
     # 写入方 = plan_report_update——bd15746 把列写进 schema 钉时就点名了这一族读面）
-    assert "items" not in b["items"][0] and len(b["items"][0]) == 19, \
-        "列表行必须恰好十九键（头 + 派生数）且**不带 items**：" + str(sorted(b["items"][0]))
+    # 二十一键 = 十九 + trigger_mode / elapsed_ms（0135：报告列表的触发方式/耗时列；
+    # 两者存量行可为 NULL，读侧按「当时没记过」画 —，不猜默认值）
+    assert "items" not in b["items"][0] and len(b["items"][0]) == 21, \
+        "列表行必须恰好二十一键（头 + 派生数 + 0135 触发方式/耗时）且**不带 items**：" + str(sorted(b["items"][0]))
     walk: list[str] = []
     for cur in (1, 2, 3):
         bb = (await client.get(_BASE + f"/plans/{pl['id']}/reports",

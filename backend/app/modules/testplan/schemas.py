@@ -1237,9 +1237,57 @@ class PlanReportListRowOut(BaseModel):
     execute_rate: float
     # Phase 1.2：与 PlanReportOut.summary 同一列（列表/预览/详情三个读面、一份真相）。
     summary: str | None = None
+    # 0135：触发方式（manual/schedule/agent）与执行容器耗时（毫秒）。两格都可空：
+    # 存量行 = 当时没记过，前端画「—」，不编默认值。
+    trigger_mode: str | None = None
+    elapsed_ms: int | None = None
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+
+
+class PlanReportBatchDeleteIn(BaseModel):
+    """0135：批量删除计划报告（跨计划报告中心勾选删除）。上限 500 与同族批量同尺。"""
+
+    project_id: str
+    report_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class PlanReportBatchDeleteOut(BaseModel):
+    ok: bool = True
+    deleted: int = 0
+    skipped: int = 0        # 请求里不属于本项目/已不存在的 id 数（如实报，不静默吞）
+
+
+class PlanReportComponentsOut(BaseModel):
+    """0135：报告内容分区开关树（overview/summary/functional/api/ui/perf）。
+    读面固定六键（存量行 components 为 NULL 时回落全开）；写面只改这六键。"""
+
+    report_id: str
+    components: dict[str, bool] = Field(default_factory=dict)
+    note: str = "六段分区开关（overview/summary/functional/api/ui/perf）；关闭的分区不在报告详情渲染，明细表始终保留"
+
+
+class PlanReportComponentsUpdateIn(BaseModel):
+    project_id: str
+    report_id: str
+    components: dict[str, bool] = Field(default_factory=dict)
+
+
+class PlanReportBreakdownRow(BaseModel):
+    subject_type: str
+    result: str
+    executing: bool = False
+    count: int = 0
+
+
+class PlanReportSectionsOut(BaseModel):
+    """0135：报告详情分区数据（区块开关 + 快照明细按类型/结论聚合，读路径零 join）。"""
+
+    report_id: str
+    components: dict[str, bool] = Field(default_factory=dict)
+    breakdown: list[PlanReportBreakdownRow] = Field(default_factory=list)
+    note: str = "breakdown 来自 plan_report_item 快照明细，按 subject_type + result + executing 分组计数"
 
 
 class PlanReportCrossListIn(BaseModel):
@@ -1287,6 +1335,8 @@ class PlanReportCrossRowOut(BaseModel):
     pass_rate: float
     execute_rate: float
     summary: str | None = None
+    trigger_mode: str | None = None
+    elapsed_ms: int | None = None
     created_by: str | None = None
     created_by_name: str | None = None  # 创建人姓名（解析失败则 None，前端画 —）
     created_at: str | None = None

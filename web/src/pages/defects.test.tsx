@@ -448,7 +448,8 @@ describe("缺陷列表", () => {
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["ID", "标题", "状态", "优先级", "严重程度", "缺陷来源", "标签",
-      "自定义字段", "处理人", "用例数", "评论", "关注", "更新人", "更新时间"]);
+      "自定义字段", "处理人", "用例数", "评论", "关注", "更新人", "更新时间",
+      "平台", "平台状态", "创建人", "描述"]);
     fireEvent.click(boxes[labels.indexOf("标签")]);
     await waitFor(() => expect(thead()).not.toContain("标签"));
     expect(thead()).toContain("优先级");

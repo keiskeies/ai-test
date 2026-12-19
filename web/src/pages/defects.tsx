@@ -81,6 +81,9 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   // 0126：第三方平台字段列（默认收起）
   { key: "platform", label: "平台", defaultHidden: true },
   { key: "platform_status", label: "平台状态", defaultHidden: true },
+  // 0135：对齐 MS IssueList 的创建人/描述列（默认收起，首屏列数不变）
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "desc", label: "描述", defaultHidden: true },
 ];
 
 function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, members, flow,
@@ -405,6 +408,9 @@ function DefectsList() {
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
   const [inRecycled, setInRecycled] = useState(false);
+  // 0135：首页卡片下钻参数（?status= / ?unclosed=1 / ?platform= / ?platform_status= / ?created_by=）。
+  // 只在首次挂载读一次（与 defectDraft 的「认一次」同款）；后续筛选用本地 state。
+  const [sp, setSp] = useSearchParams();
   // 缺口⑧：第三方平台同步弹窗（平台目录 + 配置表单 + 同步触发）。一期 stub：
   // 同步按钮点了会调后端，后端 stub 返回 synced=0 —— 弹窗里要说实话（「一期为占位」）。
   const [platformOpen, setPlatformOpen] = useState(false);
@@ -428,9 +434,15 @@ function DefectsList() {
   const [exportColKeys, setExportColKeys] = useState<string[]>([]);
   const [exportColsLoading, setExportColsLoading] = useState(false);
   const [exportColsErr, setExportColsErr] = useState<string | null>(null);
-  // 0126：平台/平台状态筛选（对齐 MS 缺陷列表筛选）
-  const [platformFilter, setPlatformFilter] = useState<string | undefined>();
-  const [platformStatusFilter, setPlatformStatusFilter] = useState("");
+  // 0126：平台/平台状态筛选（对齐 MS 缺陷列表筛选）；0135 初始值可来自下钻 query 参数
+  const [platformFilter, setPlatformFilter] = useState<string | undefined>(
+    () => sp.get("platform") ?? undefined);
+  const [platformStatusFilter, setPlatformStatusFilter] = useState(
+    () => sp.get("platform_status") ?? "");
+  const [creatorFilter, setCreatorFilter] = useState<string | undefined>(
+    () => sp.get("created_by") ?? undefined);
+  const [unclosedFilter, setUnclosedFilter] = useState<boolean>(
+    () => sp.get("unclosed") === "1" || sp.get("unclosed") === "true");
   /** B7：批量回收 8 秒撤销（真实 batch-restore）。 */
   async function undoBatchDelete(ids: string[]): Promise<void> {
     try {
@@ -451,8 +463,9 @@ function DefectsList() {
   // 输入草稿与已应用筛选分开：load 只依赖已应用值，否则每敲一个字都发一条列表请求。
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
-  const [status, setStatus] = useState<string | undefined>();
-  const [priority, setPriority] = useState<string | undefined>();
+  const [status, setStatus] = useState<string | undefined>(() => sp.get("status") ?? undefined);
+  const [priority, setPriority] = useState<string | undefined>(
+    () => sp.get("priority") ?? undefined);
   const [tagDraft, setTagDraft] = useState("");
   const [tag, setTag] = useState("");
   const [followedOnly, setFollowedOnly] = useState(false);
@@ -492,7 +505,6 @@ function DefectsList() {
 
   const [preview, setPreview] = useState<DefectRow | null>(null);
   const narrowCols = useNarrowColumns();
-  const [sp, setSp] = useSearchParams();
   const openPreview = (r: DefectRow) => {
     setPreview(r);
     setSp((prev) => { const n = new URLSearchParams(prev); n.set("detail", r.id); return n; }, { replace: true });
@@ -518,14 +530,16 @@ function DefectsList() {
     pid: string; inRecycled: boolean; status: string | undefined; priority: string | undefined;
     keyword: string; tag: string; followedOnly: boolean; filter: FilterDoc;
     platform: string | undefined; platformStatus: string;
+    creator: string | undefined; unclosed: boolean;
     current: number; pageSize: number;
   };
   const query = useMemo<DefectQuery>(() => ({
     pid, inRecycled, status, priority, keyword, tag, followedOnly, filter: advFilter,
     platform: platformFilter, platformStatus: platformStatusFilter,
+    creator: creatorFilter, unclosed: unclosedFilter,
     current, pageSize,
   }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter,
-    platformFilter, platformStatusFilter, current, pageSize]);
+    platformFilter, platformStatusFilter, creatorFilter, unclosedFilter, current, pageSize]);
 
   /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
   const buildListQuery = useCallback((sizeArg: number, currentArg: number, q: DefectQuery) => ({
@@ -535,12 +549,14 @@ function DefectsList() {
     followed_by_me: q.followedOnly || undefined,
     platform: q.platform || undefined,
     platform_status: q.platformStatus.trim() || undefined,
+    created_by: q.creator || undefined,
+    unclosed: q.unclosed || undefined,
     // D216：空条件不上线（不是 filter=），非空才拼条件组 JSON
     filter: isFilterEmpty(q.filter) ? undefined : JSON.stringify(q.filter),
   }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, inRecycled, status, priority, keyword, tag, followedOnly,
-    platformFilter, platformStatusFilter,
+    platformFilter, platformStatusFilter, creatorFilter, unclosedFilter,
     isFilterEmpty(advFilter) ? null : advFilter]);
 
   const fetchPage = useCallback(async (q: DefectQuery) => {
@@ -668,16 +684,22 @@ function DefectsList() {
   // 快捷筛选（关键词/状态/优先级/标签/我关注的）收进「筛选」弹层：5 个件平铺时合计约 660px，
   // 与三件套同一个 flex 行必然折成两行。按钮上显示生效条数，重置只清快捷筛选——
   // 高级搜索有它自己的「清空条件」，两套条件各自有把手，不互相越权。
-  const quickActive = [!!keyword, !!status, !!priority, !!tag, followedOnly].filter(Boolean).length;
+  const quickActive = [!!keyword, !!status, !!priority, !!tag, followedOnly,
+    !!platformFilter, !!platformStatusFilter.trim(), !!creatorFilter, unclosedFilter]
+    .filter(Boolean).length;
   const resetQuick = (): void => resetPage(() => {
     setKwDraft(""); setKeyword("");
     setStatus(undefined); setPriority(undefined);
     setTagDraft(""); setTag(""); setFollowedOnly(false);
+    setPlatformFilter(undefined); setPlatformStatusFilter("");
+    setCreatorFilter(undefined); setUnclosedFilter(false);
   });
   /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
    *  逐条对齐，读**已提交**值（kwDraft/tagDraft 是草稿，不参与归因）。 */
   const isFiltered = Boolean(keyword.trim()) || Boolean(status) || Boolean(priority)
-    || Boolean(tag.trim()) || followedOnly || !isFilterEmpty(advFilter);
+    || Boolean(tag.trim()) || followedOnly || Boolean(platformFilter)
+    || Boolean(platformStatusFilter.trim()) || Boolean(creatorFilter) || unclosedFilter
+    || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘掉 `isFiltered` 看过的一切，含高级搜索——只清快捷那半会让按钮
    *  按下去表格还是空。快捷层自带 resetPage（回第 1 页），高级层这里补一次。 */
   const clearAllFilters = (): void => {
@@ -1076,6 +1098,20 @@ function DefectsList() {
             <Input.Search data-testid="defect-filter-tag" allowClear placeholder="标签" style={{ width: 160 }}
               value={tagDraft} onChange={(e) => setTagDraft(e.target.value)}
               onSearch={() => resetPage(() => setTag(tagDraft.trim()))} />
+            <Input data-testid="defect-filter-platform" allowClear placeholder="平台" style={{ width: 110 }}
+              value={platformFilter ?? ""}
+              onChange={(e) => resetPage(() => setPlatformFilter(e.target.value || undefined))} />
+            <Input data-testid="defect-filter-platform-status" allowClear placeholder="平台状态" style={{ width: 130 }}
+              value={platformStatusFilter}
+              onChange={(e) => resetPage(() => setPlatformStatusFilter(e.target.value))} />
+            <Select data-testid="defect-filter-creator" allowClear placeholder="创建人" style={{ width: 130 }}
+              value={creatorFilter}
+              options={members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }))}
+              onChange={(v) => resetPage(() => setCreatorFilter(v))} />
+            <Checkbox data-testid="defect-filter-unclosed" checked={unclosedFilter}
+              onChange={(e) => resetPage(() => setUnclosedFilter(e.target.checked))}>
+              仅未结
+            </Checkbox>
             <Checkbox data-testid="defect-filter-followed" checked={followedOnly}
               onChange={(e) => resetPage(() => setFollowedOnly(e.target.checked))}>
               我关注的
@@ -1205,6 +1241,22 @@ function DefectsList() {
           { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, defaultHidden: true, ellipsis: true,
             render: (v: string | null) => (
               <span data-testid="defect-row-source">{v ?? "—"}</span>) },
+          // 0135：对齐 MS IssueList 的描述/创建人/平台/平台状态列（全部默认收起，首屏不变）。
+          { title: "描述", dataIndex: "description", key: "desc", width: 200, defaultHidden: true, ellipsis: true,
+            render: (v: string | null) => (
+              <Typography.Text className="tp-text-sm" data-testid="defect-row-desc" ellipsis>
+                {v?.trim() ? v : "—"}
+              </Typography.Text>) },
+          { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
+            <span data-testid="defect-row-creator">{r.created_by_name ?? "—"}</span>) },
+          { title: "平台", dataIndex: "platform", key: "platform", width: 100, defaultHidden: true, render: (
+            (v: string | null | undefined) => (
+              <span data-testid="defect-row-platform">{v ?? "—"}</span>
+            )) },
+          { title: "平台状态", dataIndex: "platform_status", key: "platform_status", width: 110, defaultHidden: true,
+            render: ((v: string | null | undefined) => (
+              <span data-testid="defect-row-platform-status">{v ?? "—"}</span>
+            )) },
           { title: "标签", dataIndex: "tags", key: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
             v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : <span>—</span>) },
           { title: "自定义字段", key: "custom", width: 200, defaultHidden: true, render: (_, r) => (
@@ -1383,7 +1435,7 @@ function DefectsList() {
         </Space>}>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
           <Alert type="info" showIcon
-            message="平台适配器未接入真实接口时如实提示本次拉取条数，不会伪造写入数据。" />
+            message="一期为占位实现：平台适配器未接入真实接口，同步不会真的拉取外部缺陷，本次拉取条数会如实提示，不会伪造写入数据。" />
           {platformErr && <Alert type="error" showIcon message={platformErr} />}
           <div>
             <Typography.Text type="secondary">平台</Typography.Text>

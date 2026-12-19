@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 # out-shape 的 `state` 默认给一份（ok=True）：service 先构造空 out、再按内容位回填降级态。
@@ -48,6 +50,12 @@ class SectionState(BaseModel):
 
 class TrackIn(BaseModel):
     project_id: str
+
+
+class TrackReviewListIn(TrackIn):
+    scope: Literal["reviewer", "creator"] = "reviewer"
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=10, ge=1, le=100)
 
 
 # ── slice ① /track/bug（BugStatistics 的诚实投影）─────────────────────
@@ -184,6 +192,7 @@ class TrackScheduleItem(BaseModel):
     id: str
     name: str
     subject_type: str
+    subject_id: str = ""
     cron: str
     last_fired_at: str | None = None   # 最近回执 fired_at（ISO）；从没触发过＝None
     last_ok: bool | None = None        # 回执 ok；None＝从没触发过或回执无该键（不是「失败」）
@@ -195,3 +204,47 @@ class TrackSchedulesOut(BaseModel):
     items: list[TrackScheduleItem] = Field(default_factory=list)  # 启用中任务，按最近更新降序，裁到 TOP 上限
     enabled_total: int = 0        # 启用中任务全量数（items 是它的 TOP 段）
     note: str = "本仓定时触发为同步落回执，没有「运行中」瞬时态——此清单是启用中任务 + 最近一次触发回执（None＝从没触发过，不代表失败）"
+
+
+# ── ⑫ /track/case-maintenance（用例维护趋势：近 7 天新建/更新按上海日历日分桶）──
+class TrackCaseTrendBucket(BaseModel):
+    date: str                      # 上海日历日 YYYY-MM-DD
+    created: int = 0               # 当天新建的未回收功能用例数
+    updated: int = 0               # 当天 updated_at 落在窗口内的未回收功能用例数（可能含当天新建）
+
+
+class TrackCaseMaintenanceOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    days: int = 7
+    items: list[TrackCaseTrendBucket] = Field(default_factory=list)
+    total_created: int = 0
+    total_updated: int = 0
+    note: str = ("未回收功能用例按上海日历日分桶：新建取 created_at、更新取 updated_at（同一天可能既新建又被更新，"
+                 "两列各自计数、不互斥）；窗口默认近 7 天（shared.daywindow.DEFAULT_WINDOW_DAYS）")
+
+
+# ── ⑬ /track/review-list（我评审的 / 我创建的 评审表）────────────────────
+class TrackReviewItem(BaseModel):
+    id: str
+    num: int
+    name: str
+    status: str                    # not_started / in_review / completed（读时聚合口径）
+    stage: str = "prepare"         # 生命周期阶段（REVIEW_STAGES）
+    creator_name: str = ""
+    reviewer_names: list[str] = Field(default_factory=list)
+    case_count: int = 0
+    pass_count: int = 0
+    fail_count: int = 0
+    pending_count: int = 0
+    other_count: int = 0           # 词表外结论值，如实计数不并入三档
+    created_at: str | None = None
+    end_at: str | None = None
+
+
+class TrackReviewListOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    scope: str = "reviewer"
+    items: list[TrackReviewItem] = Field(default_factory=list)
+    total: int = 0
+    note: str = ("scope=reviewer 我是评审人（case_review_reviewer）的评审；scope=creator 我创建的评审；"
+                 "status 读时聚合（started + 结论终态），与评审域 review_list 同口径")
