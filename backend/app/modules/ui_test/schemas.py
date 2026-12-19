@@ -251,6 +251,118 @@ class UiScenarioRunOut(BaseModel):
     status: str = "queued"
 
 
+# ══════════════════════════════ UI 场景 CRUD（0110 / §4.7，P0-6）══════════════════
+# 与 UiCase* 同族但**没有** browser/performance_mode/suite_id/description/sort：
+# 0110 没给这些列（models.UiScenario 注释：场景级浏览器选择不是 W1 的范围）。
+# 不发明列、不拿相邻列冒充——缺什么就在界面上缺什么。
+class UiScenarioCreateIn(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1, max_length=200)
+    module_id: str | None = None
+    priority: str = Field(default="P2", pattern=_PRIORITY_PATTERN)
+    enabled: bool = True
+    # §7.2 命令数组（扁平，与 ui_case.steps 同款）。默认 None 而不是 []：空场景是
+    # `empty_steps` 那条 422 的主角，默认给个空数组等于把「忘了传 steps」和
+    # 「传了空序列」混成一件事（UiCaseCreateIn.steps 同一条理由）。
+    steps: list[dict[str, Any]] | None = None
+    # 场景变量：名字→值的扁平映射（执行器 render 吃的就是这个形状）。
+    # NULL=从未配过 vs {}=配过且清空，两态在 Out 上可分辨（同 UiCaseCreateIn.variables）。
+    variables: dict[str, str] | None = None
+    # 场景级环境映射（MS 同名 environment_json）。**一期只落列不消费**：执行核今天读
+    # run 级 env_id（models.UiScenario.environment_json 注释原话），执行语义留给后续批次。
+    environment_json: dict[str, Any] | None = None
+    env_id: str | None = None
+    owner_id: str | None = None
+    project_public: bool = True
+
+
+class UiScenarioUpdateIn(BaseModel):
+    """PATCH 语义：None = 不改。可清空字段（steps/variables/environment_json/module/env/owner）
+    各配一个声明位——与 UiCaseUpdateIn.steps_set 同一手法。
+    """
+
+    project_id: str
+    scenario_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    module_id: str | None = None
+    module_set: bool = False
+    priority: str | None = Field(default=None, pattern=_PRIORITY_PATTERN)
+    enabled: bool | None = None
+    steps: list[dict[str, Any]] | None = None
+    steps_set: bool = False
+    variables: dict[str, str] | None = None
+    variables_set: bool = False
+    environment_json: dict[str, Any] | None = None
+    environment_json_set: bool = False
+    env_id: str | None = None
+    env_set: bool = False
+    owner_id: str | None = None
+    owner_set: bool = False
+    project_public: bool | None = None
+
+
+class UiScenarioGetIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+class UiScenarioDeleteIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+class UiScenarioOut(BaseModel):
+    id: str
+    project_id: str
+    module_id: str | None = None
+    name: str
+    priority: str = "P2"
+    enabled: bool = True
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    # variables：NULL（None）= 从未配过；{} = 配过且清空。两态必须一路保持可分辨。
+    variables: dict[str, str] | None = None
+    # 一期只落列不消费（见 UiScenarioCreateIn.environment_json 注释）。
+    environment_json: dict[str, Any] | None = None
+    env_id: str | None = None
+    owner_id: str | None = None
+    project_public: bool = True
+    status: str = "normal"
+    step_count: int = 0
+    # 场景内容版本号：每次保存 +1（**不是**乐观锁令牌，R104 只管 ui_case；
+    # models.UiScenario.version 注释原话）。回出来给界面看「这是第几版」。
+    version: int = 1
+    last_run_at: str | None = None
+    last_run_status: str | None = None
+    updated_by: str | None = None
+    # §11.4.18 回收站「删除人」列（与 UiCaseOut/UiSuiteOut 同口径：列表侧一次 IN
+    # 批量回填，查不到 → None，前端画「—」，不许拿 user id 冒充人名）。
+    updated_by_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    # 打开老场景就看见问题，不必等保存 422（UiCaseOut.issues / scenario_get 同手感）。
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class UiScenarioListIn(BaseModel):
+    project_id: str
+    module_id: str | None = None
+    unfiled_only: bool = False
+    # 回收站是**附加数组**不是视图切换（照 UiSuiteListIn.include_recycled 同形）：
+    # 场景列表一次全量回 {items, recycled}，树侧栏/执行编排要同时拿两摞。场景是
+    # 本地小表量级（一期无服务端分页），整表拉取与套件页同口径；将来要分页再照
+    # ui_case_list 的 cursor/current 升级，两态表下附加数组的形状不跟着变。
+    include_recycled: bool = False
+
+
+class UiScenarioListOut(BaseModel):
+    items: list[UiScenarioOut] = Field(default_factory=list)
+    recycled: list[UiScenarioOut] = Field(default_factory=list)
+
+
+class UiScenarioPurgeIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════
 class UiElementCreateIn(BaseModel):
     project_id: str

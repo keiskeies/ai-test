@@ -111,6 +111,10 @@ _SERVICE_MODULES = (
     "app.modules.ui_test.debug_services",
     # P0 Phase 3.1（G08）：UI 测试套件（场景分组）的 CRUD + 回收站。
     "app.modules.ui_test.suite_services",
+    # P0-6（0110 / §4.7）：UI 场景（ui_scenario）的 CRUD + 回收站。执行入口
+    # ui_scenario_run 不住这里——它住在 suite_services（G08 把跑一个 UI 资产的三个
+    # 入口并排：用例/套件/场景），两处注册会让一个实体有两个户口。
+    "app.modules.ui_test.scenario_services",
     "app.modules.ui_test.element_services",
     "app.modules.ui_test.module_services",
     # G06：UI 报告的读腿（列表 + 详情，读执行域三表，不建新表）。

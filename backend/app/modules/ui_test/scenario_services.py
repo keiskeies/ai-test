@@ -1,0 +1,365 @@
+"""UI 场景 @service（0110 / 设计文档 §4.7，P0-6）：CRUD + 回收站，与 ui_case 同款两道保存门。
+
+场景是什么、不是什么（models.UiScenario 的 docstring 是同一段判断，这里只补服务层口径）：
+
+- 场景 = 「把多条步骤组合起来、带自己的环境与变量、跑一次出一份报告」，步骤仍是
+  §7.2 扁平命令列表，不是画布 DAG——组合体现在「一个场景多步、可引用环境/变量」。
+- 表上**没有** browser/performance_mode/suite_id/description/sort 列（0110 就没给），
+  所以这里不发明这些轴：场景级浏览器选择、拖拽排序都不是 W1 的范围，缺什么界面上
+  就缺什么（与 ui_suite 不给启停列是同一条纪律：编一个不落库的开关是假门）。
+- version 是**场景内容版本号**（每次保存 +1），不是乐观锁令牌——R104「ui_case 无
+  version」的决定钉在 test_ui_models.py，与本表无关；场景这里连乐观锁语义都不接，
+  后写覆盖先写（与 ui_case_update 同档）。
+- environment_json 一期**只落列不消费**：执行核今天读 run 级 env_id，环境映射的
+  执行语义留给后续批次。落列不消费的列要在 Out 里如实回出来，不许悄悄吞掉。
+- 删除没有「被引用」拦截轴：PLAN_LINK_SUBJECT_TYPES 不含 ui_scenario（计划挂的是
+  用例/接口用例/功能用例/性能用例，没有 UI 场景），ui_scenario 也没有任何行指回来
+  ——ui_case 的 scenario_case_refs 是「场景步骤引用用例」的反方向。回收站与彻底
+  删除因此都是干净的单行操作（与 ui_suite_delete 的「容器回收 ≠ 资产回收」同族，
+  这里连陪葬动作都没有：没有别的东西要摘指针）。
+- 执行入口（POST /ui-scenarios/{id}/run）**不住这个文件**：ui_scenario_run 在
+  suite_services.py（G08 那批把「跑一个 UI 资产」的三个入口并排放：用例/套件/场景），
+  本文件不重复登记，避免一个实体两处注册。
+
+两道保存门与 case_services._gate 逐字同款（协议门 commands.validate_commands →
+422 validation_error + details.issues；引用门 element_id 必须指向同项目未回收元素
+→ 422 unknown_element）。直接 import case_services 的三个判定件而不是复制：同域
+正向 import 是既有惯例（_user_names/_ui_module/_ui_suite 都在走），复制一份必然漂移。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from app.core.errors import ApiError
+from app.core.service import ensure_project_access, service
+from app.modules.ui_test import schemas
+from app.modules.ui_test.case_services import _check_elements, _check_variables, _issues_for
+from app.modules.ui_test.element_services import _user_names
+from app.modules.ui_test.models import STATUS_RECYCLED, UiScenario
+from app.modules.ui_test.module_services import _ui_module
+from app.shared.project_gate import ensure_project_writable
+from app.shared.quota_gate import quota_gate
+from app.shared.visibility import assert_row_visible, visible_clause
+
+
+async def _scenario(db, project_id: str, scenario_id: str) -> UiScenario:
+    """按 (id, project) 取场景；跨项目与不存在同一个 404（不向探测者确认「别处存在」，
+    与 case_services._case / suite_services._ui_suite 同尺）。"""
+    s = (await db.execute(select(UiScenario).where(UiScenario.id == scenario_id,
+                                                 UiScenario.project_id == project_id))).scalar_one_or_none()
+    if s is None:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_id": scenario_id})
+    return s
+
+
+async def _name_dup(db, project_id: str, name: str, exclude: str | None = None) -> None:
+    """同项目同名（含回收站墓碑）→ 409。
+
+    uq_ui_scenario_project_name 是 (project_id, name) 全项目唯一、不含 status——回收站里
+    的同名场景在数据库层面就挡着新名字，所以服务层必须把墓碑单独说一句话（「先恢复或
+    彻底删除它」），否则用户撞上的是一句读不出所以然的唯一键错误（case_services._name_dup
+    / suite_services._dup_check 同法）。"""
+    stmt = select(UiScenario).where(UiScenario.project_id == project_id, UiScenario.name == name)
+    if exclude:
+        stmt = stmt.where(UiScenario.id != exclude)
+    hit = (await db.execute(stmt)).scalars().first()
+    if hit is None:
+        return
+    if hit.status == STATUS_RECYCLED:
+        raise ApiError("conflict", "同名场景在回收站里占着名字：先恢复它，或者彻底删除它", 409,
+                       {"name": name, "name_exists": True, "recycled": True})
+    raise ApiError("conflict", "UI 场景名已存在", 409, {"name": name, "name_exists": True})
+
+
+async def _gate(db, project_id: str, steps: Any) -> int:
+    """两道保存门，返回 step_count（冗余列，列表不 N+1）。与 case_services._gate 同款：
+    协议门在前（结构不对就别谈引用），引用门在后（元素指向不到的步骤跑起来必炸）。"""
+    issues = _issues_for(steps)
+    if issues:
+        raise ApiError("validation_error",
+                       "UI 场景校验未通过：共 " + str(len(issues)) + " 个命令问题", 422,
+                       {"issues": issues})
+    await _check_elements(db, project_id, steps)
+    return len(steps) if isinstance(steps, list) else 0
+
+
+def _scenario_out(s: UiScenario, issues: list[dict] | None = None,
+                  updated_by_name: str | None = None) -> schemas.UiScenarioOut:
+    """行 → 出参。issues 缺省 live 算（打开就看见问题，不必等保存 422）；列表侧传 []
+    省掉逐行校验（与 case_services._case_out 同法）。"""
+    return schemas.UiScenarioOut(
+        id=s.id, project_id=s.project_id, module_id=s.module_id, name=s.name,
+        priority=s.priority, enabled=bool(s.enabled), steps=list(s.steps or []),
+        variables=s.variables, environment_json=s.environment_json, env_id=s.env_id,
+        owner_id=s.owner_id, project_public=s.project_public, status=s.status,
+        step_count=s.step_count, version=s.version,
+        last_run_at=schemas.iso(s.last_run_at), last_run_status=s.last_run_status,
+        updated_by=s.updated_by, updated_by_name=updated_by_name,
+        created_at=schemas.iso(s.created_at), updated_at=schemas.iso(s.updated_at),
+        issues=issues if issues is not None else _issues_for(s.steps),
+    )
+
+
+@service(
+    perm="ui:scenario:read", effect="read", name="ui_scenario_list",
+    description="列出项目下的 UI 场景（默认不含回收站；include_recycled=true 时 recycled 数组另给回收站行）；"
+                "step_count 读冗余列不 N+1 数 steps；module_id/unfiled_only 筛模块轴",
+    http={"method": "GET", "path": "/ui-scenarios", "tags": ["ui"]},
+)
+async def ui_scenario_list(payload: schemas.UiScenarioListIn, ctx) -> schemas.UiScenarioListOut:
+    """一期整表拉取（无服务端分页）：场景是本地小表量级，与 ui_suite_list 同口径。
+
+    为什么不上 cursor/current：那两套机制的排序契约是「ORDER BY 与游标谓词逐字同一条」，
+    而 ui_scenario 表上**没有 sort 列**（0110 没给拖拽排序），排序键只能落在 (updated_at
+    倒序, id) 这类可随写入漂移的列上——键集游标在这种排序上会跳行/重复。等真要分页时
+    连排序键一起设计（先补 sort 列），而不是先分页再发现排序站不住。
+
+    updated_by_name 是结果集之后一次 IN 小查询补人名（回收站「删除人」列读它，
+    §11.4.18 同口径；查不到 → None，前端画「—」，不许拿 user id 冒充人名）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:read")
+    assert ctx.db is not None
+    stmt = select(UiScenario).where(UiScenario.project_id == payload.project_id,
+                                    visible_clause(UiScenario, ctx))
+    if payload.unfiled_only:
+        stmt = stmt.where(UiScenario.module_id.is_(None))
+    elif payload.module_id:
+        stmt = stmt.where(UiScenario.module_id == payload.module_id)
+    stmt = stmt.order_by(UiScenario.updated_at.desc(), UiScenario.id)
+    rows = (await ctx.db.execute(stmt)).scalars().all()
+    names = await _user_names(ctx.db, {s.updated_by for s in rows if s.updated_by})
+    items: list[schemas.UiScenarioOut] = []
+    recycled: list[schemas.UiScenarioOut] = []
+    for s in rows:
+        row = _scenario_out(s, issues=[], updated_by_name=names.get(s.updated_by or ""))
+        (recycled if s.status == STATUS_RECYCLED else items).append(row)
+    return schemas.UiScenarioListOut(
+        # items 恒为正常场景、recycled 仅在 include_recycled=true 时给（回收站是**附加**
+        # 数组不是切换视图，与 ui_suite_list / ui_module_tree 的 tree+recycled 形状同构）。
+        items=items,
+        recycled=recycled if payload.include_recycled else [],
+    )
+
+
+@service(
+    perm="ui:scenario:create", effect="write", name="ui_scenario_create",
+    description="新建 UI 场景（steps 过 §7.2 协议校验 + 元素引用完整性：不过 → 422；同项目重名 409；"
+                "steps 缺省=None 会被协议门判 empty_steps，不给默认 []）",
+    http={"method": "POST", "path": "/ui-scenarios", "tags": ["ui"], "status": 201},
+)
+async def ui_scenario_create(payload: schemas.UiScenarioCreateIn, ctx) -> schemas.UiScenarioOut:
+    """门序与 ui_case_create 逐字同族：项目门 → 权限 → 归档门 → 配额门 → 模块/变量校验
+    → 重名 → steps 两道门 → 落行。
+
+    owner_id 缺省 = 创建人（UiScenarioCreateIn.owner_id 显式给了就用给的）——场景的
+    「负责人」列不能是空着等人认领的无主状态，与 ui_case_create 的 owner_id=ctx.user_id
+    同法。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    # kind="ui" 今天不在 QUOTA_KEYS（iam/quota_services 五格词表没有 ui 档）——check_quota
+    # 对未知键放行（quota_services.py:217），module="ui" 是 QUOTA_MODULES 真档位、停用开关
+    # 今天就能拦人。接线照 ui_case_copy 原样：将来词表加 ui 档，这里不用改一行。
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui")
+    if payload.module_id is not None:
+        await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    if payload.variables is not None:
+        _check_variables(payload.variables)
+    await _name_dup(ctx.db, payload.project_id, payload.name)
+    # steps 缺省 = None → 协议门给 empty_steps（"空场景跑起来零步全绿是假绿"）。
+    # 刻意不给默认 []：那会把「前端忘了传」和「用户真存了空序列」混成同一句话。
+    count = await _gate(ctx.db, payload.project_id, payload.steps)
+    s = UiScenario(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
+                   priority=payload.priority, enabled=1 if payload.enabled else 0,
+                   steps=list(payload.steps or []), variables=payload.variables,
+                   environment_json=payload.environment_json, env_id=payload.env_id,
+                   owner_id=payload.owner_id or ctx.user_id, project_public=payload.project_public,
+                   step_count=count, version=1, updated_by=ctx.user_id)
+    ctx.db.add(s)
+    await ctx.db.commit()
+    return _scenario_out(s, issues=[])
+
+
+@service(
+    perm="ui:scenario:read", effect="read", name="ui_scenario_get",
+    description="获取 UI 场景详情（含 live issues：打开老场景就看得见校验问题，不必等保存 422）",
+    http={"method": "GET", "path": "/ui-scenarios/{scenario_id}", "tags": ["ui"]},
+)
+async def ui_scenario_get(payload: schemas.UiScenarioGetIn, ctx) -> schemas.UiScenarioOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:read")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    names = await _user_names(ctx.db, {s.updated_by} if s.updated_by else set())
+    return _scenario_out(s, updated_by_name=names.get(s.updated_by or ""))
+
+
+@service(
+    perm="ui:scenario:update", effect="write", name="ui_scenario_update",
+    description="更新 UI 场景（PATCH 语义：None=不改，可清空字段各配声明位；改 steps 时重过两道门"
+                "并重算 step_count；内容字段真变了 version +1——是内容版本号，不是乐观锁，R104 口径）",
+    http={"method": "PATCH", "path": "/ui-scenarios/{scenario_id}", "tags": ["ui"]},
+)
+async def ui_scenario_update(payload: schemas.UiScenarioUpdateIn, ctx) -> schemas.UiScenarioOut:
+    """**没有 version 乐观锁**（R104 同款口径，ui_case_update 的 docstring 是同一段判断）：
+    后写覆盖先写。场景表的 version 列只数内容改过几次（每次真改动 +1），不拿来做并发裁决。
+
+    改 steps 时重过两道门（协议 + 元素引用）并重算 step_count；改名过 _name_dup 且
+    exclude 自己（测试库 collation 不判大小写，「改个大小写改不动」的假冲突靠 exclude
+    摘掉自己，test_g04_ui_suite ③ 钉过这条腿）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:update")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在（在回收站，请先恢复）", 404, {"scenario_id": s.id})
+    touched = False
+    if payload.name is not None and payload.name != s.name:
+        await _name_dup(ctx.db, payload.project_id, payload.name, exclude=s.id)
+        s.name = payload.name
+        touched = True
+    if payload.priority is not None and payload.priority != s.priority:
+        s.priority = payload.priority
+        touched = True
+    if payload.enabled is not None and payload.enabled != bool(s.enabled):
+        s.enabled = 1 if payload.enabled else 0
+        touched = True
+    if payload.module_set:
+        if payload.module_id is not None:
+            await _ui_module(ctx.db, payload.project_id, payload.module_id)
+        if payload.module_id != s.module_id:
+            s.module_id = payload.module_id
+            touched = True
+    if payload.env_set:
+        # 与 ui_case_update 一致：环境**不在保存期校验**，跑的时候才解析（env_resolve 失败
+        # =跑不了，不是存不了）。存期拦环境等于把「先存草稿、环境还没建好」堵死。
+        if payload.env_id != s.env_id:
+            s.env_id = payload.env_id
+            touched = True
+    if payload.owner_set:
+        if payload.owner_id != s.owner_id:
+            s.owner_id = payload.owner_id
+            touched = True
+    if payload.variables_set:
+        if payload.variables is not None:
+            _check_variables(payload.variables)
+        # 声明位 + null = 清空回 NULL（「从未配过」），与 {}（配过且清空）保持两态。
+        if payload.variables != s.variables:
+            s.variables = payload.variables
+            touched = True
+    if payload.environment_json_set:
+        if payload.environment_json != s.environment_json:
+            s.environment_json = payload.environment_json
+            touched = True
+    if payload.steps_set:
+        s.step_count = await _gate(ctx.db, payload.project_id, payload.steps)
+        s.steps = list(payload.steps or [])
+        touched = True
+    if payload.project_public is not None:
+        s.project_public = payload.project_public
+    # 内容版本号：任何真改动 +1（models.UiScenario.version 注释原话「保存 +1」）。
+    # 只改 project_public 这类元数据不 +1——它不是「场景内容」。
+    if touched:
+        s.version += 1
+    s.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return _scenario_out(s)
+
+
+@service(
+    perm="ui:scenario:delete", effect="destructive", name="ui_scenario_delete",
+    description="把 UI 场景放入回收站（软删；已回收再删 404；没有「被引用」拦截轴——没有任何行指回场景）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/delete", "tags": ["ui"]},
+    resident=False,
+)
+async def ui_scenario_delete(payload: schemas.UiScenarioDeleteIn, ctx) -> BaseModel:
+    """场景没有「被引用」拦截轴，这是量出来的不是省的：
+
+    · 计划轴：plan_refs 的 subject_type 词表（PLAN_LINK_SUBJECT_TYPES）是
+      api_case/scenario/ui_case/adb_case/functional_case/perf_case——没有 ui_scenario；
+    · 引用轴：scenario_case_refs 是「ui_case 被场景步骤引用」的反方向，ui_scenario 自己
+      不被任何表指回来。
+
+    所以回收/彻底删除都是干净的单行操作，不存在「回收 ≠ 解绑」要说的谎（ui_case_delete
+    的两道硬拦在这里没有对应物，不是漏写）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:delete")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不存在", 404, {"scenario_id": s.id})
+    s.status = STATUS_RECYCLED
+    # 回收这次写操作落 updated_by：§11.4.18 回收站「删除人」列读的就是它（与 ui_case/
+    # ui_suite 同法——不写则列上挂着上一个编辑人，时间跟得上、人对不上是更难查的半错）。
+    s.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="ui:scenario:update", effect="write", name="ui_scenario_restore",
+    description="从回收站恢复 UI 场景（回收期间名字被占 → 409，不静默改名）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/restore", "tags": ["ui"]},
+    resident=False,
+)
+async def ui_scenario_restore(payload: schemas.UiScenarioDeleteIn, ctx) -> schemas.OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:update")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status != STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 场景不在回收站", 404, {"scenario_id": s.id})
+    # 恢复期的重名查 normal 行（ui_case_restore / ui_suite_restore 同法）。当前 schema 下
+    # 这段在「墓碑占名 → create 早被 _name_dup 拦死」时走不到，属结构上不可达的防御
+    # 代码（test_g04_ui_suite 对套件点名过同一件事）——留着，等哪天唯一约束加 status
+    # 它就是活的；删了就是「约束一改这里全线撞库」。
+    hit = (await ctx.db.execute(select(UiScenario).where(
+        UiScenario.project_id == payload.project_id, UiScenario.name == s.name,
+        UiScenario.id != s.id, UiScenario.status == "normal"))).scalars().first()
+    if hit is not None:
+        raise ApiError("conflict", "回收期间这个名字已经被另一个场景占用：先处理它再恢复", 409,
+                       {"name": s.name, "name_exists": True})
+    # 刻意不写 updated_by（ui_case_restore / ui_suite_restore 同法）：回收站「删除人」列
+    # 的真相是「谁删的」，恢复动作把那个人抹掉就把唯一一次可追责的写丢了。
+    s.status = "normal"
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="ui:scenario:delete", effect="destructive", name="ui_scenario_purge",
+    description="彻底删除回收站中的 UI 场景（物理删除，不可恢复；须逐字确认场景名；无陪葬动作）",
+    http={"method": "POST", "path": "/ui-scenarios/{scenario_id}/purge", "tags": ["ui"]},
+    tool=False, resident=False,
+)
+async def ui_scenario_purge(payload: schemas.UiScenarioPurgeIn, ctx) -> schemas.OkOut:
+    """回收站出口（R53）：只有软删过的场景能到这里，且必须逐字确认名称。
+
+    没有「资产不陪葬」回执：没有任何表指回 ui_scenario（见 ui_scenario_delete 的
+    docstring），物理删除就是删这一行，没有要摘的指针、没有 detached 计数可报——
+    编一个 detached_cases=0 的字段是给回执装样子。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:scenario:delete")
+    assert ctx.db is not None
+    s = await _scenario(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="UI 场景不存在")
+    if s.status != STATUS_RECYCLED:
+        raise ApiError("not_recycled", "只能彻底删除回收站里的场景：请先放入回收站", 409,
+                       {"scenario_id": s.id})
+    if payload.confirm_name != s.name:
+        raise ApiError("name_mismatch", "确认名称与场景名不一致，未删除", 409, {"scenario_id": s.id})
+    await ctx.db.delete(s)
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
