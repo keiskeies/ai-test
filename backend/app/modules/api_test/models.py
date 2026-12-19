@@ -18,7 +18,10 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "api_definition"
-    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_apidef_project_name"),)
+    # 0124：唯一约束换版本作用域 (project_id, name) → (project_id, name, version_id)。
+    # 同一条接口在不同版本各一行（靠 ref_id 串版本线）从此合法；同版本内同名仍有 DB 兜底。
+    # ⚠ MySQL 唯一索引对 NULL 放行：version_id=NULL 的老行不受此约束保护，应用层查重兜底。
+    __table_args__ = (UniqueConstraint("project_id", "name", "version_id", name="uq_apidef_project_name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     module_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -38,6 +41,12 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # D295：所属项目版本（可空；新建取默认版本）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 缺口 P2-9（发布版本）：跨版本引用 ID。同一条接口的多个版本行共享 ref_id
+    # （对齐 MS ApiDefinitionService.java:841 test.setRefId(oldApi.getRefId())），
+    # 靠 (ref_id, version_id) 定位「某接口在某版本的那一行」。首版 ref_id=id
+    # （同 MS createNewVersionOrNot 首版语义）；迁移 0124 已把存量行回填 ref_id=id，
+    # 新代码不再写 NULL。可空仅因旧行在回填前可能为空。
+    ref_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后；
     # 写入方 = api_definition_sort，读方 = 接口列表的 ORDER BY）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

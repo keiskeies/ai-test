@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.sql import column, table
 
+from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
@@ -360,6 +361,23 @@ def _created_status(wanted: str | None, req: dict[str, Any] | None) -> str:
     return wanted
 
 
+async def _dup_in_version(db, project_id: str, name: str,
+                          version_id: str | None) -> ApiDefinition | None:
+    """0124 约束 replace 后的重名检查：作用域从「项目内」收窄到「同版本内」。
+
+    旧约束 (project_id, name) 换成 (project_id, name, version_id) 后，跨版本同名是合法的
+    （MS 语义：同一条接口的多个版本行），重名只在**同一版本内**才算冲突。
+    ⚠ MySQL 唯一索引对 NULL 放行：version_id=NULL 的行彼此不受 DB 约束保护，
+    这里用 version_id IS NULL 单独查一把兜底（同版本 NULL 同名照样拦）。
+    多行命中取 .first()：约束 replace 前可能已有多版本同名行存量，scalar_one_or_none
+    会 MultipleResultsFound → 500，这里必须容忍多行。
+    """
+    conds = [ApiDefinition.project_id == project_id, ApiDefinition.name == name]
+    conds.append(ApiDefinition.version_id.is_(None) if version_id is None
+                 else ApiDefinition.version_id == version_id)
+    return (await db.execute(select(ApiDefinition).where(*conds).limit(1))).scalar_one_or_none()
+
+
 @service(
     perm="api:def:create",
     effect="write",
@@ -379,10 +397,10 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
     # 管理员调配额）。位置口径全仓同一个形状（紧接 ensure_project_access、每个创建入口
     # 一行），便于逐点对审——见 shared/project_gate 与 shared/quota_gate 的文件头。
     await quota_gate(ctx, payload.project_id, kind="api", module="api")
-    dup = (
-        await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
-                                                          ApiDefinition.name == payload.name))
-    ).scalar_one_or_none()
+    # 0124：重名检查作用域收窄到「同版本内」（跨版本同名合法）。先解析版本再查重，
+    # 否则查重的作用域和落库的版本对不上。
+    vid = await resolve_version_id(ctx.db, payload.project_id, payload.version_id)
+    dup = await _dup_in_version(ctx.db, payload.project_id, payload.name, vid)
     if dup is not None:
         msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
         raise ApiError("conflict", msg, 409, {"name": payload.name})
@@ -404,7 +422,9 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
                       status=_created_status(payload.status, req),
                       owner_id=await _assignee(ctx.db, payload.project_id, payload.owner_id,
                                                ctx.user_id), project_public=payload.project_public,
-                      version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
+                      version_id=vid,
+                      # 0124：首版行 ref_id=id（同 MS createNewVersionOrNot 首版语义）
+                      ref_id=new_id(),
                       description=payload.description, tags=join_tags(payload.tags))
     ctx.db.add(e)
     await ctx.db.commit()
@@ -442,10 +462,9 @@ async def api_definition_copy(payload: schemas.ApiDefCopyIn,
     name = (payload.name or f"{src.name} - 副本").strip()
     if not name:
         raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
-    dup = (
-        await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
-                                                          ApiDefinition.name == name))
-    ).scalar_one_or_none()
+    # 0124：副本落库的版本先定下来，重名检查才能作用域到「同版本内」（跨版本同名合法）。
+    target_vid = src.version_id or await resolve_version_id(ctx.db, payload.project_id, None)
+    dup = await _dup_in_version(ctx.db, payload.project_id, name, target_vid)
     if dup is not None:
         # 与 create 同一段文案与同一种 409：回收站里占着同名行的情况下，
         # 只说「已存在」会让人去改一个并不存在冲突的名字。
@@ -479,7 +498,10 @@ async def api_definition_copy(payload: schemas.ApiDefCopyIn,
         description=src.description, tags=src.tags,
         # 版本归属：源有版本就跟着源（同一批资产待在同一版本下是用户预期）；
         # 源是 NULL（老数据/版本开关关着时建的）才落项目默认版本 —— 与 perf_case_copy 同判据。
-        version_id=src.version_id or await resolve_version_id(ctx.db, payload.project_id, None),
+        version_id=target_vid,
+        # 0124：副本是独立的新版本线，ref_id=新 id（不继承源——那是 create_version 的语义，
+        # 见 version_services.api_definition_create_version；复制=另起一条线，同 MS batchCopy 的「另存为」）
+        ref_id=new_id(),
         sort=0,  # 0 = 从未排过序，列表 ORDER BY 把副本排到最后（不插进用户手工排好的序列里）
     )
     ctx.db.add(e)
@@ -545,10 +567,9 @@ async def api_definition_batch_copy(payload: schemas.ApiDefBatchCopyIn,
             name = f"{src.name} - 副本".strip()
             if not name:
                 raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": name})
-            dup = (
-                await ctx.db.execute(select(ApiDefinition).where(
-                    ApiDefinition.project_id == payload.project_id, ApiDefinition.name == name))
-            ).scalar_one_or_none()
+            # 0124：与单条 copy 同口径——重名作用域收窄到「同版本内」（跨版本同名合法）
+            target_vid = src.version_id or await resolve_version_id(ctx.db, payload.project_id, None)
+            dup = await _dup_in_version(ctx.db, payload.project_id, name, target_vid)
             if dup is not None:
                 msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
                 raise ApiError("conflict", msg, 409, {"name": name})
@@ -562,7 +583,9 @@ async def api_definition_batch_copy(payload: schemas.ApiDefBatchCopyIn,
                 owner_id=ctx.user_id,
                 project_public=src.project_public,
                 description=src.description, tags=src.tags,
-                version_id=src.version_id or await resolve_version_id(ctx.db, payload.project_id, None),
+                version_id=target_vid,
+                # 0124：副本是独立的新版本线（与单条 copy 同口径），ref_id=新 id
+                ref_id=new_id(),
                 sort=0,
             )
             ctx.db.add(e)

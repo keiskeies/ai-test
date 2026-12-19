@@ -762,6 +762,57 @@ class ApiDefFollowOut(BaseModel):
     following: bool
     follower_count: int = 0
 
+# ══════════ 0124 缺口 P2-9：接口定义发布版本（ref_id 血缘 + 跨版本复制） ══════════
+# 两个写服务都挂在 ref_id 血缘上：create_version 给一条版本线插一行新版本（继承 ref_id），
+# copy_by_version 把某版本的用例按名搬到另一版本已存在的同血缘定义上。出参复用 ApiDefOut/
+# CaseOut，不另造形状。
+
+
+class ApiDefCreateVersionIn(BaseModel):
+    """给一条已有接口线（ref_id）插入「某版本」的新定义行（对位 MS 编辑插新行 :829-846）。
+
+    语义：在 version_id 版本下为 definition_id 所属血缘建一份新定义。新行继承源行的
+    全部定义字段（protocol/method/path/request/status/module/owner/tags/description），
+    **继承 ref_id**（同 MS :841 test.setRefId(oldApi.getRefId())），但 id 是新的。
+    若该血缘在 version_id 下已有行，则**覆盖**那一行（同 MS :831 updateByExampleSelective
+    命中即 update 的语义）——不重复插行。
+    """
+
+    project_id: str
+    definition_id: str
+    version_id: str
+
+
+class ApiDefCopyByVersionIn(BaseModel):
+    """把 version_id 版本的用例，按名复制到 definition_ids 选中的目标定义上
+    （严格对位 MS copyCaseByVersion:2464）。
+
+    方向（对 MS ApiList.vue:1289-1291 + batchCopyCaseOrMockByVersion:2344-2356 核实）：
+    version_id 是**源**版本，definition_ids 是**目标**行。源 = 该血缘在 version_id
+    版本下的那行定义（status != recycled）；目标 = 选中的定义行。用例从源定义按 **trim 名**
+    匹配目标定义下的用例：目标没有同名 → insert 新行；目标有同名 → **覆盖**（保留目标行
+    的 id 与 sort，updateTime 刷新）。**只搬用例，不搬定义**（定义行是用户自己选中/建好的）。
+
+    回收站行不参与：源定义回收 → 跳过；目标定义回收 → 跳过（对 MS status != Trash 过滤）。
+    """
+
+    project_id: str
+    version_id: str
+    # 目标定义 1-100 条（与 api_definition_batch_copy 同上限，D698 口径）
+    definition_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class ApiDefCopyByVersionOut(BaseModel):
+    """按目标定义逐条回报：moved=搬动/覆盖的用例数，skipped=因回收/不可见跳过的目标定义。
+
+    copied 与 skipped 之和 = 请求 definition_ids 去重后的条数（D332 批量同尺，
+    测试钉这条不变式）。copied 每项是被搬入的目标定义 id 与其用例数。
+    """
+
+    copied: list[dict[str, Any]] = []  # [{definition_id, moved}]
+    skipped: list[dict[str, Any]] = []  # [{definition_id, reason}]
+    ok: bool = True
+
 
 # ══════════ D276：接口列表的用例规模批量投影（一页一次，不逐接口 N+1） ══════════
 

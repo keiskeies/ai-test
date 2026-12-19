@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 import httpx
 from sqlalchemy import select
 
+from app.core.db import new_id
 from app.core.errors import ApiError
 from app.core.service import ServiceResult, ensure_project_access, service, write_audit
-from app.core.versioning import resolve_version_id
+from app.core.versioning import _find_default, resolve_version_id
 from app.modules.api_test import (
     importer_har,
     importer_jmeter,
@@ -173,7 +174,15 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
               if d.status != "recycled" and (getattr(d, "protocol", "http") or "http") == "http"}
     by_id = {d.id: d for d in rows}
     by_id = {d.id: d for d in rows}
-    name_taken = {d.name for d in rows}  # 唯一约束含回收站行，占名一并算
+    # 0124：重名检查作用域收窄到「同版本内」（跨版本同名合法），故先定一个「目标版本」用于
+    # name_taken 的过滤。**这里刻意用防御式解析**：payload.version_id 是别的项目的版本时
+    # resolve_version_id 会抛 unknown_version，但导入的既有口径是「整批一事务、逐条兜成
+    # failures、不 422」（见 test_commit_rejects_foreign_version）——那个校验必须留在下面
+    # 逐条 try 里软兜。这里只用 _find_default 拿项目默认版本兜底，绝不抛。
+    target_vid = payload.version_id or await _find_default(ctx.db, payload.project_id)
+    # 唯一约束含回收站行，占名一并算；0124 后约束是 (project_id, name, version_id)，
+    # 故只把**同版本**的行算进 name_taken（跨版本同名合法，不该拦导入）。
+    name_taken = {d.name for d in rows if d.version_id == target_vid}
 
     failures: list[schemas.ImportFailure] = []
     planned: list[tuple[schemas.ImportCommitItem, ApiDefinition | None, bool]] = []  # (条目, 覆盖目标, 是否跳过)
@@ -235,8 +244,13 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
                                         protocol="http",
                                         method=item.method.upper(), path=item.path, request=item.request,
                                         module_id=payload.module_id,
+                                        # 逐条解析版本（在 try 里软兜）：payload.version_id 是别项目的
+                                        # 版本时这里抛 unknown_version → 被兜成 failures 一条，不 422。
                                         version_id=await resolve_version_id(
                                             ctx.db, payload.project_id, payload.version_id),
+                                        # 0124：导入新建的每条接口自成一条版本线，ref_id=id
+                                        # （同 MS createTest 首版语义：ref_id 缺省时用 id 自己）
+                                        ref_id=new_id(),
                                         status="complete", owner_id=ctx.user_id, project_public=True)
                 ctx.db.add(new_def)
                 await ctx.db.flush()
