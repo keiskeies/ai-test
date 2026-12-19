@@ -80,6 +80,15 @@ class ReportDefinitionDeleteIn(BaseModel):
     definition_id: str
 
 
+class ReportDefinitionDuplicateIn(BaseModel):
+    """复制报表定义（缺口 P2「报表复制」）。只拷配置，不拷历史快照。"""
+
+    project_id: str
+    definition_id: str
+    # 副本名：缺省自动「原名称 副本」；传了就用传的（仍走 200 上限校验）。
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+
 # ── 取数（定义 /data 走 GET 标量；未保存的构建器预览走 POST）───────────
 class ReportDataIn(BaseModel):
     project_id: str

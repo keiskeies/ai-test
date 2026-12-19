@@ -165,6 +165,10 @@ beforeEach(() => {
     if (url.includes("/analysis/report-definitions/export")) return resp(200, EXPORT_OUT);
     if (/\/analysis\/report-definitions\/[^/]+\/data(\?|$)/.test(url)) return resp(200, DATA1);
     if (/\/analysis\/report-definitions\/[^/]+\/delete(\?|$)/.test(url)) return resp(200, { items: [] });
+    // 缺口 P2「报表复制」：duplicate 返回一份新 id 的副本（名字带「 副本」后缀）。
+    if (/\/analysis\/report-definitions\/[^/]+\/duplicate(\?|$)/.test(url)) {
+      return resp(200, { ...DEFS1[0], id: "d-dup", name: DEFS1[0].name + " 副本", is_mine: true });
+    }
     if (method === "PATCH" && /\/analysis\/report-definitions\/[^/?]+(\?|$)/.test(url)) return resp(200, DEFS1[0]);
     if (url.endsWith("/analysis/report-definitions") || url.includes("/analysis/report-definitions?")) {
       if (method === "POST") return resp(201, DEFS1[0]);
@@ -437,6 +441,32 @@ describe("G09 报表构建器", () => {
       expect(b.project_id).toBe("p1");
       // core/service.py 路径参数覆盖 body：body 不需要 definition_id
       expect("definition_id" in b).toBe(false);
+    });
+  });
+
+  it("复制定义（缺口 P2「报表复制」）：发 duplicate POST，列表出现副本行", async () => {
+    // 覆写定义列表 GET 返回 DEFS1（默认桩返回空列表，表格不渲染）。
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: DEFS1 });
+      return def(input, init);
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("an-defs-table")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("an-defs-ops-d1-more"));
+    fireEvent.click(await screen.findByTestId("an-defs-dup-d1"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/analysis\/report-definitions\/d1\/duplicate/.test(x.url));
+      expect(c).toBeTruthy();
+      const b = c!.body as Record<string, unknown>;
+      expect(b.project_id).toBe("p1");
+      // 缺省不传 name：副本名由后端定（原名称 副本 / 撞名加序号）
+      expect(b.name).toBeUndefined();
+    });
+    // 副本行进列表（mock 返回 id=d-dup、名带「 副本」）
+    await waitFor(() => {
+      expect(screen.getByTestId("an-defs-table").textContent).toContain("通过率周报 副本");
     });
   });
 

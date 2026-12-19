@@ -223,6 +223,81 @@ async def analysis_report_definition_delete(payload: rd_schemas.ReportDefinition
     return rd_schemas.ReportDefinitionListOut(items=[])
 
 
+@service(
+    perm="analysis:update", effect="write", name="analysis_report_definition_duplicate",
+    description="复制报表定义（缺口 P2「报表复制」）：拷一份查询/展示配置为新定义，"
+                "副本名缺省「原名称 副本」（撞名自动加序号）；**不拷历史快照**"
+                "（快照绑定原 definition_id，证据链不随复制复制——与 delete 不级联快照同口径）。",
+    http={"method": "POST", "path": "/analysis/report-definitions/{definition_id}/duplicate",
+          "tags": ["analysis"]},
+    resident=False,
+)
+async def analysis_report_definition_duplicate(
+        payload: rd_schemas.ReportDefinitionDuplicateIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("analysis:update")
+    assert ctx.db is not None
+    row = await _get_def(ctx.db, payload.project_id, payload.definition_id)
+    # 副本名两条路：调用方显式给名 → 尊重原样（仅在撞名时加序号，不擅自改字）；
+    # 缺省 → 「原名称 副本」起，撞名加序号。上限 200 与列宽一致，超长截断不抛错
+    # （复制是低风险动作，不该因为名字长就拒绝）。
+    given = (payload.name or "").strip()
+    explicit = given != ""
+    base = given if explicit else row.name
+    new_name = await _unique_copy_name(ctx.db, payload.project_id, base, explicit=explicit)
+    copy = ReportDefinition(
+        project_id=row.project_id, scope=row.scope,
+        name=new_name, description=row.description,
+        dataset=row.dataset, dimensions=list(row.dimensions or []),
+        measures=list(row.measures or []), chart_type=row.chart_type,
+        filters=list(row.filters or []),
+        owner_id=ctx.user_id, created_by=ctx.user_id, updated_by=ctx.user_id,
+    )
+    ctx.db.add(copy)
+    await ctx.db.commit()
+    await ctx.db.refresh(copy)
+    return _def_out(copy, ctx.user_id)
+
+
+async def _unique_copy_name(db, project_id: str, base: str, *, explicit: bool) -> str:
+    """副本名去重。explicit=True（调用方给名）：尊重原样，撞名才加「 副本2/3…」；
+    explicit=False（缺省）：从「base 副本」起，撞名加序号。上限 200（列宽）。"""
+    def _clip(s: str) -> str:
+        return s[:200]
+
+    async def _exists(name: str) -> bool:
+        return (await db.execute(
+            select(ReportDefinition.id).where(
+                ReportDefinition.project_id == project_id,
+                ReportDefinition.name == name)
+        )).first() is not None
+
+    if explicit:
+        # 调用方给的名：能用就用，撞名才加序号（不擅自把字改掉）。
+        if not await _exists(_clip(base)):
+            return _clip(base)
+        n = 2
+        while n < 1000:
+            cand = _clip(f"{base} 副本{n}")
+            if not await _exists(cand):
+                return cand
+            n += 1
+        return _clip(f"{base} 副本{n}")
+
+    # 缺省：「base 副本」起。
+    first = _clip(base + " 副本")
+    if not await _exists(first):
+        return first
+    n = 2
+    while n < 1000:
+        cand = _clip(f"{base} 副本{n}")
+        if not await _exists(cand):
+            return cand
+        n += 1
+    # 1000 个序号内必有一空位（同项目同名定义不会堆到一千份），这里只是防御性兜底。
+    return _clip(f"{base} 副本{n}")
+
+
 # ═══════════ 取数 /data + 预览 ═══════════════
 async def _compute_for(ctx, *, dataset: str, dimensions: list,
                        measures: list, filters: list, days: int, project_id: str) -> dict:

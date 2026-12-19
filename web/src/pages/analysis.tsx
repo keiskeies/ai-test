@@ -250,6 +250,17 @@ function AnalysisWorkbench() {
     });
   }
 
+  // 复制定义（缺口 P2「报表复制」）：非破坏性，直接复制 + toast，不弹确认。
+  // 副本名由后端定（缺省「原名称 副本」、撞名加序号），这里不预填名字——
+  // 用户要改名在复制后的「编辑」里改，比在复制弹窗里填一个用不上的名字诚实。
+  async function duplicateDef(d: ReportDefinitionItem) {
+    try {
+      const copy = await analysisApi.reportDefinitionDuplicate(pid, d.id);
+      setDefs((xs) => [copy, ...xs.filter((x) => x.id !== copy.id)]);
+      message.success("已复制为「" + copy.name + "」");
+    } catch { /* 403/404 由 client.ts toast，不假装入账 */ }
+  }
+
   // ── G30 企业邮件报告的行动作 ──
   // 预览 = GET（只读，缺内容位后端降级 200+note，这里把 note 画成说明条、不 403）；
   // 测试发送 = POST（真发，stub 恒 sent=False）；两者都缺内容位时后端对发送腿 403，
@@ -483,6 +494,9 @@ function AnalysisWorkbench() {
                           onClick: () => openEdit(r) }] : []),
                         ...(canSave ? [{ key: "snap", label: "存为快照", testId: "an-defs-snap-" + r.id,
                           onClick: () => void snapshotDef(r) }] : []),
+                        // 缺口 P2「报表复制」：拷一份配置为新定义（不拷历史快照）。
+                        ...(canSave ? [{ key: "dup", label: "复制", testId: "an-defs-dup-" + r.id,
+                          onClick: () => void duplicateDef(r) }] : []),
                         { key: "exp", label: "导出 CSV", testId: "an-defs-exp-" + r.id,
                           onClick: () => void exportDef(r) },
                         // D610：打印件入口。文案不谎称 PDF——落地是 .html，浏览器打印另存；

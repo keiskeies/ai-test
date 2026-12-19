@@ -387,6 +387,10 @@ export const analysisApi = {
   reportDefinitionDelete: (projectId: string, definitionId: string) =>
     post<ReportDefinitionListOut>("/analysis/report-definitions/" + enc(definitionId) + "/delete",
       { project_id: projectId, definition_id: definitionId }),
+  // 复制定义（缺口 P2「报表复制」）：name 缺省后端自动「原名称 副本」，传了就用传的。
+  reportDefinitionDuplicate: (projectId: string, definitionId: string, name?: string) =>
+    post<ReportDefinitionItem>("/analysis/report-definitions/" + enc(definitionId) + "/duplicate",
+      { project_id: projectId, definition_id: definitionId, ...(name ? { name } : {}) }),
   reportData: (projectId: string, definitionId: string, days?: number) =>
     get<ReportDataOut>("/analysis/report-definitions/" + enc(definitionId) + "/data"
       + qs({ project_id: projectId, definition_id: definitionId, days })),

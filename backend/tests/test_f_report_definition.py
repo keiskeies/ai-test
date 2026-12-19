@@ -475,3 +475,74 @@ async def test_two_layer_permissions(client, session, make_user) -> None:
     assert pv2.status_code == 200, pv2.text
     vals = pv2.json()["rows"][0]["values"]
     assert vals["defect_count"] == 1 and vals["close_rate"] == 0.0, vals
+
+
+# ═══════ ⑦ 复制定义（缺口 P2「报表复制」）═══════
+async def test_duplicate_definition_copies_config_not_snapshots(client, session, make_user) -> None:
+    """复制 = 拷一份查询/展示配置为新定义；副本名缺省「原名称 副本」；不拷历史快照。"""
+    _, h = await make_user("f-dup", admin=True)
+    pid = await _proj(client, h, "F复制")
+    rc = await client.post(_BASE + "/analysis/report-definitions",
+                           json={"project_id": pid, "name": "下单转化", "dataset": "defects",
+                                 "dimensions": [], "measures": ["defect_count"],
+                                 "chart_type": "bar", "filters": []}, headers=h)
+    assert rc.status_code == 201, rc.text
+    src = rc.json()
+    # 给源定义存一份快照（复制不得把它带过去）
+    snp = await client.post(_BASE + "/analysis/report-history",
+                            json={"project_id": pid, "definition_id": src["id"]}, headers=h)
+    assert snp.status_code in (200, 201), snp.text
+
+    # 复制（缺省名）
+    rp = await client.post(_BASE + f"/analysis/report-definitions/{src['id']}/duplicate",
+                           json={"project_id": pid}, headers=h)
+    assert rp.status_code == 200, rp.text
+    dup = rp.json()
+    assert dup["id"] != src["id"]
+    assert dup["name"] == "下单转化 副本"
+    assert dup["dataset"] == src["dataset"] and dup["measures"] == src["measures"]
+    assert dup["chart_type"] == src["chart_type"]
+    assert dup["owner_id"] is not None
+
+    # 源快照只有一条，复制不产生第二条（快照绑原 definition_id）
+    lst = await client.get(_BASE + "/analysis/report-history",
+                           params={"project_id": pid, "definition_id": dup["id"]}, headers=h)
+    assert lst.status_code == 200, lst.text
+    assert lst.json()["items"] == [], "复制不得把源定义的快照带过来"
+
+    # 撞名：再复制一次源定义 → 副本名自动加序号
+    rp2 = await client.post(_BASE + f"/analysis/report-definitions/{src['id']}/duplicate",
+                            json={"project_id": pid}, headers=h)
+    assert rp2.status_code == 200, rp2.text
+    assert rp2.json()["name"] == "下单转化 副本2"
+
+    # 指定名：用调用方给的名字
+    rp3 = await client.post(_BASE + f"/analysis/report-definitions/{src['id']}/duplicate",
+                            json={"project_id": pid, "name": "自定义副本名"}, headers=h)
+    assert rp3.status_code == 200, rp3.text
+    assert rp3.json()["name"] == "自定义副本名"
+
+
+async def test_duplicate_definition_permission(client, make_user) -> None:
+    """复制要 analysis:update；非成员 403。"""
+    _, h = await make_user("f-dup-admin", admin=True)
+    pid = await _proj(client, h, "F复制权限")
+    rc = await client.post(_BASE + "/analysis/report-definitions",
+                           json={"project_id": pid, "name": "x", "dataset": "defects",
+                                 "dimensions": [], "measures": ["defect_count"],
+                                 "chart_type": "bar", "filters": []}, headers=h)
+    assert rc.status_code == 201, rc.text
+    did = rc.json()["id"]
+
+    # 非成员 403
+    outsider, ho = await make_user("f-dup-out")
+    rp = await client.post(_BASE + f"/analysis/report-definitions/{did}/duplicate",
+                           json={"project_id": pid}, headers=ho)
+    assert rp.status_code == 403, rp.text
+
+    # 成员但 READONLY（*:read，无 analysis:update）→ 403
+    ro, hro = await make_user("f-dup-ro")
+    await _member(client, h, pid, ro.id, "READONLY")
+    rp2 = await client.post(_BASE + f"/analysis/report-definitions/{did}/duplicate",
+                            json={"project_id": pid}, headers=hro)
+    assert rp2.status_code == 403, rp2.text
