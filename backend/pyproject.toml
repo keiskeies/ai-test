@@ -251,6 +251,13 @@ source_modules = [
   # D344：objectchange（对象变更时间线读面）是领域模块——只读 shared 表 + core，零横向
   # import，也不认识 agent。同款登记（漏登记 = 本契约对它零扫描，R64 假绿坑）。
   "app.modules.objectchange",
+  # D699b：performance/publiccase/versioning/platform_ops 是领域模块（性能/公共用例库/
+  # 项目版本/资源池插件系统），都不认识 agent。契约 1 已登记它们，但契约 3 此前漏登记
+  # ——漏登记 = 本契约对它们零扫描而清单照样「kept」（R64 假绿坑）。同款登记。
+  "app.modules.performance",
+  "app.modules.publiccase",
+  "app.modules.versioning",
+  "app.modules.platform_ops",
 ]
 forbidden_modules = ["app.modules.agent"]
 [[tool.importlinter.contracts]]
