@@ -227,7 +227,17 @@ describe("行操作宽度预算：操作列不给一排按钮留位", () => {
     // pages/api.tsx 例外：业主 2026-12-19 要求对位 MeterSphere 接口定义列表操作列——
     // MS operator-width="200px"，行内四枚 28px 圆形图标（执行/编辑/删除/复制）+ ⋯，
     // 收进「详情 + ⋯」会把四个功能入口藏掉。其余页面仍守 120 预算。
-    const MS_OPS_WIDTH: Record<string, number> = { "api.tsx": 200 };
+    // MeterSphere 对应列表 operator-width（MsTable 默认 150px，页面可按源码覆盖）：
+    //  api 200 / 功能用例 180 / 缺陷 150 / 计划 220 / 场景 200 / 接口用例 190 / Mock 170
+    //  / 性能用例 150 / 性能报告 130 / UI 场景 200 / UI 用例 200 / UI 元素 150 / UI 套件 200
+    //  / 评审 220 / 计划报告 110。
+    const MS_OPS_WIDTH: Record<string, number> = {
+      "api.tsx": 200, "ApiCaseView.tsx": 190, "CaseList.tsx": 190, "ApiMockTab.tsx": 170,
+      "functionalCases.tsx": 180, "defects.tsx": 150, "plans.tsx": 220, "scenes.tsx": 200,
+      "performanceCases.tsx": 150, "performanceReports.tsx": 130,
+      "uiScenarios.tsx": 200, "uiCases.tsx": 200, "uiElements.tsx": 150, "uiSuites.tsx": 200,
+      "caseReviews.tsx": 220, "planReports.tsx": 110,
+    };
     const bad: string[] = [];
     for (const f of walkTsx(HERE)) {
       const src = readFileSync(f, "utf8");

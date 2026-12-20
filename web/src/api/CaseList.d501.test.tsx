@@ -67,7 +67,14 @@ function renderList() {
   );
 }
 
+/** 行操作 = 行内圆形按钮（执行/编辑/复制/回收）+ ⋯（调试/转压测/查看引用/执行历史）：
+ *  编辑直接点行内按钮；其余次要项先展开 ⋯ 菜单再点。 */
 async function clickRowAction(testId: string): Promise<void> {
+  await screen.findByTestId("case-row");
+  if (screen.queryByTestId(testId)) {
+    fireEvent.click(screen.getByTestId(testId));
+    return;
+  }
   fireEvent.click((await screen.findAllByTestId("case-row-actions-more"))[0]);
   fireEvent.click(await screen.findByTestId(testId));
 }

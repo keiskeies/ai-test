@@ -136,8 +136,11 @@ function renderPage() {
   );
 }
 
-/** 行操作合并为「运行 + ⋯」：编辑/复制/回收要先展开菜单才点得到（2026-12-03 §3）。 */
-async function openRowMenu(index = 0, waitTestid = "perf-edit-c1"): Promise<void> {
+/** 行操作（2026-12-20 对位 MeterSphere 性能用例列表）：运行/编辑/复制/删除为常驻圆钮，
+ *  ⋯ 只剩查看引用/版本历史/导出 JMX/同步场景/定时任务等低频项。 */
+
+/** 打开一行的 ⋯ 低频菜单并等目标项在场。 */
+async function openRowMenu(index = 0, waitTestid = "perf-row-refs-c1"): Promise<void> {
   fireEvent.click(screen.getAllByTestId("perf-row-actions-more")[index]);
   await waitFor(() => expect(screen.getByTestId(waitTestid)).not.toBeNull());
 }
@@ -181,7 +184,8 @@ describe("performanceCases 列表/弹窗/运行", () => {
     // 只钉上面五条看不见（product.contract.test.ts 那条门注释记的就是这个形状）。
     expect(screen.queryByRole("columnheader", { name: "持续时间" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "创建人" })).toBeNull();
-    expect(screen.queryByRole("columnheader", { name: "操作" })).toBeNull();
+    // 2026-12-20 对位 MS：操作列有表头「操作」（沿用 MS 列名），行锚点仍按 testid 数。
+    expect(screen.getByRole("columnheader", { name: "操作" })).not.toBeNull();
     expect(screen.getAllByTestId("perf-row-actions").length).toBe(1);
     // 行数据直出：最近结果标签 + 行内运行钮。
     // 「创建人」的格子（张三）随列一起默认收起 ⇒ 挪到下面那条勾回场景里钉。
@@ -339,7 +343,6 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("「复制」弹窗：名称必填 → POST /performance-cases/{id}/copy 带项目/用例/名称", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
-    await openRowMenu(0, "perf-copy-c1");
     fireEvent.click(screen.getByTestId("perf-copy-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-copy-name")).not.toBeNull());
     // 默认副本名已预填（原名 - 副本），清空后提交不发请求
@@ -376,7 +379,6 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("编辑弹窗：环境是真下拉（EnvSelect，读 /envs）而非 UUID 输入框，并带所属版本与项目内公开", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
-    await openRowMenu(0, "perf-edit-c1");
     fireEvent.click(screen.getByTestId("perf-edit-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-form-version")).not.toBeNull());
     expect(screen.getByTestId("perf-form-public")).not.toBeNull();
@@ -401,7 +403,6 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("request 来源：编辑弹窗给出失败样本策略下拉，真选中后中文回显且新值进 PATCH", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
-    await openRowMenu(0, "perf-edit-c1");
     fireEvent.click(screen.getByTestId("perf-edit-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-form-ose")).not.toBeNull());
     // 夹具是 continue → 选择框显示中文 label（不是裸英文值），副标题给出口径说明
@@ -421,7 +422,6 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
     mockExtended(JMX_CASE);
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
-    await openRowMenu(0, "perf-edit-c1");
     fireEvent.click(screen.getByTestId("perf-edit-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-ose-source-note")).not.toBeNull());
     expect(screen.queryByTestId("perf-form-ose")).toBeNull();
@@ -568,12 +568,11 @@ describe("performanceCases F-16 报告数列 / 保存并执行", () => {
     }) as unknown as typeof fetch;
   }
 
-  /** 打开第一行的编辑弹窗（行菜单里的「编辑」）。
+  /** 打开第一行的编辑弹窗（常驻圆形「编辑」）。
    *  等的是行名而不是 `perf-run-c1`：缺 run 位那一腿行首没有「运行」钮（不渲染），
    *  等它就把自己测死了。 */
   async function openEdit(): Promise<void> {
     await screen.findByText("压测首页");
-    await openRowMenu(0, "perf-edit-c1");
     fireEvent.click(screen.getByTestId("perf-edit-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-form-name")).not.toBeNull());
   }

@@ -16,6 +16,7 @@ import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import AdminTable from "../ui/AdminTable";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
 // F-10 接线：行菜单「查看引用」。本页传 functional_case ⇒ 只有计划轴一发
 // （POST /plan-case-refs）——场景轴的反查表 SCENARIO_AXIS_ENDPOINT 里没有 functional_case
@@ -1767,38 +1768,59 @@ function CasesList() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) }]),
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-              <RowActions testId="fc-row-actions"
-                primary={{ label: "详情", testId: "fc-row-open", onClick: () => openPreview(r) }}
-                items={(r.recycled ? [
-                  ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "fc-restore", onClick: () => void restoreOne(r) }] : []),
-                  ...(canDelete ? [{
-                    key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "fc-purge",
-                    onClick: () => { setPurge(r); setPurgeName(""); },
+            // 对位 MeterSphere TestCaseList：operator-width=180px，主操作是文字按钮
+            // （查看 = 读权限/始终、复制 = create、删除 = delete，我方回收映射为删除；
+            // 回收站为恢复 update / 彻底删除 delete）。编辑与查看引用仍留在 ⋯ 菜单。
+            { title: "操作", key: "ops", width: 180, fixed: "right", render: (_, r) => {
+              if (r.recycled) {
+                const ops: RowOperatorItem[] = [
+                  ...(canUpdate ? [{
+                    key: "restore", label: "恢复", icon: null, variant: "text" as const,
+                    testId: "fc-restore", onClick: () => void restoreOne(r),
                   }] : []),
-                ] : [
-                  // F-10「查看引用」排在改写动作（编辑/回收）之前（RowActions 的「查看 → 修改 →
-                  // 危险」序；本站主操作是「详情」，它已在 primary 位，不占 items）。
-                  // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-                  // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-                  // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-                  // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-                  { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
-                  ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "fc-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
-                  ...(canCreate ? [{ key: "copy", label: "复制", testId: "fc-row-copy", onClick: () => openCopyOne(r) }] : []),
                   ...(canDelete ? [{
-                    key: "del", label: "回收", danger: true, separatorBefore: true, testId: "fc-del",
-                    onClick: () => {
-                      Modal.confirm({
-                        centered: true, title: "把「" + r.name + "」放入回收站？",
-                        content: "软删，可恢复；彻底删除需逐字确认名称。",
-                        okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
-                        onOk: async () => { await removeOne(r); },
-                      });
-                    },
+                    key: "purge", label: "彻底删除", icon: null, variant: "text" as const, tone: "danger" as const,
+                    testId: "fc-purge", onClick: () => { setPurge(r); setPurgeName(""); },
                   }] : []),
-                ])} />
-            ) },
+                ];
+                return <RowActions testId="fc-row-actions" operators={ops} />;
+              }
+              const ops: RowOperatorItem[] = [
+                {
+                  key: "view", label: "查看", icon: null, variant: "text" as const,
+                  testId: "fc-row-open", onClick: () => openPreview(r),
+                },
+                ...(canCreate ? [{
+                  key: "copy", label: "复制", icon: null, variant: "text" as const,
+                  testId: "fc-row-copy", onClick: () => openCopyOne(r),
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "删除", icon: null, variant: "text" as const, tone: "danger" as const,
+                  testId: "fc-del",
+                  onClick: () => {
+                    Modal.confirm({
+                      centered: true, title: "把「" + r.name + "」放入回收站？",
+                      content: "软删，可恢复；彻底删除需逐字确认名称。",
+                      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+                      onOk: async () => { await removeOne(r); },
+                    });
+                  },
+                }] : []),
+              ];
+              // 次要项留在 ⋯ 菜单：查看引用 → 编辑（危险项已提升为行内文字按钮）。
+              // **refs 不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+              // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+              // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+              // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+              const items: RowActionItem[] = [
+                { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
+                ...(canUpdate ? [{
+                  key: "edit", label: "编辑", testId: "fc-edit",
+                  onClick: () => { setEditing(r); setFormOpen(true); },
+                }] : []),
+              ];
+              return <RowActions testId="fc-row-actions" operators={ops} items={items} />;
+            } },
           ], colPref)}
           // 显式宽合计 1582 > 卡片可用宽：表在卡内横向滚动，无宽的名称列不会被压成 0。
           cardFooter={(

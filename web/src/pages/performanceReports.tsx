@@ -3,9 +3,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
+import { ChartOutlined, DeleteOutlined, DownloadOutlined, HistoryOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import ListPanel from "../ui/ListPanel";
@@ -499,24 +500,31 @@ function ReportsWorkbench() {
       // `performanceReports.d426.test.tsx:73` 用作「表渲染完了」的等待条件、
       // `perf-report-row-actions` / `perf-report-del`）在 renderActions 里面，一个字节没动。
       rowTestId: (key) => "perf-report-col-" + key,
-      renderActions: (r) => (
-        (canDelete || canUpdate) ? (
-          <RowActions testId="perf-report-row-actions"
-            primary={{ label: "详情", testId: "perf-report-open", onClick: () => openDetail(r) }}
-            items={[
-              // 0138：同用例对比选择器（读权限即可，行菜单已有才挂在这张清单里）。
-              { key: "compare-same", label: "同用例对比", testId: "perf-report-compare-same-row",
-                onClick: () => setSameCaseFor(r) },
-              ...(canUpdate ? [{ key: "rename", label: "改名", testId: "perf-report-rename",
-                onClick: () => openRename(r) }] : []),
-              ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
-                testId: "perf-report-del", onClick: () => void remove(r) }] : []),
-            ]} />
-        ) : (
-          <Button size="small" type="link" data-testid="perf-report-open"
-            onClick={() => openDetail(r)}>详情</Button>
-        )
-      ),
+      renderActions: (r) => {
+        // 2026-12-20：对位 MeterSphere 性能报告列表操作列（operator-width="130px"）——
+        // 行内圆形：报告详情（primary，:read）/对比（warning，MS 为 READ+COMPARE；本项目
+        // 未设 report:compare 权限位、对比走纯读客户端接口，故门沿用页面读位）/删除
+        // （danger，:delete）。改名（:update）留在 ⋯ 菜单；无 update 位时不渲染 ⋯。
+        const ops: RowOperatorItem[] = [
+          {
+            key: "detail", label: "报告详情", icon: <ChartOutlined />, tone: "primary" as const,
+            testId: "perf-report-open", onClick: () => openDetail(r),
+          },
+          {
+            key: "compare", label: "对比", icon: <HistoryOutlined />, tone: "warning" as const,
+            testId: "perf-report-compare-same-row", onClick: () => setSameCaseFor(r),
+          },
+          ...(canDelete ? [{
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "perf-report-del", onClick: () => void remove(r),
+          }] : []),
+        ];
+        const items = canUpdate ? [{
+          key: "rename", label: "改名", testId: "perf-report-rename",
+          onClick: () => openRename(r),
+        }] : [];
+        return <RowActions testId="perf-report-row-actions" operators={ops} items={items} />;
+      },
     },
     (r) => ({
       id: r.id,
@@ -584,7 +592,9 @@ function ReportsWorkbench() {
     // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
     // 条件保持原样（`performanceReports.d426.test.tsx` 的窄档例逐字钉这两根在窄档缺席）。
     ...(narrowCols ? [] : [templateCols[3]]),
-    templateCols[4],
+    // 操作列：模板给 96/空标题，本站按 MS 性能报告列表（operator-width="130px"）覆盖为
+    // 「操作」130px 固定右（详情/对比/删除三枚圆形）。
+    { ...templateCols[4], title: "操作", width: 130, fixed: "right" as const },
   ].map((c) => (c && SORTABLE_KEYS.has(String(c.key)) ? withSorter<PerfRun>(c) : c));
   const shownCols = applyColumnPrefs(cols, colPref);
 

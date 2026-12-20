@@ -73,7 +73,7 @@ async function renderPage(): Promise<void> {
   await screen.findAllByTestId("perf-report-open");
 }
 
-/** 非空表头文案（勾选列与操作列 title 为空串，只能数不能读名）。 */
+/** 表头文案（勾选列无文案，操作列自 2026-12-20 对位 MS 起有标题「操作」）。 */
 function thTexts(): string[] {
   return Array.from(document.querySelectorAll(".ant-table-thead th"))
     .map((n) => (n.textContent ?? "").trim());
@@ -98,8 +98,8 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     await renderPage();
     // 全等比对（不是逐个 not.toContain）：「错误」是「错误率」的子串，逐字包含尺
     // 在错误率在场时根本测不出「错误」列有没有漏藏；只比非空表头，一次定死列集。
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间"]);
-    // 勾选列 + 操作列（title 为空串的这根）：合计 8，硬尺上限。
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间", "操作"]);
+    // 勾选列 + 操作列：合计 8，硬尺上限。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     // 收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
     // 13 → 15 是 D604 加了开始/结束时刻两根，15 → 16 是 D593 前置加了触发方式一根，
@@ -126,7 +126,7 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     // 收回去表宽要还原：只改一边 = 「面板能勾、表宽不动」的假把手。
     await toggleColumn("total_requests");
     await waitFor(() => expect(tableWidth()).toBe(before));
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间", "操作"]);
   });
 
   it("窄档（1439 命中）只让位错误率与创建时间两根；宽档同腿阳性对照", async () => {
@@ -136,7 +136,7 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     cleanup();
     narrowMatches = true;
     await renderPage();
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "P95"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "P95", "操作"]);
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(6);
     // 让位的是列、不是勾：窄档 + 面板里这两根仍在清单且勾着（藏列由裁决做，不偷用户偏好）。
     fireEvent.click(await screen.findByTestId("lt-cols"));

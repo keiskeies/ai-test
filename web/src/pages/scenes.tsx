@@ -25,12 +25,12 @@ import AnchorMenu from "../ui/AnchorMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds, fetchAllIdsByCursor } from "../shared/selectAll";
-import { CloseOutlined, DownOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined } from "../ui/icons";
+import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import EmptyState from "../ui/EmptyState";
 import CellMain from "../ui/CellMain";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
@@ -63,12 +63,10 @@ import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberL
 import { STATUSES } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
 // F-14：优先级列的配色表（D10：这张表原先在 scenes/uiCases/adbCases 逐字抄三遍）与
-// 更新时间列（D8）、操作列三个数（D9）收进 ui/assetColumns 一份。
-// 本页只换这三处，**列顺序 / 宽度 / defaultHidden / testid 全部逐字保持原样**：
+// 更新时间列（D8）收进 ui/assetColumns 一份（操作列原走 ASSET_OPS_*，2026-12 对位
+// MeterSphere 场景列表后改为本页自写的 200px 圆形按钮列，见下方 ops 列）。
 // scenes.test.tsx:2217 逐字钉着列设置面板的 15 条 label 顺序，动一条就要同步那条测试
-// （它不在本次文件清单里），所以这里只做「画法换出口」，不做任何形状变化。
 import {
-  ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
   PRIO_COLOR, assetPriorityColumn, assetUpdatedColumn,
 } from "../ui/assetColumns";
 import { ratePct } from "../shared/passRate";
@@ -1694,66 +1692,83 @@ function ScenesWorkbench() {
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
                 {fmtTime(r.created_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED, render: (_, r) => (
-              <RowActions testId="scene-row-actions"
-                primary={{ label: "打开画布", testId: "scene-open-canvas", onClick: () => openScene(r) }}
-                items={r.status === "recycled" ? [
-                  ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "scene-restore", onClick: () => void restoreOne(r) }] : []),
+            // 操作列对位 MeterSphere 场景列表（ApiScenarioList.vue operator-width="200"）：
+            //   正常行 = opt-before 执行圆形（el-icon-video-play 蓝，PROJECT_API_SCENARIO:READ+RUN）
+            //           + unTrashOperators 编辑/复制/删除圆形 + opt-behind（ScenarioExtendBtns，⋯）；
+            //   回收站行 = trashOperators 恢复 + 彻底删除圆形（不挂 ⋯，与 MS v-if="!trashEnable" 同形）。
+            // 本页「编辑」就是打开场景画布（保留既有锚点 scene-open-canvas）；复制在本页只有批量入口
+            // （scene-batch-copy），没有单行 handler，不硬编一颗假门。权限位沿用既有 canX 变量。
+            { title: "操作", key: "ops", width: 200, fixed: "right", render: (_, r) => {
+              if (r.status === "recycled") {
+                const ops: RowOperatorItem[] = [
+                  ...(canUpdate ? [{
+                    key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+                    testId: "scene-restore", onClick: () => void restoreOne(r),
+                  }] : []),
                   ...(canDelete ? [{
-                    key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "scene-purge",
+                    key: "purge", label: "彻底删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                    testId: "scene-purge",
                     onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); },
                   }] : []),
-                ] : [
-                  { key: "detail", label: "详情", testId: "scene-row-open", onClick: () => openPreview(r) },
-                  // 0133：行级执行 / 定时 / 加入测试计划（对齐 MS ScenarioExtendBtns 行内入口）。
-                  // 执行沿用批量运行弹窗（单目标），环境/失败策略/资源池口径逐字同一份。
-                  ...(canRun ? [{
-                    key: "run", label: "执行", testId: "scene-row-run-" + r.id,
-                    onClick: () => void openRunModal([r.id]),
-                  }] : []),
-                  ...(canSchedule ? [{
-                    key: "schedule", label: "定时", testId: "scene-row-schedule-" + r.id,
-                    onClick: () => setScheduleRow(r),
-                  }] : []),
-                  ...(canLinkAdd ? [{
-                    key: "plan", label: "加入测试计划", testId: "scene-row-plan-" + r.id,
-                    onClick: () => { setSel([r.id]); setSelAll(false); setPlanPickOpen(true); },
-                  }] : []),
-                  ...(canUpdate ? [{
-                    key: "ref-import", label: "引用导入", testId: "scene-row-ref-import-" + r.id,
-                    onClick: () => setRefImportTargets([{ id: r.id, name: r.name }]),
-                  }] : []),
-                  // F-10「删了它，谁会被牵连」：紧跟「详情」（读面动作聚在一起），排在转压测/
-                  // 标签这些改写动作与「回收」之前。回收分支不加——回收行已被引用它的计划挡在
-                  // 恢复之外，这一项只会变长不变清（简报 §2 回收站裁定）。
-                  // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-                  // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-                  // 缺 testplan:plan:read 只是看不到明细——抽屉自己会画那句「有 N 个对象引用它，
-                  // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-                  { key: "refs", label: "查看引用", testId: "scene-row-refs", onClick: () => setRefsRow(r) },
-                  ...(canPerfCreate ? [{
-                    key: "perf", label: "转压测", testId: "scene-convert-perf-" + r.id,
-                    onClick: () => void openConvert(r),
-                  }] : []),
-                  ...(canUpdate ? [{
-                    key: "tags", label: "编辑标签", testId: "scene-tags-edit",
-                    onClick: () => { setTagRow(r); setTagDraft(r.tags ?? []); },
-                  }] : []),
-                  // P1④：变量导入导出（读/写都在 canUpdate 门内——导出是读但跟改写动作一起放，
-                  // 导入是写必须 canUpdate；两个都收进 ⋯，不占主操作位）。
-                  ...(canUpdate ? [{
-                    key: "var-export", label: "导出变量", testId: "scenario-var-export",
-                    onClick: () => void exportVars(r),
-                  }, {
-                    key: "var-import", label: "导入变量", testId: "scenario-var-import",
-                    onClick: () => openVarImport(r),
-                  }] : []),
-                  ...(canDelete ? [{
-                    key: "del", label: "回收", danger: true, separatorBefore: true, testId: "scene-delete",
-                    onClick: () => removeOne(r),
-                  }] : []),
-                ]} />
-            ) },
+                ];
+                return <RowActions testId="scene-row-actions" operators={ops} />;
+              }
+              const ops: RowOperatorItem[] = [
+                ...(canRun ? [{
+                  key: "run", label: "执行", icon: <PlayCircleOutlined />, tone: "info" as const,
+                  testId: "scene-row-run-" + r.id, onClick: () => void openRunModal([r.id]),
+                }] : []),
+                {
+                  key: "open", label: "打开画布", icon: <EditOutlined />, tone: "primary" as const,
+                  testId: "scene-open-canvas", onClick: () => openScene(r),
+                },
+                ...(canDelete ? [{
+                  key: "del", label: "回收", icon: <DeleteOutlined />, tone: "danger" as const,
+                  testId: "scene-delete", onClick: () => removeOne(r),
+                }] : []),
+              ];
+              // 低频入口留在 ⋯（对位 ScenarioExtendBtns 的 查看引用/定时/转压测，另加本页既有的
+              // 详情/加入测试计划/引用导入/编辑标签/变量导入导出）。
+              const items: RowActionItem[] = [
+                { key: "detail", label: "详情", testId: "scene-row-open", onClick: () => openPreview(r) },
+                ...(canSchedule ? [{
+                  key: "schedule", label: "定时", testId: "scene-row-schedule-" + r.id,
+                  onClick: () => setScheduleRow(r),
+                }] : []),
+                ...(canLinkAdd ? [{
+                  key: "plan", label: "加入测试计划", testId: "scene-row-plan-" + r.id,
+                  onClick: () => { setSel([r.id]); setSelAll(false); setPlanPickOpen(true); },
+                }] : []),
+                ...(canUpdate ? [{
+                  key: "ref-import", label: "引用导入", testId: "scene-row-ref-import-" + r.id,
+                  onClick: () => setRefImportTargets([{ id: r.id, name: r.name }]),
+                }] : []),
+                // F-10「删了它，谁会被牵连」：读面动作放在「详情」之后、改写动作之前。
+                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+                // 缺 testplan:plan:read 只是看不到明细——抽屉自己会画那句「有 N 个对象引用它，
+                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                { key: "refs", label: "查看引用", testId: "scene-row-refs", onClick: () => setRefsRow(r) },
+                ...(canPerfCreate ? [{
+                  key: "perf", label: "转压测", testId: "scene-convert-perf-" + r.id,
+                  onClick: () => void openConvert(r),
+                }] : []),
+                ...(canUpdate ? [{
+                  key: "tags", label: "编辑标签", testId: "scene-tags-edit",
+                  onClick: () => { setTagRow(r); setTagDraft(r.tags ?? []); },
+                }] : []),
+                // P1④：变量导入导出（读/写都在 canUpdate 门内——导出是读但跟改写动作一起放，
+                // 导入是写必须 canUpdate；两个都收进 ⋯，不占行内按钮位）。
+                ...(canUpdate ? [{
+                  key: "var-export", label: "导出变量", testId: "scenario-var-export",
+                  onClick: () => void exportVars(r),
+                }, {
+                  key: "var-import", label: "导入变量", testId: "scenario-var-import",
+                  onClick: () => openVarImport(r),
+                }] : []),
+              ];
+              return <RowActions testId="scene-row-actions" operators={ops} items={items} />;
+            } },
           ], colPref)}
         />
         <ListFooter

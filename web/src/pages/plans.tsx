@@ -20,10 +20,11 @@ import { Alert, Button, Card, Input, Progress, Radio, Select, Space, Switch, Tag
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
-import { PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
@@ -424,6 +425,8 @@ function PlansPanel() {
   const canDelete = can(perms, "testplan:plan:delete");
   // 归档权限位是 :manage——拿 :update 当归档门是本页最贵的一位错（后端 plan_archive 收 manage）。
   const canManage = can(perms, "testplan:plan:manage");
+  // 单行执行权限位（后端 plan_execute 收 testplan:plan:execute，与批量执行同尺）。
+  const canExecute = can(perms, "testplan:plan:execute");
 
   // 行入口：6b 已落地 /plans/:id（app.tsx 真路由），名称恢复为链接——当初不挂链接的
   // 唯一原因是 catch-all 会把人弹回工作台，那条前提已随 6b 路由消失（⑬ 同批翻）。
@@ -639,6 +642,16 @@ function PlansPanel() {
       const copied = await planApi.copy(row.id, { project_id: projectId });
       message.success(`已复制为「${copied.name}」`);
       await reload();
+    } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
+  }
+
+  /** 单行执行（对位 MS opt-before 的播放钮）：复用批量执行同一个后端入口
+   *  POST /plans/{id}/execute（不新造写路径）。已归档行 UI 禁用（后端对归档也 409 拒绝）。 */
+  async function runOne(row: PlanRow): Promise<void> {
+    setBusyId(row.id);
+    try {
+      const out = await planApi.execute(row.id, { project_id: projectId, plan_id: row.id });
+      message.success(`已投出 ${out.submitted} 个对象` + (out.skipped > 0 ? `，跳过 ${out.skipped} 个` : ""));
     } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
   }
 
@@ -976,7 +989,11 @@ function PlansPanel() {
         // 6b 已把 /plans/:id 接成真路由（app.tsx），点名字真去详情页——⑬ 当初钉住「暂不
         // 可点」的前提（catch-all 静默弹回工作台）随路由落地消失，入口与测试同批翻。
         <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-          <a data-testid={"plans-row-" + r.id} onClick={() => nav("/plans/" + r.id)}>{v}</a>
+          {/* plans-row-<id> 是行身份锚点（测试按它认行）；plans-open-<id> 保留「打开计划」
+              的入口锚点——MS 列表点计划名进详情，与旧主操作「打开」同一个目标 /plans/:id。 */}
+          <a data-testid={"plans-row-" + r.id} onClick={() => nav("/plans/" + r.id)}>
+            <span data-testid={"plans-open-" + r.id}>{v}</span>
+          </a>
           {/* D231：关注星。关注是写副作用（后端 testplan:plan:update），缺位不渲染；
               followed 来自列表行的现查结果（plan_list 批量 IN 查询），不在前端存第二份。 */}
           {canUpdate && (
@@ -1157,35 +1174,51 @@ function PlansPanel() {
           onChange={(v) => void setManualStatusOf(r, (v as string | undefined) ?? null)}
         />
       ) },
-    // 行操作合并（2026-12-03 §3）：原先四个小按钮铺在 240 宽的一列里，删除紧挨复制
-    // 是误点高发区。现在每行只有两个目标——主操作「打开」（与名称链接同一个目标 /plans/:id）
-    // + ⋯（修改在前、危险置底带分隔线）。缺位仍按权限位**不渲染**（不是禁用）。
-    { title: "", key: "ops", width: 96, fixed: "right",
-      render: (_: unknown, row: PlanRow) => (
-        <RowActions testId="plans-row-actions"
-          primary={{ label: "打开", testId: "plans-open-" + row.id, disabled: busyId === row.id,
-            onClick: () => nav("/plans/" + row.id) }}
-          items={[
-            // D563：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
-            // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
-            ...(can(perms, "schedule:task:create") ? [{ key: "schedule", label: "定时任务",
-              testId: "plans-schedule-" + row.id, onClick: () => setScheduleRow(row) }] : []),
-            ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "plans-edit-" + row.id,
-              disabled: busyId === row.id, onClick: () => setModal({ editing: row }) }] : []),
-            /* 复制与新建同一位（后端 plan_copy 收 testplan:plan:create，MS 的 copy 亦然）；
-               已归档行也能复制——复制件是可用的新计划，正是「把归档计划捡回来」的路。 */
-            ...(canCreate ? [{ key: "copy", label: "复制", testId: "plans-copy-" + row.id,
-              disabled: busyId === row.id, onClick: () => void copyOne(row) }] : []),
-            /* 归档项只对未归档行进菜单：归档是终态（后端 409 拒重复归档），对已归档行
-               摆把手就是引人点一个必失败的假门。 */
-            ...(canManage && !row.archived ? [{ key: "archive", label: "归档",
-              testId: "plans-archive-" + row.id, disabled: busyId === row.id,
-              onClick: () => archiveOne(row) }] : []),
-            ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
-              testId: "plans-remove-" + row.id, disabled: busyId === row.id,
-              onClick: () => removeOne(row) }] : []),
-          ]} />
-      ) },
+    // 2026-12-20：对位 MeterSphere 计划列表操作列（operator-width="220px"）——
+    // 行内圆形图标：执行（蓝，:execute）/编辑（:update）/复制（:create）/删除（:delete）+
+    // ⋯ 菜单（定时任务 :schedule:task:create、归档 :manage）。原主操作「打开」移到计划名
+    // 链接（plans-open-<id> 锚点保留在同一目标 /plans/:id 上）。缺位按权限**不渲染**；
+    // 已归档行沿用 MS：执行/编辑置灰、定时任务项置灰、归档项不摆（终态），复制/删除照在。
+    { title: "操作", key: "ops", width: 220, fixed: "right",
+      render: (_: unknown, row: PlanRow) => {
+        const ops: RowOperatorItem[] = [
+          ...(canExecute ? [{
+            key: "run", label: "执行", icon: <PlayCircleOutlined />, tone: "info" as const,
+            testId: "plans-run-" + row.id, disabled: row.archived || busyId === row.id,
+            onClick: () => void runOne(row),
+          }] : []),
+          ...(canUpdate ? [{
+            key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+            testId: "plans-edit-" + row.id, disabled: row.archived || busyId === row.id,
+            onClick: () => setModal({ editing: row }),
+          }] : []),
+          ...(canCreate ? [{
+            key: "copy", label: "复制", icon: <CopyOutlined />, tone: "primary" as const,
+            testId: "plans-copy-" + row.id, disabled: busyId === row.id,
+            onClick: () => void copyOne(row),
+          }] : []),
+          ...(canDelete ? [{
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "plans-remove-" + row.id, disabled: busyId === row.id,
+            onClick: () => removeOne(row),
+          }] : []),
+        ];
+        const items = [
+          // D563：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
+          // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
+          ...(can(perms, "schedule:task:create") ? [{
+            key: "schedule", label: "定时任务", testId: "plans-schedule-" + row.id,
+            disabled: row.archived, onClick: () => setScheduleRow(row),
+          }] : []),
+          /* 归档项只对未归档行进菜单：归档是终态（后端 409 拒重复归档），对已归档行
+             摆把手就是引人点一个必失败的假门。 */
+          ...(canManage && !row.archived ? [{
+            key: "archive", label: "归档", testId: "plans-archive-" + row.id,
+            disabled: busyId === row.id, onClick: () => archiveOne(row),
+          }] : []),
+        ];
+        return <RowActions testId="plans-row-actions" operators={ops} items={items} />;
+      } },
   ];
 
   // 无读权限：表格压根不渲染（也不发列表请求）——只给一句人话，不演假空表。

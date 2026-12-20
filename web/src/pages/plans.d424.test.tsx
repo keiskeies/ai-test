@@ -2,7 +2,7 @@
 // 腿清单（计划 D424 原文 ① 表 + ② 第 2 条）：
 // ⑤ 窄档（matchMedia "(max-width: 1439px)" 命中，useNarrowColumns 的读点）只收起裁决过的
 //    两列——进度 132 + 计划结束 150，thead 列集做「宽档列集 − 恰好这两列」的**全等**比对，
-//    多藏一列少藏一列都红；行锚点（plans-row-* 名称链接 / plans-open-* 主操作）两档都在位。
+//    多藏一列少藏一列都红；行锚点（plans-row-* 名称链接 / plans-open-* 打开锚点）两档都在位。
 //    宽档是同一条腿的阳性对照：桩一律 matches=false 时这两列必须在场，否则窄档的缺席断言
 //    只是「选择器压根没读到」的恒真。全仓现有测试的 matchMedia 桩全是宽档（grep
 //    `matches: true` 零命中），窄档注入法本文件自带：按 query 字符串翻开关、render 前翻。
@@ -160,7 +160,7 @@ describe("D424① 窄档收列：只收「进度 + 计划结束」，其余列�
     // 结论轴两列（裁决原文点名不收的）在场：状态/通过率
     expect(narrow).toContain("状态");
     expect(narrow).toContain("通过率");
-    // 「其余锚点不动」：名称链接与主操作按钮在窄档照常渲染（plans 页没有 run-detail，
+    // 「其余锚点不动」：名称链接与打开锚点在窄档照常渲染（plans 页没有 run-detail，
     // 它的对应物是这两个；计划Floor原文的 run-detail 属 runs 页，见回报差口）
     expect(screen.getByTestId("plans-row-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-open-p1")).not.toBeNull();

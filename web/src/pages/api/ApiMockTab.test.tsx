@@ -89,16 +89,7 @@ async function pickOption(testid: string, label: string): Promise<void> {
   fireEvent.click(Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
     .find((n) => n.textContent === label) as HTMLElement);
 }
-/** 打开某行的 ⋯ 菜单（RowActions 的 more 按钮 testId = <testId>-more）。 */
-async function openRowMenu(rowId: string): Promise<void> {
-  fireEvent.click(await screen.findByTestId("apimock-row-" + rowId + "-more"));
-  await waitFor(() => {
-    if (!document.querySelector(".ant-dropdown:not(.ant-dropdown-hidden) [data-testid]")) {
-      throw new Error("菜单没弹出来");
-    }
-  });
-}
-
+/** 行操作是行内常驻圆形图标（对齐 MS operator-width=170px），不再有 ⋯ 菜单。 */
 function renderTab(perms: string[] = ["*"], def: ApiDef = DEF): void {
   render(<MemoryRouter><ApiMockTab def={def} perms={perms} /></MemoryRouter>);
 }
@@ -199,30 +190,28 @@ describe("单接口 MOCK Tab 绑定面消费链", () => {
     expect(body.rule_id).toBe("r1");
   });
 
-  it("启停：⋯ 菜单「停用」→ PATCH /mock-rules-enabled/{id} 带 enabled=false", async () => {
+  it("启停：行内「停用」圆形按钮 → PATCH /mock-rules-enabled/{id} 带 enabled=false", async () => {
     stubFetch();
     renderTab();
     await waitFor(() => expect(screen.getByTestId("apimock-table")).toBeTruthy());
-    await openRowMenu("r1");
-    fireEvent.click(screen.getByTestId("apimock-row-toggle"));
+    fireEvent.click(await screen.findByTestId("apimock-row-toggle"));
     await waitFor(() => expect(callsFor("/mock-rules-enabled/r1", "PATCH").length).toBe(1));
     const body = callsFor("/mock-rules-enabled/r1", "PATCH")[0][1] as Record<string, unknown>;
     expect(body.enabled).toBe(false);
     expect(body.project_id).toBe("p1");
   });
 
-  it("删除：危险项在 ⋯ 菜单里（置底），确认后 POST /mock-rules-for-definition/{id}/delete", async () => {
+  it("删除：危险红色圆形按钮（置底），确认后 POST /mock-rules-for-definition/{id}/delete", async () => {
     stubFetch();
     renderTab();
     await waitFor(() => expect(screen.getByTestId("apimock-table")).toBeTruthy());
-    await openRowMenu("r1");
-    fireEvent.click(screen.getByTestId("apimock-row-del"));
+    fireEvent.click(await screen.findByTestId("apimock-row-del"));
     // 二次确认（不可恢复）——确认前零 delete 请求
     await waitFor(() => expect(document.body.textContent).toContain("不可恢复"));
     expect(callsFor("/mock-rules-for-definition/r1/delete", "POST").length).toBe(0);
-    // antd 给两个汉字的按钮插空格（渲染成「删 除」），精确串取不到——本仓通行写法是 \s* 正则
-    // （同 OrgGroupDrawer.test.tsx:80、CaseMindmap.test.tsx:180）。
-    fireEvent.click(await screen.findByRole("button", { name: /^删\s*除$/ }, { timeout: 2000 }));
+    // 二次确认弹窗有独立的「删除」确认钮（行内圆形删除钮同名，必须限定在弹窗里找）。
+    await waitFor(() => expect(document.querySelector(".ant-modal-confirm-btns .ant-btn-dangerous")).toBeTruthy());
+    fireEvent.click(document.querySelector(".ant-modal-confirm-btns .ant-btn-dangerous") as Element);
     await waitFor(() => expect(callsFor("/mock-rules-for-definition/r1/delete", "POST").length).toBe(1));
     const body = callsFor("/mock-rules-for-definition/r1/delete", "POST")[0][1] as Record<string, unknown>;
     expect(body.rule_id).toBe("r1");

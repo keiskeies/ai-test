@@ -5,9 +5,9 @@
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
-import { DeleteOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import { BatchMenuProvider, type BatchMenuSpec } from "../ui/batchMenu";
 import { ApiErr, get, patch, post } from "../api/client";
 import type { ApiDef, CaseRow, DatasetRow } from "./api";
@@ -842,7 +842,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     }
   }
 
-  /** 行内回收入口（规范 §3.1 后走 ⋯ 菜单）：确认框文案与原 Popconfirm 逐字一致。 */
+  /** 行内回收入口（MS simpleOperators 的删除圆形按钮）：确认框文案与原 Popconfirm 逐字一致。 */
   function confirmRemove(c: CaseRow): void {
     Modal.confirm({
       centered: true, title: "把这个用例放入回收站？",
@@ -1358,80 +1358,66 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
             <Typography.Text className="tp-text-sm" data-testid={"case-updated-" + r.id}>
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
           </Tooltip>) },
-      // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
-      // 数组顺序即优先级：运行 > 调试 > 转压测 > 查看引用 > 复制 > 编辑，危险项（回收/彻底删除）落最后，
-      // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
-      // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
-      // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
-      { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: CaseRow) => {
-        type Act = { key: string; label: string; testId: string; onClick: () => void;
-          disabled?: boolean; danger?: boolean };
-        // F-10「查看引用」排在运行/调试/转压测这三个读面动作之后、编辑与回收这两个改写动作
-        // 之前（RowActions 的「查看 → 修改 → 危险」序）。**不包 can(...)**：plan_case_refs 是
-        // dynamic_perm=True（backend/app/modules/testplan/services.py:1734-1755），任何项目
-        // 成员 count 照报，缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句
-        // 「有 N 个对象引用它，你没有读权限」。页面侧再加一道门会把「我删得掉吗」整项藏掉。
-        const refsAct: Act = { key: "refs", label: "查看引用", testId: "case-row-refs",
-          onClick: () => setRefsRow(r) };
-        const historyAct: Act = { key: "history", label: "执行历史", testId: "case-history",
-          onClick: () => void openHistory(r) };
-        const acts: Act[] = inRecycled ? [
-          ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
-            onClick: () => void restoreCase(r) }] : []),
-          ...(canDelete ? [{ key: "purge", label: "彻底删除", testId: "case-purge", danger: true,
-            onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
-        ] : [
-          ...(canRun ? [{ key: "run", label: running === r.id ? "运行中…" : "运行",
-            testId: "case-run", disabled: running === r.id,
-            onClick: () => void runOne(r) }] : []),
-          ...(canDebug ? [{ key: "debug", label: "调试", testId: "case-debug",
-            disabled: debugging === r.id, onClick: () => void debugOne(r) }] : []),
-          // D365：转压测——搬请求面、如实回显丢弃清单（性能域无
-          // params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。
-          ...(canPerfCreate && r.effective_request
-            ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
-                onClick: () => void openConvert(r) }] : []),
-          refsAct,
-          historyAct,
+      // 操作列对位 MeterSphere 用例列表 ApiCaseSimpleList.vue（operator-width 默认 150px，
+      // 该文件覆盖为 "190px"）：
+      //   正常行 = simpleOperators 四枚圆形图标（执行/编辑/复制/删除）+ ⋯（ApiCaseTableExtendBtns：
+      //           查看引用、执行历史、创建性能测试；本页另有调试、转压测，都是低频入口）；
+      //   回收站行 = trashOperators 恢复 + 彻底删除圆形（不挂 ⋯）。
+      // 权限位沿用既有 canX；testId 沿用旧锚点（case-run/case-edit/case-copy/case-del/
+      // case-debug/case-convert-perf-<id>/case-row-refs/case-history/case-restore/case-purge）。
+      { title: "操作", key: "ops", width: 190, fixed: "right", render: (_: unknown, r: CaseRow) => {
+        if (inRecycled) {
+          const ops: RowOperatorItem[] = [
+            ...(canUpdate ? [{
+              key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+              testId: "case-restore", onClick: () => void restoreCase(r),
+            }] : []),
+            ...(canDelete ? [{
+              key: "purge", label: "彻底删除", icon: <DeleteOutlined />, tone: "danger" as const,
+              testId: "case-purge", onClick: () => { setPurge(r); setPurgeName(""); },
+            }] : []),
+          ];
+          return <RowActions testId="case-row-actions" operators={ops} />;
+        }
+        const ops: RowOperatorItem[] = [
+          ...(canRun ? [{
+            key: "run", label: running === r.id ? "运行中…" : "运行", icon: <PlayCircleOutlined />,
+            tone: "info" as const, loading: running === r.id, testId: "case-run",
+            onClick: () => void runOne(r),
+          }] : []),
+          ...(canUpdate ? [{
+            key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+            testId: "case-edit", onClick: () => openEdit(r),
+          }] : []),
           // D671 复制挂 canCreate 而不是 canUpdate：复制造的是新资产，后端 api_case_copy
-          // 守的位就是 api:case:create。挂在 update 上会同时造出两种错位——「有更新位的人
-          // 看得见按钮、点了 403」与「有创建位的人看不见按钮」（pages/api.tsx 的 D670 同裁定）。
-          // 位置在「查看」之后、「编辑」之前：RowActions 的序是 查看 → 造/改 → 危险。
-          // 只有创建位（无 run/debug/update/delete）的人因此把「复制」当主操作——那是他在这
-          // 一行唯一做得动的动作，与下面 mainIdx 的既有理由一致。
-          // 回收站那一支不给复制：后端对回收态源直接 404，摆个必失败的按钮是骗人。
-          ...(canCreate ? [{ key: "copy", label: "复制", testId: "case-copy",
-            onClick: () => { setCopyName(""); setCopySrc(r); } }] : []),
-          ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
-            onClick: () => openEdit(r) }] : []),
-          ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
-            onClick: () => confirmRemove(r) }] : []),
+          // 守的位就是 api:case:create。回收站那一支不给复制：后端对回收态源直接 404。
+          ...(canCreate ? [{
+            key: "copy", label: "复制", icon: <CopyOutlined />, tone: "primary" as const,
+            testId: "case-copy", onClick: () => { setCopyName(""); setCopySrc(r); },
+          }] : []),
+          ...(canDelete ? [{
+            key: "del", label: "回收", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "case-del", onClick: () => confirmRemove(r),
+          }] : []),
         ];
-        // 主操作取**第一个非引用动作**：上面那条退化分支按位置取 `acts[0]` 当主操作，而
-        // F-10 把「查看引用」插在中间，直接 `acts[0]` 会让一个只有回收位的人的主操作从
-        // 「回收」变成「查看引用」—— 那是改了本站的主操作，而不只是加了一项次要动作。
-        const mainIdx = acts.findIndex((a) => a.key !== "refs" && a.key !== "history");
-        if (mainIdx < 0) {
-          // 一个写位都没有 ⇒ 这一行只剩「查看引用」，按 §3.1 原样画一颗钮（不进 ⋯）。
-          // 这是 F-10 带来的可见变化：以前这种人在这一格什么都没有（`acts` 空 ⇒ null），
-          // 现在多了一颗读面入口 —— 引用查询对任何项目成员都开，与写位无关。
-          const one = acts[0];
-          return <Button size="small" data-testid={one.testId} aria-label={one.label + r.name}
-            onClick={one.onClick}>{one.label}</Button>;
-        }
-        const main = acts[mainIdx];
-        const rest = acts.filter((_, i) => i !== mainIdx);
-        if (rest.length === 0) {
-          return <Button size="small" danger={main.danger} disabled={main.disabled}
-            data-testid={main.testId} aria-label={main.label + r.name}
-            onClick={main.onClick}>{main.label}</Button>;
-        }
-        return (
-          <RowActions testId="case-row-actions"
-            primary={{ label: main.label, testId: main.testId, disabled: main.disabled,
-              onClick: main.onClick }}
-            items={rest.map((a) => ({ ...a, separatorBefore: a.danger }))} />
-        );
+        // F-10「查看引用」**不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+        // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+        // 缺 testplan:plan:read 只是看不到明细——抽屉自己会画「有 N 个对象引用它，你没有读权限」。
+        const items: RowActionItem[] = [
+          ...(canDebug ? [{
+            key: "debug", label: "调试", testId: "case-debug", disabled: debugging === r.id,
+            onClick: () => void debugOne(r),
+          }] : []),
+          // D365：转压测——搬请求面、如实回显丢弃清单（性能域无 params/auth/assertions/
+          // 提取器/数据集槽位）。门在 performance:case:create。
+          ...(canPerfCreate && r.effective_request ? [{
+            key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
+            onClick: () => void openConvert(r),
+          }] : []),
+          { key: "refs", label: "查看引用", testId: "case-row-refs", onClick: () => setRefsRow(r) },
+          { key: "history", label: "执行历史", testId: "case-history", onClick: () => void openHistory(r) },
+        ];
+        return <RowActions testId="case-row-actions" operators={ops} items={items} />;
       } },
   ];
   const caseColumns = applyColumnPrefs(caseColsInput, colPref);

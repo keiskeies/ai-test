@@ -17,11 +17,11 @@ import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Input, Space, Tag, Tooltip, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ReloadOutlined } from "../ui/icons";
+import { DeleteOutlined, FileTextOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import ListPanel from "../ui/ListPanel";
 import AdminTable from "../ui/AdminTable";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowOperatorItem } from "../ui/RowActions";
 import EmptyState from "../ui/EmptyState";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -179,23 +179,26 @@ function PlanReportsWorkbench() {
       { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170,
         render: (v: string | null) => (fmtTime(v) ?? "—") },
     ];
-    if (canDelete || canUpdate) {
-      cols.push({ title: "操作", key: "ops", width: 110,
-        render: (_v, r) => (
-          <RowActions testId={`plan-report-row-actions-${r.id}`}
-            primary={{ label: "查看", onClick: () => openDetail(r), testId: `plan-report-view-${r.id}` }}
-            items={[
-              ...(canUpdate ? [{
-                key: "rename", label: "重命名", testId: `plan-report-rename-${r.id}`,
-                onClick: () => { setEditingId(r.id); setEditName(r.name); },
-              }] : []),
-              ...(canDelete ? [{
-                key: "delete", label: "删除", danger: true, separatorBefore: true,
-                onClick: () => remove(r), testId: `plan-report-delete-${r.id}`,
-              }] : []),
-            ]} />
-        ) });
-    }
+    // MeterSphere 原版 operator-width="110px"：查看报告（primary 圆形）+ 删除（danger 圆形）。
+    // 重命名是 MS 该页没有、我方已有的能力，保留在 ⋯ 菜单里（testplan:report:update）。
+    cols.push({ title: "操作", key: "ops", width: 110, fixed: "right",
+      render: (_v, r) => {
+        const ops: RowOperatorItem[] = [
+          {
+            key: "view", label: "查看报告", icon: <FileTextOutlined />, tone: "primary" as const,
+            testId: `plan-report-view-${r.id}`, onClick: () => openDetail(r),
+          },
+          ...(canDelete ? [{
+            key: "delete", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: `plan-report-delete-${r.id}`, onClick: () => remove(r),
+          }] : []),
+        ];
+        const items = canUpdate ? [{
+          key: "rename", label: "重命名", testId: `plan-report-rename-${r.id}`,
+          onClick: () => { setEditingId(r.id); setEditName(r.name); },
+        }] : [];
+        return <RowActions testId={`plan-report-row-actions-${r.id}`} operators={ops} items={items} />;
+      } });
     return cols;
   }, [openDetail, remove, canDelete, canUpdate, editingId, editName, renaming, saveRename]);
 

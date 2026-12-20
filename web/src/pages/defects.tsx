@@ -14,7 +14,8 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Checkbox, Dropdown, Input, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
 import {
-  MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
+  CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
+  UndoOutlined,
 } from "../ui/icons";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -22,6 +23,7 @@ import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
@@ -1221,8 +1223,8 @@ function DefectsList() {
               main={r.recycled
                 ? <span data-testid="defect-row-title">{v}</span>
                 : (
-                  <Typography.Link data-testid="defect-row-title" onClick={() => openPreview(r)}>
-                    {v}
+                  <Typography.Link data-testid="defect-row-open" onClick={() => openPreview(r)}>
+                    <span data-testid="defect-row-title">{v}</span>
                   </Typography.Link>)} />
           ) },
           { title: "状态", dataIndex: "status", key: "status", width: 96, render: (v: string) => {
@@ -1301,34 +1303,50 @@ function DefectsList() {
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
           ]),
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-            <RowActions testId="defect-row-actions"
-              primary={{ label: "详情", testId: "defect-row-open", onClick: () => openPreview(r) }}
-              items={(r.recycled ? [
-                ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "defect-restore", onClick: () => void restoreOne(r) }] : []),
-                ...(canDelete ? [{
-                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "defect-purge",
-                  onClick: () => { setPurge(r); setPurgeTitle(""); },
+          // 对位 MeterSphere IssueList：默认列宽 150px，3 枚圆形图标按「编辑(primary) →
+          // 复制(success) → 删除(danger)」排序；回收站行换恢复(primary)/彻底删除(danger)。
+          // 原主操作「详情」改为标题链接（defect-row-open），不再占操作列。
+          { title: "操作", key: "ops", width: 150, fixed: "right", render: (_, r) => {
+            if (r.recycled) {
+              const ops: RowOperatorItem[] = [
+                ...(canUpdate ? [{
+                  key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+                  testId: "defect-restore", onClick: () => void restoreOne(r),
                 }] : []),
-              ] : [
-                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "defect-edit", onClick: () => openEdit(r) }] : []),
-                // F-9：复制 = 用这一条的字段建一条**新**缺陷，所以它要的是 create 位而不是 update 位
-                // （只持 create 没有 update 的人，看不见「编辑」但应该能复制）。回收站那半边没有这一项：
-                // 已回收的单不是复制源，`defect_get` 对它回 404，详情抽屉都进不去。
-                ...(canCreate ? [{ key: "copy", label: "复制", testId: "defect-copy", onClick: () => openCopy(r) }] : []),
                 ...(canDelete ? [{
-                  key: "del", label: "回收", danger: true, separatorBefore: true, testId: "defect-del",
-                  onClick: () => {
-                    Modal.confirm({
-                      centered: true, title: "把「" + r.title + "」放入回收站？",
-                      content: "软删，可随时恢复；彻底删除需逐字确认标题。",
-                      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
-                      onOk: async () => { await removeOne(r); },
-                    });
-                  },
+                  key: "purge", label: "彻底删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                  testId: "defect-purge", onClick: () => { setPurge(r); setPurgeTitle(""); },
                 }] : []),
-              ])} />
-          ) },
+              ];
+              return <RowActions testId="defect-row-actions" operators={ops} />;
+            }
+            const ops: RowOperatorItem[] = [
+              ...(canUpdate ? [{
+                key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+                testId: "defect-edit", onClick: () => openEdit(r),
+              }] : []),
+              // F-9：复制 = 用这一条的字段建一条**新**缺陷，所以它要的是 create 位而不是 update 位
+              // （只持 create 没有 update 的人，看不见「编辑」但应该能复制）。回收站那半边没有这一项：
+              // 已回收的单不是复制源，`defect_get` 对它回 404，详情抽屉都进不去。
+              ...(canCreate ? [{
+                key: "copy", label: "复制", icon: <CopyOutlined />, tone: "success" as const,
+                testId: "defect-copy", onClick: () => openCopy(r),
+              }] : []),
+              ...(canDelete ? [{
+                key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                testId: "defect-del",
+                onClick: () => {
+                  Modal.confirm({
+                    centered: true, title: "把「" + r.title + "」放入回收站？",
+                    content: "软删，可随时恢复；彻底删除需逐字确认标题。",
+                    okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+                    onOk: async () => { await removeOne(r); },
+                  });
+                },
+              }] : []),
+            ];
+            return <RowActions testId="defect-row-actions" operators={ops} />;
+          } },
         ], colPref)}
         // 列宽合计 1662（回收站视图 1672，F-9 后「用例数」80 替了旧「关联用例」90）：
         // 显式宽让表在卡内横向滚动。

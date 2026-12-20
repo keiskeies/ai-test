@@ -82,10 +82,8 @@ function bodiesOf(sub: string, method: string): Record<string, unknown>[] {
     .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
 }
 
-/** 行操作合并为「运行 + ⋯」（2026-12-03 交互规范 §3）：编辑在 ⋯ 里，先展开菜单再点。 */
+/** 行内圆形「编辑」按钮直接点开（对位 MS simpleOperators 的编辑图标）。 */
 async function openEditor(): Promise<HTMLElement> {
-  const more = (await screen.findAllByTestId("case-row-actions-more"))[0];
-  fireEvent.click(more);
   fireEvent.click(await screen.findByTestId("case-edit"));
   return screen.findByTestId("case-modal");
 }

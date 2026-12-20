@@ -23,9 +23,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import {
+  CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined,
+  ReloadOutlined, StopOutlined, UndoOutlined,
+} from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
@@ -891,59 +894,67 @@ function ScenariosWorkbench() {
             ] : []),
             // 正常视图的「最后编辑时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
             ...(shownRecycled ? [] : [assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 132 })]),
-            // 行操作（规范 §3.1）：1 主 + ⋯、危险置底；行身份按 r.status 逐行判（D180），
-            // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
-              r.status === "recycled"
-                ? (canUpdate || canDelete ? (
-                  <RowActions testId="ui-scenario-row-actions"
-                    primary={canUpdate ? { label: "恢复", testId: "ui-scenario-restore",
-                      onClick: () => void restoreOne(r) } : undefined}
-                    items={canDelete ? [{ key: "purge", label: "彻底删除", danger: true,
-                      separatorBefore: canUpdate, testId: "ui-scenario-purge",
-                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
-                ) : null)
-                : (canUpdate || canDelete || canRun || canDebug || canCreate || canLinkAdd
-                  || canAttachRead || runningRuns[r.id] ? (
-                  <RowActions testId="ui-scenario-row-actions"
-                    primary={canUpdate ? { label: "编辑", testId: "ui-scenario-edit",
-                      onClick: () => openEdit(r) } : undefined}
-                    items={[
-                      ...(canRun ? [{ key: "run", label: "执行",
-                        testId: "ui-scenario-row-run-" + r.id,
-                        onClick: () => confirmRun(r) }] : []),
-                      ...(runningRuns[r.id] && canRun ? [{ key: "stop", label: "停止",
-                        testId: "ui-scenario-row-stop-" + r.id,
-                        onClick: () => void stopScenario(r) }] : []),
-                      ...(canDebug ? [{ key: "debug", label: "调试",
-                        testId: "ui-scenario-row-debug-" + r.id,
-                        onClick: () => void debugScenario(r) }] : []),
-                      ...(canCreate ? [{ key: "copy", label: "复制",
-                        testId: "ui-scenario-row-copy-" + r.id,
-                        onClick: () => openCopy(r) }] : []),
-                      ...(canLinkAdd ? [{ key: "plan", label: "加入计划",
-                        testId: "ui-scenario-row-plan-" + r.id,
-                        onClick: () => openPlanPick([r.id]) }] : []),
-                      ...(canAttachRead ? [{ key: "attachments", label: "附件",
-                        testId: "ui-scenario-row-attachments-" + r.id,
-                        onClick: () => openAttachments(r) }] : []),
-                      { key: "refs", label: "查看引用", testId: "ui-scenario-row-refs",
-                        onClick: () => setRefsRow(r) },
-                      { key: "export", label: "导出 JSON", testId: "ui-scenario-row-export-" + r.id,
-                        onClick: () => void exportOne(r) },
-                      { key: "versions", label: "版本历史", testId: "ui-scenario-row-versions-" + r.id,
-                        onClick: () => void openVersions(r) },
-                      ...(canSchedule ? [{ key: "schedule", label: "定时任务",
-                        testId: "ui-scenario-row-schedule-" + r.id,
-                        onClick: () => setScheduleRow(r) }] : []),
-                      ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                        separatorBefore: canUpdate || canRun || canDebug || canCreate || canLinkAdd
-                          || canAttachRead,
-                        testId: "ui-scenario-delete",
-                        onClick: () => void removeOne(r) }] : []),
-                    ]} />
-                ) : null)
-            ) },
+            // 行操作（对位 MeterSphere UiScenarioList）：操作列宽 200、固定右；正常行常驻
+            // 圆形图标（执行/停止 → 编辑 → 复制 → 回收），其余低频项进 ⋯；回收行只给
+            // 恢复 + 彻底删除两枚圆形图标。行身份按 r.status 逐行判（D180），恢复/彻底删除
+            // 绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
+            { title: "操作", key: "rowactions", width: 200, hideInSetting: true, fixed: "right",
+              render: (_: unknown, r) => {
+                if (r.status === "recycled") {
+                  if (!(canUpdate || canDelete)) return null;
+                  const ops: RowOperatorItem[] = [
+                    ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
+                      tone: "primary" as const, testId: "ui-scenario-restore",
+                      onClick: () => void restoreOne(r) }] : []),
+                    ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
+                      tone: "danger" as const, testId: "ui-scenario-purge",
+                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+                  ];
+                  return <RowActions testId="ui-scenario-row-actions" operators={ops} />;
+                }
+                if (!(canUpdate || canDelete || canRun || canDebug || canCreate || canLinkAdd
+                  || canAttachRead || runningRuns[r.id])) return null;
+                // MS 的 opt-before：未停止时给执行，在跑时同一位置换成停止。
+                const running = Boolean(runningRuns[r.id]);
+                const ops: RowOperatorItem[] = [
+                  ...(canRun && running ? [{ key: "stop", label: "停止", icon: <StopOutlined />,
+                    tone: "danger" as const, testId: "ui-scenario-row-stop-" + r.id,
+                    onClick: () => void stopScenario(r) }] : []),
+                  ...(canRun && !running ? [{ key: "run", label: "执行", icon: <PlayCircleOutlined />,
+                    tone: "info" as const, testId: "ui-scenario-row-run-" + r.id,
+                    onClick: () => confirmRun(r) }] : []),
+                  ...(canUpdate ? [{ key: "edit", label: "编辑", icon: <EditOutlined />,
+                    tone: "primary" as const, testId: "ui-scenario-edit",
+                    onClick: () => openEdit(r) }] : []),
+                  ...(canCreate ? [{ key: "copy", label: "复制", icon: <CopyOutlined />,
+                    tone: "primary" as const, testId: "ui-scenario-row-copy-" + r.id,
+                    onClick: () => openCopy(r) }] : []),
+                  ...(canDelete ? [{ key: "del", label: "放入回收站", icon: <DeleteOutlined />,
+                    tone: "danger" as const, testId: "ui-scenario-delete",
+                    onClick: () => void removeOne(r) }] : []),
+                ];
+                const items: RowActionItem[] = [
+                  ...(canDebug ? [{ key: "debug", label: "调试",
+                    testId: "ui-scenario-row-debug-" + r.id,
+                    onClick: () => void debugScenario(r) }] : []),
+                  ...(canLinkAdd ? [{ key: "plan", label: "加入计划",
+                    testId: "ui-scenario-row-plan-" + r.id,
+                    onClick: () => openPlanPick([r.id]) }] : []),
+                  ...(canAttachRead ? [{ key: "attachments", label: "附件",
+                    testId: "ui-scenario-row-attachments-" + r.id,
+                    onClick: () => openAttachments(r) }] : []),
+                  { key: "refs", label: "查看引用", testId: "ui-scenario-row-refs",
+                    onClick: () => setRefsRow(r) },
+                  { key: "export", label: "导出 JSON", testId: "ui-scenario-row-export-" + r.id,
+                    onClick: () => void exportOne(r) },
+                  { key: "versions", label: "版本历史", testId: "ui-scenario-row-versions-" + r.id,
+                    onClick: () => void openVersions(r) },
+                  ...(canSchedule ? [{ key: "schedule", label: "定时任务",
+                    testId: "ui-scenario-row-schedule-" + r.id,
+                    onClick: () => setScheduleRow(r) }] : []),
+                ];
+                return <RowActions testId="ui-scenario-row-actions" operators={ops} items={items} />;
+              } },
           ];
 
   return (

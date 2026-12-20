@@ -270,15 +270,10 @@ function renderList(): void {
   render(<MemoryRouter><DefectsPage /></MemoryRouter>);
 }
 
-/** 行操作 = 详情 + ⋯：次要动作先展开菜单。 */
+/** 工具栏「更多」：导出/模板/导入收进菜单（工具栏可见控件 ≤8）。 */
 async function openDefectMore(): Promise<void> {
   fireEvent.click(screen.getByTestId("defect-more"));
   await screen.findByTestId("defect-template");
-}
-
-async function openDefectMenu(index = 0, expectId = "defect-edit"): Promise<void> {
-  fireEvent.click(screen.getAllByTestId("defect-row-actions-more")[index]);
-  await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
 }
 
 /** 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。 */
@@ -303,7 +298,10 @@ describe("缺陷列表", () => {
     expect(screen.getByText("处理中")).toBeTruthy();
     expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
     expect(screen.getByTestId("defect-new")).toBeTruthy();
-    expect(screen.getAllByTestId("defect-row-actions-more").length).toBe(2);
+    expect(screen.getAllByTestId("defect-row-actions").length).toBe(2);
+    expect(screen.getAllByTestId("defect-edit").length).toBe(2);
+    expect(screen.getAllByTestId("defect-copy").length).toBe(2);
+    expect(screen.getAllByTestId("defect-del").length).toBe(2);
     expect(listReqs()).toHaveLength(1);
     expect(listReqs()[0].url).not.toContain("recycled=true");
   });
@@ -326,7 +324,9 @@ describe("缺陷列表", () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
     expect(screen.queryByTestId("defect-new")).toBeNull();
-    expect(screen.queryByTestId("defect-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("defect-edit")).toBeNull();
+    expect(screen.queryByTestId("defect-copy")).toBeNull();
+    expect(screen.queryByTestId("defect-del")).toBeNull();
   });
 
   it("切回收站：请求下推 recycled=true，并画删除人/删除时间", async () => {
@@ -336,8 +336,11 @@ describe("缺陷列表", () => {
     await waitFor(() => expect(listReqs().some((c) => c.url.includes("recycled=true"))).toBe(true));
     await waitFor(() => expect(screen.getByText("删除人")).toBeTruthy());
     expect(screen.getByText("删除时间")).toBeTruthy();
-    expect(screen.getAllByTestId("defect-row-actions-more").length).toBe(2);
-    await openDefectMenu(0, "defect-restore");
+    expect(screen.getAllByTestId("defect-row-actions").length).toBe(2);
+    expect(screen.getAllByTestId("defect-restore").length).toBe(2);
+    expect(screen.getAllByTestId("defect-purge").length).toBe(2);
+    expect(screen.queryByTestId("defect-edit")).toBeNull();
+    expect(screen.queryByTestId("defect-copy")).toBeNull();
   });
 
   it("新建：POST body 逐字段", async () => {
@@ -378,7 +381,6 @@ describe("缺陷列表", () => {
   it("D289：编辑页回显当前状态，PATCH 带上 status", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
-    await openDefectMenu(0);
     fireEvent.click(screen.getAllByTestId("defect-edit")[0]);
     await waitFor(() => expect(screen.getByTestId("defect-form-side")).toBeTruthy());
     expect(within(screen.getByTestId("defect-form-side")).getByText("处理中")).toBeTruthy();
@@ -395,7 +397,6 @@ describe("缺陷列表", () => {
   it("删除：POST + body（不是 GET）", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
-    await openDefectMenu(0);
     fireEvent.click(screen.getAllByTestId("defect-del")[0]);
     const ok = await screen.findByRole("button", { name: "放入回收站" });
     fireEvent.click(ok);
@@ -716,8 +717,7 @@ describe("F-9 行复制", () => {
     if (stub.add) linkAddResult = stub.add;
     renderList();
     await waitFor(() => expect(screen.getByText(src.title)).toBeTruthy());
-    await openDefectMenu(0, "defect-copy");
-    fireEvent.click(screen.getByTestId("defect-copy"));
+    fireEvent.click(screen.getAllByTestId("defect-copy")[0]);
     await waitFor(() => expect(screen.getByTestId("defect-form-side")).toBeTruthy());
     await waitFor(() => expect(calls.some((c) => c.url.includes("/templates/tpl1"))).toBe(true));
   }
@@ -726,21 +726,23 @@ describe("F-9 行复制", () => {
     return calls.filter((c) => c.method === "POST" && /\/defects$/.test(c.url));
   }
 
-  it("行 ⋮ 里有「复制」，位置在「编辑」之后、「回收」之前", async () => {
+  it("行操作按「编辑 → 复制 → 删除」排序，圆形图标颜色对位 MS", async () => {
     mockBackend();
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
-    await openDefectMenu(0);
-    // 按 testid 的文档顺序读，不猜 antd 的 label 类名：菜单项文案就包在带 testid 的 span 里。
-    // 轮询有上限（不用 waitFor 重试无副作用的读，但这里是纯读，用 findBy 语义的循环更稳）。
-    let items: string[] = [];
-    for (let i = 0; i < 40 && items.length === 0; i += 1) {
-      items = Array.from(
-        document.querySelectorAll<HTMLElement>("[data-testid='defect-edit'],[data-testid='defect-copy'],[data-testid='defect-del']"),
-      ).map((n) => n.textContent ?? "");
-      if (items.length === 0) await new Promise((r) => setTimeout(r, 20));
-    }
-    expect(items).toEqual(["编辑", "复制", "回收"]);
+    const edit = screen.getAllByTestId("defect-edit")[0];
+    const copy = screen.getAllByTestId("defect-copy")[0];
+    const del = screen.getAllByTestId("defect-del")[0];
+    expect([edit.getAttribute("aria-label"), copy.getAttribute("aria-label"), del.getAttribute("aria-label")])
+      .toEqual(["编辑", "复制", "删除"]);
+    // 文档顺序（行内由 RowActions operators 渲染）
+    const order = Array.from(
+      edit.parentElement!.querySelectorAll<HTMLElement>("button[aria-label]"),
+    ).map((n) => n.getAttribute("aria-label"));
+    expect(order).toEqual(["编辑", "复制", "删除"]);
+    expect(edit.className).toContain("tp-rowactions-op--primary");
+    expect(copy.className).toContain("tp-rowactions-op--success");
+    expect(del.className).toContain("tp-rowactions-op--danger");
   });
 
   it("抽屉是新建态：标题带（副本）、状态回起始态、处理人为空", async () => {
@@ -927,7 +929,7 @@ describe("F-9 行复制", () => {
     expect(linkAddPosts()).toHaveLength(0);
   });
 
-  it("无 defect:defect:create：行菜单里没有「复制」", async () => {
+  it("无 defect:defect:create：行操作里没有「复制」", async () => {
     // 只给 update：编辑在、复制不在。这才是「复制要 create 位」这条门禁的阳性对照
     // （用 READONLY 会连 ⋯ 都不渲染，测不出是哪一枚位拦下来的）。
     useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
@@ -935,9 +937,9 @@ describe("F-9 行复制", () => {
     mockBackend();
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
-    await openDefectMenu(0, "defect-edit");
-    expect(screen.getByTestId("defect-edit")).toBeTruthy();
+    expect(screen.getAllByTestId("defect-edit").length).toBe(2);
     expect(screen.queryByTestId("defect-copy")).toBeNull();
+    expect(screen.queryByTestId("defect-del")).toBeNull();
   });
 
   it("回收站视图没有「复制」（已回收的单不是复制源）", async () => {
@@ -946,7 +948,7 @@ describe("F-9 行复制", () => {
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
     fireEvent.click(screen.getByTestId("defect-recycled"));
     await waitFor(() => expect(listReqs().some((c) => c.url.includes("recycled=true"))).toBe(true));
-    await openDefectMenu(0, "defect-restore");
+    await waitFor(() => expect(screen.getAllByTestId("defect-restore").length).toBe(2));
     expect(screen.queryByTestId("defect-copy")).toBeNull();
   });
 });

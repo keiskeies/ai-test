@@ -276,8 +276,9 @@ describe("回收 / 恢复 / 彻底删除（口径③：容器动，用例不动�
     mockBackend({ normal: [], recycled: [suiteRow("s9", { name: "旧套件", status: "recycled", case_count: 3 })] });
     renderPage();
     fireEvent.click(await screen.findByTestId("ui-suite-recycled"));
-    await screen.findByTestId("ui-suite-row-actions-more");
-    await openRowMenu(0, "ui-suite-purge");
+    // 回收行两枚常驻圆形图标（恢复/彻底删除），没有 ⋯ 菜单
+    await screen.findByTestId("ui-suite-purge");
+    expect(document.querySelector('[data-testid="ui-suite-row-actions-more"]')).toBeNull();
     fireEvent.click(screen.getByTestId("ui-suite-purge"));
     await screen.findByTestId("ui-suite-purge-ok");
     const ok = () => screen.getByTestId("ui-suite-purge-ok") as HTMLButtonElement;
@@ -395,10 +396,10 @@ describe("G04 ①-a 跳转取景器", () => {
     // 两行都带同名锚点：等行到货用 findAll（findByTestId 遇 multiple 直接红）。
     await screen.findAllByTestId("ui-suite-row-name");
     await openRowMenu(0, "ui-suite-row-cases-s1");
-    // 菜单序（规范 §3）：查看在危险之前——危险项永远压底，不许排到第一让人误点。
+    // 「查看用例」留在 ⋯ 菜单；放入回收站提升为行内常驻圆形图标（操作列对位 MS）
     const casesLi = screen.getByTestId("ui-suite-row-cases-s1").closest("li") as HTMLElement;
-    const delLi = screen.getByTestId("ui-suite-delete").closest("li") as HTMLElement;
-    expect(casesLi.compareDocumentPosition(delLi) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(casesLi).not.toBeNull();
+    expect(screen.getAllByTestId("ui-suite-delete")[0].getAttribute("aria-label")).toBe("放入回收站");
     fireEvent.click(screen.getByTestId("ui-suite-row-cases-s1"));
     await screen.findByTestId("landed");
     expect(screen.getByTestId("landed").textContent).toBe("/ui/cases|s1");
@@ -564,10 +565,9 @@ describe("G04 ③ 执行这组", () => {
     mockBackend({ normal: [suiteRow("s0", { case_count: 0 })], recycled: [], runResp: RUN_OK });
     renderPage();
     await screen.findByTestId("ui-suite-row-name");
-    await openRowMenu(0, "ui-suite-row-run-s0");
-    const li = screen.getByTestId("ui-suite-row-run-s0").closest("li") as HTMLElement;
-    expect(li.className).toContain("ant-dropdown-menu-item-disabled");
-    fireEvent.click(screen.getByTestId("ui-suite-row-run-s0"));
+    const runBtn = screen.getByTestId("ui-suite-row-run-s0") as HTMLButtonElement;
+    expect(runBtn.disabled).toBe(true);
+    fireEvent.click(runBtn);
     await new Promise((r) => setTimeout(r, 50));
     expect(posts.some((p) => p.url.endsWith("/run"))).toBe(false);
   });

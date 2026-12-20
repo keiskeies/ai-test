@@ -91,20 +91,30 @@ function renderList(rows: CaseRow[], deleteBehavior: DelBehavior, fullCount = 2)
   );
 }
 
-/** 行操作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开菜单。
- *  expectId 传这一行菜单里必现的项，当「菜单真的展开了」的同步点，不靠 setTimeout 猜动画。 */
-async function openRowMenu(index = 0, expectId = "case-del"): Promise<void> {
+/** 行操作 = 行内圆形按钮（执行/编辑/复制/回收）+ ⋯ 菜单（调试/转压测/查看引用/执行历史）。
+ *  次要动作要先展开菜单；expectId 传这一行菜单里必现的项，当「菜单真的展开了」的同步点。 */
+async function openRowMenu(index = 0, expectId = "case-debug"): Promise<void> {
   const more = (await screen.findAllByTestId("case-row-actions-more"))[index];
   fireEvent.click(more);
   await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
 }
 
-/** 走行内 ⋯ 菜单：展开本行的菜单 → 点 [回收] → 确认气泡里的 [回收]
- * （antd 两字按钮自动空格成「回 收」，正则容忍）。 */
+/** 点本行行内圆形「回收」→ 确认框里的 [回收]（限定在 Modal.confirm 内：行内圆形按钮的
+ *  aria-label 也是「回收」，全局按角色查会撞到它自己；antd 两字按钮自动空格成「回 收」）。 */
 async function confirmRecycle() {
-  await openRowMenu(0, "case-del");
-  fireEvent.click(screen.getByTestId("case-del"));
-  fireEvent.click(await screen.findByRole("button", { name: /^回\s*收$/ }));
+  fireEvent.click(await screen.findByTestId("case-del"));
+  // 等**刚开的那一层** Modal.confirm 框里的「回收」按钮出现（取最后一个：静态 Modal.confirm
+  // 关掉的旧框仍留在 body 里；行内圆形按钮的 aria-label 也是「回收」，全局按角色查会撞到它自己；
+  // 标题节点 antd 会画两份（.ant-modal-title + .ant-modal-confirm-title），也不能拿文字当锚点）。
+  const okBtn = await waitFor(() => {
+    const els = document.querySelectorAll(".ant-modal-confirm");
+    const box = els[els.length - 1] as HTMLElement | undefined;
+    if (!box) throw new Error("回收确认框没出现");
+    const btn = within(box).queryByRole("button", { name: /^回\s*收$/ });
+    if (!btn) throw new Error("确认框按钮还没出来");
+    return btn;
+  });
+  fireEvent.click(okBtn);
 }
 function deleteBodies(): Record<string, unknown>[] {
   return (global.fetch as ReturnType<typeof vi.fn>).mock.calls

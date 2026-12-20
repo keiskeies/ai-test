@@ -32,9 +32,11 @@ import { useNavigate } from "react-router-dom";
 import {
   Alert, Button, Input, InputNumber, Modal, Space, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import {
+  DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, UndoOutlined,
+} from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
@@ -479,58 +481,61 @@ function SuitesWorkbench() {
                   {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
                 </Typography.Text>) },
             ]),
-            // 行操作（规范 §3.1）：1 主 + ⋯、危险置底；行身份按 r.status 逐行判（D180），
+            // 行操作（对位 MeterSphere 列表操作列）：操作列宽 200、固定右；正常行核心动作
+            // 画成圆形图标（执行这组 / 编辑 / 放入回收站），「查看用例」留在 ⋯；
+            // 回收行只给恢复 + 彻底删除两枚圆形图标。行身份按 r.status 逐行判（D180），
             // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
-              r.status === "recycled"
-                ? (canUpdate || canDelete ? (
-                  <RowActions testId="ui-suite-row-actions"
-                    primary={canUpdate ? { label: "恢复", testId: "ui-suite-restore",
-                      onClick: () => void restoreOne(r) } : undefined}
-                    items={canDelete ? [{ key: "purge", label: "彻底删除", danger: true,
-                      separatorBefore: canUpdate, testId: "ui-suite-purge",
-                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
-                ) : null)
-                : (canUpdate || canDelete || canRun ? (
-                  // G04 ①-a：「查看用例」排菜单首位（查看→修改→危险的既定序），跳
-                  // /ui/cases?suite=<id>（文件头④：跳转是取景器，不是第二份真相）。
-                  // 无 ui:case:read 整项不传（隐藏不是禁用）；case_count=0 禁用 + Tooltip
-                  // 说清「为什么点不动」而不是悄悄收掉入口。
-                  // G04 ③：整块的门扩成 (canUpdate||canDelete||canRun)——**不是**给跳转开缝
-                  // （跳转是读轴，本来就归 canCaseRead 管），是执行位本身要能开门：
-                  // 项目里可以有"只许跑、不许改套件"的角色，把 ⋯ 锁在套件写位后面，
-                  // 那种角色连按「入队执行」的地方都找不到。READONLY 仍一个都不进来
-                  // （`*:read` 兜不住 ui:case:run），冻结断言「无操作位不渲染行操作」照绿。
-                  <RowActions testId="ui-suite-row-actions"
-                    primary={canUpdate ? { label: "编辑", testId: "ui-suite-edit",
-                      onClick: () => openEdit(r) } : undefined}
-                    items={[
-                      ...(canCaseRead ? [{ key: "cases",
-                        label: r.case_count === 0
-                          ? <Tooltip title="这个套件里现在没有可见的用例"><span>查看用例</span></Tooltip>
-                          : "查看用例",
-                        disabled: r.case_count === 0,
-                        testId: "ui-suite-row-cases-" + r.id,
-                        onClick: () => goSuiteCases(r.id) }] : []),
-                      // 「执行这组」：跑的是用例，认 ui:case:run（与后端 ctx.require 同位）。
-                      // case_count=0 禁用 + 同一句 Tooltip：case_count 与后端执行名单
-                      // 同谓词同源（suite_services.ui_suite_run 注释原话），0 就是"按下也
-                      // 一条都不会入队"的死按钮——死按钮点了要给解释，不许摆着让人试。
-                      // 禁用不等于那支 enqueued=0 的 Honest 回执可以删：数字是渲染时取的，
-                      // 按下那一刻名单可能已经空了（别人刚移出用例），回执是那一刻竞态的真相。
-                      ...(canRun ? [{ key: "run",
-                        label: r.case_count === 0
-                          ? <Tooltip title="这个套件里现在没有可见的用例"><span>执行这组</span></Tooltip>
-                          : "执行这组",
-                        disabled: r.case_count === 0,
-                        testId: "ui-suite-row-run-" + r.id,
-                        onClick: () => confirmRun(r) }] : []),
-                      ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                        separatorBefore: canUpdate || canCaseRead || canRun, testId: "ui-suite-delete",
-                        onClick: () => void removeOne(r) }] : []),
-                    ]} />
-                ) : null)
-            ) },
+            { title: "操作", key: "rowactions", width: 200, fixed: "right",
+              render: (_: unknown, r) => {
+                if (r.status === "recycled") {
+                  if (!(canUpdate || canDelete)) return null;
+                  const ops: RowOperatorItem[] = [
+                    ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
+                      tone: "primary" as const, testId: "ui-suite-restore",
+                      onClick: () => void restoreOne(r) }] : []),
+                    ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
+                      tone: "danger" as const, testId: "ui-suite-purge",
+                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+                  ];
+                  return <RowActions testId="ui-suite-row-actions" operators={ops} />;
+                }
+                // G04 ③：整块的门扩成 (canUpdate||canDelete||canRun)——**不是**给跳转开缝
+                // （跳转是读轴，本来就归 canCaseRead 管），是执行位本身要能开门：
+                // 项目里可以有"只许跑、不许改套件"的角色，把操作列锁在套件写位后面，
+                // 那种角色连按「入队执行」的地方都找不到。READONLY 仍一个都不进来
+                // （`*:read` 兜不住 ui:case:run），冻结断言「无操作位不渲染行操作」照绿。
+                if (!(canUpdate || canDelete || canRun)) return null;
+                const ops: RowOperatorItem[] = [
+                  // 「执行这组」：跑的是用例，认 ui:case:run（与后端 ctx.require 同位）。
+                  // case_count=0 禁用：case_count 与后端执行名单同谓词同源
+                  // （suite_services.ui_suite_run 注释原话），0 就是"按下也一条都不会入队"。
+                  ...(canRun ? [{
+                    key: "run", label: "执行这组", icon: <PlayCircleOutlined />,
+                    tone: "info" as const, disabled: r.case_count === 0,
+                    testId: "ui-suite-row-run-" + r.id,
+                    onClick: () => confirmRun(r),
+                  }] : []),
+                  ...(canUpdate ? [{ key: "edit", label: "编辑", icon: <EditOutlined />,
+                    tone: "primary" as const, testId: "ui-suite-edit",
+                    onClick: () => openEdit(r) }] : []),
+                  ...(canDelete ? [{ key: "del", label: "放入回收站", icon: <DeleteOutlined />,
+                    tone: "danger" as const, testId: "ui-suite-delete",
+                    onClick: () => void removeOne(r) }] : []),
+                ];
+                // G04 ①-a：「查看用例」留菜单（查看类入口），跳 /ui/cases?suite=<id>
+                // （文件头④：跳转是取景器，不是第二份真相）。无 ui:case:read 整项不传
+                // （隐藏不是禁用）；case_count=0 禁用 + Tooltip 说清「为什么点不动」。
+                const items: RowActionItem[] = [
+                  ...(canCaseRead ? [{ key: "cases",
+                    label: r.case_count === 0
+                      ? <Tooltip title="这个套件里现在没有可见的用例"><span>查看用例</span></Tooltip>
+                      : "查看用例",
+                    disabled: r.case_count === 0,
+                    testId: "ui-suite-row-cases-" + r.id,
+                    onClick: () => goSuiteCases(r.id) }] : []),
+                ];
+                return <RowActions testId="ui-suite-row-actions" operators={ops} items={items} />;
+              } },
           ]}
         />
         <div className="tp-panel-foot">

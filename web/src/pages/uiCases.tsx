@@ -13,7 +13,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
-import { PlusOutlined, ReloadOutlined, MoreOutlined } from "../ui/icons";
+import {
+  CopyOutlined, DeleteOutlined, FileTextOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
+  UndoOutlined,
+} from "../ui/icons";
 import StateView from "../ui/StateView";
 import EditorField from "../ui/EditorField";
 import EmptyState from "../ui/EmptyState";
@@ -28,7 +31,7 @@ import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 ui_case ⇒ api/references.ts 发计划轴
 // （POST /plan-case-refs）+ 场景轴（GET /ui-case-references?case_id=）两发。
 import ReferencesDrawer from "../ui/ReferencesDrawer";
@@ -61,7 +64,6 @@ import { fmtTime } from "../shared/timefmt";
 // F-14：优先级配色（D10 的三份逐字副本之一）与「更新时间」列（D8：key 全站是 upd、
 // 换算都是 fmtTime({seconds:false}) ?? "—"）收进 ui/assetColumns 一份。
 import {
-  ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
   assetPriorityColumn, assetUpdatedColumn, PRIO_COLOR,
 } from "../ui/assetColumns";
 import { ListPager } from "../shared/listPagination";
@@ -1089,46 +1091,47 @@ function CasesList() {
     // 宽度 150 是本站实测值（五站现存 120/132/150/150/160 四档，统一取一档会改到
     // 别站的排版）；defaultHidden 由模板默认给（= 本站原行为，也与清单里那条对齐）。
     assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 150 }),
-    // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里。
-    // 回收行不给主操作：ui_case_get 对已回收用例回 404（case_services.py:211-212），
-    // 主操作位宁空不摆死链（与名称列在回收行降级成纯文本同一把尺子）。
-    // 权限位分工不动（:40-43）：恢复挂 update、删除/彻底删除挂 delete；
+    // 行操作（对位 MeterSphere 列表操作列）：操作列宽 200、固定右；正常行常驻圆形图标
+    // （打开/复制/删除），定时任务与查看引用留在 ⋯；回收站行两枚圆形图标（恢复/彻底删除）。
+    // 回收行不给打开：ui_case_get 对已回收用例回 404（case_services.py:211-212），不摆死链。
+    // 权限位分工不动（:40-43）：恢复挂 update、删除/彻底删除挂 delete、复制挂 create；
     // 按钮逐行认 r.status（D180）——在途/失败时视图标记会与行脱节。
-    { title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED, render: (_, r) => (
-      <RowActions testId="ui-case-row-actions"
-        primary={r.status === "recycled" ? undefined : {
-          label: "打开", testId: "ui-case-row-open", onClick: () => nav("/ui/cases/" + r.id),
-        }}
-        items={r.status === "recycled" ? [
-          ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "ui-case-restore",
+    { title: "操作", key: "rowactions", width: 200, fixed: "right", render: (_, r) => {
+      if (r.status === "recycled") {
+        const ops: RowOperatorItem[] = [
+          ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
+            tone: "primary" as const, testId: "ui-case-restore",
             onClick: () => void restoreOne(r) }] : []),
-          ...(canDelete ? [{
-            key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "ui-case-purge",
-            onClick: () => { setPurge(r); setPurgeName(""); },
-          }] : []),
-        ] : [
-          // 软删进回收站，恢复/彻底删除在回收站视图里做——同 adbCases.tsx。
-          // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
-          // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-          // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-          // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-          // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-          // 0134：行级定时任务（ui_case 主体已在 schedule 白名单内），打开共用抽屉。
-          ...(canSchedule ? [{ key: "schedule", label: "定时任务", testId: "ui-case-row-schedule",
-            onClick: () => setScheduleRow(r) }] : []),
-          { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
-          // D678：复制走**创建位**（后端 ui_case_copy 的 ctx.require 就是 ui:case:create），
-          // 且只在正常视图出现——回收行点复制后端回 404「UI 用例不存在（在回收站）」
-          // （case_services.py 里 copy 与 get 同一道 status != "normal" 门），摆个按下去
-          // 必然报「不存在」的把手就是假门。序按 RowActions 的「查看 → 修改 → 危险」，
-          // 复制是「再生一份」，排在删除之前。
-          ...(canCreate ? [{ key: "copy", label: "复制", testId: "ui-case-copy",
-            onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); } }] : []),
-          // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
-          ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "ui-case-del",
-            onClick: () => removeOne(r) }] : []),
-        ]} />
-    ) },
+          ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
+            tone: "danger" as const, testId: "ui-case-purge",
+            onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+        ];
+        return <RowActions testId="ui-case-row-actions" operators={ops} />;
+      }
+      const ops: RowOperatorItem[] = [
+        { key: "open", label: "打开", icon: <FileTextOutlined />, tone: "info" as const,
+          testId: "ui-case-row-open", onClick: () => nav("/ui/cases/" + r.id) },
+        // D678：复制走**创建位**（后端 ui_case_copy 的 ctx.require 就是 ui:case:create），
+        // 且只在正常视图出现——回收行点复制后端回 404「UI 用例不存在（在回收站）」。
+        ...(canCreate ? [{ key: "copy", label: "复制", icon: <CopyOutlined />,
+          tone: "primary" as const, testId: "ui-case-copy",
+          onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); } }] : []),
+        ...(canDelete ? [{ key: "del", label: "删除", icon: <DeleteOutlined />,
+          tone: "danger" as const, testId: "ui-case-del",
+          onClick: () => removeOne(r) }] : []),
+      ];
+      // F-10「查看引用」与 0134「定时任务」留在 ⋯：读轴/低频入口不占行面。
+      // 查看引用**不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+      // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+      // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+      // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+      const items: RowActionItem[] = [
+        ...(canSchedule ? [{ key: "schedule", label: "定时任务", testId: "ui-case-row-schedule",
+          onClick: () => setScheduleRow(r) }] : []),
+        { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
+      ];
+      return <RowActions testId="ui-case-row-actions" operators={ops} items={items} />;
+    } },
   ];
   // 窄档先收列、再套用户偏好（顺序反了会让窄屏收掉的列被偏好逻辑请回来）。
   // 收的是 owner/upd/step/tags/schedule —— 与 UI_CASE_COL_CHOICES 里 defaultHidden 集逐字同一套优先级。

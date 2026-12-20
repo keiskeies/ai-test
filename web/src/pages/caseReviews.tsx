@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import {
   Alert, Button, Card, Checkbox, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
@@ -14,7 +14,7 @@ import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import type { BatchMenuSpec } from "../ui/batchMenu";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowOperatorItem } from "../ui/RowActions";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -650,8 +650,8 @@ function ReviewsList() {
             { title: "ID", key: "num", dataIndex: "num", width: 90 },
             { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
               <Space size={4}>
-                <Typography.Link data-testid="review-row-name" onClick={() => nav("/reviews/" + r.id)}>
-                  {v}
+                <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}>
+                  <span data-testid="review-row-name">{v}</span>
                 </Typography.Link>
                 {/* D334：星是「我自己」的开关，幂等，颜色只反映服务端回执。
                     权限按 review:review:update（与 review_follow 同源，不借读位）。 */}
@@ -702,21 +702,20 @@ function ReviewsList() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            // §3.1 两目标：评审有「打开 + 编辑 + 删除」，删除是危险项 → 收进 ⋯，不再常驻红色钮。
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-              <RowActions testId="caseReviews-row-actions"
-                primary={{ label: "打开", testId: "review-row-open", onClick: () => nav("/reviews/" + r.id) }}
-                items={[
-                  ...(canUpdate ? [{
-                    key: "edit", label: "编辑", testId: "review-edit",
-                    onClick: () => setEditing(r),
-                  }] : []),
-                  ...(canDelete ? [{
-                    key: "del", label: "删除", danger: true, separatorBefore: true, testId: "review-del",
-                    onClick: () => { setDel(r); setDelName(""); },
-                  }] : []),
-                ]} />
-            ) },
+            // MeterSphere 原版 operator-width="220px"：编辑（primary 圆形）+ 删除（danger 圆形）。
+            { title: "操作", key: "ops", width: 220, fixed: "right", render: (_, r) => {
+              const ops: RowOperatorItem[] = [
+                ...(canUpdate ? [{
+                  key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+                  testId: "review-edit", onClick: () => setEditing(r),
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                  testId: "review-del", onClick: () => { setDel(r); setDelName(""); },
+                }] : []),
+              ];
+              return <RowActions testId="caseReviews-row-actions" operators={ops} />;
+            } },
           ], colPref)}
           cardFooter={(
             <div className="tp-cardfoot">

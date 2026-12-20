@@ -262,8 +262,9 @@ describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () =
     // 回收站开关在 ModuleTree 上且挂 canManage（=ui:module:delete）：PA 有 * 才看得见
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getByTestId("ui-element-restore")).not.toBeNull());
-    // 两钮都在 = 合并生效：恢复是主操作，彻底删除在 ⋯ 里（规范 §3.1）
-    await openRowMenu(document, "ui-element-purge");
+    // 回收行两枚常驻圆形图标（恢复/彻底删除），没有 ⋯ 菜单
+    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
+    expect(document.querySelector('[data-testid="ui-element-row-actions-more"]')).toBeNull();
     unmount();
 
     cleanup();
@@ -286,7 +287,6 @@ describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () =
     mockBackend([]);
     render(<MemoryRouter><UiElementsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("ui-element-row-name")).not.toBeNull());
-    await openRowMenu(document, "ui-element-delete");
     expect(screen.getByTestId("ui-element-delete")).not.toBeNull();
     expect(screen.queryByTestId("ui-element-new")).toBeNull();
   });
@@ -981,8 +981,8 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     // 02:34 UTC +8h = 10:34 上海（timefmt 换算顺带再过一遍）
     expect(screen.getByTestId("ui-element-recycled-at").textContent).toContain("2026-11-01 10:34");
     expect(screen.getByTestId("ui-element-restore")).not.toBeNull();
-    // 彻底删除在 ⋯ 菜单里（规范 §3.1）：不展开就不在场
-    await openRowMenu(document, "ui-element-purge");
+    // 回收行恢复/彻底删除都是常驻圆形图标，没有 ⋯ 菜单
+    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
   });
 
@@ -1005,19 +1005,18 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     await screen.findByTestId("ui-element-row-name");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getAllByTestId("ui-element-row-name")).toHaveLength(2));
-    // 回收行照常：两列 + 两钮（PA 全权限）。合并后「彻底删除」在 ⋯ 里，按行展开取证。
+    // 回收行照常：两列 + 两枚圆形图标（PA 全权限），没有 ⋯ 菜单。
     expect(within(raceRowTr("e9")).getByTestId("ui-element-recycled-by").textContent).toContain("王小回收");
     expect(within(raceRowTr("e9")).getByTestId("ui-element-restore")).not.toBeNull();
-    const menuE9 = await openRowMenu(raceRowTr("e9"), "ui-element-purge");
-    expect(within(menuE9).getByTestId("ui-element-purge")).not.toBeNull();
-    expect(within(menuE9).queryByTestId("ui-element-delete")).toBeNull();
+    expect(within(raceRowTr("e9")).getByTestId("ui-element-purge")).not.toBeNull();
+    expect(within(raceRowTr("e9")).queryByTestId("ui-element-delete")).toBeNull();
+    expect(within(raceRowTr("e9")).queryByTestId("ui-element-row-actions-more")).toBeNull();
     // 混进来的正常行：删除人单元格不给画（落「—」）、回收站两钮不给，正常视图的回收钮照给
     expect(within(raceRowTr("e8")).queryByTestId("ui-element-recycled-by")).toBeNull();
     expect(within(raceRowTr("e8")).queryByTestId("ui-element-restore")).toBeNull();
-    const menuE8 = await openRowMenu(raceRowTr("e8"), "ui-element-delete");
-    expect(within(menuE8).getByTestId("ui-element-delete")).not.toBeNull();
-    // 正对照：彻底删除不许出现在活行上（e9 那份菜单已收，读的是 e8 自己展开的那一份）
-    expect(within(menuE8).queryByTestId("ui-element-purge")).toBeNull();
+    expect(within(raceRowTr("e8")).getByTestId("ui-element-delete")).not.toBeNull();
+    // 正对照：彻底删除不许出现在活行上
+    expect(within(raceRowTr("e8")).queryByTestId("ui-element-purge")).toBeNull();
     expect(document.body.textContent).not.toContain("最后编辑的老李");
   });
 
@@ -1177,7 +1176,6 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
     mockElements();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("ui-element-row-name")).not.toBeNull());
-    await openRowMenu(document, "ui-element-delete");
     expect(screen.getByTestId("ui-element-delete")).not.toBeNull();
     expect(screen.queryByTestId("ui-element-edit")).toBeNull();
   });
@@ -1188,8 +1186,8 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
     await screen.findByTestId("ui-element-row-name");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getByTestId("ui-element-restore")).not.toBeNull());
-    // 恢复 = 主操作（行内），彻底删除 = ⋯ 菜单项；两种形状都不给编辑入口
-    await openRowMenu(document, "ui-element-purge");
+    // 恢复/彻底删除都是常驻圆形图标；两种形状都不给编辑入口
+    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
     expect(screen.queryByTestId("ui-element-edit")).toBeNull();
   });
 });
@@ -1517,7 +1515,7 @@ describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => 
     // ui/useRowSelect.tsx 的 SELECT_COL_WIDTH），colgroup 第 0 列由 rc-table 插入。
     // 勾选列进表后本页业务列让宽：名称 200→180、表达式 280→224（左树占 288，
     // 容器只有 884，不让宽就整表横滚 88px——真浏览器量过，见 .tmp/overflow-audit.mjs）。
-    // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 96
+    // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 150（对位 MS 列表）
     const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
       .map((c) => c.getAttribute("style") ?? "");
     expect(cols.length).toBeGreaterThanOrEqual(7);
@@ -1528,18 +1526,17 @@ describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => 
     expect(px(3)).toBe(224);
     expect(px(4)).toBe(96);
     expect(px(5)).toBe(132);
-    expect(px(6)).toBe(96);
+    expect(px(6)).toBe(150);
     // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤120 由
     // product.contract.test.ts 全站门兜，这里钉「最宽 = 表达式」这一条本页独有的。
     // 勾选列 72 不参与这条判断：它是结构列，不是内容列。
     const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
     expect(Math.max(...widths)).toBe(224);
     // 合计 ≥800 → AdminTable 写 --tp-table-min（styles.css 靠它让 colgroup 真生效）
-    // 变量仍只按业务列合计（808）；勾选列由 antd 追加，容器够宽时按 auto layout 均摊。
-    // 808 + 72 = 880 ≤ 容器 884 ⇒ 1440 档零横向溢出。
+    // 变量仍只按业务列合计（862：操作列 96→150 对位 MS 列表）；勾选列由 antd 追加。
     const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
       .map((n) => n.getAttribute("style") ?? "").join(" | ");
-    expect(styles).toContain("--tp-table-min: 808px");
+    expect(styles).toContain("--tp-table-min: 862px");
   });
 
   it("表达式的整条值渲染在单元格里（不只活在 tooltip），复制钮保留（e2e 依赖）", async () => {

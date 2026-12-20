@@ -62,7 +62,6 @@ async function openEdit(rows: CaseRow[]): Promise<void> {
   render(<ConfigProvider theme={{ token: { motion: false } }}>
     <CaseList def={DEF} envId={null} perms={["*"]} />
   </ConfigProvider>);
-  fireEvent.click((await screen.findAllByTestId("case-row-actions-more"))[0]);
   fireEvent.click(await screen.findByTestId("case-edit"));
   await screen.findByTestId("case-modal");
   fireEvent.click(await screen.findByRole("tab", { name: "其他设置" }));

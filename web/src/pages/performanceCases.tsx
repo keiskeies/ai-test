@@ -16,9 +16,10 @@ import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message } from "antd";
-import { ChartOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ChartOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 perf_case ⇒ 只有计划轴一发
 // （POST /plan-case-refs）——场景轴的反查表 SCENARIO_AXIS_ENDPOINT 里没有 perf_case
 // （web/src/api/references.ts:190-195：压测用例物理上没法被场景步骤引用），不画恒空页签。
@@ -65,7 +66,7 @@ import { applyColumnPrefs, columnsScrollX } from "../shared/listFilters";
 import type { ColumnChoice } from "../shared/listFilters";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 // F-14：「更新时间」列（D8）与操作列三个数（D9）收进 ui/assetColumns 一份。
-import { ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH, assetUpdatedColumn } from "../ui/assetColumns";
+import { assetUpdatedColumn } from "../ui/assetColumns";
 import EnvSelect from "../api/EnvPanel";
 // D600：环境筛选要画环境下拉；环境行类型与报告页同源（api.ts 的 EnvRow）。
 import type { EnvRow, Page } from "../api/api";
@@ -867,53 +868,62 @@ function Workbench() {
       },
     },
     {
-      // §3 两目标（本页原来是 5 枚链接钮并排，是全站最重的一处）：运行直出，
-      // 编辑/复制/回收进 ⋯；回收站行只有「恢复」一个动作，就只留主操作不画 ⋯。
-      title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED,
-      render: (_: unknown, r: PerfCase) => (
-        recycled
-          ? <RowActions testId="perf-row-actions"
-              primary={canUpdate ? {
-                label: "恢复", testId: "perf-restore-" + r.id, onClick: () => void restoreOne(r),
-              } : undefined} />
-          : <RowActions testId="perf-row-actions"
-              primary={canRun ? {
-                label: runningId === r.id ? "运行中…" : "运行",
-                disabled: runningId === r.id,
-                testId: "perf-run-" + r.id, onClick: () => void runOne(r),
-              } : undefined}
-              items={[
-                // F-10「查看引用」是读面动作，按 RowActions 的「查看 → 修改 → 危险」序排在
-                // 编辑/复制之前（主操作位现在是「运行」，不是打开/详情）。回收站那一分支不挂
-                // ⋯（只有一个「恢复」主操作），也就不加这一项。
-                { key: "refs", label: "查看引用", testId: "perf-row-refs-" + r.id, onClick: () => setRefsRow(r) },
-                // 0129：版本与变更历史（读面；无写权也能看历史与差异）。
-                { key: "history", label: "版本历史", testId: "perf-history-" + r.id,
-                  onClick: () => setHistoryRow(r) },
-                // 0129：导出 JMX（读 permission performance:case:read，与页面门槛同）。
-                { key: "jmx", label: "导出 JMX", testId: "perf-export-jmx-" + r.id,
-                  onClick: () => void exportJmx(r) },
-                ...(canUpdate && (r.source || "request") === "scenario" && r.source_scenario_id ? [{
-                  key: "sync", label: "同步场景", testId: "perf-sync-scenario-" + r.id,
-                  onClick: () => syncScenario(r),
-                }] : []),
-                // D598：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
-                // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
-                ...(can(perms, "schedule:task:create") ? [{
-                  key: "schedule", label: "定时任务", testId: "perf-schedule-" + r.id,
-                  onClick: () => setScheduleRow(r),
-                }] : []),
-                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "perf-edit-" + r.id, onClick: () => open(r) }] : []),
-                ...(canCreate ? [{
-                  key: "copy", label: "复制", testId: "perf-copy-" + r.id,
-                  onClick: () => { setCopying(r); setCopyName(r.name + " - 副本"); },
-                }] : []),
-                ...(canDelete ? [{
-                  key: "del", label: "回收", danger: true, separatorBefore: true,
-                  testId: "perf-del-" + r.id, onClick: () => removeOne(r),
-                }] : []),
-              ]} />
-      ),
+      // 2026-12-20：对位 MeterSphere 性能用例列表操作列（operator-width="150px"）——
+      // 行内圆形图标：运行（蓝，:run）/编辑（:update）/复制（:create）/删除（:delete）；
+      // 低频项（查看引用/版本历史/导出 JMX/同步场景/定时任务）留在 ⋯ 菜单。
+      // 回收站行只有恢复圆形（本页无彻底删除后端入口）；缺位按权限**不渲染**。
+      title: "操作", key: "ops", width: 150, fixed: "right",
+      render: (_: unknown, r: PerfCase) => {
+        if (recycled) {
+          const restoreOps: RowOperatorItem[] = canUpdate ? [{
+            key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+            testId: "perf-restore-" + r.id, onClick: () => void restoreOne(r),
+          }] : [];
+          return <RowActions testId="perf-row-actions" operators={restoreOps} />;
+        }
+        const ops: RowOperatorItem[] = [
+          ...(canRun ? [{
+            key: "run", label: runningId === r.id ? "运行中…" : "运行",
+            icon: <PlayCircleOutlined />, tone: "info" as const,
+            disabled: runningId === r.id,
+            testId: "perf-run-" + r.id, onClick: () => void runOne(r),
+          }] : []),
+          ...(canUpdate ? [{
+            key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+            testId: "perf-edit-" + r.id, onClick: () => open(r),
+          }] : []),
+          ...(canCreate ? [{
+            key: "copy", label: "复制", icon: <CopyOutlined />, tone: "primary" as const,
+            testId: "perf-copy-" + r.id,
+            onClick: () => { setCopying(r); setCopyName(r.name + " - 副本"); },
+          }] : []),
+          ...(canDelete ? [{
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "perf-del-" + r.id, onClick: () => removeOne(r),
+          }] : []),
+        ];
+        return <RowActions testId="perf-row-actions" operators={ops}
+          items={[
+            // F-10「查看引用」是读面动作；回收站那一分支不挂 ⋯。
+            { key: "refs", label: "查看引用", testId: "perf-row-refs-" + r.id, onClick: () => setRefsRow(r) },
+            // 0129：版本与变更历史（读面；无写权也能看历史与差异）。
+            { key: "history", label: "版本历史", testId: "perf-history-" + r.id,
+              onClick: () => setHistoryRow(r) },
+            // 0129：导出 JMX（读 permission performance:case:read，与页面门槛同）。
+            { key: "jmx", label: "导出 JMX", testId: "perf-export-jmx-" + r.id,
+              onClick: () => void exportJmx(r) },
+            ...(canUpdate && (r.source || "request") === "scenario" && r.source_scenario_id ? [{
+              key: "sync", label: "同步场景", testId: "perf-sync-scenario-" + r.id,
+              onClick: () => syncScenario(r),
+            }] : []),
+            // D598：定时任务入口。权限位跟 schedule:task:create（后端 @service 同尺）；
+            // 缺位不渲染（不是置灰）。点击只开抽屉，不落库——保存口径与定时任务页一致。
+            ...(can(perms, "schedule:task:create") ? [{
+              key: "schedule", label: "定时任务", testId: "perf-schedule-" + r.id,
+              onClick: () => setScheduleRow(r),
+            }] : []),
+          ]} />;
+      },
     },
   ];
   // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那三条**（持续时间、创建人、

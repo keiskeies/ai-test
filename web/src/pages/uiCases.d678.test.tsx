@@ -190,7 +190,7 @@ describe("D678 单条复制的权限门（隐藏不是禁用；位名照 case_se
     renderPage();
     await screen.findByTestId("ui-case-row-name");
     await openRowMenu("ui-case-copy");
-    expect(screen.getByTestId("ui-case-copy").textContent).toBe("复制");
+    expect(screen.getByTestId("ui-case-copy").getAttribute("aria-label")).toBe("复制");
   });
 
   it("只有 create 位（无 update/delete）：复制仍在 —— 复制挂的是 create，不是 update", async () => {

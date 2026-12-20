@@ -183,12 +183,6 @@ function renderList(): void {
   );
 }
 
-/** 行操作合并为「打开 + ⋯」：删除收进菜单，要先展开才在 DOM 里（2026-12-03 §3）。
- *  两行的菜单会同时在 DOM 里，所以按「至少 index+1 个」等，不用 getByTestId。 */
-async function openRowMenu(index = 0): Promise<void> {
-  fireEvent.click(screen.getAllByTestId("caseReviews-row-actions-more")[index]);
-  await waitFor(() => expect(screen.getAllByTestId("review-del").length).toBeGreaterThan(index));
-}
 function renderDetail(): void {
   render(
     <MemoryRouter initialEntries={["/reviews/r1"]}>
@@ -563,10 +557,8 @@ describe("D334 评审关注与批量移动", () => {
     expect(screen.queryByTestId("review-follow-r1")).toBeNull();
     expect(boxes()).toHaveLength(0);
     expect(screen.queryByTestId("review-batch-bar")).toBeNull();
-    // 删除已收进每行的 ⋯：两行都展开后再数，「删除在 → 不是整页没权限」这条证据不变。
-    await openRowMenu(0);
-    await openRowMenu(1);
-    expect(screen.getAllByTestId("review-del")).toHaveLength(2); // 删除在 → 证明不是整页没权限
+    // 删除是行内常驻圆形图标（对齐 MS operator-width=220px）：两行都在 DOM 里。
+    await waitFor(() => expect(screen.getAllByTestId("review-del")).toHaveLength(2)); // 删除在 → 证明不是整页没权限
   });
 
   it("READONLY：星、勾选框、「我关注的」之外的写入口都不在 DOM", async () => {

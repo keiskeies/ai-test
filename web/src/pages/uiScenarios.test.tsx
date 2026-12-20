@@ -403,8 +403,9 @@ describe("回收 / 恢复 / 彻底删除（口径③：场景没有陪葬）", (
     mockBackend({ normal: [], recycled: [scenarioRow("sc9", { name: "旧场景", status: "recycled" })] });
     renderPage();
     fireEvent.click(await screen.findByTestId("ui-scenario-recycled"));
-    await screen.findByTestId("ui-scenario-row-actions-more");
-    await openRowMenu(0, "ui-scenario-purge");
+    // 回收行两枚常驻圆形图标（恢复/彻底删除），没有 ⋯ 菜单
+    await screen.findByTestId("ui-scenario-purge");
+    expect(document.querySelector('[data-testid="ui-scenario-row-actions-more"]')).toBeNull();
     fireEvent.click(screen.getByTestId("ui-scenario-purge"));
     await screen.findByTestId("ui-scenario-purge-ok");
     const ok = () => screen.getByTestId("ui-scenario-purge-ok") as HTMLButtonElement;

@@ -34,8 +34,10 @@ export interface RowOperatorItem {
   label: string;
   icon: ReactNode;
   onClick: () => void;
-  /** info=执行蓝，primary=主色紫，danger=红。 */
-  tone?: "info" | "primary" | "danger";
+  /** info=执行蓝，primary=主色紫，success=成功绿，danger=红。 */
+  tone?: "info" | "primary" | "success" | "warning" | "danger";
+  /** circle=28px 圆形图标（默认），text=文字链接（MS 功能用例列表形态）。 */
+  variant?: "circle" | "text";
   disabled?: boolean;
   loading?: boolean;
   testId?: string;
@@ -76,7 +78,12 @@ export default function RowActions({ primary, operators = [], items = [], testId
       ) : null}
       {operators.length > 0 ? (
         <span className="tp-rowactions-ops">
-          {operators.map((op) => (
+          {operators.map((op) => op.variant === "text" ? (
+            <Button key={op.key} type="link" size="small"
+              className={"tp-rowactions-textop" + (op.tone === "danger" ? " tp-rowactions-textop--danger" : "")}
+              disabled={op.disabled} loading={op.loading}
+              data-testid={op.testId} onClick={op.onClick}>{op.label}</Button>
+          ) : (
             <Tooltip key={op.key} title={op.label}>
               <Button shape="circle" size="small"
                 className={"tp-rowactions-op tp-rowactions-op--" + (op.tone ?? "primary")}

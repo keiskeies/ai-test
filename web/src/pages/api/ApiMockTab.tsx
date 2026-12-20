@@ -20,13 +20,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
-import { PlusOutlined, ReloadOutlined } from "../../ui/icons";
+import { DeleteOutlined, EditOutlined, PauseCircleOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined } from "../../ui/icons";
 import AdminTable from "../../ui/AdminTable";
 import { rowSelBatch } from "../../ui/batchMenu";
 import EmptyState from "../../ui/EmptyState";
 import ListPanel from "../../ui/ListPanel";
 import ModalShell from "../../ui/ModalShell";
-import RowActions from "../../ui/RowActions";
+import RowActions, { type RowOperatorItem } from "../../ui/RowActions";
 import { useRowSelect } from "../../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../../shared/batchRun";
 import { FilterBar } from "../../ui/Toolbar";
@@ -349,25 +349,34 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
         )}
       </Space>
     ) },
-    { title: "操作", key: "ops", width: 96, render: (_: unknown, r) => {
-      const items = [
+    // MeterSphere 原版 operator-width="170px"：行内圆形图标（执行/编辑/复制/删除）。
+    // 映射到我方规则绑定的真实能力：编辑（编辑弹窗）/ 测试（单规则测试）/ 启用·停用 / 删除。
+    { title: "操作", key: "ops", width: 170, fixed: "right", render: (_: unknown, r) => {
+      const ops: RowOperatorItem[] = [
+        ...(canUpdate ? [{
+          key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+          testId: "apimock-row-edit", onClick: () => void openEdit(r),
+        }] : []),
         // 0127 P0-1：单规则测试（复用 mock-rules/test 端点，看命中与渲染响应）
-        { key: "test", testId: "apimock-row-test", label: "测试",
-          onClick: () => setTestTarget(r) },
-        ...(canDisable ? [{ key: "toggle", testId: "apimock-row-toggle",
-          label: r.enabled ? "停用" : "启用", onClick: () => void toggle(r) }] : []),
-        ...(canDelete ? [{ key: "del", testId: "apimock-row-del", label: "删除",
-          danger: true, separatorBefore: true, onClick: () => remove(r) }] : []),
+        {
+          key: "test", label: "测试", icon: <PlayCircleOutlined />, tone: "info" as const,
+          testId: "apimock-row-test", onClick: () => setTestTarget(r),
+        },
+        ...(canDisable ? [{
+          key: "toggle", label: r.enabled ? "停用" : "启用",
+          icon: r.enabled ? <PauseCircleOutlined /> : <PlayCircleOutlined />,
+          tone: r.enabled ? "warning" as const : "success" as const,
+          testId: "apimock-row-toggle", onClick: () => void toggle(r),
+        }] : []),
+        ...(canDelete ? [{
+          key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+          testId: "apimock-row-del", onClick: () => remove(r),
+        }] : []),
       ];
-      if (!canUpdate && items.length === 0) {
+      if (ops.length === 0) {
         return <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>;
       }
-      return (
-        <RowActions testId={"apimock-row-" + r.id}
-          primary={canUpdate ? { label: "编辑", testId: "apimock-row-edit",
-            onClick: () => void openEdit(r) } : undefined}
-          items={items} />
-      );
+      return <RowActions testId={"apimock-row-" + r.id} operators={ops} />;
     } },
   ];
 

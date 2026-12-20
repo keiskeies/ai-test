@@ -2173,7 +2173,11 @@ body {
 .tp-rowactions-op--info.ant-btn { background: #409EFF; border-color: #409EFF; }
 .tp-rowactions-op--primary.ant-btn { background: #783887; border-color: #783887; }
 .tp-rowactions-op--danger.ant-btn { background: #F54A45; border-color: #F54A45; }
+.tp-rowactions-op--success.ant-btn { background: #67C23A; border-color: #67C23A; }
+.tp-rowactions-op--warning.ant-btn { background: #E6A23C; border-color: #E6A23C; }
 .tp-rowactions-op.ant-btn:disabled { opacity: .45; }
+.tp-rowactions-textop.ant-btn { height: 28px; padding: 0 2px; color: #783887; font-weight: 500; }
+.tp-rowactions-textop--danger.ant-btn { color: #F54A45; }
 
 /* ── 批量条 ────────────────────────────────────────────────────────── */
 .tp-bulkbar {

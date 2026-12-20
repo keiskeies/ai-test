@@ -325,16 +325,17 @@ describe("回收站两列（§11.4.18）", () => {
 });
 
 describe("回收站行操作（软删确认 / 输名彻底删除）", () => {
-  it("行内两目标（§3.1 / 验收 B1）：操作列只有「打开 + ⋯」，危险项不常驻", async () => {
+  it("行内操作对位 MS：操作列常驻圆形图标（打开/复制/删除）+ ⋯（定时/查看引用）", async () => {
     mockBackend({ normal: [uiCase("c1")], recycled: [] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     const tr = document.querySelector('tr[data-row-key="c1"]') as HTMLElement;
     const actions = within(tr).getByTestId("ui-case-row-actions");
-    expect(actions.querySelectorAll("button")).toHaveLength(2);
-    expect(within(actions).getByTestId("ui-case-row-open").textContent).toContain("打开");
-    // 菜单是 portal，不在 tr 里 ⇒ 这一句钉的是「行面上看不见删除」，不是「菜单里也没有」
-    expect(actions.textContent).not.toContain("删除");
+    // 打开/复制/删除三枚圆形图标 + ⋯ 菜单入口
+    expect(actions.querySelectorAll("button")).toHaveLength(4);
+    expect(within(actions).getByTestId("ui-case-row-open").getAttribute("aria-label")).toBe("打开");
+    expect(within(actions).getByTestId("ui-case-copy").getAttribute("aria-label")).toBe("复制");
+    expect(within(actions).getByTestId("ui-case-del").getAttribute("aria-label")).toBe("删除");
   });
 
   it("正常视图删除入口：确认弹窗 → POST /ui-cases/{id}/delete 带 project_id", async () => {
@@ -843,19 +844,17 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     await screen.findByTestId("ui-case-row-name");
     clickRecycled();
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
-    // 回收行照常：两列 + 两钮（PA 全权限）。
-    // 菜单是 portal（不在 tr 里），所以逐行身份改由「展开这一行的 ⋯ 看得到什么」指认：
-    // 先展开混进来的活行（第二行）——它的菜单里有删除、没有恢复/彻底删除；这个顺序让
-    // 负向断言落在「回收行那份菜单还没进 DOM」之前，不会被另一份陈旧浮层充数。
+    // 圆形图标常驻行面，逐行身份改按行 scope 取证：混进来的活行只有正常视图动作，
+    // 没有恢复/彻底删除；真回收行恢复 + 彻底删除都在。
     expect(within(raceRowTr("c9")).getByTestId("ui-case-recycled-by").textContent).toContain("王小回收");
-    await openRowMenu(1);
-    expect(screen.queryByTestId("ui-case-restore")).toBeNull();
-    expect(screen.queryByTestId("ui-case-purge")).toBeNull();
+    expect(within(raceRowTr("c8")).queryByTestId("ui-case-restore")).toBeNull();
+    expect(within(raceRowTr("c8")).queryByTestId("ui-case-purge")).toBeNull();
+    expect(within(raceRowTr("c8")).getByTestId("ui-case-del")).not.toBeNull();
     // 删除人单元格不给画（落「—」）——这一条仍在行里，照旧按行 scope
     expect(within(raceRowTr("c8")).queryByTestId("ui-case-recycled-by")).toBeNull();
-    // 再展开真回收行：恢复 + 彻底删除都在
-    await openRowMenu(0, "ui-case-restore");
-    expect(screen.getByTestId("ui-case-purge")).not.toBeNull();
+    // 真回收行：恢复 + 彻底删除都在
+    expect(within(raceRowTr("c9")).getByTestId("ui-case-restore")).not.toBeNull();
+    expect(within(raceRowTr("c9")).getByTestId("ui-case-purge")).not.toBeNull();
     expect(document.body.textContent).not.toContain("最后编辑的老李");
   });
 

@@ -80,8 +80,8 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     mockBackend([caseRow()]);
     renderList();
     await screen.findByTestId("case-row");
-    // 操作列 title 是空串（表头不写字），末根按位置认；首根空串是勾选列。
-    expect(thead()).toEqual(["", "用例", "优先级", "覆盖", "可执行", "执行结果", "通过率", ""]);
+    // 操作列对位 MeterSphere 用例列表，表头写字「操作」；首根空串是勾选列。
+    expect(thead()).toEqual(["", "用例", "优先级", "覆盖", "可执行", "执行结果", "通过率", "操作"]);
     expect(screen.getByTestId("case-row")).toBeTruthy();   // 用例名照画
     for (const gone of ["状态", "标签", "数据集", "追加断言", "提取器", "版本", "创建人", "创建时间", "更新时间"]) {
       expect(thead(), `默认视图不该有「${gone}」：13 根 th 把名列挤到 66px`).not.toContain(gone);

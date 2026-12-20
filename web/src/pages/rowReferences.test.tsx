@@ -283,8 +283,8 @@ describe("scenes.tsx 行菜单「查看引用」", () => {
     expect(document.querySelector(".ant-drawer-body")!.textContent).toContain("回归计划一号");
   });
 
-  it("回收行：菜单里没有「查看引用」，一条引用请求都不发", async () => {
-    // 正常视图也要有一行：回收站入口要点到才有回收行，而断言要在**菜单展开后**做
+  it("回收行：行内只有 恢复/彻底删除，没有「查看引用」，一条引用请求都不发", async () => {
+    // 正常视图也要有一行：回收站入口要点到才有回收行，而断言要等回收行落成后做
     mockScenes([scene({ id: "s1" }), scene({ id: "s9", name: "旧回归", status: "recycled",
       updated_by: "u9", updated_by_name: "王小明" })]);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
@@ -292,10 +292,12 @@ describe("scenes.tsx 行菜单「查看引用」", () => {
     // 场景页的回收站入口只有左树那一枚（ModuleTree 的 module-recycled-toggle，
     // 由 scenario:module:delete 位决定画不画）—— 本页没有工具栏兜底，所以直接取它。
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
-    // 回收行的菜单只有 恢复/彻底删除：拿 scene-restore 当「菜单真展开了」的同步点
-    await openMenu(() => screen.getAllByTestId("scene-row-actions-more"), "scene-restore");
-    expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
-    // 展开过菜单也没发出引用请求 —— 负向断言要有请求侧的证据，不只是 DOM 里没那个节点
+    // 回收行的行内动作是 恢复/彻底删除 两枚圆形按钮（MS trashOperators），不挂 ⋯ 菜单
+    await screen.findByTestId("scene-restore");
+    expect(screen.getByTestId("scene-purge")).toBeTruthy();
+    expect(screen.queryByTestId("scene-row-actions-more")).toBeNull();
+    expect(document.body.textContent, "回收行冒出了查看引用").not.toContain("查看引用");
+    // 回收行也没有展开过菜单 —— 负向断言要有请求侧的证据，不只是 DOM 里没那个节点
     expect(refReqs()).toHaveLength(0);
   });
 });
@@ -341,10 +343,11 @@ describe("uiCases.tsx 行菜单「查看引用」", () => {
       .toContain("/api/v1/ui-case-references?project_id=p1&case_id=c1");
 
     await closeDrawer();
-    // 换到回收站视图后重新展开菜单：只剩 恢复/彻底删除
+    // 换到回收站视图：回收行只有常驻的恢复/彻底删除圆形图标，没有查看引用入口
     fireEvent.click(recycledToggle("ui-case-recycled"));
-    await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-restore");
-    expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    await waitFor(() => expect(screen.getByTestId("ui-case-restore")).toBeTruthy());
+    expect(screen.queryByTestId("ui-case-row-refs")).toBeNull();
+    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
   });
 
   it("点 A → 关 → 点 B：第二次每一发都带 B 的 id（调用方换对象的防串钉）", async () => {
@@ -553,16 +556,16 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
     expect(drawerHeader().textContent).toContain("已支付订单c1");
   });
 
-  it("只有 api:case:delete 位：主操作仍是「回收」，「查看引用」在 ⋯ 里", async () => {
+  it("只有 api:case:delete 位：行内圆形按钮仍是「回收」，「查看引用」在 ⋯ 里", async () => {
     mockApiCases({ normal: [apiCase("c1")], recycled: [] });
     render(<CaseList def={DEF} envId={null} perms={["api:case:delete"]} />);
     await screen.findByTestId("case-row-actions");
-    // 主操作就是那颗画在 primary 位的钮：文案必须是「回收」。它一旦被「查看引用」顶掉，
+    // 行内第一枚可点动作必须是「回收」（圆形按钮的 aria-label）：它一旦被「查看引用」顶掉，
     // 一个只有回收位的人打开这一格看到的第一个动作就不再是「我删得掉吗」了。
-    expect(screen.getByTestId("case-del").textContent).toContain("回收");
+    expect(screen.getByTestId("case-del").getAttribute("aria-label")).toContain("回收");
     await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-row-refs");
     expect(menuItem("case-row-refs"), "⋯ 里少了查看引用").toBeTruthy();
-    // 反证：这层菜单里**没有**「回收」——它在 primary 位。掉进 ⋯ 就说明主操作换了人。
+    // 反证：这层菜单里**没有**「回收」——它在行内圆形按钮位。掉进 ⋯ 就说明位置换了人。
     expect(menuItem("case-del"), "回收掉进 ⋯ 里 = 查看引用成了主操作").toBeNull();
     // 它确实只是读面动作：点开之后每一发都是引用查询，一条写请求都没有。
     fireEvent.click(menuItem("case-row-refs") as HTMLElement);
@@ -570,26 +573,32 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
     expect(reqs.some((r) => r.url.split("?")[0].endsWith("/delete"))).toBe(false);
   });
 
-  it("一个写位都没有：这一格画一颗「查看引用」裸钮，没有 ⋯（F-10 带来的可见变化）", async () => {
+  it("一个写位都没有：行内没有写面按钮，「查看引用」留在 ⋯ 里，点开仍全是读请求", async () => {
     mockApiCases({ normal: [apiCase("c1")], recycled: [] });
     render(<CaseList def={DEF} envId={null} perms={["api:case:read"]} />);
-    // 这一条从头到尾没展开过菜单，且只有一行 ⇒ 全站查 ⋯ 是安全的（perf 回收腿同款前提）。
-    const bare = await screen.findByTestId("case-row-refs");
-    expect(bare.textContent).toContain("查看引用");
-    expect(screen.queryByTestId("case-row-actions-more")).toBeNull();
-    fireEvent.click(bare);
+    await screen.findByTestId("case-row-actions");
+    // 没有写位 ⇒ 行内圆形按钮一枚都没有（运行/编辑/复制/回收全不在），只剩 ⋯
+    expect(screen.queryByTestId("case-run")).toBeNull();
+    expect(screen.queryByTestId("case-edit")).toBeNull();
+    expect(screen.queryByTestId("case-copy")).toBeNull();
+    expect(screen.queryByTestId("case-del")).toBeNull();
+    expect(screen.queryByTestId("case-row-refs")).toBeNull();
+    await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-row-refs");
+    fireEvent.click(menuItem("case-row-refs") as HTMLElement);
     await waitFor(() => expect(refReqs()).toHaveLength(3)); // F-10：+ 缺陷轴
+    expect(reqs.some((r) => r.url.split("?")[0].endsWith("/delete"))).toBe(false);
   });
 
-  it("回收行菜单里没有「查看引用」，一条引用请求都不发", async () => {
+  it("回收行：行内只有 恢复/彻底删除，没有「查看引用」，一条引用请求都不发", async () => {
     mockApiCases({ normal: [apiCase("c1")], recycled: [apiCase("c9", { name: "旧用例" })] });
     render(<CaseList def={DEF} envId={null} perms={["*"]} />);
     await screen.findByTestId("case-row-actions");
     fireEvent.click(screen.getByTestId("case-recycled-toggle"));
-    await waitFor(() => expect(screen.getAllByTestId("case-row-actions").length).toBeGreaterThan(0));
-    // 回收行的菜单是 恢复 + 彻底删除：拿 case-purge 当「菜单真展开了」的同步点
-    await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-purge");
-    expect(lastMenu().textContent, "回收这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    // 回收行的行内动作是 恢复/彻底删除 两枚圆形按钮（MS trashOperators），不挂 ⋯ 菜单
+    await screen.findByTestId("case-restore");
+    expect(screen.getByTestId("case-purge")).toBeTruthy();
+    expect(screen.queryByTestId("case-row-actions-more")).toBeNull();
+    expect(document.body.textContent, "回收这一格冒出了查看引用").not.toContain("查看引用");
     expect(refReqs()).toHaveLength(0);
   });
 });
@@ -688,14 +697,16 @@ describe("functionalCases.tsx 行菜单「查看引用」", () => {
     expect(drawerHeader().textContent).toContain("用例c1");
   });
 
-  it("回收行（r.recycled）菜单里没有「查看引用」，一条引用请求都不发", async () => {
+  it("回收行（r.recycled）只有恢复/彻底删除文字按钮，没有「查看引用」，一条引用请求都不发", async () => {
     mockFc({ normal: [fcRow("c1")], recycled: [fcRow("c9", { recycled: true })] });
     render(<MemoryRouter><FunctionalCasesPage /></MemoryRouter>);
     await screen.findByTestId("fc-row-open");
     // 回收站入口：有模块管理权时左树那枚是唯一入口，否则工具栏那枚兜底（本站测试同款取法）
     fireEvent.click(recycledToggle("fc-recycled"));
-    await openMenu(() => screen.getAllByTestId("fc-row-actions-more"), "fc-purge");
-    expect(lastMenu().textContent, "回收这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    await screen.findByTestId("fc-purge");
+    expect(screen.getByTestId("fc-restore")).toBeTruthy();
+    expect(screen.queryByTestId("fc-row-refs")).toBeNull();
+    expect(screen.queryByTestId("fc-row-actions-more")).toBeNull();
     expect(refReqs()).toHaveLength(0);
   });
 });

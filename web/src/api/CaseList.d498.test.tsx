@@ -119,8 +119,14 @@ function createBodies(): Record<string, unknown>[] {
     .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
 }
 
-/** 行操作合并为「运行 + ⋯」：编辑在 ⋯ 里，先展开菜单再点。 */
+/** 行操作 = 行内圆形按钮（执行/编辑/复制/回收）+ ⋯（调试/转压测/查看引用/执行历史）：
+ *  编辑直接点行内按钮；调试在 ⋯ 里，先展开菜单再点。两条路都只走一次点击，不弱化行为断言。 */
 async function clickRowAction(testId: string): Promise<void> {
+  await screen.findByTestId("case-row");
+  if (screen.queryByTestId(testId)) {
+    fireEvent.click(screen.getByTestId(testId));
+    return;
+  }
   fireEvent.click((await screen.findAllByTestId("case-row-actions-more"))[0]);
   fireEvent.click(await screen.findByTestId(testId));
 }

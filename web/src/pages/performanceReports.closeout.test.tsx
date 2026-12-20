@@ -159,8 +159,8 @@ describe("0138 性能报告列表收尾", () => {
 
   it("同用例对比选择弹窗：列出同用例其它报告，选一份后进入两份对比", async () => {
     await renderPage();
-    fireEvent.click(screen.getAllByTestId("perf-report-row-actions-more")[0]);
-    fireEvent.click(await screen.findByTestId("perf-report-compare-same-row"));
+    // 2026-12-20 对位 MS 后「对比」是常驻橙色圆钮（每行一枚，取首行 r2），不再需要先展开 ⋯ 菜单。
+    fireEvent.click(screen.getAllByTestId("perf-report-compare-same-row")[0]);
     const picker = await screen.findByTestId("perf-same-report-table");
     // 列表倒序首行是 r2；当前行 r2 不在可选清单里，同用例的 r1 在。
     expect(within(picker).queryByTestId("perf-same-report-pick-r2")).toBeNull();

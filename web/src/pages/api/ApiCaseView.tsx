@@ -19,7 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
-import { ReloadOutlined } from "../../ui/icons";
+import { EditOutlined, ReloadOutlined } from "../../ui/icons";
 import AdminTable from "../../ui/AdminTable";
 import { SELECT_COL_WIDTH } from "../../ui/useRowSelect";
 import SelectScopeTitle from "../../ui/SelectScopeTitle";
@@ -213,15 +213,21 @@ export default function ApiCaseView() {
       render: (v: string | null) => v ?? "—" },
     { title: "更新时间", key: "upd", dataIndex: "updated_at", width: 120, defaultHidden: true,
       render: (v: string | null) => fmtTime(v) ?? "—" },
-    { title: "操作", key: "ops", width: 96, render: (_: unknown, r: CaseViewRow) => (
+    // 操作列对位 MeterSphere 用例列表 ApiCaseSimpleList.vue（operator-width 覆盖为 "190px"）。
+    // 本视图是跨接口平铺的只读投影，行内实有动作只有「打开用例」——对位 MS simpleOperators 的
+    // 编辑圆形按钮（点进用例编辑），不新造本视图没有的执行/复制/删除 handler。锚点沿用 apicase-row-open。
+    { title: "操作", key: "ops", width: 190, fixed: "right", render: (_: unknown, r: CaseViewRow) => (
       <RowActions testId={"apicase-row-" + r.id}
-        primary={{ label: "打开用例", testId: "apicase-row-open",
+        operators={[{
+          key: "open", label: "打开用例", icon: <EditOutlined />, tone: "primary" as const,
+          testId: "apicase-row-open",
           // 深链既有：#/api?def=<id>&tab=case（api.tsx L347 的 Ctrl+K 直达同款入口）。
           // L-4 补 `&case=`：这一页是跨接口平铺，人点的就是**这一条**用例，只带 def+tab
           // 等于把「哪一条」这段已知信息在路上扔掉，落地还得自己找。落点由
           // api/CaseList.tsx 的 useRowDeepLink 认行、标行、滚过去。
           onClick: () => nav("/api?def=" + encodeURIComponent(r.definition_id)
-            + "&tab=case&case=" + encodeURIComponent(r.id)) } } />
+            + "&tab=case&case=" + encodeURIComponent(r.id)),
+        }]} />
     ) },
   ];
   const shownCols = applyColumnPrefs(cols, colPref);

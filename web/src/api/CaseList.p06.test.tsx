@@ -65,9 +65,8 @@ function renderList(rows: CaseRow[]) {
   );
 }
 
-/** 行操作的编辑在 ⋯ 里（同 CaseList.d356.test.tsx:86）。 */
+/** 行内圆形「编辑」按钮（MS simpleOperators 的编辑图标）。 */
 async function openEditorFromRow(): Promise<void> {
-  fireEvent.click((await screen.findAllByTestId("case-row-actions-more"))[0]);
   fireEvent.click(await screen.findByTestId("case-edit"));
   await screen.findByTestId("case-modal");
 }

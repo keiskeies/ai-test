@@ -21,11 +21,14 @@ import {
   Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
   Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, UndoOutlined, MoreOutlined } from "../ui/icons";
+import {
+  CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
+  UndoOutlined,
+} from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
-import RowActions from "../ui/RowActions";
+import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, runEach } from "../shared/batchRun";
 // P0-1 导入导出：落盘与选文件复用 api/ImportWizard 的两件**通用**手法（不复制第二份，
@@ -795,50 +798,40 @@ function ElementsWorkbench() {
     });
   }
 
-  // 正常行的把手装配（规范 §3.1 + D677）：**先把「这位有没有」摊成一张清单，再决定画成
-  // 一个按钮还是「主操作 + ⋯」**。为什么不逐权限组合写分支（旧写法只有 update×delete
-  // 四格）：复制进来后是三位八格，逐格写必漏，而漏的那一格的表现是「有权限却看不见按钮」
-  // 或「两个按钮挤在行里」——正是 §3.1 与 product.contract 那条「动作列不铺一排按钮」
-  // 各自管住的东西。清单法让两条口径同时成立：≥2 个必合并，恰 1 个不套空菜单。
-  // 顺序按 §3.1 的「查看 → 修改 → 危险」：编辑（改）→ 复制（造）→ 回收（危险，置底）。
+  // 正常行的把手装配（对位 MeterSphere 列表操作列）：核心动作（编辑 / 复制 / 回收）画成
+  // 常驻圆形图标，低频的「历史」进 ⋯ 菜单。权限位逐个照旧：编辑=update、复制=create、
+  // 回收=delete、历史=read；无位不渲染（隐藏不是禁用）。
+  // 只有低频项没有核心动作时（如只读成员仅可见历史）沿用旧形态：裸按钮，不套空 ⋯。
   function normalRowOps(r: Row) {
-    type Item = { key: "edit" | "copy" | "del" | "logs"; label: string; testId: string;
-      danger?: boolean; onClick: () => void };
-    const items: Item[] = [
-      ...(canUpdate ? [{ key: "edit" as const, label: "编辑", testId: "ui-element-edit",
+    const ops: RowOperatorItem[] = [
+      ...(canUpdate ? [{ key: "edit", label: "编辑", icon: <EditOutlined />,
+        tone: "primary" as const, testId: "ui-element-edit",
         onClick: () => openEdit(r) }] : []),
-      ...(canRead ? [{ key: "logs" as const, label: "历史", testId: "ui-element-logs",
-        onClick: () => void openLogs(r) }] : []),
       // 复制走 canCreate（后端 ui_element_copy 的 ctx.require 就是这枚位）。挂 update 上
       // 会同时造出两种错位：有更新位的人看得见按钮、点了 403；有创建位的人看不见按钮。
-      ...(canCreate ? [{ key: "copy" as const, label: "复制", testId: "ui-element-copy",
+      ...(canCreate ? [{ key: "copy", label: "复制", icon: <CopyOutlined />,
+        tone: "primary" as const, testId: "ui-element-copy",
         onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); } }] : []),
-      ...(canDelete ? [{ key: "del" as const, label: "回收", testId: "ui-element-delete",
-        danger: true, onClick: () => removeOne(r) }] : []),
+      ...(canDelete ? [{ key: "del", label: "回收", icon: <DeleteOutlined />,
+        tone: "danger" as const, testId: "ui-element-delete",
+        onClick: () => removeOne(r) }] : []),
     ];
-    if (items.length === 0) return null;
-    if (items.length === 1) {
-      // 单动作列不套 ⋯（§3.1），也就不进 <Space>：动作列里一个 Space 装 ≥2 个按钮是本仓
-      // 明令的反模式，这里只可能有一个，包一层只会让以后加第二个时悄悄变成反模式。
+    const items: RowActionItem[] = [
+      ...(canRead ? [{ key: "logs", label: "历史", testId: "ui-element-logs",
+        onClick: () => void openLogs(r) }] : []),
+    ];
+    if (ops.length === 0 && items.length === 0) return null;
+    if (ops.length === 0 && items.length === 1) {
       const it = items[0];
       return (
-        <Button size="small" danger={it.danger} data-testid={it.testId}
+        <Button size="small" data-testid={it.testId}
           aria-label={it.label + "-" + r.name} onClick={it.onClick}>
           {it.label}
         </Button>
       );
     }
-    const [head, ...rest] = items;
     return (
-      <RowActions testId="ui-element-row-actions"
-        primary={{ label: head.label, testId: head.testId, onClick: head.onClick }}
-        items={rest.map((it, i) => ({
-          key: it.key, label: it.label, danger: it.danger, testId: it.testId,
-          onClick: it.onClick,
-          // 危险项前一条分隔线（菜单里从此有两组动作）。首项之外才画：菜单第一项
-          // 上面没有东西可分。
-          separatorBefore: it.danger || i > 0,
-        }))} />
+      <RowActions testId="ui-element-row-actions" operators={ops} items={items} />
     );
   }
 
@@ -912,38 +905,28 @@ function ElementsWorkbench() {
         {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
       </Typography.Text>) },
     ]),
-    // 行操作（规范 §3.1）：两个动作以上的行合并成「主操作 + ⋯」，危险项进菜单置底；
-    // 只有一个动作的行不套 ⋯（§3.1：单动作列保持原样），所以这里逐行按权限数动作。
+    // 行操作（对位 MeterSphere 列表操作列）：操作列宽 150、固定右；正常行核心动作画成
+    // 圆形图标（编辑/复制/回收），历史进 ⋯；回收行只给恢复 + 彻底删除两枚圆形图标。
     // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
     // 绝不落到正常行上；回收行也不给正常视图的回收入口。权限位不动。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-      r.status === "recycled"
-        ? (canUpdate && canDelete ? (
-          <RowActions testId="ui-element-row-actions"
-            primary={{ label: "恢复", testId: "ui-element-restore",
-              onClick: () => void restoreOne(r) }}
-            items={[{ key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
-              testId: "ui-element-purge",
-              onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); } }]} />
-        ) : (
-          <Space size={4}>
-            {canUpdate && (
-              <Button size="small" icon={<UndoOutlined />} data-testid="ui-element-restore"
-                onClick={() => void restoreOne(r)}>恢复</Button>
-            )}
-            {canDelete && (
-              <Button size="small" danger data-testid="ui-element-purge"
-                onClick={() => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); }}>
-                彻底删除
-              </Button>
-            )}
-          </Space>
-        ))
-        // D677：正常行最多三个把手（编辑 / 复制 / 回收），逐行走 normalRowOps（见该函数）。
-        // 回收行不进这一支（上面那支按 r.status 判）：后端对回收态源直接 404——回收站是
-        // 「已经决定不要」的暂存区，从那里复制等于绕开恢复那条路的重名检查，摆个必失败的按钮是骗人。
-        : normalRowOps(r)
-    ) },
+    { title: "操作", key: "rowactions", width: 150, fixed: "right", render: (_, r) => {
+      if (r.status === "recycled") {
+        if (!(canUpdate || canDelete)) return null;
+        const ops: RowOperatorItem[] = [
+          ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
+            tone: "primary" as const, testId: "ui-element-restore",
+            onClick: () => void restoreOne(r) }] : []),
+          ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
+            tone: "danger" as const, testId: "ui-element-purge",
+            onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); } }] : []),
+        ];
+        return <RowActions testId="ui-element-row-actions" operators={ops} />;
+      }
+      // D677：正常行核心动作（编辑 / 复制 / 回收）走 normalRowOps（见该函数）。
+      // 回收行不进这一支（上面那支按 r.status 判）：后端对回收态源直接 404——回收站是
+      // 「已经决定不要」的暂存区，从那里复制等于绕开恢复那条路的重名检查，摆个必失败的按钮是骗人。
+      return normalRowOps(r);
+    } },
   ];
   const cols = applyColumnPrefs(colsBase, colPref);
 

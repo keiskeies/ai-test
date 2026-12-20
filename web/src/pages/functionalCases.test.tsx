@@ -362,7 +362,7 @@ async function openMore(): Promise<void> {
   await waitFor(() => expect(screen.getByTestId("fc-stats")).toBeTruthy());
 }
 
-/** 行操作合并为「详情 + ⋯」：次要动作要先展开菜单再点。 */
+/** 行内次要动作（查看引用/编辑）仍在 ⋯ 菜单里：先展开再点。 */
 async function openRowMenu(index = 0): Promise<void> {
   fireEvent.click(screen.getAllByTestId("fc-row-actions-more")[index]);
   await waitFor(() => expect(screen.getByTestId("fc-edit")).toBeTruthy());
@@ -426,7 +426,6 @@ describe("功能用例列表", () => {
   it("删除：POST + body", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    await openRowMenu(0);
     fireEvent.click(screen.getAllByTestId("fc-del")[0]);
     const ok = await screen.findByRole("button", { name: "放入回收站" });
     fireEvent.click(ok);
@@ -574,6 +573,9 @@ describe("功能用例列表", () => {
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     expect(screen.queryByTestId("fc-new")).toBeNull();
     expect(screen.queryByTestId("fc-del")).toBeNull();
+    // 编辑在 ⋯ 菜单里：展开后（查看引用仍可见）确认编辑项也没有
+    fireEvent.click(screen.getAllByTestId("fc-row-actions-more")[0]);
+    await waitFor(() => expect(screen.getByTestId("fc-row-refs")).toBeTruthy());
     expect(screen.queryByTestId("fc-edit")).toBeNull();
   });
 
@@ -1078,11 +1080,10 @@ describe("D233 批量复制", () => {
 
 // ── D550：功能用例行内「复制」──────────────────────────────────────────────
 describe("D550 行内复制", () => {
-  it("行 ⋮ 菜单有「复制」：点它弹出单条复制框，提交 body 只带这一条 id", async () => {
+  it("行内文字操作有「复制」：点它弹出单条复制框，提交 body 只带这一条 id", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    await openRowMenu(0);
-    fireEvent.click(screen.getByTestId("fc-row-copy"));
+    fireEvent.click(screen.getAllByTestId("fc-row-copy")[0]);
     await waitFor(() => expect(screen.getByText("复制「登录成功」")).toBeTruthy());
     const modal = screen.getByText("复制「登录成功」").closest(".ant-modal") as HTMLElement;
     fireEvent.click(within(modal).getByRole("button", { name: /复\s*制/ }));
@@ -1094,10 +1095,11 @@ describe("D550 行内复制", () => {
     expect(await screen.findByText("已复制 1 条")).toBeTruthy();
   });
 
-  it("READONLY：行 ⋮ 菜单没有「复制」", async () => {
+  it("READONLY：行内与 ⋮ 菜单都没有「复制」", async () => {
     useAuth.setState({ project: READONLY });
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("fc-row-copy")).toBeNull();
     // READONLY 下没有编辑项，不能用 openRowMenu（它等 fc-edit）；直接点 ⋯ 再查菜单。
     fireEvent.click(screen.getAllByTestId("fc-row-actions-more")[0]);
     await waitFor(() => expect(screen.getByTestId("fc-row-refs")).toBeTruthy());

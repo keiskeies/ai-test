@@ -2160,9 +2160,10 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     await waitFor(() =>
       expect(screen.getByTestId("scene-recycled-by").textContent).toContain("王小回收"));
     expect(screen.getByTestId("scene-recycled-at").textContent).toContain("2026-11-01 10:34");
-    await openSceneRowMenu();
+    // 回收站行的恢复/彻底删除是行内圆形按钮（对位 MS trashOperators），不再收进 ⋯
     expect(screen.getByTestId("scene-restore")).not.toBeNull();
     expect(screen.getByTestId("scene-purge")).not.toBeNull();
+    expect(screen.queryByTestId("scene-row-actions-more")).toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
   });
 
@@ -2180,16 +2181,18 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
         updated_by: "u9", updated_by_name: "最后编辑的老李" }),
     ], next_cursor: null }));
     await waitFor(() => expect(screen.getByTestId("scene-recycled-by").textContent).toContain("王小回收"));
-    await openSceneRowMenu(rowTr("s-real"));
-    const menu1 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")].pop() as HTMLElement;
-    expect(within(menu1).getByTestId("scene-purge")).not.toBeNull();
+    // 回收行：恢复/彻底删除是行内圆形按钮，行尾没有 ⋯ 菜单
+    expect(within(rowTr("s-real")).getByTestId("scene-restore")).not.toBeNull();
+    expect(within(rowTr("s-real")).getByTestId("scene-purge")).not.toBeNull();
+    expect(within(rowTr("s-real")).queryByTestId("scene-row-actions-more")).toBeNull();
     await openSceneRowMenu(rowTr("s-mixed"));
     const menu2 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")].pop() as HTMLElement;
-    // 活行那一格：既没有删除人单元格，也不许长彻底删除/恢复
+    // 活行那一格：既没有删除人单元格，也不许长彻底删除/恢复；回收在行内圆形按钮位，不在 ⋯ 里
     expect(within(rowTr("s-mixed")).queryByTestId("scene-recycled-by")).toBeNull();
-    expect(within(menu2).queryByTestId("scene-purge")).toBeNull();
-    expect(within(menu2).queryByTestId("scene-restore")).toBeNull();
-    expect(within(menu2).getByTestId("scene-delete")).not.toBeNull();
+    expect(within(rowTr("s-mixed")).queryByTestId("scene-purge")).toBeNull();
+    expect(within(rowTr("s-mixed")).queryByTestId("scene-restore")).toBeNull();
+    expect(within(rowTr("s-mixed")).getByTestId("scene-delete")).not.toBeNull();
+    expect(within(menu2).queryByTestId("scene-delete")).toBeNull();
     expect(within(rowTr("s-mixed")).getByText("混进来的活行")).not.toBeNull();
   });
 

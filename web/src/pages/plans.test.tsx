@@ -283,9 +283,9 @@ async function renderSettled(): Promise<void> {
   expect(listReqs()).toHaveLength(1);
 }
 
-/** 行操作合并为「打开 + ⋯」（2026-12-03 §3）：编辑/复制/归档/删除都在展开菜单里，
- *  点之前先打开那一行的菜单。菜单项 testid 嵌了行 id，所以靶子写全 = 顺带钉住
- *  「展开的是这一行的菜单」而不是别条残留的浮层。 */
+/** 行操作：2026-12-20 对位 MeterSphere 计划列表后，常驻圆钮（执行/编辑/复制/删除）直接点，
+ *  ⋯ 里只剩定时任务/归档；下面打开的菜单只用于断言菜单项。菜单项 testid 嵌了行 id，靶子写全
+ *  = 顺带钉住「展开的是这一行的菜单」而不是别条残留的浮层。 */
 async function openRowMenu(index: number, testId: string): Promise<void> {
   const handles = await screen.findAllByTestId("plans-row-actions-more");
   fireEvent.click(handles[index]);
@@ -340,30 +340,35 @@ describe("权限门", () => {
     // 四个写动作现在住在 ⋯ 里：RowActions 在 items 为空时连展开把手都不渲染，所以这里
     // 钉把手缺席——否则「菜单压根没展开」会让下面四条 null 变成恒真（测不到权限门）。
     expect(screen.queryByTestId("plans-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("plans-run-p1")).toBeNull();
     expect(screen.queryByTestId("plans-edit-p1")).toBeNull();
     expect(screen.queryByTestId("plans-copy-p1")).toBeNull(); // D208：复制与新建同门（:create）
     expect(screen.queryByTestId("plans-archive-p1")).toBeNull(); // :manage 缺位 → 不渲染（非禁用）
     expect(screen.queryByTestId("plans-remove-p1")).toBeNull();
-    // 正对照：不是整块操作列没了——读动作「打开」仍在，写钮的缺席由权限而非渲染缺失造成。
+    // 正对照：不是整块操作列/入口没了——只读的「打开」锚点仍在，写钮的缺席由权限而非渲染缺失造成。
     expect(screen.getByTestId("plans-open-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-table")).not.toBeNull();
   });
 
-  it("持 * 的人：新建/编辑/归档/删除都在；**已归档行没有归档把手**（终态不摆假门）", async () => {
+  it("持 * 的人：新建/执行/编辑/复制/删除圆形都在；定时任务/归档在 ⋯；已归档行执行/编辑置灰且无归档把手", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(shownPlanRows()).toEqual(["p1", "p2"]));
     expect(screen.getByTestId("plans-create")).not.toBeNull();
-    // 主操作常驻（不折叠），四个次要动作在 ⋯ 里按 修改 → 危险 排；先展开 p1 的菜单再断在场。
+    // 2026-12-20 对位 MS：执行/编辑/复制/删除为常驻圆形图标；打开锚点在计划名链接上。
     expect(screen.getByTestId("plans-open-p1")).not.toBeNull();
-    await openRowMenu(0, "plans-edit-p1");
+    expect(screen.getByTestId("plans-run-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-edit-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-copy-p1")).not.toBeNull(); // D208
-    expect(screen.getByTestId("plans-archive-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-remove-p1")).not.toBeNull();
-    // p2 已归档：归档项不进菜单（后端对已归档再归档 409——点了必失败的把手就是假门），
-    // 但删除照在（归档 ≠ 只读，后端 DELETE 不拦归档件）。
-    await openRowMenu(1, "plans-remove-p2");
+    await openRowMenu(0, "plans-archive-p1");
+    expect(screen.getByTestId("plans-schedule-p1")).not.toBeNull();
+    expect(screen.getByTestId("plans-archive-p1")).not.toBeNull();
+    // p2 已归档：执行/编辑置灰（MS 规则），归档项不进菜单（后端对已归档再归档 409），
+    // 复制/删除照在（归档 ≠ 只读，后端 DELETE 不拦归档件）。
+    expect(screen.getByTestId("plans-run-p2").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("plans-edit-p2").hasAttribute("disabled")).toBe(true);
+    await openRowMenu(1, "plans-schedule-p2");
     expect(screen.queryByTestId("plans-archive-p2")).toBeNull();
     expect(screen.getByTestId("plans-remove-p2")).not.toBeNull();
   });
@@ -373,7 +378,6 @@ describe("D208 复制计划", () => {
   it("点击复制发 POST /plans/{id}/copy（body 只有 project_id）、回显后端生成的名并重取列表", async () => {
     mockBackend();
     await renderSettled();
-    await openRowMenu(0, "plans-copy-p1");
     fireEvent.click(screen.getByTestId("plans-copy-p1"));
     await waitFor(() => expect(
       calls.filter((c) => c.method === "POST" && c.url.includes("/plans/p1/copy"))).toHaveLength(1));
@@ -445,6 +449,20 @@ describe("D689 批量执行 / 归档 / 移动计划", () => {
     for (const c of ex) expect(c.body).toEqual({ project_id: "p1", plan_id: c.url.match(/\/plans\/([^/]+)\/execute$/)?.[1] });
     // 投出汇总上屏（2 个计划各投出 1 = 2 个对象）
     expect(await screen.findByText(/已投出 2 个对象/)).not.toBeNull();
+  });
+
+  it("单行执行：点常驻「执行」发 POST /plans/{id}/execute（body project_id+plan_id）；已归档行置灰不发", async () => {
+    mockBackend();
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plans-run-p1"));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST"
+      && c.url.match(/\/plans\/p1\/execute$/))).toHaveLength(1));
+    const ex = calls.find((c) => c.method === "POST" && c.url.match(/\/plans\/p1\/execute$/))!;
+    expect(ex.body).toEqual({ project_id: "p1", plan_id: "p1" });
+    // 已归档行：按钮置灰，点了不投
+    fireEvent.click(screen.getByTestId("plans-run-p2"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.some((c) => c.url.match(/\/plans\/p2\/execute$/))).toBe(false);
   });
 
   it("批量归档：只对未归档行发起 POST /plans/{id}/archive（已归档行前端挡下）", async () => {
@@ -728,8 +746,7 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
   it("编辑：预填原样回传——PATCH body 逐字段 {project_id,name,description}（回填断了会把描述静默洗没）", async () => {
     mockBackend();
     renderPage();
-    await openRowMenu(0, "plans-edit-p1");
-    fireEvent.click(screen.getByTestId("plans-edit-p1"));
+    fireEvent.click(await screen.findByTestId("plans-edit-p1"));
     const nameEl = await screen.findByTestId("plan-field-name");
     // 正对照：回填真的发生（值来自行数据），否则「保存洗掉描述」的变异在这先红
     expect((nameEl as HTMLInputElement).value).toBe("结算回归");
@@ -765,9 +782,8 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
         account: "lisi", name: "李四" }],
     });
     renderPage();
-    await openRowMenu(0, "plans-edit-p1");
     // 列表列：阶段/责任人来自行数据，未填的两个时刻画「—」
-    expect(screen.getByTestId("plans-stage").textContent).toBe("系统测试");
+    expect((await screen.findByTestId("plans-stage")).textContent).toBe("系统测试");
     expect(screen.getByTestId("plans-owner").textContent).toBe("李四");
     expect(screen.getAllByTestId("plans-actual-start").map((n) => n.textContent)).toEqual(["—"]);
     // 编辑：预填回行值；清空阶段再保存
@@ -834,8 +850,7 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
       fixedTotal: 1,
     });
     renderPage();
-    await openRowMenu(0, "plans-edit-p1");
-    fireEvent.click(screen.getByTestId("plans-edit-p1"));
+    fireEvent.click(await screen.findByTestId("plans-edit-p1"));
     const group = await screen.findByTestId("plan-field-notify-event");
     const radios = Array.from(group.querySelectorAll("input[type=radio]")) as HTMLInputElement[];
     expect(radios.find((r) => r.checked)?.value).toBe("always"); // 回填自行数据
@@ -885,8 +900,7 @@ describe("归档 / 删除（终态与级联都是后端口径，按钮只按权�
   it("删除：DELETE 带 JSON body {project_id}（后端从 body 读）；行下桌", async () => {
     mockBackend();
     renderPage();
-    await openRowMenu(0, "plans-remove-p1");
-    fireEvent.click(screen.getByTestId("plans-remove-p1"));
+    fireEvent.click(await screen.findByTestId("plans-remove-p1"));
     fireEvent.click(await screen.findByTestId("plans-delete-ok"));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/plans/p1"))).toBe(true));
     const c = calls.find((x) => x.method === "DELETE")!;
@@ -1137,7 +1151,6 @@ describe("D285 计划标签", () => {
   it("编辑预填标签并整单回传 → PATCH body.tags 是完整数组", async () => {
     mockBackend({ fixedItems: [plan("p1", { tags: ["旧标签"] })], fixedTotal: 1 });
     await renderSettled();
-    await openRowMenu(0, "plans-edit-p1");
     fireEvent.click(screen.getByTestId("plans-edit-p1"));
     await screen.findByTestId("plan-field-tags");
     expect(screen.getByTestId("plan-field-tags").textContent).toContain("旧标签");
