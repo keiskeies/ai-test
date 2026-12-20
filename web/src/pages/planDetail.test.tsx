@@ -1408,7 +1408,8 @@ describe("D210 报告改名 / 删除", () => {
     mockBackend();
     await renderSettled();
     const before = gets("/plans/p1/reports").length;
-    await openPlanRowMenu("r1", "plan-report-remove-r1");
+    // 2026-12-20 对位 MS TestPlanReportList：删除是行内常驻 danger 圆钮，不必先开 ⋯。
+    await waitFor(() => expect(screen.getByTestId("plan-report-remove-r1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("plan-report-remove-r1"));
     const modal = await waitFor(() => {
       const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
@@ -1425,11 +1426,13 @@ describe("D210 报告改名 / 删除", () => {
     await waitFor(() => expect(gets("/plans/p1/reports").length).toBeGreaterThan(before));
   });
 
-  it("缺 :update/:delete 位（READONLY 只有 *:read）→ 两个钮都不渲染，不演禁用假门", async () => {
+  it("缺 :update/:delete 位（READONLY 只有 *:read）→ 整列不出现，不演禁用假门", async () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("plan-report-row-r1")).not.toBeNull()); // 读门在，报告照看
+    expect(screen.queryByTestId("plan-report-row-actions")).toBeNull();
+    expect(screen.queryByTestId("plan-report-open-r1")).toBeNull();
     expect(screen.queryByTestId("plan-report-rename-r1")).toBeNull();
     expect(screen.queryByTestId("plan-report-remove-r1")).toBeNull();
   });

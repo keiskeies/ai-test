@@ -471,35 +471,36 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
   });
 });
 
-// ── 2026-12-03 交互规范 §3：行操作两目标 ──────────────────────────────────────
-// P1-5（裁定 D）起报告页有了行内写面：重命名 + 移除（=hidden 投影）。所以操作列
-// 变成「打开 + ⋯」两目标——主操作仍是「打开」，两个写动作收进 ⋯（危险项置底）。
-// 真正的不变量换了：**没有 api:run:update 时整块 ⋯ 不渲染**（无权限的按钮不渲染，
-// 不是置灰），所以这一对测试各钉一头。
-describe("行操作列（打开 + ⋯）", () => {
-  it("每行一枚「打开」+ ⋯ 里的重命名/移除（有 api:run:update 时）", async () => {
+// ── 2026-12-03 交互规范 §3：行操作两目标 + 2026-12-20 对位 MeterSphere ─────────
+// P1-5（裁定 D）起报告页有了行内写面：重命名 + 移除（=hidden 投影）。
+// 2026-12-20 对位 MeterSphere ApiReportList（width 150）：详情与移除是行内常驻圆形
+// （primary / danger），重命名仍在 ⋯ 菜单里。真正的不变量没变：**没有 api:run:update
+// 时移除圆钮与 ⋯ 里的重命名都不渲染**（无权限的按钮不渲染，不是置灰），所以这一对测试各钉一头。
+describe("行操作列（详情 + 移除圆钮 + ⋯ 重命名）", () => {
+  it("每行「详情」「移除」两枚圆钮 + ⋯ 里的重命名（有 api:run:update 时）", async () => {
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
     // 行本身没有 Router 上下文也能导航：这里只钉钮在位与数量（点行的那条腿在
     // reports.filters.test.tsx「点场景名链接」里钉）。
     expect(screen.getAllByTestId("reports-row-open")).toHaveLength(2);
+    // 移除是对位 MS 后的常驻 danger 圆钮：不开 ⋯ 就在 DOM 里。
+    expect(screen.getByTestId("reports-row-hide-r1")).toBeTruthy();
     // 本项目 PROJECT.my_perms=["*"] ⇒ 持 api:run:update ⇒ ⋯ 在位，每行一枚。
     expect(screen.getAllByTestId("reports-row-actions-more")).toHaveLength(2);
-    // 两个写锚点住在 ⋯ 的弹层里（RowActions 的 Dropdown 是按需挂载），所以先开再找：
+    // 重命名住在 ⋯ 的弹层里（RowActions 的 Dropdown 是按需挂载），所以先开再找：
     // 不开弹层就 queryAll 恒 0，那是「没开」不是「没有」。
     fireEvent.click(screen.getAllByTestId("reports-row-actions-more")[0]);
     await waitFor(() => expect(screen.getByTestId("reports-row-rename-r1")).toBeTruthy());
-    expect(screen.getByTestId("reports-row-hide-r1")).toBeTruthy();
   });
 
-  it("没有 api:run:update 时重命名/移除整块不渲染（无权限不摆禁用按钮）", async () => {
+  it("没有 api:run:update 时移除圆钮与重命名整块不渲染（无权限不摆禁用按钮）", async () => {
     // 显式拒位：my_perms 给空表会**回落到角色兜底表**（patternsForProject 的空表兜底，
     // 见 auth/perms.ts:48），PROJECT_ADMIN 兜底是 ["*"] —— 那等于还持 api:run:update。
     // 要真判「没这个位」，得像后端 matchPerm 的拒绝优先那样显式写 -api:run:update。
     useAuth.setState({ project: { ...PROJECT, my_perms: ["*:read", "-api:run:update"] } });
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
-    // 主操作照旧在（读得到的行仍打开得了），但 ⋯ 与两个写锚点一个都不该出现。
+    // 详情圆钮照旧在（读得到的行仍打开得了），但 ⋯、重命名与移除圆钮一个都不该出现。
     expect(screen.getAllByTestId("reports-row-open")).toHaveLength(2);
     expect(screen.queryAllByTestId("reports-row-actions-more")).toHaveLength(0);
     expect(screen.queryAllByTestId(/^reports-row-rename-/)).toHaveLength(0);
@@ -539,7 +540,7 @@ describe("P1-5 报告重命名 / 移除（写面）", () => {
     }) as unknown as typeof fetch;
   }
 
-  /** 开某一行的 ⋯ 并点中目标项（菜单项按需挂载，不开弹层就找不到）。 */
+  /** 开某一行的 ⋯ 并等菜单项出现（仅用于仍住在菜单里的项：重命名）。 */
   async function openRowAction(rowId: string, itemTestId: string): Promise<void> {
     const more = screen.getAllByTestId("reports-row-actions-more")
       .find((el) => el.closest("tr")?.getAttribute("data-row-key") === rowId);
@@ -594,7 +595,8 @@ describe("P1-5 报告重命名 / 移除（写面）", () => {
     }) as unknown as typeof fetch;
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
-    await openRowAction("r1", "reports-row-hide-r1");
+    // 移除已对位成常驻 danger 圆钮：直接点，不必先开 ⋯。
+    await waitFor(() => expect(screen.getByTestId("reports-row-hide-r1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("reports-row-hide-r1"));
     const modal = await waitFor(() => {
       const m = confirmModal("从报告列表移除");

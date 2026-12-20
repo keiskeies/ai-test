@@ -16,6 +16,8 @@ import { PLAN_DISPLAY, TRIGGERS } from "../../shared/runVocab";
 import { ListPager } from "../../shared/listPagination";
 import SectionCard from "../../ui/SectionCard";
 import RowActions from "../../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../../ui/RowActions";
+import { DeleteOutlined, FileTextOutlined } from "../../ui/icons";
 import EmptyState from "../../ui/EmptyState";
 import { bindReportColumns } from "../../ui/reportColumns";
 import { PassRing } from "../reports";
@@ -152,23 +154,28 @@ export default function ReportsTab({
       // D210：操作列只在有 update/delete 其一时出现（两个都缺 = 整列不渲染，不摆空白列）。
       // 模板正是按「renderActions 给了没给」决定出不出这一列（`reportColumns.tsx` 的 ops 分支：
       // 空操作列是一条 96px 的白柱），所以这里不给 renderActions 就是整列消失，行为与今天一致。
-      // 出现时按规范 §3.1 合并成「详情 + ⋯」：详情 = 名称列那条链接的行内替身（同一条路由，
-      // 不新开接口），改名/删除都收进 ⋯，删除作为不可逆项置底加分隔线。
-      ...(canReportUpdate || canReportDelete ? { renderActions: (r: PlanReportListRow) => (
-        <RowActions testId="plan-report-row-actions"
-          primary={{ label: "详情", testId: "plan-report-open-" + r.id,
-            onClick: () => nav("/plan-reports/" + r.id) }}
-          items={[
-            ...(canReportUpdate ? [{
-              key: "rename", label: "重命名", testId: "plan-report-rename-" + r.id,
-              onClick: () => renameReport(r),
-            }] : []),
-            ...(canReportDelete ? [{
-              key: "del", label: "删除", danger: true, separatorBefore: true,
-              testId: "plan-report-remove-" + r.id, onClick: () => removeReport(r),
-            }] : []),
-          ]} />
-      ) } : {}),
+      // 2026-12-20：按 MS TestPlanReportList 对位（width 110、列头「操作」）：详情（primary 圆形，
+      // 保留 plan-report-open-<id>）与删除（danger 圆形，保留 plan-report-remove-<id>，
+      // 仅 canReportDelete）常驻；重命名（plan-report-rename-<id>，仅 canReportUpdate）留在 ⋯。
+      actionsWidth: 110,
+      actionsTitle: "操作",
+      ...(canReportUpdate || canReportDelete ? { renderActions: (r: PlanReportListRow) => {
+        const ops: RowOperatorItem[] = [
+          {
+            key: "open", label: "详情", icon: <FileTextOutlined />, tone: "primary" as const,
+            testId: "plan-report-open-" + r.id, onClick: () => nav("/plan-reports/" + r.id),
+          },
+          ...(canReportDelete ? [{
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "plan-report-remove-" + r.id, onClick: () => removeReport(r),
+          }] : []),
+        ];
+        const items: RowActionItem[] = canReportUpdate ? [{
+          key: "rename", label: "重命名", testId: "plan-report-rename-" + r.id,
+          onClick: () => renameReport(r),
+        }] : [];
+        return <RowActions testId="plan-report-row-actions" operators={ops} items={items} />;
+      } } : {}),
     },
     // 后端行 → 模板的槽：只搬字段、不做算术。这一站没有触发方式、也没有耗时轴
     //（`AXES.plan`：两者整列不出现），所以两槽不填。

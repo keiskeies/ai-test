@@ -133,12 +133,6 @@ function renderPage(): void {
   render(<MemoryRouter><PublicCasesPage /></MemoryRouter>);
 }
 
-/** 行操作合并为「详情 + ⋯」：删除要先展开菜单才在 DOM 里（2026-12-03 §3）。 */
-async function openRowMenu(index = 0): Promise<void> {
-  fireEvent.click(screen.getAllByTestId("publicCases-row-actions-more")[index]);
-  await waitFor(() => expect(screen.getByTestId("pc-delete-lib1")).toBeTruthy());
-}
-
 /** AntD Select 认 mouseDown；点外层 wrapper 不会展开浮层（与 api.test.tsx 同款）。 */
 async function pickOption(testid: string, text: string): Promise<void> {
   const sel = screen.getByTestId(testid).querySelector(".ant-select-selector") as HTMLElement;
@@ -165,16 +159,16 @@ describe("公共用例库列表", () => {
     expect(screen.getByText("2026-11-23 10:00")).toBeTruthy();
     expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
     expect(screen.getByTestId("pc-detail-lib1")).toBeTruthy();
-    // 删除不再常驻行内：lib1（can_write）有 ⋯，lib2（非归属方）只有一个动作 → 不画 ⋯
+    // 对位 MS 圆形操作列：详情/删除常驻行内；删除只给库归属方（lib2 非归属方无删除）。
     expect(screen.getAllByTestId("publicCases-row-actions")).toHaveLength(2);
-    expect(screen.queryByTestId("pc-delete-lib1")).toBeNull();
-    expect(screen.getAllByTestId("publicCases-row-actions-more")).toHaveLength(1);
+    expect(screen.getByTestId("pc-delete-lib1")).toBeTruthy();
+    expect(screen.queryByTestId("pc-delete-lib2")).toBeNull();
+    expect(screen.queryAllByTestId("publicCases-row-actions-more")).toHaveLength(0);
   });
 
-  it("⋯ 里才有删除：展开 lib1 的行菜单，lib2 全程没有这一项", async () => {
+  it("删除圆形图标常驻行内：lib1 有，lib2 全程没有", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
-    await openRowMenu();
     expect(screen.getByTestId("pc-delete-lib1")).toBeTruthy();
     expect(screen.queryByTestId("pc-delete-lib2")).toBeNull();
   });
@@ -194,7 +188,6 @@ describe("公共用例库列表", () => {
   it("P0-7 点删除先弹确认：未确认前一条 DELETE 都不许发；取消后依然零请求", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
-    await openRowMenu();
     fireEvent.click(screen.getByTestId("pc-delete-lib1"));
     await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
     // 口径钉子：确认窗已出现，但请求一条都没发（弹窗在≠没删除，只有 fetch 计数作数）。
@@ -215,7 +208,6 @@ describe("公共用例库列表", () => {
   it("P0-7 确认删除：确认键是红色危险钮，点它才发 DELETE /public-libraries/lib1", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
-    await openRowMenu();
     fireEvent.click(screen.getByTestId("pc-delete-lib1"));
     await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
     const ok = Array.from(document.querySelectorAll<HTMLButtonElement>(".ant-modal-confirm-btns button"))
@@ -372,22 +364,19 @@ describe("库快照就地编辑与移除（缺口④）", () => {
     await waitFor(() => expect(screen.getByTestId("pc-drawer")).toBeTruthy());
   }
 
-  it("行操作合并：复制是主操作，编辑/移除收进 ⋯，危险置底", async () => {
+  it("对位 MS：复制/编辑是行内文字按钮，移除收进 ⋯（危险项）", async () => {
     await openLib1();
     await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
-    // ⋯ 里才有编辑 / 移除（不常驻行内）。
-    expect(screen.queryByTestId("pc-edit-i1")).toBeNull();
+    // 复制与编辑常驻行内文字按钮；移除仍在 ⋯ 里（未展开不在 DOM）。
+    expect(screen.getByTestId("pc-edit-i1")).toBeTruthy();
     expect(screen.queryByTestId("pc-remove-i1")).toBeNull();
     fireEvent.click(screen.getByTestId("pc-item-ops-i1-more"));
-    await waitFor(() => expect(screen.getByTestId("pc-edit-i1")).toBeTruthy());
-    expect(screen.getByTestId("pc-remove-i1")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("pc-remove-i1")).toBeTruthy());
   });
 
   it("点编辑打开弹窗并预填当前行；保存发 PATCH，body 带 item_id 与全部字段", async () => {
     await openLib1();
     await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("pc-item-ops-i1-more"));
-    await waitFor(() => expect(screen.getByTestId("pc-edit-i1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("pc-edit-i1"));
     await waitFor(() => expect(screen.getByTestId("pc-edit-name")).toBeTruthy());
     // 预填：名称来自被编辑行。

@@ -365,22 +365,25 @@ describe("文件管理", () => {
     expect(screen.getByTestId("file-upload")).toBeTruthy();
   });
 
-  it("行操作合并：下载直出，编辑/删除收在 ⋯ 里", async () => {
+  it("行操作对位 MS：详情/下载/删除是常驻圆形图标，编辑/版本历史/用例引用收在 ⋯ 里", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("files-detail")).toBeTruthy();
     expect(screen.getByTestId("files-download")).toBeTruthy();
-    // 菜单未展开时次要动作不在 DOM 里——这就是「每行只剩两个点击目标」的判据。
+    expect(screen.getByTestId("files-delete")).toBeTruthy();
+    // 菜单未展开时次要动作不在 DOM 里——编辑/只读抽屉入口仍收在 ⋯。
     expect(screen.queryByTestId("files-edit")).toBeNull();
-    expect(screen.queryByTestId("files-delete")).toBeNull();
+    expect(screen.queryByTestId("files-versions")).toBeNull();
     await openRowMenu();
     fireEvent.click(screen.getByTestId("files-edit"));
     expect(await screen.findByTestId("file-save")).toBeTruthy();
   });
 
-  it("READONLY：行操作有下载 + ⋯（版本历史/用例引用是只读入口），但无编辑/删除/上传新版本", async () => {
+  it("READONLY：行操作有详情/下载 + ⋯（版本历史/用例引用是只读入口），但无编辑/删除/上传新版本", async () => {
     useAuth.setState({ project: READONLY });
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("files-detail")).toBeTruthy();
     expect(screen.getByTestId("files-download")).toBeTruthy();
     // D639：版本历史/用例引用是只读入口，READONLY 也看得见（⋯ 菜单因此存在）；
     // 但写入口（编辑/删除/上传新版本）一枚都不渲染。

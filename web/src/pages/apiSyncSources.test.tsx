@@ -110,12 +110,6 @@ function shownRows(): string[] {
     .map((n) => (n.getAttribute("data-testid") ?? "").replace("sync-src-result-", ""));
 }
 
-async function openRowMenu(id: string): Promise<void> {
-  const i = shownRows().indexOf(id);
-  fireEvent.click(screen.getAllByTestId("sync-src-row-actions-more")[i]);
-  await waitFor(() => expect(screen.getByTestId("sync-src-edit-" + id)).not.toBeNull());
-}
-
 /** 打开 .ant-select（testid 挂外层）并点一个选项；选项只在最后一个可见下拉里找。 */
 async function pickOption(selTestid: string, label: string): Promise<void> {
   fireEvent.mouseDown(screen.getByTestId(selTestid).querySelector(".ant-select-selector")!);
@@ -273,8 +267,7 @@ describe("立即同步（真发网络，成败都原话上屏）", () => {
 
 describe("删除（二确不可越过）", () => {
   async function openDeleteConfirm(): Promise<void> {
-    await waitFor(() => expect(screen.getByTestId("sync-src-result-s1")).not.toBeNull());
-    await openRowMenu("s1");
+    await waitFor(() => expect(screen.getByTestId("sync-src-remove-s1")).not.toBeNull());
     fireEvent.click(screen.getByTestId("sync-src-remove-s1"));
     await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
   }
@@ -333,7 +326,6 @@ describe("新建 / 编辑（body 逐字段 = 后端入参模型）", () => {
     mockBackend();
     render(<MemoryRouter><ApiSyncSourcesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("sync-src-result-s1")).not.toBeNull());
-    await openRowMenu("s1");
     fireEvent.click(screen.getByTestId("sync-src-edit-s1"));
     await waitFor(() => expect(screen.getByTestId("sync-src-field-url")).not.toBeNull());
     // 回显 = 行现值；模块下拉显示树里的名字

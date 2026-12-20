@@ -5,12 +5,13 @@
 // 诚实条款（P1-5 裁定 D）：「移除」= 从报告列表隐藏的投影（run_record 置 hidden，执行记录
 // 本体永不物理删，§14 审计事实）；「重命名」= 只加 title 列（run 记录不可变，快照名仍在）。
 // 存储位 run_record.title/hidden（迁移 0113）+ 写面 PATCH /reports/{run_id}（execution 域
-// report_update，perm=api:run:update）。无 api:run:update 时行内 ⋯ 的两项整块不渲染。
+// report_update，perm=api:run:update）。无 api:run:update 时行内「移除」圆钮与 ⋯ 里的
+// 重命名都不渲染。
 // 勾选列照常存在，批量动作只有「导出所选」（2026-12-11 全站列表统一勾选）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ReloadOutlined } from "../ui/icons";
+import { ChartOutlined, DeleteOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import { rowSelBatch } from "../ui/batchMenu";
@@ -19,6 +20,7 @@ import { exportRowsCsv } from "../shared/batchRun";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import DrawerShell from "../ui/DrawerShell";
 import ShareButton from "../ui/ShareButton";
 import { FilterBar } from "../ui/Toolbar";
@@ -111,7 +113,7 @@ const EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
 
 /** 名称列柔性地板 220：沿用 perfReports 对同类「名称/链接」单元格的实测口径（PERF_NAME_FLOOR
  *  同源同型内容同一把尺）。**接线后的账**：默认可见定宽列 触发 96 + 结果 104 + 通过率 92
- *  + 环境 104 + 执行人 104 + 开始时间 168 + 操作 96 = 764，+ 勾选列 72 + 地板 220 = 1056
+ *  + 环境 104 + 执行人 104 + 开始时间 168 + 操作 150 = 818，+ 勾选列 72 + 地板 220 = 1110
  *  （「耗时」92 默认收起，不计入；勾回时 columnsScrollX 自己加回去）。
  *  未在本视口实测——布局门由业主在真浏览器验收（jsdom 无排版引擎，见 AGENTS.md §6）。 */
 const NAME_FLOOR = 220;
@@ -720,29 +722,37 @@ function UiReportsWorkbench() {
       onNameClick: (r) => setDetailId(r.id),
       // 名称锚点保旧名 ui-report-row-link（本页与 e2e 的既有定位）；其余列落 ui-report-col-*。
       rowTestId: (key) => (key === "name" ? "ui-report-row-link" : "ui-report-col-" + key),
-      // P1-5：重命名/移除收进行内 ⋯（规范 §3：每行最多两个点击目标，危险项置底加分隔线）。
-      // 权限位是 api:run:update（与报告中心同一档，不是 ui:report:* 私有位）；缺位时整块 ⋯
-      // 不渲染——无权限的按钮不渲染，不是置灰。
+      // 2026-12-20：同报告中心对位 MeterSphere ApiReportList（width 150，操作列头「操作」）。
+      // 详情常驻 primary 圆形（保留 ui-report-open），移除在 api:run:update 下常驻 danger 圆形
+      //（保留 ui-report-hide-<id>，无权限不渲染）；重命名（ui-report-rename-<id>）与停止执行
+      //（ui-report-stop-<id>，按 subject_type 判权）仍在 ⋯ 菜单。无任一项时 ⋯ 整块不出。
+      actionsWidth: 150,
+      actionsTitle: "操作",
       renderActions: (r) => {
         const st = r.subject_type ?? "ui_case";
+        const canUpdateRow = can(perms, "api:run:update");
         const canStopRow = (r.status === "queued" || r.status === "running")
           && can(perms, st === "ui_scenario" ? "ui:scenario:run" : "ui:case:run");
-        const writeItems = can(perms, "api:run:update") ? [
-          { key: "rename", label: "重命名", testId: "ui-report-rename-" + r.id,
-            onClick: () => renameReport(r) },
-          { key: "hide", label: "移除", danger: true, separatorBefore: true,
-            testId: "ui-report-hide-" + r.id, onClick: () => hideReport(r) },
-        ] : [];
-        const stopItems = canStopRow ? [{
+        const ops: RowOperatorItem[] = [
+          {
+            key: "open", label: "详情", icon: <ChartOutlined />, tone: "primary" as const,
+            testId: "ui-report-open", onClick: () => setDetailId(r.id),
+          },
+          ...(canUpdateRow ? [{
+            key: "hide", label: "移除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "ui-report-hide-" + r.id, onClick: () => hideReport(r),
+          }] : []),
+        ];
+        const stopItems: RowActionItem[] = canStopRow ? [{
           key: "stop", label: "停止执行", testId: "ui-report-stop-" + r.id,
           onClick: () => stopReport(r),
         }] : [];
-        const items = [...stopItems, ...writeItems];
-        return (
-          <RowActions testId="ui-reports-row-actions"
-            primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }}
-            {...(items.length > 0 ? { items } : {})} />
-        );
+        const renameItems: RowActionItem[] = canUpdateRow ? [{
+          key: "rename", label: "重命名", testId: "ui-report-rename-" + r.id,
+          onClick: () => renameReport(r),
+        }] : [];
+        const items = [...stopItems, ...renameItems];
+        return <RowActions testId="ui-reports-row-actions" operators={ops} items={items} />;
       },
     }, reportSlot).map((c) => ({
       ...c,

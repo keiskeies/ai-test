@@ -4,20 +4,21 @@
 // 本体永不物理删，§14 审计事实）；「重命名」= 只加 title 列（run 记录不可变，快照名仍在）。
 // 存储位 run_record.title/hidden（迁移 0113，lead 落）+ 写面 PATCH /reports/{run_id}
 // （execution/report_services.py::report_update，perm=api:run:update）。无 api:run:update 时
-// 行内 ⋯ 的重命名/移除两项整块不渲染（无权限的按钮不渲染，不是置灰）。
+// 行内「移除」圆钮与 ⋯ 里的重命名都不渲染（无权限的按钮不渲染，不是置灰）。
 // 勾选后的批量动作：「导出所选」（exportRowsCsv）与「从列表移除」（隐藏投影，0133）。
 // P1-12 起表头支持跨页全选（useRowSelect 的 fetchAllIds，拉当前筛选下全部 id，上限 500）；
 // 导出所选在勾选跨页时会补齐当前页没见过的行，不拿「本页那几条」冒充满选导出。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Card, Input, Modal, Progress, Select, Space, Switch, Tooltip, Typography, message } from "antd";
-import { InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
+import { ChartOutlined, DeleteOutlined, InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { exportRowsCsv } from "../shared/batchRun";
@@ -573,20 +574,30 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
       // 接线波不改锚点。报告类型 / 耗时两格旧实现压根没有锚点，落模板缺省的 report-col-*；
       // ops 同理（行操作自己的 testId 在 RowActions 身上，不靠列壳）。
       rowTestId: (key) => REPORT_ROW_TEST_ID[key] ?? "report-col-" + key,
-      // P1-5：重命名/移除收进行内 ⋯（交互规范 §3：每行最多两个点击目标，危险项置底加分隔线）。
-      // 无 api:run:update 时整块 ⋯ 不渲染——无权限的按钮不渲染，不是置灰（口径纪律）。
-      renderActions: (r) => (
-        <RowActions testId="reports-row-actions"
-          primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }}
-          {...(can(perms, "api:run:update") ? {
-            items: [
-              { key: "rename", label: "重命名", testId: "reports-row-rename-" + r.id,
-                onClick: () => renameReport(r) },
-              { key: "hide", label: "移除", danger: true, separatorBefore: true,
-                testId: "reports-row-hide-" + r.id, onClick: () => hideReport(r) },
-            ],
-          } : {})} />
-      ),
+      // 2026-12-20：对位 MeterSphere ApiReportList 操作列（width 150，两枚圆形：详情 primary /
+      // 删除 danger）。详情常驻圆形（保留旧锚点 reports-row-open）；移除（hidden 投影）在有
+      // api:run:update 时才是常驻 danger 圆形（保留 reports-row-hide-<id>），无权限不渲染；
+      // 重命名（保留 reports-row-rename-<id>）仍收在 ⋯ 菜单，无权限时 ⋯/移除都不出。
+      actionsWidth: 150,
+      actionsTitle: "操作",
+      renderActions: (r) => {
+        const canUpdateRow = can(perms, "api:run:update");
+        const ops: RowOperatorItem[] = [
+          {
+            key: "open", label: "详情", icon: <ChartOutlined />, tone: "primary" as const,
+            testId: "reports-row-open", onClick: () => nav("/reports/" + r.id),
+          },
+          ...(canUpdateRow ? [{
+            key: "hide", label: "移除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "reports-row-hide-" + r.id, onClick: () => hideReport(r),
+          }] : []),
+        ];
+        const items: RowActionItem[] = canUpdateRow ? [{
+          key: "rename", label: "重命名", testId: "reports-row-rename-" + r.id,
+          onClick: () => renameReport(r),
+        }] : [];
+        return <RowActions testId="reports-row-actions" operators={ops} items={items} />;
+      },
     }, reportSlot).map((c) => ({
       ...c,
       // 导出列的取值口子（见 REPORT_EXPORT_DATA_INDEX 旁注释）：不补这一手，
@@ -686,7 +697,7 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
           // 唯一没有宽的「名称」列，藏列等于白藏；200 是名称列的下限，选择列宽走全站唯一的
           // SELECT_COL_WIDTH——勾选列也是真占位的列，不算进去就等于给它 0 宽。
           // 接线后的账（默认可见的定宽列）：触发 96 + 结果 104 + 通过率 92 + 环境 104
-          // + 执行人 104 + 开始时间 168 + 操作 96 = 764，+ 勾选 72 + 地板 200 = 1036。
+          // + 执行人 104 + 开始时间 168 + 操作 150 = 818，+ 勾选 72 + 地板 200 = 1090。
           // 收起的三根（报告类型 96 / 步骤 72 / 耗时 92）不计入，勾回时由这个函数自己加回去。
           pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 200) }}
           onRow={(r) => ({

@@ -33,12 +33,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, Button, Modal, Select, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
@@ -131,6 +132,8 @@ export function pickDeepLinkHit<T extends { id: string }>(rows: T[], target: str
 }
 
 const enc = encodeURIComponent;
+// MeterSphere 列表操作列形态（对应列表 operator-width 150px）与全站一致。
+const SCHEDULE_OPS_WIDTH = 150;
 
 // ── 小件 ─────────────────────────────────────────────────────────────────────
 
@@ -590,19 +593,25 @@ function TasksPanel() {
       ) },
     { title: "连续失败", dataIndex: "consecutive_failures", key: "consecutive_failures", width: 90,
       render: (n: number) => <span data-testid="schedule-failures">{n}</span> },
-    // 行操作两目标（2026-12-03 交互规范 §3.1）：主操作仍是「查看/编辑」同一入口
-    // （打开抽屉的门槛就是列表读权限，保存按钮在抽屉里跟 update 权限走；testid 前缀
-    // 被 schedules.test.tsx 用来数列，逐字保留），删除收进 ⋯、置底 + 分隔线。
-    { title: "", key: "ops", width: 96, fixed: "right" as const,
-      render: (_: unknown, row: TaskRow) => (
-        <RowActions testId="schedule-row-actions"
-          primary={{ label: canUpdate ? "编辑" : "查看", testId: "schedule-view-" + row.id,
-            onClick: () => setDrawer({ editing: row }) }}
-          items={canDelete ? [{
-            key: "remove", label: "删除", danger: true, separatorBefore: true,
+    // 对位 MeterSphere 列表操作列形态：查看/编辑（同一入口，按 canUpdate 换图标）与删除
+    // 为常驻圆形图标。打开抽屉的门槛仍是列表读权限，保存按钮在抽屉里跟 update 权限走；
+    // testid 前缀被 schedules.test.tsx 用来数行，逐字保留。
+    { title: "操作", key: "ops", width: SCHEDULE_OPS_WIDTH, fixed: "right" as const,
+      render: (_: unknown, row: TaskRow) => {
+        const ops: RowOperatorItem[] = [
+          {
+            key: "view", label: canUpdate ? "编辑" : "查看",
+            icon: canUpdate ? <EditOutlined /> : <FileTextOutlined />,
+            tone: "primary" as const, testId: "schedule-view-" + row.id,
+            onClick: () => setDrawer({ editing: row }),
+          },
+          ...(canDelete ? [{
+            key: "remove", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
             testId: "schedule-remove-" + row.id, onClick: () => removeOne(row),
-          }] : []} />
-      ) },
+          }] : []),
+        ];
+        return <RowActions testId="schedule-row-actions" operators={ops} />;
+      } },
   ], colPref);
 
   // 无读权限：表格压根不渲染（也不发列表请求）——只给一句人话，不演假空表。

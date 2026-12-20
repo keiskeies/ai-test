@@ -5,14 +5,17 @@ import {
   message,
 } from "antd";
 import DrawerShell from "../ui/DrawerShell";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import {
+  DeleteOutlined, DownloadOutlined, EditOutlined, FileTextOutlined, PlusOutlined,
+  ReloadOutlined, UndoOutlined,
+} from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
-import type { RowActionItem } from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
@@ -75,6 +78,8 @@ function folderNameMap(nodes: FolderNode[], acc: Record<string, string> = {}): R
  *  option value 是因为 rc-select 对 null/undefined 的处理不作为契约（升级即坏），
  *  而这个区分是数据安全相关的：混成「没选」就会一次误点搬走整批。 */
 const UNFILED_TARGET = "__unfiled__";
+// 对位 MeterSphere FileMetadataList：操作列 fixed right width 130（三枚圆形图标）。
+const FILES_OPS_WIDTH = 130;
 
 // 跨用例类型的引用对象中文名（与后端 filelib.TARGET_TYPES 逐字一致）；词表外的值原样显示。
 const RELEVANCE_TARGET_LABEL: Record<string, string> = {
@@ -649,7 +654,7 @@ function FilesList() {
 
   // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成一列单字
   // （2026-11-26 截图实测）。2026-12-11 加勾选列后合计要把 SELECT_COL_WIDTH（72）算进来：
-  // 200+80+96+118+100+130+96 + 72 = 892 ≤ 容器 894，宽档首屏仍不横向滚（标签列默认收起）；
+  // 200+80+96+118+100+130+130 + 72 = 926（操作列对位 MS 加宽到 130 后，1280 档按窄档收列）。
   // 「大小」「类型」各收 8px 抵掉勾选列——这两列内容最短，收窄不动可读性。
   const cols: NonNullable<AdminTableProps<FileEntry>["columns"]> = [
     { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
@@ -666,36 +671,49 @@ function FilesList() {
       <Typography.Text type="secondary" className="tp-text-sm">
         {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
       </Typography.Text>) },
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-      r.recycled ? (
-        <RowActions testId="files-row-actions"
-          primary={canUpdate
-            ? { label: "恢复", testId: "files-restore", onClick: () => void restoreOne(r) }
-            : undefined}
-          items={(canDelete ? [{
-            key: "purge", label: "彻底删除", danger: true, testId: "files-purge",
-            onClick: () => { setPurge(r); setPurgeName(""); },
-          }] : [])} />
-      ) : (
-        <RowActions testId="files-row-actions"
-          primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
-          items={[
-            ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
-            // 0132：详情抽屉（缩略图 + 前后切换 + 仓库/JAR 元数据），只读入口。
-            { key: "detail", label: "详情", testId: "files-detail", onClick: () => void openDetail(r) },
-            // D639 ⑥：版本历史 / 用例引用两个只读抽屉入口（列宽预算顶格，不加列）。
-            { key: "versions", label: "版本历史", testId: "files-versions", onClick: () => void openVersions(r) },
-            { key: "relevance", label: "用例引用", testId: "files-relevance", onClick: () => void openRelevance(r) },
-            ...(canUpload ? [{
-              key: "newver", label: "上传新版本", testId: "files-upload-version",
-              onClick: () => { setVersionTarget(r); versionInputRef.current?.click(); },
-            }] : []),
-            ...(canDelete ? [{
-              key: "del", label: "删除", danger: true, separatorBefore: true, testId: "files-delete",
-              onClick: () => void removeOne(r),
-            }] : []),
-          ]} />
-      )) },
+    // 对位 MeterSphere FileMetadataList：操作列 fixed right width 130，三枚圆形图标——
+    // 详情（查看）/ 下载 / 删除，编辑、版本历史、用例引用与上传新版本仍收在 ⋯ 菜单。
+    // 回收站行同样走圆形图标：恢复（primary）/ 彻底删除（danger）。
+    { title: "操作", key: "ops", width: FILES_OPS_WIDTH, fixed: "right", render: (_, r) => {
+      if (r.recycled) {
+        const ops: RowOperatorItem[] = [
+          ...(canUpdate ? [{
+            key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+            testId: "files-restore", onClick: () => void restoreOne(r),
+          }] : []),
+          ...(canDelete ? [{
+            key: "purge", label: "彻底删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "files-purge", onClick: () => { setPurge(r); setPurgeName(""); },
+          }] : []),
+        ];
+        return <RowActions testId="files-row-actions" operators={ops} />;
+      }
+      const ops: RowOperatorItem[] = [
+        {
+          key: "detail", label: "详情", icon: <FileTextOutlined />, tone: "primary" as const,
+          testId: "files-detail", onClick: () => void openDetail(r),
+        },
+        {
+          key: "download", label: "下载", icon: <DownloadOutlined />, tone: "success" as const,
+          testId: "files-download", onClick: () => void download(r),
+        },
+        ...(canDelete ? [{
+          key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+          testId: "files-delete", onClick: () => void removeOne(r),
+        }] : []),
+      ];
+      const items: RowActionItem[] = [
+        ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
+        // D639 ⑥：版本历史 / 用例引用两个只读抽屉入口（列宽预算顶格，不加列）。
+        { key: "versions", label: "版本历史", testId: "files-versions", onClick: () => void openVersions(r) },
+        { key: "relevance", label: "用例引用", testId: "files-relevance", onClick: () => void openRelevance(r) },
+        ...(canUpload ? [{
+          key: "newver", label: "上传新版本", testId: "files-upload-version",
+          onClick: () => { setVersionTarget(r); versionInputRef.current?.click(); },
+        }] : []),
+      ];
+      return <RowActions testId="files-row-actions" operators={ops} items={items} />;
+    } },
   ];
 
   return (

@@ -267,13 +267,7 @@ async function openDrawer(testid: string): Promise<void> {
   await waitFor(() => expect(screen.getByTestId("schedule-plan-mode")).not.toBeNull());
 }
 
-/** 行操作合并为「查看/编辑 + ⋯」（§3.1）：删除要先展开这一行的菜单才进 DOM。
- *  find* 而不是 get*：⋯ 随行到货，行没到就点等于点了个空。 */
-async function openRowMenu(index: number, want: string): Promise<void> {
-  const more = await screen.findAllByTestId("schedule-row-actions-more");
-  fireEvent.click(more[index]);
-  await waitFor(() => expect(screen.getByTestId(want)).toBeTruthy());
-}
+/** 对位 MS：操作列是常驻圆形图标（查看/编辑 + 删除），每行不再有 ⋯ 菜单。 */
 
 describe("权限门", () => {
   it("无 schedule:task:read：表格不渲染，列表请求压根不发", async () => {
@@ -315,14 +309,14 @@ describe("权限门", () => {
   });
 });
 
-describe("行操作两目标（§3.1 合并）", () => {
-  it("删除收在 ⋯ 里：展开→点删除→二次确认→恰好一条 delete 请求，行随之消失", async () => {
+describe("行操作对位 MeterSphere（圆形图标）", () => {
+  it("删除是行内圆形图标：点删除→二次确认→恰好一条 delete 请求，行随之消失", async () => {
     mockBackend();
     render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("schedule-view-t1")).not.toBeNull());
-    // 菜单没展开时删除不在 DOM（合并的目的：危险项不常驻行内）
-    expect(screen.queryByTestId("schedule-remove-t1")).toBeNull();
-    await openRowMenu(0, "schedule-remove-t1");
+    // 操作列不再有 ⋯：删除图标直接常驻行内。
+    expect(screen.getByTestId("schedule-remove-t1")).not.toBeNull();
+    expect(screen.queryAllByTestId("schedule-row-actions-more")).toHaveLength(0);
     fireEvent.click(screen.getByTestId("schedule-remove-t1"));
     await waitFor(() => expect(screen.getByTestId("schedule-delete-ok")).not.toBeNull());
     fireEvent.click(screen.getByTestId("schedule-delete-ok"));

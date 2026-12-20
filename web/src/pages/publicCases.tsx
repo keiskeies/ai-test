@@ -5,7 +5,7 @@ import {
   Alert, Button, Card, Checkbox, Input, Modal, Popover, Select, Space,
   Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
+import { DeleteOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
 import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
 import { CASE_STATUS_OPTIONS } from "../api/functional";
@@ -20,6 +20,7 @@ import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import { FilterBar } from "../ui/Toolbar";
 import { ApiErr, get } from "../api/client";
 import { useAuth } from "../auth/store";
@@ -37,6 +38,8 @@ import type { ColumnChoice } from "../shared/listFilters";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 const VIS_COLOR: Record<string, string> = { public: "blue", restricted: "orange" };
+// 对位 MeterSphere 列表操作列形态（容器列表固定右 150）。
+const LIB_OPS_WIDTH = 150;
 
 const COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "库名称" },
@@ -265,27 +268,32 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     { title: "加入时间", dataIndex: "created_at", key: "created_at", width: 160,
       render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
     {
-      title: "操作", key: "op", width: 120,
-      // 行操作统一走 RowActions（1 主 + ⋯，危险置底）：主操作是「复制到当前项目」
-      // （有 copy 位才画），⋯ 里是「编辑 / 移除」（缺口④，仅归属项目成员 canWrite）。
-      // 一个动作都没有的行画「—」，不摆禁用按钮（无权限入口不渲染，不置灰）。
+      title: "操作", key: "op", width: 170,
+      // 对位 MeterSphere PublicTestCaseList（operator-width 170px）：文字按钮形态。
+      // 本平台没有独立「查看」快照的 handler，保留原主操作语义——复制与编辑是行内文字按钮；
+      // 移除（危险动作）仍收在 ⋯ 菜单里。无任何动作的行画「—」，不摆禁用按钮。
       render: (_, r) => {
         const writeable = canWrite && (canUpdate || canDeleteItem);
         if (!canCopy && !writeable) return <Typography.Text type="secondary">—</Typography.Text>;
-        const menu = [] as import("../ui/RowActions").RowActionItem[];
-        if (canUpdate && canWrite) {
-          menu.push({ key: "edit", label: "编辑", testId: "pc-edit-" + r.id,
-            onClick: () => openEdit(r) });
-        }
-        if (canDeleteItem && canWrite) {
-          menu.push({ key: "remove", label: "从库移除", danger: true, separatorBefore: menu.length > 0,
-            testId: "pc-remove-" + r.id, onClick: () => removeItem(r) });
-        }
+        const ops: RowOperatorItem[] = [
+          ...(canCopy ? [{
+            key: "copy", label: "复制", icon: null, variant: "text" as const,
+            testId: "pc-copy-" + r.id, onClick: () => void copyItem(r),
+          }] : []),
+          ...(canUpdate && canWrite ? [{
+            key: "edit", label: "编辑", icon: null, variant: "text" as const,
+            testId: "pc-edit-" + r.id, onClick: () => openEdit(r),
+          }] : []),
+        ];
+        const items: RowActionItem[] = canDeleteItem && canWrite ? [{
+          key: "remove", label: "从库移除", danger: true,
+          testId: "pc-remove-" + r.id, onClick: () => removeItem(r),
+        }] : [];
         return (
           <RowActions
             testId={"pc-item-ops-" + r.id}
-            primary={canCopy ? { label: "复制", testId: "pc-copy-" + r.id, onClick: () => void copyItem(r) } : undefined}
-            items={menu}
+            operators={ops}
+            items={items}
           />
         );
       },
@@ -599,16 +607,21 @@ function LibraryList() {
       render: (v: string | null) => v ?? "—" },
     { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 170,
       render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
-    // §3.1 两目标：详情直出，删除（只有本库归属方才给）收进 ⋯，危险项不再常驻行内。
-    { title: "", key: "ops", width: 96, fixed: "right",
-      render: (_, r) => (
-        <RowActions testId="publicCases-row-actions"
-          primary={{ label: "详情", testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id) }}
-          items={(r.can_write && canDelete ? [{
-            key: "del", label: "删除", danger: true, separatorBefore: true,
+    // 对位 MeterSphere 列表操作列形态：详情（primary）与删除（danger，仅库归属方）为圆形图标。
+    { title: "操作", key: "ops", width: LIB_OPS_WIDTH, fixed: "right",
+      render: (_, r) => {
+        const ops: RowOperatorItem[] = [
+          {
+            key: "detail", label: "详情", icon: <FileTextOutlined />, tone: "primary" as const,
+            testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id),
+          },
+          ...(r.can_write && canDelete ? [{
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
             testId: "pc-delete-" + r.id, onClick: () => confirmDelete(r),
-          }] : [])} />
-      ) },
+          }] : []),
+        ];
+        return <RowActions testId="publicCases-row-actions" operators={ops} />;
+      } },
   ], colPref);
 
   return (

@@ -105,6 +105,12 @@ export interface ReportColumnOptions<K> {
   /** 行操作：页面自己给 render。模板不 import `ui/RowActions.tsx` —— 各站的行操作集合本就不同
    *  （报告中心只有「打开」，性能站带删除，计划报告有重命名），模板替它们决定就是假按钮。 */
   renderActions?: (row: K) => ReactNode;
+  /** 操作列宽（默认 96，兼容旧站点）。2026-12-20 全站操作列对位 MeterSphere 后，
+   *  中心/UI 报告页按 MS ApiReportList 给 150，计划报告页签按 MS TestPlanReportList 给 110。
+   *  模板只认这个数，不替各站决定宽度。 */
+  actionsWidth?: number;
+  /** 操作列标题（默认空串，兼容旧站点）。对位 MeterSphere 的站点传「操作」（MS 列头 i18n operating）。 */
+  actionsTitle?: string;
   /** 通过率那一格交回页面渲染。**为什么留这个口子而不是让四站都用模板的纯文本**：这一格在三站
    *  长得本就不同 —— 中心站与 UI 站是 `PassRing`（`pages/reports.tsx:45` 那个环，`data-percent`
    *  被 `reports.test.tsx:236` 逐字钉成后端原值的整数百分），计划站是环 + 文本两件套
@@ -379,15 +385,14 @@ export function reportColumns<K>(
       case "ops":
         // 没有行操作就不出这一列：空操作列是一条 96px 的白柱，占首屏一个列位而零信息。
         if (!opts.renderActions) break;
-        // 宽度 96（门是 `product.contract.test.ts:158-172` 的「key:"ops" ≤120」；96 不是拍的：
-        // 四站现状全是 96 —— `reports.tsx:410`、`uiReports.tsx:307`、
-        // `performanceReports.tsx:237`、`planDetail/reportsTab.tsx:155`）。
+        // 宽度默认 96；呼叫方可用 `actionsWidth` 覆盖为 MeterSphere 对应列宽
+        //（中心/UI 报告 150、计划报告页签 110），不传时保持旧站点行为不变。
         // 动作内容整个交回调用方：那条门的反模式是「动作列的 <Space> 里 ≥2 个 <Button>」
         //（`product.contract.test.ts:178-198`），模板自己往里塞就是第一处违规。
         out.push({
-          title: "",
+          title: opts.actionsTitle ?? "",
           key: "ops",
-          width: 96,
+          width: opts.actionsWidth ?? 96,
           fixed: "right",
           render: (_v: unknown, row) => <span data-testid={cellId("ops", row)}>{opts.renderActions?.(row)}</span>,
         });

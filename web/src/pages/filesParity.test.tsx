@@ -102,8 +102,8 @@ describe("文件管理 0132 对齐", () => {
   it("详情抽屉：图片显示缩略图，前后切换，JAR 开关发 PATCH load_jar", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
-    await openMenu(0);
-    fireEvent.click(await screen.findByTestId("files-detail"));
+    // 对位 MS：详情是常驻圆形图标，不再先展开 ⋯ 菜单。
+    fireEvent.click((await screen.findAllByTestId("files-detail"))[0]);
     const drawer = await screen.findByTestId("file-detail-drawer");
     await waitFor(() => expect(within(drawer).getByTestId("file-detail-thumb")).toBeTruthy());
     expect(within(drawer).getByTestId("file-detail-prev").hasAttribute("disabled")).toBe(true);

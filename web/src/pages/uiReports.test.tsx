@@ -319,12 +319,13 @@ describe("详情抽屉：失败类型话术与用例链接", () => {
 // ── P1-5 裁定 D：重命名 / 移除（隐藏投影）写面 ─────────────────────────────────
 // 与报告中心（reports.test.tsx 的 P1-5 套件）同一份语义、同一个端点，但这一页钉的是
 // **它自己的锚点与借道**：
-//  · 动作住在行内 ⋯（规范 §3：每行最多两个点击目标，危险项置底加分隔线）；
+//  · 2026-12-20 对位 MeterSphere：详情与移除是行内常驻圆形（primary / danger），
+//    重命名与停止执行仍在 ⋯ 菜单里；
 //  · 写面借 reportApi.update 走跨域端点 PATCH /reports/<id>（execution 域），不是本页
 //    自开端点——所以桩在 /api/v1/reports/<id> 上认 PATCH，而不是 /api/v1/ui-reports；
 //  · 「移除」是 hidden=1 的隐藏投影，**没有 DELETE**（run_record 永不物理删，§14 审计）。
 describe("P1-5 UI 报告重命名 / 移除（写面）", () => {
-  /** 开某一行的 ⋯ 并点中目标项（RowActions 的菜单按需挂载，不开弹层就找不到）。 */
+  /** 开某一行的 ⋯ 并等菜单项出现（仅用于仍住在菜单里的项：重命名 / 停止执行）。 */
   async function openRowAction(itemTestId: string): Promise<void> {
     await waitFor(() => expect(screen.getByTestId("ui-reports-row-actions-more")).toBeTruthy());
     fireEvent.click(screen.getByTestId("ui-reports-row-actions-more"));
@@ -366,7 +367,8 @@ describe("P1-5 UI 报告重命名 / 移除（写面）", () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
-    await openRowAction("ui-report-hide-r-1");
+    // 移除已对位成常驻 danger 圆钮：直接点，不必先开 ⋯。
+    expect(screen.getByTestId("ui-report-hide-r-1")).toBeTruthy();
     fireEvent.click(screen.getByTestId("ui-report-hide-r-1"));
     const modal = await waitFor(() => {
       const m = confirmModal("从报告列表移除");
@@ -387,12 +389,12 @@ describe("P1-5 UI 报告重命名 / 移除（写面）", () => {
     expect(calls.some((c) => c.url.startsWith("/api/v1/reports/"))).toBe(false);
   });
 
-  it("没有 api:run:update：行内 ⋯ 的重命名/移除整块不渲染（无权限不摆禁用按钮）", async () => {
+  it("没有 api:run:update：移除圆钮与 ⋯ 里的重命名都不渲染（无权限不摆禁用按钮）", async () => {
     mockBackend();
     // 只给读位：can(perms,"api:run:update") 为假。
     renderPage({ perms: ["ui:report:read", "ui:case:read"] });
     await waitFor(() => expect(screen.getAllByTestId("ui-report-open").length).toBe(1));
-    // 主操作（详情）照旧在——读得到的行仍开得了抽屉；但 ⋯ 整块不渲染。
+    // 详情圆钮照旧在——读得到的行仍开得了抽屉；但 ⋯、重命名与移除圆钮都不该出现。
     expect(screen.getAllByTestId("ui-report-open")).toHaveLength(1);
     expect(screen.queryByTestId("ui-reports-row-actions-more")).toBeNull();
     expect(screen.queryByTestId(/^ui-report-rename-/)).toBeNull();

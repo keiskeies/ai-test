@@ -16,12 +16,13 @@
 // 列表也不是 Page（SyncSourceListOut 只有 items）：不画 ListPager，也不说「共 N 条」。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Input, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import { rowSelBatch } from "../ui/batchMenu";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
+import type { RowOperatorItem } from "../ui/RowActions";
 import EmptyState from "../ui/EmptyState";
 import DrawerShell from "../ui/DrawerShell";
 import ModalShell from "../ui/ModalShell";
@@ -55,6 +56,9 @@ const COL_CHOICES: ColumnChoice[] = [
   { key: "last_result", label: "最近同步" },
   { key: "updated_at", label: "更新时间" },
 ];
+
+// MeterSphere 列表操作列形态（operator-width 150px）与全站一致。
+const SYNC_OPS_WIDTH = 150;
 
 /** 后端/网络原话直出块（同步失败 reason、errors 明细都走这里，不翻译不精简）。 */
 function EchoBlock({ text, testid }: { text: string; testid?: string }) {
@@ -579,23 +583,27 @@ function SourcesPanel() {
       render: (_: unknown, row: SyncSourceRow) => <LastSyncCell row={row} /> },
     { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 160, defaultHidden: true,
       render: (v: string) => fmtTime(v) || "—" },
-    // 行操作（规范 §3.1）：主钮=立即同步（这一页存在的意义），⋯= 编辑/删除，删除置底。
-    { title: "", key: "ops", width: 96, fixed: "right" as const,
-      render: (_: unknown, row: SyncSourceRow) => (
-        <RowActions testId="sync-src-row-actions"
-          primary={{
-            label: runningId === row.id ? "同步中…" : "立即同步",
-            disabled: runningId !== null,
-            testId: "sync-src-run-" + row.id,
-            onClick: () => void runOne(row),
-          }}
-          items={[
-            { key: "edit", label: "编辑", testId: "sync-src-edit-" + row.id,
-              onClick: () => setDrawer({ editing: row }) },
-            { key: "del", label: "删除", danger: true, separatorBefore: true,
-              testId: "sync-src-remove-" + row.id, onClick: () => removeOne(row) },
-          ]} />
-      ) },
+    // 对位 MeterSphere 列表操作列形态：立即同步（info，执行中 loading/禁用）/ 编辑（primary）/
+    // 删除（danger）三枚圆形图标。
+    { title: "操作", key: "ops", width: SYNC_OPS_WIDTH, fixed: "right" as const,
+      render: (_: unknown, row: SyncSourceRow) => {
+        const ops: RowOperatorItem[] = [
+          {
+            key: "run", label: "立即同步", icon: <PlayCircleOutlined />, tone: "info" as const,
+            disabled: runningId !== null, loading: runningId === row.id,
+            testId: "sync-src-run-" + row.id, onClick: () => void runOne(row),
+          },
+          {
+            key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+            testId: "sync-src-edit-" + row.id, onClick: () => setDrawer({ editing: row }),
+          },
+          {
+            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "sync-src-remove-" + row.id, onClick: () => removeOne(row),
+          },
+        ];
+        return <RowActions testId="sync-src-row-actions" operators={ops} />;
+      } },
   ];
   const shownCols = applyColumnPrefs(cols, colPref);
 
