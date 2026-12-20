@@ -114,7 +114,7 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
     expect(widths).toMatchObject({
       // MS 列表首列 ID（UUID 前 8 位 + Tooltip 完整值）
       id: 96, version: 88,   // MS 列表「版本」列（项目版本名，默认 v1.0.0）
-      method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 96,
+      method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 200,
       // D276 批量用例规模四列
       cases: 76, result: 96, passrate: 104, created: 120,
       // D370 取消计数列

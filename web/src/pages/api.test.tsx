@@ -736,7 +736,12 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     await openApiMore();
     expect(screen.queryByTestId("api-import")).toBeNull();
     expect(screen.getByTestId("api-export")).not.toBeNull();
-    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
+    // MS 形态：⋯ 菜单里是只读入口（查看用例/查看引用），写操作的圆形图标一个都不在。
+    expect(screen.getByTestId("api-row-actions-more")).not.toBeNull();
+    expect(screen.queryByTestId("api-run")).toBeNull();
+    expect(screen.queryByTestId("api-edit")).toBeNull();
+    expect(screen.queryByTestId("api-delete")).toBeNull();
+    expect(screen.queryByTestId("api-copy")).toBeNull();
   });
 
   it("内置表 MEMBER：可新建/导出/复制，但 -*:delete 拒掉行内删除", async () => {
@@ -780,8 +785,9 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     mockRows([def()]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
-    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
     expect(screen.queryByTestId("api-copy")).toBeNull();
+    expect(screen.queryByTestId("api-edit")).toBeNull();
+    expect(screen.queryByTestId("api-delete")).toBeNull();
   });
 
   it("D670 回收站里的行不给复制：后端对回收态源直接 404，摆个必失败的按钮是骗人", async () => {
@@ -789,9 +795,11 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     mockRows([def({ status: "recycled" })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
-    await openApiRowMenu();
+    // 回收站行 = MS 的 trash 按钮组：恢复/彻底删除直接是圆形图标，不挂正常行菜单。
     expect(screen.getByTestId("api-restore")).not.toBeNull();
+    expect(screen.getByTestId("api-purge")).not.toBeNull();
     expect(screen.queryByTestId("api-copy")).toBeNull();
+    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
   });
 });
 
@@ -2686,10 +2694,8 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     await waitFor(() => expect(recycledCalls()).toBe(1));
     dfd.resolve(ok({ items: [def({ id: "d9", name: "被回收的接口", status: "recycled" })],
     next_cursor: null }));
-    await waitFor(() => expect(screen.getByTestId("api-row-actions-more")).not.toBeNull());
-    await openApiRowMenu();
+    await waitFor(() => expect(screen.getByTestId("api-restore")).not.toBeNull());
     expect(screen.getByTestId("api-purge")).not.toBeNull();
-    expect(screen.getByTestId("api-restore")).not.toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
   });
 
@@ -2704,18 +2710,12 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
       def({ id: "d-real", name: "真回收接口", status: "recycled" }),
       def({ id: "d-mixed", name: "混进来的活接口", status: "complete" }),
     ], next_cursor: null }));
-    await waitFor(() => expect(screen.getAllByTestId("api-row-actions-more").length).toBe(2));
-    await openApiRowMenu(rowTr("d-real"));
-    // 菜单渲染在 portal 里，不在行内；按「当前可见的那一层」取。
-    const menus1 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")];
-    const realMenu = menus1[menus1.length - 1];
-    expect(within(realMenu as HTMLElement).getByTestId("api-purge")).not.toBeNull();
-    await openApiRowMenu(rowTr("d-mixed"));
-    const menus2 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")];
-    const mixedMenu = menus2[menus2.length - 1];
-    expect(within(mixedMenu as HTMLElement).queryByTestId("api-purge")).toBeNull();
-    expect(within(mixedMenu as HTMLElement).queryByTestId("api-restore")).toBeNull();
-    expect(within(mixedMenu as HTMLElement).getByTestId("api-delete")).not.toBeNull();
+    await waitFor(() => expect(screen.getByTestId("api-purge")).not.toBeNull());
+    expect(within(rowTr("d-real")).getByTestId("api-purge")).not.toBeNull();
+    expect(within(rowTr("d-real")).getByTestId("api-restore")).not.toBeNull();
+    expect(within(rowTr("d-mixed")).queryByTestId("api-purge")).toBeNull();
+    expect(within(rowTr("d-mixed")).queryByTestId("api-restore")).toBeNull();
+    expect(within(rowTr("d-mixed")).getByTestId("api-delete")).not.toBeNull();
     expect(within(rowTr("d-mixed")).getByTestId("api-detail")).not.toBeNull();
   });
 

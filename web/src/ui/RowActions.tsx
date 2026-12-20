@@ -12,7 +12,7 @@
 // 它住在行首勾选列右侧的竖排 ⋮（见 batchMenu.tsx 的 BatchMenuTrigger）：
 // 「前面的竖排三点开批量菜单，后面的横向三点是本行操作」（业主口径）。
 import type { ReactNode } from "react";
-import { Button, Dropdown } from "antd";
+import { Button, Dropdown, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import { MoreHorizontal } from "lucide-react";
 
@@ -28,16 +28,31 @@ export interface RowActionItem {
   testId?: string;
 }
 
+/** 行内圆形图标按钮（MeterSphere 列表操作列形态：执行/编辑/删除/复制）。 */
+export interface RowOperatorItem {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  onClick: () => void;
+  /** info=执行蓝，primary=主色紫，danger=红。 */
+  tone?: "info" | "primary" | "danger";
+  disabled?: boolean;
+  loading?: boolean;
+  testId?: string;
+}
+
 export interface RowActionsProps {
   /** 主操作：文字链接。省略时只显示 ⋯（如运行记录）。 */
   primary?: { label: ReactNode; onClick: () => void; disabled?: boolean; testId?: string };
+  /** 行内常驻圆形图标按钮（位于 ⋯ 之前）。 */
+  operators?: RowOperatorItem[];
   items?: RowActionItem[];
   testId?: string;
   /** 紧凑模式：28 高（默认），用于 40/48 行高的表格。 */
   compact?: boolean;
 }
 
-export default function RowActions({ primary, items = [], testId, compact = true }: RowActionsProps) {
+export default function RowActions({ primary, operators = [], items = [], testId, compact = true }: RowActionsProps) {
   const menuItems: MenuProps["items"] = [];
   items.forEach((it) => {
     if (it.separatorBefore) menuItems.push({ type: "divider", key: `div-${it.key}` });
@@ -58,6 +73,18 @@ export default function RowActions({ primary, items = [], testId, compact = true
           data-testid={primary.testId} onClick={primary.onClick} className="tp-rowactions-main">
           {primary.label}
         </Button>
+      ) : null}
+      {operators.length > 0 ? (
+        <span className="tp-rowactions-ops">
+          {operators.map((op) => (
+            <Tooltip key={op.key} title={op.label}>
+              <Button shape="circle" size="small"
+                className={"tp-rowactions-op tp-rowactions-op--" + (op.tone ?? "primary")}
+                icon={op.icon} aria-label={op.label} disabled={op.disabled} loading={op.loading}
+                data-testid={op.testId} onClick={op.onClick} />
+            </Tooltip>
+          ))}
+        </span>
       ) : null}
       {items.length > 0 ? (
         <Dropdown menu={{ items: menuItems, onClick }} trigger={["click"]} placement="bottomRight">

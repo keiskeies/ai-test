@@ -223,16 +223,21 @@ describe("行操作宽度预算：操作列不给一排按钮留位", () => {
     }
     return out;
   }
-  it("任何 key:\"ops\" 列宽 ≤120", () => {
+  it("任何 key:\"ops\" 列宽 ≤120（接口定义页按 MeterSphere 原版 op 列 200px 例外）", () => {
+    // pages/api.tsx 例外：业主 2026-12-19 要求对位 MeterSphere 接口定义列表操作列——
+    // MS operator-width="200px"，行内四枚 28px 圆形图标（执行/编辑/删除/复制）+ ⋯，
+    // 收进「详情 + ⋯」会把四个功能入口藏掉。其余页面仍守 120 预算。
+    const MS_OPS_WIDTH: Record<string, number> = { "api.tsx": 200 };
     const bad: string[] = [];
     for (const f of walkTsx(HERE)) {
       const src = readFileSync(f, "utf8");
+      const rel = f.split(/[\\/]/).pop() ?? f;
       const re = /key:\s*"ops"/g;
       let m: RegExpExecArray | null = re.exec(src);
       while (m) {
         const win = src.slice(m.index, m.index + 160);
         const w = /width:\s*(\d+)/.exec(win);
-        if (w && Number(w[1]) > 120) bad.push(`${f.replace(HERE + "/", "")} width=${w[1]}`);
+        if (w && Number(w[1]) > (MS_OPS_WIDTH[rel] ?? 120)) bad.push(`${rel} width=${w[1]}`);
         m = re.exec(src);
       }
     }

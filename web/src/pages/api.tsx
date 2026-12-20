@@ -7,11 +7,12 @@ import EmptyState from "../ui/EmptyState";
 import { useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 
 import { useNarrowColumns } from "../shared/useNarrowColumns";
@@ -91,8 +92,9 @@ const API_COL_CHOICES: ColumnChoice[] = [
 ];
 
 /** 默认视图不给的 10 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
- *  账：可见 6 数据列 = 接口 220 + 方法 80 + 状态 88 + 负责人 96 + 版本 88 + 最近结果 104
- *  + 操作 96 + 选择列 32 = 704，1680 窗口下容器实测 1124（余量 420，见契约门的 CONTAINER_1680）。
+ *  账：可见 6 数据列 = 接口 220 + 方法 80 + 状态 88 + 版本 88 + 负责人 96 + 最近结果 104
+ *  + 操作 200（MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚 28px 圆形图标 + ⋯）
+ *  + 选择列 32 = 908，1680 窗口下容器实测 1124（见契约门的 CONTAINER_1680）。
  *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。2026-12-19
  *  补 MS 的「版本」列时是**换轴不是加列**：版本进、用例通过率出，th 仍是 8。通过率是后端
  *  回算的派生量、版本是 MS 原版的一等列，两者同在这里，换轴不损失任何列的可见性承诺。
@@ -323,6 +325,7 @@ function ApiWorkbench() {
   const [saveSyncMock, setSaveSyncMock] = useState(false);
   const [saveSyncRelations, setSaveSyncRelations] = useState(false);
   const [saveSyncBusy, setSaveSyncBusy] = useState(false);
+  const [rowRunning, setRowRunning] = useState<string | null>(null);
   const [detail, setDetail] = useState<ApiDef | null>(null);
   // 彻底删除（§11.4.18）：不可逆，必须手输接口名才放行
   const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
@@ -475,7 +478,8 @@ function ApiWorkbench() {
   }, [sp]);
   const deepRef = useRef<{ consumed: boolean; target: string | null }>({ consumed: false, target: null });
   const [firstLoaded, setFirstLoaded] = useState(false);
-  const [deepIntent, setDeepIntent] = useState<{ defId: string; tab: string | null; caseId: string | null }>(
+  type DetailTab = "def" | "case" | "refs" | "mock" | "changes" | "relations" | "versions";
+  const [deepIntent, setDeepIntent] = useState<{ defId: string; tab: DetailTab | null; caseId: string | null }>(
     { defId: "", tab: null, caseId: null });
 
   // 模块子树集合要从**已到手**的树里算（subtreeIds 是纯内存 DFS）。load 自己也写 tree，
@@ -627,7 +631,8 @@ function ApiWorkbench() {
     // sp 是活的，抽屉开着时再读它就会把用户后来的操作算成深链的指示。
     const settle = (): void => {
       const tab = sp.get("tab");
-      setDeepIntent({ defId: target, tab, caseId: tab === "case" ? sp.get("case") : null });
+      setDeepIntent({ defId: target, tab: tab as DetailTab | null,
+        caseId: tab === "case" ? sp.get("case") : null });
     };
     const hit = defs.find((d) => d.id === target);
     if (hit) {
@@ -1030,6 +1035,23 @@ function ApiWorkbench() {
       setEditing(null);
       await reload();
     } catch { /* client 已 toast */ } finally { setSaveSyncBusy(false); }
+  }
+
+  async function runDefinition(r: ApiDef): Promise<void> {
+    setRowRunning(r.id);
+    try {
+      const res = await post<DebugResult>("/api-debug", {
+        project_id: pid, definition_id: r.id, env_id: envId,
+      });
+      if (res.ok) {
+        message.success("执行完成" + (res.status != null ? "（HTTP " + res.status + "）" : "")
+          + "，耗时 " + res.elapsed_ms + " ms");
+      } else {
+        message.error("执行失败：" + (res.error ?? "断言未通过"));
+      }
+      await reload();
+    } catch { /* client 已 toast */ }
+    finally { setRowRunning(null); }
   }
 
   async function debugDraft(): Promise<void> {
@@ -1470,7 +1492,9 @@ function ApiWorkbench() {
           <CellMain
             title={v}
             main={<Space size={4}>
-              <a data-testid="api-row" onClick={() => setDetail(r)}>{v}</a>
+              <a data-testid="api-row" onClick={() => setDetail(r)}>
+                <span data-testid="api-detail">{v}</span>
+              </a>
               {/* D333：行内关注星。回收站里的行也画（与功能用例 D234 同口径）——列表行
                   本来就如实带 followed，而后端 api_definition_follow/unfollow 刻意不判回收站，
                   那枚星在回收站视图里同样点得动。权限按 api:def:update：关注是写副作用。 */}
@@ -1572,33 +1596,54 @@ function ApiWorkbench() {
         // 158 = 回收站视图实测下限（恢复 66 + 彻底删除 72 + 4 间距 + 16 内边距 = 158）。
         // 原计划砍到 118 把盈余给「接口」列，实测否掉了：118 会让两个按钮折成两行，
         // 回收站整行 86→108，而活行的按钮只有 76px——列宽得按最宽的那个视图给。
-        { title: "", key: "ops", width: 96, hideInSetting: true, fixed: "right", render: (_, r) => (
-          // D180：行身份逐行认 r.status，不认视图旗标——视图翻转与 refetch 之间那截窗口里
-          // （以及取数一直失败期间）屏上还是活行，「彻底删除」长到活行上不是样式错，
-          // 是给用户一个物理删除活接口的按钮。权限位分工不动（canUpdate/canDelete）。
-          <RowActions testId="api-row-actions"
-            primary={{ label: "详情", testId: "api-detail", onClick: () => setDetail(r) }}
-            items={r.status === "recycled" ? [
-              ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "api-restore", onClick: () => void restoreDef(r) }] : []),
-              ...(canDelete ? [{
-                key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "api-purge",
-                onClick: () => setPurge({ id: r.id, name: r.name }),
-              }] : []),
-            ] : [
-              // D670 复制走 canCreate 而不是 canUpdate：复制造的是新资产，后端守的位
-              // 就是 api:def:create。按「复制像改东西」挂在 update 上，会出现
-              // 「有更新位的人看得见按钮、点了 403」与「有创建位的人看不见按钮」两种错位。
-              // 回收站里的行不给复制（后端对回收态源直接 404，摆个必失败的按钮是骗人）。
-              ...(canCreate ? [{
-                key: "copy", label: "复制", testId: "api-copy",
-                onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); },
+        { title: "操作", key: "ops", width: 200, hideInSetting: true, fixed: "right", render: (_, r) => {
+          // MeterSphere 列表操作列：4 枚常驻圆形图标（执行/编辑/删除/复制）+ ⋯ 菜单（查看引用/查看用例）。
+          // 权限位逐个对应 MS：执行=api:debug:run、编辑=api:def:update、删除=api:def:delete、复制=api:def:create。
+          // 回收站行沿用 MS 的 trash 按钮组（恢复/彻底删除），不再挂正常行菜单。
+          const recycledRow = r.status === "recycled";
+          if (recycledRow) {
+            const ops: RowOperatorItem[] = [
+              ...(canUpdate ? [{
+                key: "restore", label: "恢复", icon: <UndoOutlined />, tone: "primary" as const,
+                testId: "api-restore", onClick: () => void restoreDef(r),
               }] : []),
               ...(canDelete ? [{
-                key: "del", label: "回收", danger: true, testId: "api-delete",
-                onClick: () => removeDef(r),
+                key: "purge", label: "彻底删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                testId: "api-purge", onClick: () => setPurge({ id: r.id, name: r.name }),
               }] : []),
-            ]} />
-        ) },
+            ];
+            return <RowActions testId="api-row-actions" operators={ops} />;
+          }
+          const ops: RowOperatorItem[] = [
+            ...(canDebug ? [{
+              key: "run", label: "执行", icon: <PlayCircleOutlined />, tone: "info" as const,
+              loading: rowRunning === r.id, testId: "api-run", onClick: () => void runDefinition(r),
+            }] : []),
+            ...(canUpdate ? [{
+              key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+              testId: "api-edit", onClick: () => openEditor(r),
+            }] : []),
+            ...(canDelete ? [{
+              key: "delete", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+              testId: "api-delete", onClick: () => removeDef(r),
+            }] : []),
+            ...(canCreate ? [{
+              key: "copy", label: "复制", icon: <CopyOutlined />, tone: "primary" as const,
+              testId: "api-copy", onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); },
+            }] : []),
+          ];
+          const items: RowActionItem[] = canRead ? [
+            {
+              key: "cases", label: "查看用例", testId: "api-view-cases",
+              onClick: () => { setDeepIntent({ defId: r.id, tab: "case", caseId: null }); setDetail(r); },
+            },
+            {
+              key: "refs", label: "查看引用", testId: "api-view-refs",
+              onClick: () => { setDeepIntent({ defId: r.id, tab: "refs", caseId: null }); setDetail(r); },
+            },
+          ] : [];
+          return <RowActions testId="api-row-actions" operators={ops} items={items} />;
+        } },
   ], effColPref);
   // 命令面板「当前页操作」：离开页面即注销（动作只属于现在这一页）。
   useEffect(() => registerCommandActions([
@@ -2136,7 +2181,7 @@ function ApiWorkbench() {
       >
         {detail && (
           <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
-            initialTab={deepIntent.defId === detail.id && deepIntent.tab === "case" ? "case" : "def"}
+            initialTab={deepIntent.defId === detail.id && deepIntent.tab ? deepIntent.tab : "def"}
             onChanged={() => void reload()}
             onInspectVersion={inspectVersion}
             // L-4：同一串深链带来的用例 id。抽屉的用例 Tab 落地后由 CaseList 认这一行
