@@ -1,8 +1,8 @@
-// 调试结果面板（§11.4.4 子集）：状态徽标 + 耗时 + 断言卡 + 响应体折叠。
-// 「调试失败 → 让 Pilot 分析（带响应体）」是蓝图 :1426 的出口，走 D84 诚实切片：
-// 只把现场拼成草稿预填进 Pilot 输入框，发不发由人决定。
+// 调试结果面板（§11.4.4 子集）：结果区形状对齐 MeterSphere——上指标行（状态码/响应时间/
+// 大小/运行环境），下响应页签（响应体/响应头/控制台/断言/提取/请求内容）。缺数据整项不画；
+// 「调试失败 → 让 Pilot 分析」出口保留（蓝图 :1426，只拼草稿预填，发不发由人决定）。
 import { useEffect, useState } from "react";
-import { Alert, Button, Card, Collapse, Select, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Select, Tabs, Tag, Tooltip, Typography } from "antd";
 import { CheckCircleFilled, CloseCircleFilled } from "../ui/icons";
 import { usePilot } from "../agent/store";
 import { assertTypeLabel, statusColor } from "./req";
@@ -181,19 +181,17 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
   // runLink=false 时整条不画（见 prop 注释：CaseDebugPanel 壳已有「查看报告」）。
   const runHref = runLink && result.run_id && result.run_id.trim()
     ? "#/runs?run=" + encodeURIComponent(result.run_id.trim()) : null;
+  const ct = (result.headers ?? {})["content-type"] ?? (result.headers ?? {})["Content-Type"];
+  const eff = bodyFormat === "auto" ? detectBodyFormat(result.body_text, ct) : bodyFormat;
+  const bodyText = formatBodyText(result.body_text, bodyFormat, ct);
+  const table = eff === "table" ? toTable(result.body_text, ct) : null;
+  const img = eff === "picture" ? imageSrc(result.body_text) : null;
+  const consoleLines = result.console ?? [];
   return (
     <Card data-testid="debug-panel" size="small" style={{ marginTop: 16 }}
       title={
         <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {badge}
-          <Typography.Text type="secondary">{result.elapsed_ms} ms</Typography.Text>
-          {result.env_name && <Tag>{result.env_name}</Tag>}
           {assertTag}
-          {typeof result.request_size === "number" && result.request_size >= 0 && (
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="debug-sizes">
-              请求 {formatBytes(result.request_size)} · 响应 {formatBytes(result.body_size)}
-            </Typography.Text>
-          )}
           {(runHref || onApplyAssertions || (subject && debugFailedForPilot(result))) && (
             <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
               {runHref && (
@@ -219,146 +217,169 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
         </span>
       }
     >
+      {/* 结果指标行（对齐 MS 响应头的指标带）。诚实口径：MS 缺值打 0，我方缺数据整项不画——
+          大小只有后端给了才画对应项，没选环境不画运行环境；MS 的「资源池」我方没有，不画。 */}
+      <span style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 12 }} className="tp-text-sm">
+        <span>
+          <Typography.Text type="secondary">状态码 </Typography.Text>
+          {badge}
+        </span>
+        <span>
+          <Typography.Text type="secondary">响应时间 </Typography.Text>
+          <Typography.Text type="secondary">{result.elapsed_ms} ms</Typography.Text>
+        </span>
+        {typeof result.request_size === "number" && result.request_size >= 0 ? (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="debug-sizes">
+            请求 {formatBytes(result.request_size)} · 响应 {formatBytes(result.body_size)}
+          </Typography.Text>
+        ) : result.body_text != null ? (
+          <span>
+            <Typography.Text type="secondary">响应大小 </Typography.Text>
+            {formatBytes(result.body_size)}
+          </span>
+        ) : null}
+        {result.env_name && (
+          <span>
+            <Typography.Text type="secondary">运行环境 </Typography.Text>
+            <Tag>{result.env_name}</Tag>
+          </span>
+        )}
+      </span>
       {result.error && <Alert type="error" showIcon message={result.error} style={{ marginBottom: 12 }} />}
-      {rows.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
-          {rows.map((a, i) => (
-            <Card data-testid="assertion-card" key={i} size="small"
-              style={{ background: a.passed ? "var(--tp-tag-green-bg)" : "var(--tp-tag-red-bg)" }}>
-              <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
-                {a.passed
-                  ? <CheckCircleFilled style={{ color: "var(--tp-func-success)" }} />
-                  : <CloseCircleFilled style={{ color: "var(--tp-func-error)" }} />}
-                {/* 断言类型出中文（C-2）。这张卡是全仓复用的（接口编辑器 / 用例覆盖层 /
-                    运行记录抽屉 / 报告详情 + UI·ADB 的 R108 行），以前直出 `json_path_equals`
-                    这类原码。查哪张表由 assertionTypeLabels 说（见该 prop 注释）：接口域不传
-                    → 查 api/req.ts 的 ASSERT_TYPES 派生表；UI/ADB 传自己那张命令表。
-                    查不到一律原样出原码 + 原码留在 Tooltip —— vocabMeta 那条
-                    「宁可生码，不可撒谎」，报障时原码要能抄得走。 */}
-                <Tooltip title={a.type}>
-                  <Typography.Text strong>
-                    {assertionTypeLabels
-                      ? assertionTypeLabels[a.type] ?? a.type
-                      : assertTypeLabel(a.type)}
-                  </Typography.Text>
-                </Tooltip>
-                {a.path && <Typography.Text code>{a.path}</Typography.Text>}
-                <Typography.Text type="secondary">期望 {JSON.stringify(a.expected ?? null)}</Typography.Text>
-                {"actual" in a && (
-                  <Typography.Text type={a.passed ? "secondary" : "danger"}>
-                    实际 {JSON.stringify(a.actual ?? null)}
-                  </Typography.Text>
-                )}
-                {typeof a.error === "string" && a.error && (
-                  <Typography.Text type="danger">{a.error}</Typography.Text>
-                )}
+      {/* 响应页签（MS 顺序：响应体/响应头/控制台/断言/提取/请求内容）。forceRender 全开：
+          断言卡与提取回显是排障现场，切走再切回必须原样在（且折叠改页签后不能再靠展开才挂载）。 */}
+      <Tabs size="small" items={[
+        { key: "body", forceRender: true, label: result.truncated ? "响应体（已截断）" : "响应体", children: (
+          <>
+            <Select size="small" data-testid="debug-body-format" style={{ width: 110,
+              marginBottom: 6 }} value={bodyFormat} onChange={setBodyFormat}
+              options={BODY_FORMATS} />
+            {eff === "picture" && img ? (
+              <img data-testid="debug-body-img" src={img} alt="响应图片"
+                style={{ maxWidth: "100%", maxHeight: 320, display: "block" }} />
+            ) : eff === "picture" ? (
+              <Typography.Text type="secondary" data-testid="debug-body-img-note"
+                className="tp-text-sm">
+                响应不是可预览的图片（需要 data:image/... 或图片 URL），已按文本显示。
+              </Typography.Text>
+            ) : null}
+            {eff === "table" && table ? (
+              <div style={{ maxHeight: 320, overflow: "auto" }}>
+                <table data-testid="debug-body-table" className="tp-text-sm"
+                  style={{ borderCollapse: "collapse", width: "100%" }}>
+                  <thead>
+                    <tr>{table.columns.map((c) => (
+                      <th key={c} style={{ border: "1px solid var(--tp-border)",
+                        padding: "2px 6px", textAlign: "left" }}>{c}</th>
+                    ))}</tr>
+                  </thead>
+                  <tbody>
+                    {table.rows.map((r, i) => (
+                      <tr key={i}>{r.map((cell, j) => (
+                        <td key={j} style={{ border: "1px solid var(--tp-border)",
+                          padding: "2px 6px", wordBreak: "break-all" }}>{cell}</td>
+                      ))}</tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            </Card>
-          ))}
-        </div>
-      )}
-      {/* D356 提取变量回显：「提取到了什么」必须当场看得见（台账 §165.2 的口径：回显是
-          底线证据，看不见等于没执行）。三态分着说，合成一态就是把「没配」演成「全没取到」：
-          null/undefined = 这条用例没配提取器（整块不画）；{} = 配了但任一条没取到 ⇒ 成套作废，
-          具体差在哪一句在上面的断言卡里（提取失败行就落在那张表里）。 */}
-      {result.extracted != null && (
-        Object.keys(result.extracted).length === 0
-          ? (
-            <Alert type="warning" showIcon data-testid="debug-extract-empty" style={{ marginBottom: 12 }}
-              message="本次一条变量都没写回：提取器任一条取不到就成套作废（成功的几条也不写）"
-              description="原因见上面标红的提取行。变量表保持本次执行前的值，下一步读到的还是旧值。" />
-          )
-          : (
-            <div data-testid="debug-extract-vars" style={{ marginBottom: 12 }}>
-              <Typography.Text type="secondary" className="tp-text-sm">提取到的变量</Typography.Text>
-              {Object.entries(result.extracted).map(([k, v]) => (
-                <div className="tp-text-sm" key={k}>
-                  <Typography.Text code>{"${" + k + "}"}</Typography.Text> = {String(v)}
-                </div>
+            ) : (
+              <>
+                {eff === "table" && !table && (
+                  <Typography.Text type="secondary" data-testid="debug-body-table-note"
+                    className="tp-text-sm" style={{ display: "block" }}>
+                    正文不是 JSON 数组/对象，表格视图不适用，已按文本显示。
+                  </Typography.Text>
+                )}
+                <pre data-testid="debug-body" className="tp-mono"
+                  style={{ maxHeight: 320, overflow: "auto", margin: 0 }}>
+                  {bodyText || "（无响应体）"}
+                </pre>
+              </>
+            )}
+          </>
+        ) },
+        { key: "headers", forceRender: true, label: "响应头", children: (
+          <pre className="tp-mono" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
+            {Object.entries(result.headers ?? {}).map(([k, v]) => k + ": " + v).join("\n") || "（无）"}
+          </pre>
+        ) },
+        { key: "console", forceRender: true, label: "控制台" + (consoleLines.length ? "（" + consoleLines.length + "）" : ""), children: (
+          <pre data-testid="debug-console" className="tp-mono"
+            style={{ maxHeight: 160, overflow: "auto", margin: 0 }}>
+            {consoleLines.join("\n") || "（无脚本输出）"}
+          </pre>
+        ) },
+        { key: "assert", forceRender: true, label: "断言", children: (
+          rows.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+              {rows.map((a, i) => (
+                <Card data-testid="assertion-card" key={i} size="small"
+                  style={{ background: a.passed ? "var(--tp-tag-green-bg)" : "var(--tp-tag-red-bg)" }}>
+                  <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+                    {a.passed
+                      ? <CheckCircleFilled style={{ color: "var(--tp-func-success)" }} />
+                      : <CloseCircleFilled style={{ color: "var(--tp-func-error)" }} />}
+                    {/* 断言类型出中文（C-2）。这张卡是全仓复用的（接口编辑器 / 用例覆盖层 /
+                        运行记录抽屉 / 报告详情 + UI·ADB 的 R108 行），以前直出 `json_path_equals`
+                        这类原码。查哪张表由 assertionTypeLabels 说（见该 prop 注释）：接口域不传
+                        → 查 api/req.ts 的 ASSERT_TYPES 派生表；UI/ADB 传自己那张命令表。
+                        查不到一律原样出原码 + 原码留在 Tooltip —— vocabMeta 那条
+                        「宁可生码，不可撒谎」，报障时原码要能抄得走。 */}
+                    <Tooltip title={a.type}>
+                      <Typography.Text strong>
+                        {assertionTypeLabels
+                          ? assertionTypeLabels[a.type] ?? a.type
+                          : assertTypeLabel(a.type)}
+                      </Typography.Text>
+                    </Tooltip>
+                    {a.path && <Typography.Text code>{a.path}</Typography.Text>}
+                    <Typography.Text type="secondary">期望 {JSON.stringify(a.expected ?? null)}</Typography.Text>
+                    {"actual" in a && (
+                      <Typography.Text type={a.passed ? "secondary" : "danger"}>
+                        实际 {JSON.stringify(a.actual ?? null)}
+                      </Typography.Text>
+                    )}
+                    {typeof a.error === "string" && a.error && (
+                      <Typography.Text type="danger">{a.error}</Typography.Text>
+                    )}
+                  </div>
+                </Card>
               ))}
             </div>
           )
-      )}
-      {(() => {
-        const ct = (result.headers ?? {})["content-type"] ?? (result.headers ?? {})["Content-Type"];
-        const eff = bodyFormat === "auto" ? detectBodyFormat(result.body_text, ct) : bodyFormat;
-        const bodyText = formatBodyText(result.body_text, bodyFormat, ct);
-        const table = eff === "table" ? toTable(result.body_text, ct) : null;
-        const img = eff === "picture" ? imageSrc(result.body_text) : null;
-        const consoleLines = result.console ?? [];
-        return (
-          <Collapse size="small" items={[
-            { key: "body", label: "响应体" + (result.truncated ? "（已截断）" : ""), children: (
-              <>
-                <Select size="small" data-testid="debug-body-format" style={{ width: 110,
-                  marginBottom: 6 }} value={bodyFormat} onChange={setBodyFormat}
-                  options={BODY_FORMATS} />
-                {eff === "picture" && img ? (
-                  <img data-testid="debug-body-img" src={img} alt="响应图片"
-                    style={{ maxWidth: "100%", maxHeight: 320, display: "block" }} />
-                ) : eff === "picture" ? (
-                  <Typography.Text type="secondary" data-testid="debug-body-img-note"
-                    className="tp-text-sm">
-                    响应不是可预览的图片（需要 data:image/... 或图片 URL），已按文本显示。
-                  </Typography.Text>
-                ) : null}
-                {eff === "table" && table ? (
-                  <div style={{ maxHeight: 320, overflow: "auto" }}>
-                    <table data-testid="debug-body-table" className="tp-text-sm"
-                      style={{ borderCollapse: "collapse", width: "100%" }}>
-                      <thead>
-                        <tr>{table.columns.map((c) => (
-                          <th key={c} style={{ border: "1px solid var(--tp-border)",
-                            padding: "2px 6px", textAlign: "left" }}>{c}</th>
-                        ))}</tr>
-                      </thead>
-                      <tbody>
-                        {table.rows.map((r, i) => (
-                          <tr key={i}>{r.map((cell, j) => (
-                            <td key={j} style={{ border: "1px solid var(--tp-border)",
-                              padding: "2px 6px", wordBreak: "break-all" }}>{cell}</td>
-                          ))}</tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <>
-                    {eff === "table" && !table && (
-                      <Typography.Text type="secondary" data-testid="debug-body-table-note"
-                        className="tp-text-sm" style={{ display: "block" }}>
-                        正文不是 JSON 数组/对象，表格视图不适用，已按文本显示。
-                      </Typography.Text>
-                    )}
-                    <pre data-testid="debug-body" className="tp-mono"
-                      style={{ maxHeight: 320, overflow: "auto", margin: 0 }}>
-                      {bodyText || "（无响应体）"}
-                    </pre>
-                  </>
-                )}
-              </>
-            ) },
-            { key: "headers", label: "响应头", children: (
-              <pre className="tp-mono" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
-                {Object.entries(result.headers ?? {}).map(([k, v]) => k + ": " + v).join("\n") || "（无）"}
-              </pre>
-            ) },
-            { key: "console", label: "控制台" + (consoleLines.length ? "（" + consoleLines.length + "）" : ""),
-              children: (
-                <pre data-testid="debug-console" className="tp-mono"
-                  style={{ maxHeight: 160, overflow: "auto", margin: 0 }}>
-                  {consoleLines.join("\n") || "（无脚本输出）"}
-                </pre>
-              ) },
-            { key: "request", label: "请求体", children: (
-              <pre data-testid="debug-request" className="tp-mono"
-                style={{ maxHeight: 240, overflow: "auto", margin: 0 }}>
-                {result.request ? JSON.stringify(result.request, null, 2) : "（未记录请求快照）"}
-              </pre>
-            ) },
-          ]} />
-        );
-      })()}
+        ) },
+        { key: "extract", forceRender: true, label: "提取", children: (
+          /* D356 提取变量回显：「提取到了什么」必须当场看得见（台账 §165.2 的口径：回显是
+             底线证据，看不见等于没执行）。三态分着说，合成一态就是把「没配」演成「全没取到」：
+             null/undefined = 这条用例没配提取器（整块不画）；{} = 配了但任一条没取到 ⇒ 成套作废，
+             具体差在哪一句在「断言」页签的断言卡里（提取失败行就落在那张表里）。 */
+          result.extracted != null && (
+            Object.keys(result.extracted).length === 0
+              ? (
+                <Alert type="warning" showIcon data-testid="debug-extract-empty" style={{ marginBottom: 12 }}
+                  message="本次一条变量都没写回：提取器任一条取不到就成套作废（成功的几条也不写）"
+                  description="原因见「断言」页签里标红的提取行。变量表保持本次执行前的值，下一步读到的还是旧值。" />
+              )
+              : (
+                <div data-testid="debug-extract-vars" style={{ marginBottom: 12 }}>
+                  <Typography.Text type="secondary" className="tp-text-sm">提取到的变量</Typography.Text>
+                  {Object.entries(result.extracted).map(([k, v]) => (
+                    <div className="tp-text-sm" key={k}>
+                      <Typography.Text code>{"${" + k + "}"}</Typography.Text> = {String(v)}
+                    </div>
+                  ))}
+                </div>
+              )
+          )
+        ) },
+        { key: "request", forceRender: true, label: "请求内容", children: (
+          <pre data-testid="debug-request" className="tp-mono"
+            style={{ maxHeight: 240, overflow: "auto", margin: 0 }}>
+            {result.request ? JSON.stringify(result.request, null, 2) : "（未记录请求快照）"}
+          </pre>
+        ) },
+      ]} />
     </Card>
   );
 }

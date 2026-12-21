@@ -111,7 +111,7 @@
 | 2.1.24 | TP 自有：响应契约（状态码 + 头 + 示例正文，文档面） | MS 的「响应内容」是执行结果只读区（`EditCompleteHTTPApi.vue:110-111` `ms-response-text`） | `req.ts:168-186` + `ResponseEditor.tsx`；`:169-174` 明写「与 Mock 期望不是一回事」 | 形状不同（TP 多一份可编辑的契约文档） | 无 | — | — |
 | 2.1.25 | 键值表**右键 / 剪贴板粘贴整列**（MS 走「批量添加」弹窗，见 2.1.1） | `ApiHttpRequestForm.vue:22`（只有弹窗一条路） | `PairTable.tsx:94-110` 同构 | 两侧都只有弹窗，无剪贴板直贴 | 无（要补也是自有增强，不属对齐面） | — | — |
 | 2.1.26 | 非 HTTP 协议各开一套请求表单：HTTP / TCP / DUBBO / SQL 四套 | `components/ApiConfig.vue:4-55`（四个 `v-if="currentProtocol === …"` 分支）；`request/{http,tcp,dubbo,database}/BasisParameters.vue` | `ProtocolRequestEditor.tsx:245-253` 一张 `PROTO_FIELDS` 表：**tcp / sql / websocket / ssh / mqtt / amqp / dubbo 七协议**，加协议=往表里加一行（`:6` 原文）；字段渲染器 6 种（`:326-394`） | **TP 覆盖 7 协议 vs MS 4 协议**，且是表驱动不是四套模板。本仓协议词表由后端 `GET /api-protocols` 给（`api/protocols.ts:29-38`，取不到就只画 HTTP「不画一个无法确认可用的协议入口」） | 无 | — | — |
-| 2.1.27 | 快捷调试四视图的**响应区**（Body / Head / 断言结果 三分） | `definition/components/response/`（`DebugHttpPage.vue` 等四协议调试体 `debug/`） | `api/DebugPanel.tsx`（响应正文 + 状态 + 耗时 + 断言逐行 + `debug-suggest`） | 已有等价物 | 无 | — | — |
+| 2.1.27 | 快捷调试四视图的**响应区**（Body / Head / 断言结果 三分） | `definition/components/response/`（`DebugHttpPage.vue` 等四协议调试体 `debug/`） | `api/DebugPanel.tsx`（2026-12-21 形状细化：上指标行「状态码/响应时间/大小/运行环境」+ 下六页签「响应体/响应头/控制台/断言/提取/请求内容」，`debug-suggest` 保留；缺数据整项不画） | 已有等价物 | 无 | — | — |
 | 2.1.28 | 步骤树上的**引用设置 / 混合场景**（把接口/用例按 REF 或 Copy 塞进请求步骤） | `automation/scenario/api/ApiRelevance.vue:147-155`（`save('REF')` / `save('Copy')`）；请求侧步骤 `definition/components/reference/` | 无：TP 的请求编辑器只管一个请求，引用发生在场景层（`scene/AssetTree.tsx:89-104` 拖用例）与用例层（覆盖层） | 形状不同，**不是缺口**：TP 明确禁止在请求里塞子请求（`req.ts:417-420` 原文「提取器不是请求对象的字段」同一条纪律） | 无 | — | — |
 
 **§2.1 小结**（计数由脚本数表得出，不是手记）：**28 行**，判缺口 **6 条**、**并进已有号 2 处**、
