@@ -50,6 +50,9 @@ export const MENU: Group[] = [
       // G14：MS 把「用例」与「接口」并列为两个一级落点，本仓此前只有「点开接口再看用例」，
       // 跨接口的用例视角没有入口。与 api/scene 同挂 api.test 开关（见 LEAF_APP 的理由）。
       { key: "api-cases", label: "接口用例", testid: "nav-api-cases", to: "/api-cases", icon: <OrderedListOutlined /> },
+      // D514：对位 MS「测试」视图那张随时可开的调试页——先试通再建接口。此前调试只住在接口
+      // 编辑抽屉里，想验一个地址得先起一份会进列表的档案；这一页把顺序反过来（页头注释有全因）。
+      { key: "api-quick-debug", label: "快捷调试", testid: "nav-api-quick-debug", to: "/api-quick-debug", icon: <PlayCircleOutlined /> },
       // G15：同步源是「外部定义 → 本仓接口」的入口，与接口用例并列值得一等菜单项。
       // 图标用 ImportOutlined（拉取导入的语义），不重复用 ApiOutlined——同一组里 API Mock 已占它。
       { key: "api-sync", label: "同步源", testid: "nav-api-sync", to: "/api-sync-sources", icon: <ImportOutlined /> },
@@ -295,6 +298,9 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   // G14：接口用例是 api.test 那个模块的对象面之一（关掉接口测试后还画着它的存量列表
   // = 假入口），与 api-home / api / scene 同挂同一档。
   "api-cases": "api.test",
+  // D514：快捷调试跑的是接口测试这条链上的请求，关掉 api.test 后还留着这枚入口
+  // = 假入口（点进去是一页没有意义的调试台），与 api-cases 同挂一档。
+  "api-quick-debug": "api.test",
   // G15：同步源产出的是接口定义，关掉接口测试后它还画着就是假入口，与 api-cases 同挂一档。
   "api-sync": "api.test",
   scene: "api.test",

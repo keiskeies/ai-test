@@ -52,6 +52,8 @@ import MockPage from "./pages/mock";
 import ApiCasesPage from "./pages/apiCases";
 // G15：Swagger/OpenAPI 同步源管理页。静态挂载同 api-cases——无重依赖，门在页内（api:def:create）。
 import ApiSyncSourcesPage from "./pages/apiSyncSources";
+// D514：快捷调试台（先试通再建接口）。静态挂载同 api-cases——无重依赖，门在页内（api:debug:run）。
+import ApiQuickDebugPage from "./pages/apiQuickDebug";
 // D329：站内信收件箱（审计 A1）——铃铛与消息中心。不依赖项目，形状同 me。
 import NotifyInboxPage from "./pages/notifyInbox";
 // D293/D294/D295：性能测试、公共用例库、项目版本（后端模块同期落地）。
@@ -174,6 +176,9 @@ export const shellRoutes: RouteObject[] = [
       { path: "api-home", element: <ApiHomePage /> },
       // G14：跨接口平铺的用例列表（MS 的「接口测试→用例」一等页）。无重依赖，同 api 静态挂载。
       { path: "api-cases", element: <ApiCasesPage /> },
+      // D514：MS「测试」视图的调试页落点。路由不跟权限藏（口径同 navMenu 注释）：直访仍进得去，
+      // 缺 api:debug:run 时页面自己给 locked 空态。
+      { path: "api-quick-debug", element: <ApiQuickDebugPage /> },
       // G15：同步源是跨接口的项目级资源（一个源产出多个接口），值得一等页；门在页内。
       { path: "api-sync-sources", element: <ApiSyncSourcesPage /> },
       { path: "datasets", element: <DatasetsPage /> },
