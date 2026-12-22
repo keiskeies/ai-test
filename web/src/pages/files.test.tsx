@@ -327,7 +327,9 @@ describe("文件管理", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     expect(screen.getAllByText("设计").length).toBeGreaterThan(0);
-    expect(screen.getByText("2.0 KB")).toBeTruthy();
+    // D728：「大小」列已按 MS 10 列口径撤掉（大小仍在详情抽屉/版本历史），
+    // 首屏改看「文件路径」这一列：无独立 path 字段时按「目录名/文件名」派生。
+    expect(screen.getByText("设计/设计稿.png")).toBeTruthy();
     expect(screen.getByTestId("file-upload")).toBeTruthy();
   });
 
@@ -425,22 +427,23 @@ describe("文件管理 D222 高级搜索与列设置", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     const thead = (): string => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    // 2026-12-03：标签默认收起——可见列合计 844 ≤ 容器 894，首屏不再横向滚。
+    // D728：按 MS 10 列口径，首屏默认收起描述/标签/创建人/更新人/创建时间五列。
     expect(thead()).not.toContain("标签");
-    expect(thead()).toContain("目录");
+    expect(thead()).toContain("文件路径");
+    expect(thead()).not.toContain("创建时间");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "大小", "类型", "目录", "标签", "上传人", "更新时间"]);
+    expect(labels).toEqual(["文件名", "文件类型", "文件路径", "描述", "标签", "创建人", "更新人", "创建时间", "更新时间"]);
     const tags = boxes[labels.indexOf("标签")];
     expect(tags.checked).toBe(false);
     fireEvent.click(tags);
     await waitFor(() => expect(thead()).toContain("标签"));
-    expect(thead()).toContain("目录");
+    expect(thead()).toContain("文件路径");
     fireEvent.click(tags);
     await waitFor(() => expect(thead()).not.toContain("标签"));
-    expect(thead()).toContain("目录");
+    expect(thead()).toContain("文件路径");
   });
 });
 

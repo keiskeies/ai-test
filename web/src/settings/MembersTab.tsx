@@ -1,4 +1,4 @@
-﻿// 项目成员（§11.4.27 Tab1）。
+// 项目成员（§11.4.27 Tab1）。
 // 弹窗里的候选查找按账号/姓名而不是让人粘 UUID：UUID 的唯一来源 /system/users 是平台权限，
 // 项目管理员拿不到——所以后端开了 GET /project-member-candidates 这条项目范围内的查找。
 // 「加入项目」本身不是搜索而是授权：PUT 落库角色下拉当前值（默认 MEMBER），对已存在行整体覆盖。
@@ -191,7 +191,8 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
       ) : (
         <Tag data-testid="member-role-static">{roleName(v)}</Tag>
       )) },
-    { title: "", key: "ops", width: 80, render: (_: unknown, r: MemberRowOut) => (
+    // D728：MS 项目成员列末列表头是「操作」（原为空字符串）。
+    { title: "操作", key: "ops", width: 80, render: (_: unknown, r: MemberRowOut) => (
       canManage && (
         <Popconfirm title="把该成员移出项目？" okText="移出" cancelText="取消"
           onConfirm={() => void remove(r.user_id)}

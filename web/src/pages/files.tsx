@@ -29,7 +29,6 @@ import {
   type RepositoryCommit,
 } from "../api/filelib";
 import { fmtTime } from "../shared/timefmt";
-import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -37,15 +36,19 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
 
 // D222：列设置面板（列表七列，操作列不在内）。「目录」列是左树的镜像展示，可以藏。
+// D728：对齐 MeterSphere 文件管理的 10 列（AUDIT-DOM §2.7：文件名 / 文件类型 / 文件路径 /
+// 描述 / 标签 / 创建人 / 更新人 / 创建时间 / 更新时间 / 操作）。首屏只留 5 个数据列
+// （文件名 / 文件类型 / 文件路径 / 更新时间 + 操作），其余 5 个 P2 字段进列设置默认收起：
+// 勾选 72 + 170 + 88 + 130 + 118 + 130 = 708 ≤ 1280 档 .ant-table-content 实测 724px。
 const FILE_COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "名称" },
-  { key: "size", label: "大小" },
-  { key: "mime", label: "类型" },
-  { key: "folder", label: "目录" },
-  // 标签默认收起：文件库的首屏要回答「哪个文件、多大、在哪、谁传的、什么时候」，
-  // 标签是筛选维度（工具栏已能按标签筛），不必再占一列。
+  { key: "name", label: "文件名" },
+  { key: "mime", label: "文件类型" },
+  { key: "path", label: "文件路径" },
+  { key: "desc", label: "描述", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
-  { key: "by", label: "上传人" },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "updater", label: "更新人", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
   { key: "upd", label: "更新时间" },
 ];
 
@@ -171,7 +174,7 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
   );
 }
 
-function FilesList() {
+export function FilesList() {
   const { project, user } = useAuth();
   const nav = useNavigate();
   const pid = project!.id;
@@ -179,11 +182,6 @@ function FilesList() {
   const canUpload = can(perms, "file:file:create");
   const canUpdate = can(perms, "file:file:update");
   const canDelete = can(perms, "file:file:delete");
-  // 窄档（<1440）收列（同 defects/plans 两处门）：1280 档表体实测可视宽 734px
-  // （版式量测轨 .ant-table-content clientWidth），而可见列声明合计 836px——不点名收列
-  // 时 antd 按比例缩窄名称列，中文文件名逐字断行=竖排。收哪两列按「低优先级先让位」：
-  // 类型（mime 后缀，文件名本身就能读出来）与上传人（审计信息，详情面另有）。
-  const narrowCols = useNarrowColumns();
   const canFolderCreate = can(perms, "file:folder:create");
   const canFolderDelete = can(perms, "file:folder:delete");
 
@@ -652,22 +650,34 @@ function FilesList() {
     ],
     "file-batch-bar", batchBusy);
 
-  // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成一列单字
-  // （2026-11-26 截图实测）。2026-12-11 加勾选列后合计要把 SELECT_COL_WIDTH（72）算进来：
-  // 200+80+96+118+100+130+130 + 72 = 926（操作列对位 MS 加宽到 130 后，1280 档按窄档收列）。
-  // 「大小」「类型」各收 8px 抵掉勾选列——这两列内容最短，收窄不动可读性。
+  // D728 列宽账（对齐 MS 10 列；首屏默认只显示 5 个数据列 + 操作）：
+  // 勾选 72 + 文件名 170 + 文件类型 88 + 文件路径 130 + 更新时间 118 + 操作 130 = 708，
+  // ≤ 1280 档 .ant-table-content 实测 clientWidth 724。可见数值列 506 < 800，不触发
+  // AdminTable 的 --tp-table-min 保底宽度（tableMinWidth 要 sum≥800 才设）。其余 5 列
+  // 默认收起、可在列设置里开；全开时按同一条 tableMinWidth 保底横滚。
   const cols: NonNullable<AdminTableProps<FileEntry>["columns"]> = [
-    { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
+    { title: "文件名", key: "name", dataIndex: "name", width: 170, render: (v: string, r) => (
       <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
-    { title: "大小", key: "size", width: 80, render: (_, r) => fmtSize(r.blob.size) },
-    ...(narrowCols ? [] : [{ title: "类型", key: "mime", width: 96, render: (_: unknown, r: FileEntry) => (
-      <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) }]),
-    { title: "目录", key: "folder", width: 118, render: (_, r) => (
-      r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类") },
+    { title: "文件类型", key: "mime", width: 88, render: (_: unknown, r: FileEntry) => (
+      <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) },
+    // FileEntry 后端出参没有独立 path 字段（FileEntryOut 无 path），这里用「目录/文件名」派生：
+    // 目录名只来自左树（folderNameMap 收的是全层级名字），跨级时只能看到叶子目录名。
+    // NEEDS SHARED：后端补 path 后再改用之。
+    { title: "文件路径", key: "path", width: 130, render: (_, r: FileEntry) => (
+      r.folder_id ? `${folderNames[r.folder_id] ?? "—"}/${r.name}` : `未分类/${r.name}`) },
+    { title: "描述", key: "desc", width: 160, defaultHidden: true, render: (_, r: FileEntry) => r.description || "—" },
     { title: "标签", key: "tags", dataIndex: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
       v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
-    ...(narrowCols ? [] : [{ title: "上传人", key: "by", width: 100, render: (_: unknown, r: FileEntry) => r.created_by_name ?? "—" }]),
-    { title: "更新时间", key: "upd", width: 130, render: (_, r) => (
+    { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_, r: FileEntry) => r.created_by_name ?? "—" },
+    // NEEDS SHARED：FileEntryOut 尚未出 updated_by_name（只有 created_by_name）；
+    // 后端补字段前这里如实画「—」，不拿 updated_at 反推人。
+    { title: "更新人", key: "updater", width: 100, defaultHidden: true, render: (_, r: FileEntry) => (
+      (r as unknown as { updated_by_name?: string | null }).updated_by_name ?? "—") },
+    { title: "创建时间", key: "created", width: 130, defaultHidden: true, render: (_, r: FileEntry) => (
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
+    { title: "更新时间", key: "upd", width: 118, render: (_, r) => (
       <Typography.Text type="secondary" className="tp-text-sm">
         {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
       </Typography.Text>) },
@@ -777,7 +787,7 @@ function FilesList() {
               {canUpload && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} loading={uploading}
                   data-testid="file-upload" onClick={() => inputRef.current?.click()}>
-                  上传文件
+                  添加文件
                 </Button>
               )}
               <input ref={inputRef} type="file" data-testid="file-input" style={{ display: "none" }} onChange={(e) => void onPick(e)} />
@@ -816,7 +826,7 @@ function FilesList() {
                 ) : canUpload ? (
                   <Button type="primary" icon={<PlusOutlined />} loading={uploading}
                     data-testid="file-upload-empty"
-                    onClick={() => inputRef.current?.click()}>上传文件</Button>
+                    onClick={() => inputRef.current?.click()}>添加文件</Button>
                 ) : undefined} />
           ) }}
           columns={applyColumnPrefs(cols, colPref)}

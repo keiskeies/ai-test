@@ -10,6 +10,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import SystemDashboardTab from "../settings/SystemDashboardTab";
 import StateView from "../ui/StateView";
+import SystemSettingsNav from "./systemSettingsNav";
 
 function DashboardBody() {
   const { project, user } = useAuth();
@@ -35,7 +36,9 @@ export default function SystemDashboardPage() {
   return (
     <div data-testid="page-system-dashboard" className="tp-fill-stack">
       <PageHead title="系统仪表盘"
-        desc="用户 / 组织 / 工作空间 / 项目与今日执行、通知、渠道的平台级只读计数；每个数字只有一个出处（GET /system/dashboard），这次没查到的那一格写「未加载」而不是 0。" />
+        desc="系统数据：系统用户 / 组织 / 工作空间 / 项目与今日执行、通知、渠道的平台级只读计数；每个数字只有一个出处（GET /system/dashboard），这次没查到的那一格写「未加载」而不是 0。" />
+      {/* D719：系统设置分组导航（纯静态、无请求），入口卡片常驻在计数卡上方。 */}
+      <SystemSettingsNav current="dashboard" />
       <ProjectGate><DashboardBody /></ProjectGate>
     </div>
   );

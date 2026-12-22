@@ -79,15 +79,17 @@ export default function SystemDashboardTab({ perms }: { perms: string[] }) {
         )}
         {!err && data && (
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Card size="small" title="平台资产" data-testid="system-dash-assets">
+            <Card size="small" title="系统数据" data-testid="system-dash-assets">
               <div className="tp-statstrip" data-testid="system-dash-assets-strip">
-                <StatBlock size="md" label="用户" value={num(data.users)} testId="sys-dash-users"
+                {/* D728 对齐 MS 仪表盘卡「系统数据：系统用户 1 人 / 工作空间 1 个 / 项目 2 个」：
+                    标签用「系统用户」、单位独立显示（人 / 个）。组织位保留（后端照旧出数，不自造）。 */}
+                <StatBlock size="md" label="系统用户" unit="人" value={num(data.users)} testId="sys-dash-users"
                   hint={data.users_disabled === null ? "禁用位数未加载"
                     : `其中禁用 ${data.users_disabled}（禁用位是 status，不是删除）`} />
-                <StatBlock size="md" label="组织" value={num(data.orgs)} testId="sys-dash-orgs" />
-                <StatBlock size="md" label="工作空间" value={num(data.workspaces)}
+                <StatBlock size="md" label="组织" unit="个" value={num(data.orgs)} testId="sys-dash-orgs" />
+                <StatBlock size="md" label="工作空间" unit="个" value={num(data.workspaces)}
                   testId="sys-dash-workspaces" />
-                <StatBlock size="md" label="项目" value={num(data.projects)} testId="sys-dash-projects"
+                <StatBlock size="md" label="项目" unit="个" value={num(data.projects)} testId="sys-dash-projects"
                   hint={data.projects_archived === null ? "归档位数未加载"
                     : `其中归档 ${data.projects_archived}（软删项目不计数）`} />
               </div>
