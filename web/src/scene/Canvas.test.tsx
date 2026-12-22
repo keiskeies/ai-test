@@ -568,3 +568,139 @@ describe("Canvas（§11.4.9 画布，真 @xyflow/react + 真 store）", () => {
     expect(useSceneStore.getState().selectedKey).toBe("n2");
   });
 });
+
+// ===== D547：边中点「+」插入 + 拖拽 before/after 精确落位 =====================
+describe("D547 画布边中点插入与同级精确落位", () => {
+  /** 每个节点给一份坐标：落点横线（scene-drop-line）只在 layout 有该 key 时画。 */
+  const LAY = { "n1": { x: 0, y: 0 }, "n1.1": { x: 0, y: 100 }, "n1.2": { x: 0, y: 200 },
+    "n2": { x: 300, y: 0 }, "n2.1": { x: 300, y: 100 }, "n3": { x: 600, y: 0 } };
+  const edgeBtn = (p: string, c: string) =>
+    document.querySelector(`[data-testid="scene-edge-insert-${p}->${c}"]`) as HTMLElement | null;
+  const edgeBtns = () => document.querySelectorAll('[data-testid^="scene-edge-insert-"]');
+  const at = (el: HTMLElement, clientY: number) => {
+    el.getBoundingClientRect = () => ({ top: 100, height: 64, bottom: 164, left: 0, right: 224, width: 224, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+    return clientY;
+  };
+  // jsdom 没有 DragEvent：testing-library 的 fireEvent.dragOver 退化成普通 Event，
+  // clientY 会被悄悄丢掉（读出来 undefined → 永远判成 after）。自己造事件把坐标带上。
+  const dragOverAt = (el: HTMLElement, dt: DataTransfer, clientY: number) => {
+    const ev = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: dt });
+    Object.defineProperty(ev, "clientY", { value: clientY });
+    fireEvent(el, ev);
+  };
+
+  it("每条父子边一个「+」按钮（顶层无边）；折叠父节点后子树边把手一起消失", () => {
+    renderCanvas({ layout: LAY });
+    expect(edgeBtn("n1", "n1.1")).not.toBeNull();
+    expect(edgeBtn("n1", "n1.2")).not.toBeNull();
+    expect(edgeBtn("n2", "n2.1")).not.toBeNull();
+    expect(edgeBtns()).toHaveLength(3); // 顶部 n1/n2/n3 之间没有边，也就没有把手
+    fireEvent.click(document.querySelector('[data-testid="node-collapse-n1"]')!);
+    expect(edgeBtn("n1", "n1.1")).toBeNull();
+    expect(edgeBtn("n1", "n1.2")).toBeNull();
+    expect(edgeBtns()).toHaveLength(1); // 只剩 n2→n2.1
+  });
+
+  it("只读画布：不摆任何「+」把手（也不出落点横线）", () => {
+    renderCanvas({ readOnly: true, layout: LAY });
+    expect(edgeBtns()).toHaveLength(0);
+  });
+
+  it("点边把手 → 选「等待」→ 插在这个孩子之前（默认 config、自动 key、选中新步）", async () => {
+    renderCanvas({ layout: LAY });
+    fireEvent.click(edgeBtn("n1", "n1.1")!);
+    await waitFor(() => expect(visibleMenuEl("edge-insert-sleep")).not.toBeNull(), { timeout: 4000 });
+    fireEvent.click(visibleMenuEl("edge-insert-sleep")!);
+    expect(childrenKeys("n1")).toEqual(["n4", "n1.1", "n1.2"]);
+    expect(topKeys()).toEqual(["n1", "n2", "n3"]); // 顶层不动
+    const added = findNode("n4")!;
+    expect(added.kind).toBe("sleep");
+    expect(added.config).toEqual({ ms: 1000 }); // kindMeta.sleep.defaultConfig()
+    expect(added.name).toBe("等待");
+    expect(useSceneStore.getState().selectedKey).toBe("n4");
+    expect(findNode("n1.1")!.key).toBe("n1.1"); // 其余节点原样
+  });
+
+  it("拖到节点上半 = 插它之前：落点横线出现，drop 后 n1.2 落在 n1.1 前", () => {
+    renderCanvas({ layout: LAY });
+    const target = node("n1.1");
+    at(target, 0);
+    dragOverAt(target, fakeDt({ [DND_NODE]: "n1.2" }), 110);
+    const line = screen.getByTestId("scene-drop-line");
+    expect(line.getAttribute("data-position")).toBe("before");
+    fireEvent.drop(target, { dataTransfer: fakeDt({ [DND_NODE]: "n1.2" }), clientY: 110 });
+    expect(childrenKeys("n1")).toEqual(["n1.2", "n1.1"]);
+    expect(line.isConnected).toBe(false); // 落完清提示
+    expect(topKeys()).toEqual(["n1", "n2", "n3"]);
+  });
+
+  it("拖到节点下半 = 插它之后，且跨容器（n3 拖到 loop 的 n2.1 之后）", () => {
+    renderCanvas({ layout: LAY });
+    const target = node("n2.1");
+    at(target, 0);
+    dragOverAt(target, fakeDt({ [DND_NODE]: "n3" }), 160);
+    expect(screen.getByTestId("scene-drop-line").getAttribute("data-position")).toBe("after");
+    fireEvent.drop(target, { dataTransfer: fakeDt({ [DND_NODE]: "n3" }), clientY: 160 });
+    expect(childrenKeys("n2")).toEqual(["n2.1", "n3"]);
+    expect(topKeys()).toEqual(["n1", "n2"]); // n3 从顶层挪进了 loop
+  });
+
+  it("拖到容器节点上半 = 插它之前（同级顶层），不是移入它", () => {
+    renderCanvas({ layout: LAY });
+    const target = node("n1");
+    at(target, 0);
+    dragOverAt(target, fakeDt({ [DND_NODE]: "n3" }), 110);
+    fireEvent.drop(target, { dataTransfer: fakeDt({ [DND_NODE]: "n3" }), clientY: 110 });
+    expect(topKeys()).toEqual(["n3", "n1", "n2"]);
+    expect(childrenKeys("n1")).toEqual(["n1.1", "n1.2"]); // 容器内容不变（旧 dropOn 会移入末尾）
+  });
+
+  it("kind 载荷带 ref/name：精确落到 n1.1 之前新建 api_case；一次撤销回原树", () => {
+    renderCanvas({ layout: LAY });
+    const target = node("n1.1");
+    at(target, 0);
+    const dt = fakeDt({ [DND_KIND]: "api_case", [DND_REF]: "c9", [DND_NAME]: "精确插入用例" });
+    dragOverAt(target, fakeDt({ [DND_KIND]: "api_case" }), 110);
+    fireEvent.drop(target, { dataTransfer: dt, clientY: 110 });
+    expect(childrenKeys("n1")).toEqual(["n4", "n1.1", "n1.2"]);
+    const added = findNode("n4")!;
+    expect(added.kind).toBe("api_case");
+    expect(added.ref).toBe("c9");
+    expect(added.name).toBe("精确插入用例");
+    act(() => { useSceneStore.getState().doUndo(); });
+    expect(childrenKeys("n1")).toEqual(["n1.1", "n1.2"]); // 一次撤销就回来
+    expect(findNode("n4")).toBeNull();
+  });
+
+  it("dragLeave 清提示；没有 rect 高度（jsdom 默认 0）时退回旧 dropOn 口径", () => {
+    renderCanvas({ layout: LAY });
+    const target = node("n1.1");
+    at(target, 0);
+    dragOverAt(target, fakeDt({ [DND_NODE]: "n1.2" }), 110);
+    expect(screen.queryByTestId("scene-drop-line")).not.toBeNull();
+    fireEvent.dragLeave(target, { relatedTarget: null });
+    expect(screen.queryByTestId("scene-drop-line")).toBeNull();
+    // 重新拖但目标没有 rect 高度 → 不记 before/after → drop 走 dropOn：n1.2 作为子节点叶子落顶层末尾
+    cleanup();
+    renderCanvas();
+    fireEvent.dragOver(node("n1"), { dataTransfer: fakeDt({ [DND_NODE]: "n3" }) });
+    expect(screen.queryByTestId("scene-drop-line")).toBeNull();
+    fireEvent.drop(node("n1"), { dataTransfer: fakeDt({ [DND_NODE]: "n3" }) });
+    expect(childrenKeys("n1")).toEqual(["n1.1", "n1.2", "n3"]); // 旧规则：容器=移入末尾
+  });
+
+  it("store.addStepAt：父不存在 / 叶子 / 空 if 返回 false 且不动树；顶层 index 落位 + patch.ref 生效", () => {
+    seed();
+    const s = () => useSceneStore.getState();
+    expect(s().addStepAt("sleep", "nope", 0)).toBe(false);
+    expect(s().addStepAt("sleep", "n1.1", 0)).toBe(false);
+    expect(topKeys()).toEqual(["n1", "n2", "n3"]);
+    expect(s().addStepAt("sleep", null, 1)).toBe(true);
+    expect(topKeys()).toEqual(["n1", "n4", "n2", "n3"]);
+    expect(s().addStepAt("sleep", "n1", 0, { ref: "r" })).toBe(true);
+    expect(findNode("n5")!.ref).toBe("r"); // patch.ref 对非用例 kind 也照存（子场景步骤同款）
+    expect(childrenKeys("n1")).toEqual(["n5", "n1.1", "n1.2"]);
+    expect(findNode("n5")!.config).toEqual({ ms: 1000 });
+  });
+});

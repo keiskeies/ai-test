@@ -5,13 +5,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background, BackgroundVariant, Handle, MarkerType, MiniMap, Position, ReactFlow,
+  ViewportPortal,
   type Edge, type Node, type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Button, Dropdown, Modal, Popconfirm, Space, message } from "antd";
-import { childrenOf, isValidKey, remove, setDisable, walk } from "./graphOps";
+import { childrenOf, findByKey, isValidKey, remove, setDisable, walk } from "./graphOps";
 import { autoLayout, NODE_H, NODE_W } from "./layout";
-import { BLOCKED_1B, CONTAINER_KINDS, kindMeta, labelOf, type StepNode } from "./stepTypes";
+import { BLOCKED_1B, CONTAINER_KINDS, kindMeta, labelOf, type Kind, type StepNode } from "./stepTypes";
 import { mergeIssues, selectDirty, useSceneApi, useSceneStore } from "./store";
 import { tokensFor, tpv } from "../theme";
 import { useTheme } from "../ui/themeMode";
@@ -23,6 +24,10 @@ export const DND_REF = "application/x-tp-ref";
 export const DND_NAME = "application/x-tp-name";
 
 interface MenuState { key: string; x: number; y: number }
+
+// D547：右键「插入到后…」与边中点「+」菜单共用的常用步骤类型表（不含带 ref 的用例类）。
+const INSERT_KINDS = ["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop",
+  "break", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"] as const;
 
 /** 从 DragEvent 里还原拖拽载荷（资产树新增 / 画布内移动两条路共用）。 */
 function readDrop(dt: DataTransfer): { node?: string; kind?: string; ref?: string; name?: string } | null {
@@ -44,6 +49,10 @@ function NodeInner(props: NodeProps) {
     caseName: string | null;
     onMenu: (key: string, x: number, y: number) => void;
     readOnly: boolean;
+    // D547：拖到节点上沿/下沿时把「before / after」报给画布；null = 离开节点
+    onDragPos?: (key: string, pos: "before" | "after" | null) => void;
+    // D547：有落点提示时由画布按精确位置落（返回 true 表示已处理，不再走旧 dropOn）
+    dropAt?: (payload: { node?: string; kind?: string; ref?: string; name?: string }, key: string) => boolean;
   };
   const n = d.node;
   const meta = kindMeta(n.kind);
@@ -81,7 +90,18 @@ function NodeInner(props: NodeProps) {
       }}
       onDragOver={(e) => {
         const types = Array.from(e.dataTransfer.types);
-        if (types.includes(DND_NODE) || types.includes(DND_KIND)) e.preventDefault();
+        if (types.includes(DND_NODE) || types.includes(DND_KIND)) {
+          e.preventDefault();
+          // D547：拖到节点上半 = 插它之前，下半 = 插它之后（对照 MS EditApiScenario.vue:1948-1977
+          // 的 before / after 两档）。rect.height=0（jsdom）时不出提示，退回旧 dropOn 口径。
+          const r = e.currentTarget.getBoundingClientRect();
+          if (r.height > 0) d.onDragPos?.(n.key, e.clientY < r.top + r.height / 2 ? "before" : "after");
+        }
+      }}
+      onDragLeave={(e) => {
+        // 在节点内部从子元素移出也会触发 dragleave（冒泡）：relatedTarget 还在节点里就不清提示
+        if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget as never)) return;
+        d.onDragPos?.(n.key, null);
       }}
       onDrop={(e) => {
         // 落在节点上：容器=移入/插入容器末尾，叶子=插在它后面（语义同 store.dropOn）。
@@ -91,6 +111,7 @@ function NodeInner(props: NodeProps) {
         if (!payload) return;
         e.preventDefault();
         e.stopPropagation();
+        if (d.dropAt?.(payload, n.key)) return;
         api.getState().dropOn(payload as never, n.key);
       }}
       onContextMenu={(e) => {
@@ -223,12 +244,65 @@ export default function Canvas() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [moveIntoTarget, setMoveIntoTarget] = useState<string | null>(null);
+  // D547：拖到节点上半/下半时的「插前/插后」提示（画一条 2px 横线）；ref 让 drop 同帧能读。
+  const [dropHint, setDropHint] = useState<{ key: string; position: "before" | "after" } | null>(null);
+  const dropHintRef = useRef<{ key: string; position: "before" | "after" } | null>(null);
+  // D547：哪条边的「+」菜单开着（只允许一个）。
+  const [edgeMenu, setEdgeMenu] = useState<{ parentKey: string; childKey: string } | null>(null);
 
   const onMenu = useCallback((key: string, x: number, y: number) => {
     select(key);
     const host = wrapRef.current?.getBoundingClientRect();
     setMenu({ key, x: x - (host?.left ?? 0), y: y - (host?.top ?? 0) });
   }, [select]);
+
+  const onDragPos = useCallback((key: string, pos: "before" | "after" | null) => {
+    const cur = dropHintRef.current;
+    if (pos === null) {
+      if (!cur || cur.key !== key) return;
+      dropHintRef.current = null;
+      setDropHint(null);
+      return;
+    }
+    if (cur && cur.key === key && cur.position === pos) return;
+    dropHintRef.current = { key, position: pos };
+    setDropHint({ key, position: pos });
+  }, []);
+
+  // D547：有落点提示时按「同级第 index 位」落（对照 MS before/after 两档）。
+  // 返回 true 表示已接住（NodeInner 不再走旧 dropOn）；false 让旧口径兜底。
+  const dropAt = useCallback((payload: { node?: string; kind?: string; ref?: string; name?: string }, targetKey: string): boolean => {
+    const hint = dropHintRef.current;
+    if (!hint || hint.key !== targetKey) return false;
+    dropHintRef.current = null;
+    setDropHint(null);
+    const s = api.getState();
+    if (s.readOnly) return false;
+    const target = findByKey(s.nodes, targetKey);
+    if (!target) return false;
+    const parentKey = target[1];
+    const parent = parentKey === null ? null : findByKey(s.nodes, parentKey)?.[0] ?? null;
+    const siblings = parentKey === null ? s.nodes : childrenOf(parent ?? { key: "", kind: "group" });
+    const idx = siblings.findIndex((x) => x.key === targetKey);
+    if (idx < 0) return false;
+    const at = hint.position === "before" ? idx : idx + 1;
+    if (payload.node !== undefined) {
+      if (payload.node === targetKey) return true;
+      const from = siblings.findIndex((x) => x.key === payload.node);
+      // moveNode 是先删后插：被拖节点本来在目标之前时，删掉它会让目标位左移一格。
+      const dest = from >= 0 && from < at ? at - 1 : at;
+      if (!s.moveNodeTo(payload.node, parentKey, dest)) {
+        message.warning("这个移动被拒绝：不能移进自己或自己的后代，目标也得是容器");
+      }
+      return true;
+    }
+    if (payload.kind !== undefined) {
+      const ok = s.addStepAt(payload.kind as Kind, parentKey, at, { ref: payload.ref, name: payload.name });
+      if (!ok) message.warning("这个位置插不进去：目标容器没有可用的子节点位");
+      return true;
+    }
+    return false;
+  }, [api]);
 
   // 结构变化 → 重跑自动布局。节点位置由布局说了算（draggable=false，拖拽=结构操作），
   // 所以画布坐标永远是 autoLayout 的确定性输出，undo/redo 之后位置也自洽。
@@ -274,9 +348,11 @@ export default function Canvas() {
         caseName: n.kind === "api_case" ? (caseName.get(n.ref ?? "") ?? null) : null,
         onMenu,
         readOnly,
+        onDragPos: readOnly ? undefined : onDragPos,
+        dropAt: readOnly ? undefined : dropAt,
       },
     }));
-  }, [nodes, layout, collapsed, selectedKey, badKeys, caseName, onMenu, readOnly]);
+  }, [nodes, layout, collapsed, selectedKey, badKeys, caseName, onMenu, readOnly, onDragPos, dropAt]);
 
   const rfEdges: Edge[] = useMemo(() => {
     // 箭头必须拿具体色，不能给 var：@xyflow/system 的 getMarkerId（system/index.js:1519）
@@ -296,6 +372,32 @@ export default function Canvas() {
       }));
   }, [nodes, collapsed, mode]);
 
+  // D547：每条「父→子」边中点摆一个「+」把手；位置按两端节点框中心的连线中点，
+  // 与 xyflow 画出来的边同系（随 ViewportPortal 的缩放平移一起动）。
+  const edgeAnchors = useMemo(() => {
+    return visiblePairs(nodes, collapsed)
+      .filter(([, p]) => !!p)
+      .map(([n, p]) => {
+        const pl = layout[p as string] ?? { x: 0, y: 0 };
+        const cl = layout[n.key] ?? { x: 0, y: 0 };
+        return {
+          parentKey: p as string, childKey: n.key,
+          x: (pl.x + NODE_W / 2 + cl.x + NODE_W / 2) / 2,
+          y: (pl.y + NODE_H + cl.y) / 2,
+        };
+      });
+  }, [nodes, collapsed, layout]);
+
+  // D547：点「+」菜单里的类型 = 往父容器里、这个孩子之前插一步（if 走分支拼接序）。
+  const edgeInsert = useCallback((kind: Kind, parentKey: string, childKey: string): boolean => {
+    const s = api.getState();
+    const parent = findByKey(s.nodes, parentKey)?.[0];
+    if (!parent) return false;
+    const ci = childrenOf(parent).findIndex((x) => x.key === childKey);
+    if (ci < 0) return false;
+    return s.addStepAt(kind, parentKey, ci);
+  }, [api]);
+
   const menuItems = useMemo(() => {
     if (!menu) return [];
     const k = menu.key;
@@ -310,7 +412,7 @@ export default function Canvas() {
       { key: "ctx-disable", label: <span data-testid="ctx-disable">禁用/启用</span>, onClick: () => toggleDisableKey(k) },
       { key: "ctx-insert-after", label: <span data-testid="ctx-insert-after">插入到后…</span>,
         // W1：新 kind 也进「插入到后」菜单（容器 transaction/customize 与前后置 jdbc/jsr223）。
-        children: (["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop", "break", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"] as const)
+        children: INSERT_KINDS
           .map((kind) => ({
             key: "ins-" + kind, label: <span data-testid={"ctx-insert-" + kind}>{labelOf(kind)}</span>,
             onClick: () => api.getState().addStep(kind, k),
@@ -356,6 +458,47 @@ export default function Canvas() {
           <MiniMap pannable zoomable style={{ width: 180, height: 120 }}
             bgColor={tpv.bg.container} maskColor={tpv.mask} nodeColor={tpv.text[4]}
             onNodeClick={(_, n) => select(n.id)} />
+        )}
+        {/* D547：边中点「+」把手（hover 连线出 +，点它选类型直接插在这一步之前）+ 拖拽落点横线。
+            放进 ViewportPortal = 与节点同一套画布坐标（随缩放平移）；只读画布不摆。 */}
+        {!readOnly && (
+          <ViewportPortal>
+            {edgeAnchors.map(({ parentKey, childKey, x, y }) => (
+              <Dropdown
+                key={parentKey + ">" + childKey}
+                open={edgeMenu?.parentKey === parentKey && edgeMenu?.childKey === childKey}
+                onOpenChange={(o) => setEdgeMenu(o ? { parentKey, childKey } : null)}
+                trigger={["click"]}
+                menu={{
+                  items: INSERT_KINDS.map((kind) => ({
+                    key: kind,
+                    label: <span data-testid={"edge-insert-" + kind}>{labelOf(kind)}</span>,
+                    onClick: () => {
+                      const ok = edgeInsert(kind, parentKey, childKey);
+                      setEdgeMenu(null);
+                      if (!ok) message.warning("这个位置插不进去：目标容器没有可用的子节点位");
+                    },
+                  })),
+                }}
+              >
+                <button type="button" data-testid={"scene-edge-insert-" + parentKey + "->" + childKey}
+                  aria-label="在这两步之间插入步骤" title="在这两步之间插入步骤"
+                  style={{ position: "absolute", left: x, top: y, transform: "translate(-50%, -50%)",
+                    width: 18, height: 18, padding: 0, lineHeight: "16px", borderRadius: "50%",
+                    border: "1px solid var(--tp-primary)", background: "var(--tp-bg-container)",
+                    color: "var(--tp-text-1)", cursor: "pointer", pointerEvents: "all", zIndex: 6 }}>
+                  +
+                </button>
+              </Dropdown>
+            ))}
+            {dropHint && layout[dropHint.key] && (
+              <div data-testid="scene-drop-line" data-position={dropHint.position}
+                style={{ position: "absolute", left: layout[dropHint.key].x,
+                  top: layout[dropHint.key].y + (dropHint.position === "before" ? -3 : NODE_H + 1),
+                  width: NODE_W, height: 2, borderRadius: 2, background: tpv.primary[500],
+                  pointerEvents: "none", zIndex: 6 }} />
+            )}
+          </ViewportPortal>
         )}
       </ReactFlow>
       <Button size="small" data-testid="canvas-minimap-toggle" type="text"

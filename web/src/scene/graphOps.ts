@@ -261,6 +261,104 @@ export function insertAfter(nodes: StepNode[], siblingKey: string, newNode: Step
   });
 }
 
+/**
+ * D547：在 parentKey 的「全部子节点顺序」第 index 位之前插入 child（不可变）。
+ * 与 insertInto（只进容器末尾 / if 第一分支）不同，这里能落到具体的兄弟之前或之后——
+ * 对照 MS `EditApiScenario.vue:1948-1977` 的 before / after 两档落点。
+ *  - parentKey === null：顶层（顶层没有 containerKey 可传，所以 null 是「顶层列表」）；
+ *  - if：按 branchList 各分支 children 的拼接顺序数（与 childrenOf 同一口径）；
+ *  - 普通容器：children；缺 children 字段按空数组（D116 同款自愈，不能因为少个字段就落空）；
+ *  - index 夹紧到 [0, 子节点总数]；
+ *  - 父不存在 / 叶子 / 没有分支的 if：原引用返回（调用方据此判「没落成」）。
+ */
+export function insertChildAt(
+  nodes: StepNode[],
+  parentKey: string | null,
+  index: number,
+  child: StepNode,
+): StepNode[] {
+  const c = deepCopy(child);
+  if (parentKey === null) {
+    const copy = nodes.slice();
+    copy.splice(clampInsertIndex(index, copy.length), 0, c);
+    return copy;
+  }
+  return insertChildAtRec(nodes, parentKey, index, c) ?? nodes;
+}
+
+function clampInsertIndex(index: number, total: number): number {
+  const i = Math.trunc(index);
+  return Number.isFinite(i) ? Math.max(0, Math.min(i, total)) : 0;
+}
+
+function insertChildAtRec(
+  nodes: StepNode[],
+  parentKey: string,
+  index: number,
+  child: StepNode,
+): StepNode[] | null {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.key === parentKey) {
+      if (node.kind === "if") {
+        const branches = branchList(node);
+        // 没有分支的空壳 if：没地方挂子节点，别在这里凭空造一份 branches（会被 preflight 拒）。
+        if (branches.length === 0) continue;
+        const total = branches.reduce((sum, b) => sum + (b.children?.length ?? 0), 0);
+        let left = clampInsertIndex(index, total);
+        const nb = branches.slice();
+        let placed = false;
+        for (let b = 0; b < branches.length; b++) {
+          const kids = branches[b].children ?? [];
+          if (left <= kids.length) {
+            const nk = kids.slice();
+            nk.splice(left, 0, child);
+            nb[b] = { ...branches[b], children: nk };
+            placed = true;
+            break;
+          }
+          left -= kids.length;
+        }
+        if (!placed) return null;
+        const copy = nodes.slice();
+        copy[i] = { ...node, config: { ...node.config, branches: nb } };
+        return copy;
+      }
+      if (!CONTAINER_KINDS.includes(node.kind as never)) continue; // 叶子不收子节点
+      const kids = Array.isArray(node.children) ? node.children : [];
+      const nk = kids.slice();
+      nk.splice(clampInsertIndex(index, nk.length), 0, child);
+      const copy = nodes.slice();
+      copy[i] = { ...node, children: nk };
+      return copy;
+    }
+    // 向下找（与 editList 的递归纪律同款：容器类一律下钻，if 走全部分支）
+    if (node.kind === "if") {
+      const branches = branchList(node);
+      for (let b = 0; b < branches.length; b++) {
+        const kids = branches[b].children ?? [];
+        const r = insertChildAtRec(kids, parentKey, index, child);
+        if (r) {
+          const copy = nodes.slice();
+          const nb = branches.slice();
+          nb[b] = { ...branches[b], children: r };
+          copy[i] = { ...node, config: { ...node.config, branches: nb } };
+          return copy;
+        }
+      }
+    } else if (CONTAINER_KINDS.includes(node.kind as never)) {
+      const kids = Array.isArray(node.children) ? node.children : [];
+      const r = insertChildAtRec(kids, parentKey, index, child);
+      if (r) {
+        const copy = nodes.slice();
+        copy[i] = { ...node, children: r };
+        return copy;
+      }
+    }
+  }
+  return null;
+}
+
 /** 删除 key 命中的节点；命中后返回删掉节点后的列表并短路。 */
 export function remove(nodes: StepNode[], key: string): StepNode[] {
   return editList(nodes, (list, _p) => {

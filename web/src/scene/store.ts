@@ -25,6 +25,7 @@ import {
   findByKey,
   fromGraphV1,
   insertAfter,
+  insertChildAt,
   insertInto,
   moveNode,
   nextKey,
@@ -424,6 +425,9 @@ interface SceneState {
   setProjectPublic: (v: boolean) => void;
   setCommonAssertions: (v: CommonAssertion[]) => void;
   addStep: (kind: Kind, targetKey: string | null, patch?: Partial<StepNode>) => void;
+  /** D547：与 dropOn 同口径新建一步，但落在 parentKey 的第 index 位（null=顶层；if 按分支拼接序）。
+   *  parent 不存在/非容器返回 false 不动树；成功返回 true。patch.ref 对任何 kind 都生效。 */
+  addStepAt: (kind: Kind, parentKey: string | null, index: number, patch?: Partial<StepNode>) => boolean;
   dropOn: (payloadKeyOrKind: { node?: string; kind?: Kind; ref?: string; name?: string },
     targetKey: string | null) => void;
   removeKey: (key: string) => void;
@@ -956,6 +960,29 @@ export function createSceneStore(): SceneStoreApi {
 
   addStep: (kind, targetKey, patch) => {
     getState().dropOn({ kind, ...patch }, targetKey);
+  },
+
+
+  // D547：与 dropOn 同口径建节点（默认 config / 三用例类空 ref），但落点是「第 index 位」
+  // 而不是容器末尾/某节点之后。insertChildAt 不可变；父不存在/非容器时返回原引用，这里据此
+  // 回 false 且不压撤销。patch.ref 对任何 kind 都生效（子场景步骤也要带另一个场景 id）；
+  // 未传 ref 时只有三用例类补空串，与 dropOn 一致。
+  addStepAt: (kind, parentKey, index, patch) => {
+    const s = getState();
+    const key = nextKey(allKeys(s.nodes), null);
+    const node: StepNode = { key, kind, name: patch?.name || labelOf(kind) };
+    if (patch?.ref !== undefined) node.ref = patch.ref;
+    else if (kind === "api_case" || kind === "ui_case" || kind === "adb_case") node.ref = "";
+    if (kind !== "api_case" && kind !== "ui_case" && kind !== "adb_case") {
+      const cfg = kindMeta(kind).defaultConfig();
+      if (Object.keys(cfg).length > 0) node.config = { ...cfg, ...(patch?.config ?? {}) };
+      else if (patch?.config) node.config = patch.config;
+    }
+    const out = insertChildAt(s.nodes, parentKey, index, node);
+    if (out === s.nodes) return false; // 父不存在 / 叶子 / 无分支的 if：不落
+    set({ nodes: out, undo: pushUndo(s.undo, { nodes: out, layout: s.layout }),
+      selectedKey: key, refused: false, revision: s.revision + 1 });
+    return true;
   },
 
   dropOn: (payload, targetKey) => {

@@ -10,6 +10,7 @@ import {
   duplicate,
   findByKey,
   insertAfter,
+  insertChildAt,
   insertInto,
   moveIntoContainer,
   moveNode,
@@ -675,5 +676,93 @@ describe("fromGraphV1 rejected（D147）", () => {
     expect(fromGraphV1({ version: 1 }).rejected).toEqual([]);
     expect(fromGraphV1({ version: 1, nodes: [] })).toEqual({ nodes: [], layout: {}, rejected: [] });
     expect(fromGraphV1(undefined).rejected).toEqual([]);
+  });
+});
+
+// D547：insertChildAt —— 父容器内「第 index 位之前」精确插入（画布边中点 / 拖拽上半-下半落点共用）。
+// 口径对齐 MS EditApiScenario.vue:1948-1977 的 before/after 两档。
+describe("insertChildAt（D547）", () => {
+  const pick = (ns: StepNode[], key: string) => findByKey(ns, key)![0];
+  const branchKids = (n: StepNode): StepNode[][] =>
+    (n.config!.branches as unknown as { children?: StepNode[] }[]).map((b) => b.children ?? []);
+  const mk = (key: string, kind: StepNode["kind"] = "sleep"): StepNode => ({ key, kind, config: { ms: 1 } });
+
+  it("顶层：index=1 插到第二位，原数组/原对象不动，child 是深拷贝", () => {
+    const start = docExample().nodes;
+    const before = JSON.stringify(start);
+    const child: StepNode = { key: "new", kind: "sleep", config: { ms: 9 } };
+    const out = insertChildAt(start, null, 1, child);
+    expect(out).not.toBe(start);
+    expect(out.map((n) => n.key).slice(0, 3)).toEqual(["n1", "new", "n2"]);
+    expect(out.length).toBe(start.length + 1);
+    expect(JSON.stringify(start)).toBe(before); // 纯函数
+    expect(out[1]).not.toBe(child); // 不可变约定：不把调用方对象塞进树
+    expect(out[1]).toEqual(child);
+  });
+
+  it("顶层：负数 / 超界 index 夹紧到首尾；NaN 按 0", () => {
+    const start = [mk("a"), mk("b")];
+    expect(insertChildAt(start, null, -5, mk("x")).map((n) => n.key)).toEqual(["x", "a", "b"]);
+    expect(insertChildAt(start, null, 999, mk("x")).map((n) => n.key)).toEqual(["a", "b", "x"]);
+    expect(insertChildAt(start, null, Number.NaN, mk("x")).map((n) => n.key)).toEqual(["x", "a", "b"]);
+    expect(start.map((n) => n.key)).toEqual(["a", "b"]);
+  });
+
+  it("普通容器 children：0 / 1 / 2 三个位置都对；原树 children 长度不变", () => {
+    const base: StepNode[] = [{ key: "g", kind: "group", children: [mk("c1"), mk("c2")] }];
+    const keysAt = (i: number) => pick(insertChildAt(base, "g", i, mk("x")), "g").children!.map((n) => n.key);
+    expect(keysAt(0)).toEqual(["x", "c1", "c2"]);
+    expect(keysAt(1)).toEqual(["c1", "x", "c2"]);
+    expect(keysAt(2)).toEqual(["c1", "c2", "x"]);
+    expect(base[0].children!.length).toBe(2);
+    expect(pick(base, "g").children!.map((n) => n.key)).toEqual(["c1", "c2"]);
+    // 容器自身那一层之外的兄弟不受影响
+    const withSib = [mk("top0"), ...base, mk("top2")];
+    const out = insertChildAt(withSib, "g", 0, mk("x"));
+    expect(out.filter((n) => n.key !== "g").map((n) => n.key)).toEqual(["top0", "top2"]);
+  });
+
+  it("普通容器：index 越界夹紧；缺 children 字段的容器自愈成 [child]", () => {
+    const g: StepNode = { key: "g", kind: "group", children: [mk("c1")] };
+    expect(insertChildAt([g], "g", -1, mk("x"))[0].children!.map((n) => n.key)).toEqual(["x", "c1"]);
+    expect(insertChildAt([g], "g", 50, mk("x"))[0].children!.map((n) => n.key)).toEqual(["c1", "x"]);
+    const childless: StepNode = { key: "g2", kind: "transaction" };
+    expect(insertChildAt([childless], "g2", 0, mk("x"))[0].children!.map((n) => n.key)).toEqual(["x"]);
+  });
+
+  it("if：按分支拼接序数 index（0→branch0 首；1→branch0 尾；2→branch1 尾）", () => {
+    const start = [docExample().nodes[2]]; // n3 if
+    const at = (i: number) => branchKids(pick(insertChildAt(start, "n3", i, mk("x")), "n3")).map((k) => k.map((n) => n.key));
+    expect(at(0)).toEqual([["x", "n3.1"], ["n3.2"]]);
+    expect(at(1)).toEqual([["n3.1", "x"], ["n3.2"]]);
+    expect(at(2)).toEqual([["n3.1"], ["n3.2", "x"]]);
+    // 分支数量 / 条件不变，原对象不动
+    const out = insertChildAt(start, "n3", 2, mk("x"));
+    const orig = start[0].config!.branches as unknown as { cond: string }[];
+    const next = pick(out, "n3").config!.branches as unknown as { cond: string }[];
+    expect(next.length).toBe(orig.length);
+    expect(next.map((b) => b.cond)).toEqual(orig.map((b) => b.cond));
+    expect(branchKids(start[0]).map((k) => k.length)).toEqual([1, 1]);
+  });
+
+  it("父不存在 / 叶子 / 没有分支的空 if：返回原引用（调用方据此判没落成）", () => {
+    const start = docExample().nodes;
+    expect(insertChildAt(start, "nope", 0, mk("x"))).toBe(start);
+    expect(insertChildAt(start, "n1", 0, mk("x"))).toBe(start); // n1 是 api_case 叶子
+    const emptyIf: StepNode = { key: "I", kind: "if", config: { branches: [] } };
+    const nodes = [emptyIf];
+    expect(insertChildAt(nodes, "I", 0, mk("x"))).toBe(nodes);
+  });
+
+  it("递归：落在嵌套容器里（n2.1 是 loop 的孩子；loop 再嵌 group 也能进）", () => {
+    const start = docExample().nodes;
+    const out = insertChildAt(start, "n2", 0, mk("g", "group"));
+    expect(pick(out, "n2").children!.map((n) => n.key)).toEqual(["g", "n2.1"]);
+    const nested: StepNode[] = [{ key: "t", kind: "group", children: [
+      { key: "mid", kind: "group", children: [mk("inner")] }] }];
+    const deep = insertChildAt(nested, "mid", 1, mk("x"));
+    expect(findByKey(deep, "x")![1]).toBe("mid");
+    expect(findByKey(deep, "inner")![0].key).toBe("inner");
+    expect(pick(deep, "t").children![0].children!.map((n) => n.key)).toEqual(["inner", "x"]);
   });
 });
