@@ -25,7 +25,6 @@ import {
   CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
   UndoOutlined,
 } from "../ui/icons";
-import type { ColumnsType } from "antd/es/table";
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
@@ -37,6 +36,7 @@ import { downloadBlob, FileTextPicker } from "../api/ImportWizard";
 
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import ListFooter from "../ui/ListFooter";
 import MasterDetail from "../ui/MasterDetail";
@@ -66,7 +66,9 @@ import type { components } from "../api/schema";
 import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
 
-type Row = UiElementListRow;
+// D715：补 D715 的创建人展示名（后端 UiElementOut 尚无这个字段，手写行类型先留可选键，
+// 与 updated_by_name 同口径；后端不给时渲染「—」）。
+type Row = UiElementListRow & { created_by_name?: string | null };
 
 // 定位方式词表 = 后端 ELEMENT_TYPES 全集（0134 补齐 12 种：MS 11 种 + 本地 text）。
 // 颜色只给词表里的类型（按 ELEMENT_TYPES 过滤），**不留词表外的键**——多一个
@@ -113,14 +115,25 @@ const ELEMENT_LOG_ACTION: Record<string, string> = {
   excel_import: "Excel 导入", restore_version: "版本回滚",
 };
 
-// D220：列设置面板（正常视图五列）。回收站专属的「删除人/删除时间」不进面板——它们只在
-// 回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
+// D715：列设置面板 = MeterSphere 元素库的 11 个数据列（MS 12 列 = 这 11 列 + 勾选列；
+// 「操作」列不入面板，藏了就没有入口）。「12 列对齐」对的是列清单，不是首屏全摊开——
+// 全摊 1570px，1440 视口表体只有 884px；首屏只留 4 列主干，其余 7 列 defaultHidden
+// 收进「更多列」。defaultHidden 必须与 colsBase 同键那列上的 defaultHidden 同时写
+// （checkedKeys 看 CHOICES、applyColumnPrefs 看列对象，单边写就是勾了还不显示的假把手）。
+// 回收站专属的「删除人/删除时间」不进面板——它们只在回收站视图出现，是视图态列而不是
+// 用户可裁的常态列；操作列同理（藏了就没有入口）。
 const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "名称" },
-  { key: "locator_type", label: "定位方式" },
-  { key: "locator", label: "表达式" },
-  { key: "used_by", label: "关联用例数" },
+  { key: "id", label: "ID", defaultHidden: true },
+  { key: "name", label: "元素名称" },
+  { key: "locator_type", label: "定位类型" },
+  { key: "locator", label: "元素定位" },
+  { key: "comment", label: "描述", defaultHidden: true },
+  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "updby", label: "更新人", defaultHidden: true },
   { key: "upd", label: "更新时间" },
+  { key: "used_by", label: "关联用例数", defaultHidden: true },
 ];
 
 /** 取数轴：分页 + 已提交关键词 + 模块 + 回收站 + 高级条件。memo 化后交给 useServerList。 */
@@ -835,10 +848,30 @@ function ElementsWorkbench() {
     );
   }
 
+  // D715：「所属模块」列把 module_id 翻成模块名。两棵树都进表——正常视图的行也可能
+  // 挂着回收态模块；树里查不到（陈旧 id）落「—」，不拿 id 冒充名字。
+  const moduleName = useMemo(() => {
+    const m = new Map<string, string>();
+    const walk = (nodes: ModNode[]) => {
+      for (const n of nodes) { m.set(n.id, n.name); if (n.children?.length) walk(n.children); }
+    };
+    walk(tree); walk(recycledTree);
+    return m;
+  }, [tree, recycledTree]);
+
   // 列定义抽成变量：「没有删除位 → 导出所选」要复用同一份列（exportRowsCsv 读 dataIndex），
   // 回收站视图/窄档的收列结果也跟表格同源，不另算一份。
-  const colsBase: ColumnsType<Row> = [
-    { title: "名称", key: "name", dataIndex: "name", width: 180, render: (v: string) => (
+  // D715：列清单对齐 MeterSphere 元素库的 12 列（11 数据列 + 勾选列）。首屏不全摊——
+  // 7 列 defaultHidden 收进「更多列」（UI_ELEMENT_COL_CHOICES 同键），首屏只留主干列。
+  const colsBase: NonNullable<AdminTableProps<Row>["columns"]> = [
+    // D715：ID 列对齐 MS——完整 id 在 hover title 里，格内只画前 8 位。
+    // 宽度依据：8 个等宽字符（13px×0.6≈7.8）≈62 + 内边距 16 ≈ 78 → 取 96。
+    { title: "ID", key: "id", dataIndex: "id", width: 96, defaultHidden: true, render: (v: string) => (
+      <Tooltip title={v}>
+        <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
+          data-testid={"ui-element-id-" + v}>{v.slice(0, 8)}</Typography.Text>
+      </Tooltip>) },
+    { title: "元素名称", key: "name", dataIndex: "name", width: 180, render: (v: string) => (
       // 2026-12-11：勾选列（SELECT_COL_WIDTH）进表后，左树占 288 的这一页容器只有 884px，
       // 原 200 让整表 972 溢出 88。名称 200→180、表达式 280→224，合计回到 808，
       // 加勾选列 72 = 880 ≤ 884（真浏览器量过，见 .tmp/overflow-audit.mjs）。
@@ -865,7 +898,7 @@ function ElementsWorkbench() {
             {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
           </Typography.Text>) : <span>—</span>) },
     ] : []),
-    { title: "定位方式", key: "locator_type", dataIndex: "locator_type", width: 80, render: (v: string) => (
+    { title: "定位类型", key: "locator_type", dataIndex: "locator_type", width: 80, render: (v: string) => (
       // D423 宽度推导：这是枚举列，实际要装的只有 5 个词表标签
       // （LOCATOR_COLOR：id/css/xpath/text/name，最长「xpath」5 拉丁字符）。
       // Tag 用 --tp-fs-sm 12px，拉丁字符 ≈7px → 内容 ≈35 + antd Tag padding-inline
@@ -873,7 +906,7 @@ function ElementsWorkbench() {
       // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
       // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
       <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
-    { title: "表达式", key: "locator", dataIndex: "locator", width: 224, ellipsis: true, render: (v: string) => (
+    { title: "元素定位", key: "locator", dataIndex: "locator", width: 224, ellipsis: true, render: (v: string) => (
       // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
       // antd auto layout 连同定宽列一起压成「i...」——给它显式宽度是对的，
       // 但 D423 那份推导算错了可内容宽：它只减了左树 288，漏掉全局导航那一层。
@@ -887,7 +920,22 @@ function ElementsWorkbench() {
       // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
       <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
         ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
-    ...(narrowCols ? [] : [{ title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
+    // D715：以下 6 列是 MS 元素库有、本页原先没有的——全部 defaultHidden（首屏只留主干）。
+    { title: "描述", key: "comment", dataIndex: "comment", width: 160, defaultHidden: true, render: (v?: string) => (
+      v?.trim() ? <span data-testid="ui-element-comment">{v}</span> : "—") },
+    { title: "所属模块", key: "module", width: 120, defaultHidden: true, render: (_: unknown, r: Row) => {
+      if (!r.module_id) return "未分类";
+      return moduleName.get(r.module_id) ?? "—";
+    } },
+    { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: Row) => (
+      r.created_by_name ?? "—") },
+    { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_: unknown, r: Row) => (
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
+    { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_: unknown, r: Row) => (
+      r.updated_by_name ?? "—") },
+    ...(narrowCols ? [] : [{ title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, defaultHidden: true, render: (v: number) => (
       // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
       // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
       <span data-testid="ui-element-used-by">{v}</span>) }]),
@@ -1137,6 +1185,10 @@ function ElementsWorkbench() {
                 ) : undefined} />
           ) }}
           columns={cols}
+          // D715：defaultHidden 把首屏压到 4 业务列后，宽合计 <800，AdminTable 的
+          // --tp-table-min 不再写；auto layout 会把 224 的元素定位列按比例摊薄（D423 老病）。
+          // fixed 让 colgroup 的显式 width 真生效（同 adbDiscover.tsx / api.tsx）。
+          tableLayout="fixed"
         />
         {/* D47-b 步5d：共享页码分页器。total 缺键（响应没带 total）时 ListPager 整块不渲染；
             「共 N 条」从此只有服务端这一张嘴——旧脚注拿本地 visible.length / rows.length

@@ -1479,20 +1479,24 @@ describe("uiElements D220 高级搜索与列设置", () => {
     });
   });
 
-  it("列设置勾掉「关联用例数」只藏那一列（其余表头原样）", async () => {
+  it("D715 列设置：11 个 MS 列可选，关联用例数默认收起，勾回即显示", async () => {
     elementServer([element("e1")]);
     renderPage();
     await waitForRows(1);
     const thead = (): string => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("关联用例数");
+    // 首屏只留主干：关联用例数 defaultHidden
+    expect(thead()).not.toContain("关联用例数");
+    expect(thead()).toContain("定位类型");
+    expect(thead()).toContain("元素定位");
+    expect(thead()).toContain("元素名称");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "定位方式", "表达式", "关联用例数", "更新时间"]);
+    expect(labels).toEqual(["ID", "元素名称", "定位类型", "元素定位", "描述", "所属模块",
+      "创建人", "创建时间", "更新人", "更新时间", "关联用例数"]);
     fireEvent.click(boxes[labels.indexOf("关联用例数")]);
-    await waitFor(() => expect(thead()).not.toContain("关联用例数"));
-    expect(thead()).toContain("定位方式");
+    await waitFor(() => expect(thead()).toContain("关联用例数"));
   });
 });
 
@@ -1506,8 +1510,8 @@ describe("uiElements D220 高级搜索与列设置", () => {
 // 2026-12-10 值勘正（360→280、964→884）：D423 原来的推导漏算全局导航，1440 档表体
 // 实测可视宽 894（版式量测轨 over=70 与合计 964 相减）——964 的表在 1440 就横滚。
 // 2026-12-11 勾选列（72）进表：业务列从 884 让到 808，加勾选列 880 ≤ 894，仍零横滚。
-describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => {
-  it("colgroup 钉死：表达式 224 是全列最大；定位方式收窄到 80；保底变量 808px", async () => {
+describe("uiElements D423 列宽：元素定位列拿到最大显式宽度", () => {
+  it("D715 colgroup 钉死：元素定位 224 是全列最大；定位类型 80；默认收起 7 列后不再有 --tp-table-min", async () => {
     elementServer([element("e1", { locator: "css=#login-form > button.submit" })]);
     renderPage();
     await waitForRows(1);
@@ -1516,27 +1520,29 @@ describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => 
     // 勾选列进表后本页业务列让宽：名称 200→180、表达式 280→224（左树占 288，
     // 容器只有 884，不让宽就整表横滚 88px——真浏览器量过，见 .tmp/overflow-audit.mjs）。
     // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 150（对位 MS 列表）
+    // D715：defaultHidden 收掉 7 列后，首屏 colgroup = 勾选 72 | 元素名称 180 | 定位类型 80 |
+    // 元素定位 224 | 更新时间 132 | 操作 150（对位 MS 列表）。合计 838 ≤ 1440 档表体 884。
     const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
       .map((c) => c.getAttribute("style") ?? "");
-    expect(cols.length).toBeGreaterThanOrEqual(7);
+    expect(cols.length).toBeGreaterThanOrEqual(6);
     const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
     expect(px(0)).toBe(72);
     expect(px(1)).toBe(180);
     expect(px(2)).toBe(80);
     expect(px(3)).toBe(224);
-    expect(px(4)).toBe(96);
-    expect(px(5)).toBe(132);
-    expect(px(6)).toBe(150);
-    // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤120 由
-    // product.contract.test.ts 全站门兜，这里钉「最宽 = 表达式」这一条本页独有的。
+    expect(px(4)).toBe(132);
+    expect(px(5)).toBe(150);
+    // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤150 由
+    // product.contract.test.ts 全站门兜（MS 元素库 operator-width 150），
+    // 这里钉「最宽 = 元素定位」这一条本页独有的。
     // 勾选列 72 不参与这条判断：它是结构列，不是内容列。
     const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
     expect(Math.max(...widths)).toBe(224);
-    // 合计 ≥800 → AdminTable 写 --tp-table-min（styles.css 靠它让 colgroup 真生效）
-    // 变量仍只按业务列合计（862：操作列 96→150 对位 MS 列表）；勾选列由 antd 追加。
+    // D715：visible 业务列合计 766 < 800 → AdminTable 不再写 --tp-table-min；
+    // 靠 tableLayout="fixed" 让 colgroup 显式宽度生效（不用 scroll.x）。
     const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
       .map((n) => n.getAttribute("style") ?? "").join(" | ");
-    expect(styles).toContain("--tp-table-min: 862px");
+    expect(styles).not.toContain("--tp-table-min");
   });
 
   it("表达式的整条值渲染在单元格里（不只活在 tooltip），复制钮保留（e2e 依赖）", async () => {
