@@ -8,9 +8,9 @@
 // req.ts 的 `pairCells` / `writePair`（这一张表不许自己判宽度）。四元的「必填/描述」开在
 // `withMeta`，五元的启用开关开在 `withEnable`——两者都是**按字段**放行，不是按模块：
 // 只有执行层真消费的字段才配有一列（后端把没消费方的宽度挡在写入门外，D378 那条路线）。
-import { useState, type ReactNode } from "react";
-import { Button, Checkbox, Input, Table } from "antd";
-import { DeleteOutlined, PlusOutlined } from "../ui/icons";
+import { useEffect, useState, type ReactNode } from "react";
+import { Button, Checkbox, Divider, Input, Popover, Table, Tooltip } from "antd";
+import { DeleteOutlined, PlusOutlined, SettingOutlined } from "../ui/icons";
 import ModalShell from "../ui/ModalShell";
 import { pairCells, writePair, type Pair, type PairRow } from "./req";
 
@@ -144,6 +144,49 @@ function BatchAdd({ idPrefix, withMeta, onAppend }: {
 const MIN_W_PLAIN = 420;
 const MIN_W_META = 520;
 
+/** 键值表里可收放的列：启用（withEnable）/ 必填、描述（withMeta）。名与值是表的内容，不给藏。 */
+export type PairColKey = "enabled" | "required" | "description";
+
+export function pairColsKey(idPrefix: string): string {
+  return "tp.pairCols." + idPrefix;
+}
+
+/** 这张表能收放哪些列（顺序同列序）：没有可收放列的表不给齿轮，免得摆一个点了没东西可改的假门。 */
+export function pairColChoices(withEnable: boolean, withMeta: boolean): { key: PairColKey; label: string }[] {
+  const out: { key: PairColKey; label: string }[] = [];
+  if (withEnable) out.push({ key: "enabled", label: "启用" });
+  if (withMeta) out.push({ key: "required", label: "必填" }, { key: "description", label: "描述" });
+  return out;
+}
+
+/** 读这张表的列偏好（hidden = 收起的列）。坏值、残名都回 []（= 全显示）：
+ *  列配置是显示偏好，读不懂就该回到默认，不该把表变成一个错误页。 */
+export function loadPairCols(idPrefix: string, choices: { key: PairColKey }[]): PairColKey[] {
+  try {
+    const raw = localStorage.getItem(pairColsKey(idPrefix));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const allowed = new Set<string>(choices.map((c) => c.key));
+    return parsed.filter((k): k is PairColKey => typeof k === "string" && allowed.has(k));
+  } catch {
+    return [];
+  }
+}
+
+export function savePairCols(idPrefix: string, hidden: PairColKey[]): void {
+  try {
+    localStorage.setItem(pairColsKey(idPrefix), JSON.stringify(hidden));
+  } catch {
+    // localStorage 可能因配额或隐私模式抛错：偏好丢了只是下次回到全显示，
+    // 不该把整张键值表变成一个错误页——沉默是有意的。
+  }
+}
+
+export function clearPairCols(idPrefix: string): void {
+  try { localStorage.removeItem(pairColsKey(idPrefix)); } catch { /* 同 savePairCols */ }
+}
+
 export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false }: {
   rows: Pair[]; onChange: (v: Pair[]) => void; ro?: boolean; kPh: string; vPh: string;
   /** 输入框内的示例（列头仍用 kPh/vPh；不给示例就沿用列头） */
@@ -166,6 +209,26 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
   allowBatch?: boolean;
 }) {
   const data: (PairRow & { i: number })[] = rows.map((p, i) => ({ i, ...pairCells(p) }));
+  // 列设置（D546，对位 MS 的 ApiParamsConfig 齿轮）：按 idPrefix 记，
+  // 参数表藏了「描述」不该把请求头表也藏了。键及隐藏集口径随列表页的列设置（hidden 数组）。
+  const choices = pairColChoices(withEnable, withMeta);
+  const [colsOpen, setColsOpen] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState<PairColKey[]>(() => loadPairCols(idPrefix, choices));
+  useEffect(() => {
+    setHiddenCols(loadPairCols(idPrefix, pairColChoices(withEnable, withMeta)));
+  }, [idPrefix, withEnable, withMeta]);
+  const commitCols = (next: PairColKey[]) => {
+    setHiddenCols(next);
+    // 全显示回到默认态：删键而不是写 []（删键才是「没设过」，同 useColumnPrefs 的口径）。
+    if (next.length === 0) clearPairCols(idPrefix); else savePairCols(idPrefix, next);
+  };
+  const toggleCol = (key: PairColKey, on: boolean) => {
+    const rest = hiddenCols.filter((k) => k !== key);
+    commitCols(on ? rest : [...rest, key]);
+  };
+  const showEnabled = withEnable && !hiddenCols.includes("enabled");
+  const showRequired = withMeta && !hiddenCols.includes("required");
+  const showDesc = withMeta && !hiddenCols.includes("description");
   // 每一次改写都过同一个 `writePair`：宽度的加与删只有一处口径，别在这里判 `p.length`。
   // 只有被点那一行重算，其余行原样交回——否则改一个名会把整表的历史形状全洗一遍。
   const patchRow = (i: number, patch: Partial<PairRow>) => {
@@ -175,7 +238,8 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
   const setMeta = (i: number, patch: { required?: boolean; description?: string }) => patchRow(i, patch);
   return (
     <Table className="tp-pair-table" size="small" pagination={false} rowKey="i" dataSource={data}
-      scroll={{ x: withMeta ? MIN_W_META : MIN_W_PLAIN }}
+      // 描述列还在时才是 520 的六列账；收掉描述回落到 420 档（藏列后表宽也跟着缩，同列设置口径）。
+      scroll={{ x: withMeta && showDesc ? MIN_W_META : MIN_W_PLAIN }}
       locale={{ emptyText: emptyText ?? "暂无" }}
       footer={ro ? undefined : () => (
         // 表脚而不是整条虚线块：1500 宽的编辑器里一条横贯全宽的「添加一行」像占位条
@@ -188,12 +252,33 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
           {allowBatch && (
             <BatchAdd idPrefix={idPrefix} withMeta={withMeta} onAppend={(add) => onChange([...rows, ...add])} />
           )}
+          {choices.length > 0 && (
+            <Popover trigger="click" open={colsOpen} onOpenChange={setColsOpen} placement="topLeft" title="列设置"
+              content={(
+                <div style={{ width: 168 }} data-testid={idPrefix + "-cols-panel"}>
+                  {choices.map((c) => (
+                    <div key={c.key}>
+                      <Checkbox data-testid={idPrefix + "-col-" + c.key} checked={!hiddenCols.includes(c.key)}
+                        onChange={(e) => toggleCol(c.key, e.target.checked)}>{c.label}</Checkbox>
+                    </div>
+                  ))}
+                  <Divider style={{ margin: "8px 0" }} />
+                  <Button size="small" data-testid={idPrefix + "-cols-reset"}
+                    onClick={() => { clearPairCols(idPrefix); setHiddenCols([]); }}>恢复默认</Button>
+                </div>
+              )}>
+              <Tooltip title="列设置">
+                <Button size="small" type="text" icon={<SettingOutlined />} aria-label="列设置"
+                  style={{ marginLeft: "auto", paddingInline: 4 }} data-testid={idPrefix + "-cols"} />
+              </Tooltip>
+            </Popover>
+          )}
         </div>
       )}
       columns={[
         // 启用开关排在最左（MS 的参数表就是这个位置）：它管的是"这一整行发不发"，
         // 比名与值更先决定这行的存在，放最后会让人以为它只管值。
-        ...(withEnable ? [
+        ...(showEnabled ? [
           { title: "启用", width: 48, render: (_: unknown, r: { i: number; enabled: boolean }) => (
             <Checkbox data-testid={idPrefix + "-enabled-" + r.i} checked={r.enabled} disabled={ro}
               aria-label={"启用第 " + (r.i + 1) + " 行"}
@@ -209,12 +294,14 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
             placeholder={vHint ?? vPh}
             onChange={(e) => set(r.i, "v", e.target.value)} />
         ) },
-        ...(withMeta ? [
+        ...(showRequired ? [
           { title: "必填", width: 64, render: (_: unknown, r: { i: number; required: boolean }) => (
             <Checkbox data-testid={idPrefix + "-required-" + r.i} checked={r.required} disabled={ro}
               aria-label={"参数必填" + r.i}
               onChange={(e) => setMeta(r.i, { required: e.target.checked })} />
           ) },
+        ] : []),
+        ...(showDesc ? [
           { title: "描述", render: (_: unknown, r: { i: number; description: string }) => (
             <Input data-testid={idPrefix + "-desc-" + r.i} size="small" value={r.description} disabled={ro}
               maxLength={500} placeholder={descHint ?? "如：页码，从 1 开始"}

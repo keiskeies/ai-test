@@ -2,10 +2,11 @@
 // 这张表被 RequestEditor / ResponseEditor / ProtocolRequestEditor / PropsPanel / EnvPanel 五处
 // import，是参数/请求头/REST 参数/环境变量/响应头共用的核心编辑件，此前零直接测试。
 // 覆盖：纯函数（copyPair / parseBulkPairs）+ 组件行为（增删改、withMeta 四元、withEnable 五元、
-// 批量添加、只读）。宽度口径（MIN_W_*）与 pairCells/writePair 的权威在 req.ts / 后端 pairs.py，
+// 批量添加、只读）+ D546 列设置（按 idPrefix 记住隐藏列、恢复默认删键、坏值回默认）。
+// 宽度口径（MIN_W_*）与 pairCells/writePair 的权威在 req.ts / 后端 pairs.py，
 // 这里只钉 PairTable 自己的读写往返，不重复测 req.ts。
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -16,10 +17,10 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import PairTable, { copyPair, parseBulkPairs } from "./PairTable";
+import PairTable, { copyPair, loadPairCols, pairColChoices, pairColsKey, parseBulkPairs, savePairCols } from "./PairTable";
 import type { Pair } from "./req";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 describe("copyPair：逐位规范化，不加宽", () => {
   it("两元行保持两元（不把历史行升级成四元）", () => {
@@ -108,5 +109,92 @@ describe("PairTable 组件", () => {
   it("allowBatch：渲染批量添加按钮", () => {
     renderTable({ allowBatch: true });
     expect(screen.getByTestId("pair-batch")).toBeTruthy();
+  });
+});
+
+describe("D546 列设置（显示列配置齿轮）", () => {
+  it("可收放列的清单：withMeta → 必填/描述；withEnable → 启用；都没有 → 空（不画假齿轮）", () => {
+    expect(pairColChoices(false, true).map((c) => c.label)).toEqual(["必填", "描述"]);
+    expect(pairColChoices(true, false).map((c) => c.label)).toEqual(["启用"]);
+    expect(pairColChoices(true, true).map((c) => c.label)).toEqual(["启用", "必填", "描述"]);
+    expect(pairColChoices(false, false)).toEqual([]);
+    renderTable();
+    expect(screen.queryByTestId("pair-cols")).toBeNull();
+  });
+
+  it("withMeta：齿轮列出必填/描述，勾掉「描述」→ 该列表头与输入框消失，偏好写进 tp.pairCols.<idPrefix>", async () => {
+    renderTable({ withMeta: true, idPrefix: "req-param" });
+    fireEvent.click(screen.getByTestId("req-param-cols"));
+    const panel = await screen.findByTestId("req-param-cols-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes).toHaveLength(2);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+    fireEvent.click(within(panel).getByTestId("req-param-col-description"));
+    expect(screen.queryByTestId("req-param-desc-0")).toBeNull();
+    expect(screen.getByTestId("req-param-required-0")).toBeTruthy();   // 只藏勾掉的那一列
+    expect(JSON.parse(localStorage.getItem("tp.pairCols.req-param")!)).toEqual(["description"]);
+  });
+
+  it("偏好被读回：重新挂载同一张表，藏着的列一开始就不在（不是只写盘不生效）", () => {
+    localStorage.setItem(pairColsKey("req-param"), JSON.stringify(["required"]));
+    renderTable({ withMeta: true, idPrefix: "req-param" });
+    expect(screen.queryByTestId("req-param-required-0")).toBeNull();
+    expect(screen.getByTestId("req-param-desc-0")).toBeTruthy();
+    expect(screen.getByTestId("req-param-key-0")).toBeTruthy();
+  });
+
+  it("按 idPrefix 分表记：参数表藏了描述，请求头表照常显示", () => {
+    localStorage.setItem(pairColsKey("req-param"), JSON.stringify(["description"]));
+    render(<PairTable rows={[["a", "1"]]} onChange={vi.fn()} kPh="参数名" vPh="参数值"
+      withMeta withEnable idPrefix="req-header" />);
+    expect(screen.getByTestId("req-header-desc-0")).toBeTruthy();
+    expect(screen.getByTestId("req-header-required-0")).toBeTruthy();
+  });
+
+  it("恢复默认：删键（不是写空集），三列全回来", async () => {
+    localStorage.setItem(pairColsKey("pair"), JSON.stringify(["description"]));
+    renderTable({ withMeta: true });
+    expect(screen.queryByTestId("pair-desc-0")).toBeNull();
+    fireEvent.click(screen.getByTestId("pair-cols"));
+    fireEvent.click(await screen.findByTestId("pair-cols-reset"));
+    expect(localStorage.getItem(pairColsKey("pair"))).toBeNull();
+    expect(screen.getByTestId("pair-desc-0")).toBeTruthy();
+  });
+
+  it("withEnable：勾掉「启用」→ 开关列消失；三列时面板正好三项", async () => {
+    renderTable({ withMeta: true, withEnable: true });
+    fireEvent.click(screen.getByTestId("pair-cols"));
+    const panel = await screen.findByTestId("pair-cols-panel");
+    expect(within(panel).getAllByRole("checkbox")).toHaveLength(3);
+    fireEvent.click(within(panel).getByTestId("pair-col-enabled"));
+    expect(screen.queryByTestId("pair-enabled-0")).toBeNull();
+    expect(screen.getByTestId("pair-required-0")).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem("tp.pairCols.pair")!)).toEqual(["enabled"]);
+  });
+
+  it("藏列只是不画：编辑名仍按 withMeta 写回，被藏的必填/描述不丢", () => {
+    localStorage.setItem(pairColsKey("pair"), JSON.stringify(["required", "description"]));
+    const { onChange } = renderTable({
+      withMeta: true, rows: [["page", "1", "1", "页码"]] as Pair[],
+    });
+    fireEvent.change(screen.getByTestId("pair-key-0"), { target: { value: "pageNo" } });
+    expect(onChange.mock.calls[0][0][0]).toEqual(["pageNo", "1", "1", "页码"]);
+  });
+
+  it("loadPairCols：坏 JSON / 非数组 / 残名都回 []（默认全显示），只认这张表真有的列", () => {
+    const choices = pairColChoices(true, true);
+    localStorage.setItem(pairColsKey("pair"), "{bad");
+    expect(loadPairCols("pair", choices)).toEqual([]);
+    localStorage.setItem(pairColsKey("pair"), JSON.stringify({ hidden: ["description"] }));
+    expect(loadPairCols("pair", choices)).toEqual([]);
+    localStorage.setItem(pairColsKey("pair"), JSON.stringify(["description", "nosuch", 1]));
+    expect(loadPairCols("pair", choices)).toEqual(["description"]);
+    savePairCols("pair", ["required"]);
+    expect(loadPairCols("pair", choices)).toEqual(["required"]);
+  });
+
+  it("只读 ro 没有表脚，也没有列设置齿轮；有可收放列但 ro 也不画", () => {
+    renderTable({ withMeta: true, ro: true });
+    expect(screen.queryByTestId("pair-cols")).toBeNull();
   });
 });
