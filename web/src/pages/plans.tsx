@@ -65,12 +65,23 @@ const PLAN_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
   { key: "description", label: "描述", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
+  // D709：MS 测试计划列表的「所属项目」「所属模块」（TestPlanList.vue:205-222）——
+  // 都是归属线索，默认收起，首屏 7 格不变。
+  { key: "project", label: "所属项目", defaultHidden: true },
+  { key: "module", label: "所属模块", defaultHidden: true },
   { key: "status", label: "状态" },
   { key: "progress", label: "进度" },
   { key: "pass_rate", label: "通过率" },
   // 总数在「进度」的 tooltip 里已给（已执行 12 / 20），分类型明细是次级信息；
   // 220px 的双行单元格挤进 882px 容器会让整表横向滚，收进列设置。
   { key: "cases", label: "用例数", defaultHidden: true },
+  // D709：MS 计划列表的五类用例计数列（TestPlanList.vue:226-265）——
+  // 口径与「用例数」同一份批量摘要 counts（同一次 /plan-status-batch）。
+  { key: "case_functional", label: "功能用例数", defaultHidden: true },
+  { key: "case_api", label: "接口用例数", defaultHidden: true },
+  { key: "case_scenario", label: "场景用例数", defaultHidden: true },
+  { key: "case_ui_scenario", label: "UI 场景用例数", defaultHidden: true },
+  { key: "case_perf", label: "性能用例数", defaultHidden: true },
   { key: "stage", label: "测试阶段", defaultHidden: true },
   { key: "owner", label: "责任人", defaultHidden: true },
   { key: "planned_start", label: "计划开始", defaultHidden: true },
@@ -82,7 +93,8 @@ const PLAN_COL_CHOICES: ColumnChoice[] = [
   { key: "updated_at", label: "更新时间", defaultHidden: true },
   // 0126：MS 计划列表对齐列（默认收起，首屏仍 ≤8 列）
   { key: "creator", label: "创建人", defaultHidden: true },
-  { key: "schedule", label: "定时", defaultHidden: true },
+  // MS 词表：test_track.plan.schedule（「定时任务」）
+  { key: "schedule", label: "定时任务", defaultHidden: true },
   { key: "manual_status", label: "手动状态", defaultHidden: true },
 ];
 
@@ -108,6 +120,11 @@ import ModalShell from "../ui/ModalShell";
 
 /** D279：列表/弹窗的行类型 = 后端 PlanListRowOut（含新增六列与 owner_name）。 */
 type PlanOut = PlanRow;
+
+/** D709：所属模块列要读的 module_id——后端 schemas.PlanOut:256 有这一键，但生成物
+ *  schema.d.ts 本刀没重跑（gen:api 禁跑），api/plan.ts 的 PlanRow 交叉类型里没带上。
+ *  只在本页这一列补形状，不改共享 api 层。 */
+type PlanRowWithModule = PlanRow & { module_id?: string | null };
 
 /**
  * 展示态徽标的查表（R112 口径）：词表外的值**渲染原文**，绝不回落成友好标签——
@@ -468,6 +485,24 @@ function PlansPanel() {
   // D424①：窄档（<1440，useNarrowColumns 的断点与 runs/reports 同源）只收两列——
   // 进度 132 + 计划结束 150 = 282px，见下方列数组里的两处 narrowCols 门。
   const narrowCols = useNarrowColumns();
+
+  // D709：MS「所属模块」列画的是模块全路径（TestPlanList.vue:213-222 nodePath 取
+  // nodePathMap.get(row.nodeId)；nodePathMap 来自 moduleOptions 的 path）。计划模块树
+  // 的 PlanModuleNode 没有 path 字段（api/plan.ts:484-492），前端按 MS NodeTree.js:2-11
+  // buildNodePath 的拼法（option.path = option.path + "/" + node.name）递归算一份。
+  // 树没取到 / 模块已被删 → 查不到，画「—」不编路径。
+  const modulePathMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (nodes: PlanModuleNode[], prefix: string): void => {
+      for (const n of nodes) {
+        const path = prefix + "/" + n.name;
+        map.set(n.id, path);
+        walk(n.children ?? [], path);
+      }
+    };
+    if (tree) walk(tree.nodes, "");
+    return map;
+  }, [tree]);
 
   const loadTree = useCallback(async (): Promise<void> => {
     try {
@@ -1023,6 +1058,22 @@ function PlansPanel() {
           </Space>
         );
       } },
+    // D709：MS 测试计划列表的「所属项目」「所属模块」两列（TestPlanList.vue:205-222）。
+    // 所属项目 = 当前项目名（本页的一切行都属于 useAuth().project）；所属模块 = 模块
+    // 全路径（modulePathMap，无 path 字段时按 MS NodeTree 的拼法递归算）。两列都是
+    // 归属线索：未设 module_id / 模块已被删 → 画「—」，不伪装成一个不存在的路径。
+    { title: "所属项目", key: "project", width: 120, defaultHidden: true, ellipsis: true,
+      render: (_: unknown, r) => (project?.name
+        ? <span data-testid={"plans-project-" + r.id}>{project.name}</span>
+        : <Typography.Text type="secondary" data-testid={"plans-project-" + r.id}>—</Typography.Text>) },
+    { title: "所属模块", key: "module", width: 180, defaultHidden: true, ellipsis: true,
+      render: (_: unknown, r: PlanRowWithModule) => {
+        const path = r.module_id ? modulePathMap.get(r.module_id) : undefined;
+        return path
+          ? <span data-testid={"plans-module-" + r.id}>{path}</span>
+          : <Typography.Text type="secondary" data-testid={"plans-module-" + r.id}>—</Typography.Text>;
+      } },
+
     // D275：以下四列全部来自**一次批量现算**（/plan-status-batch），判据与详情页
     // /plans/{id}/status 同源。取不到时画「—」+ 顶部提示条，不画 0（0 是真实结论，
     // 「没取到」不是）——空计划的两个率同理画「—」而不是 0%（0/0 没有可信的百分比）。
@@ -1091,6 +1142,27 @@ function PlansPanel() {
           </div>
         );
       } },
+    // D709：MS 计划列表的五类用例计数列（TestPlanList.vue:226-265 五列；label 用
+    // MS i18n track/zh-CN.js:289/295/300/305/309 的「功能用例数/接口用例数/场景用例数/
+    // UI 场景用例数/性能用例数」）。口径与「用例数」同一份批量摘要 counts——同一次
+    // /plan-status-batch、同源；摘要缺了 / 该键缺了都画「—」，绝不 `?? 0` 把没取到
+    // 演成 0（0 是真实结论）。注意 ui_scenario 前端类型可选（后端必给 int=0）。
+    ...[
+      ["case_functional", "功能用例数", "functional_case"],
+      ["case_api", "接口用例数", "api_case"],
+      ["case_scenario", "场景用例数", "scenario"],
+      ["case_ui_scenario", "UI 场景用例数", "ui_scenario"],
+      ["case_perf", "性能用例数", "perf_case"],
+    ].map(([key, title, field]) => ({
+      title, key, width: 110, align: "right" as const, defaultHidden: true,
+      render: (_: unknown, r: PlanRow) => {
+        const v = summaries[r.id]?.counts?.[field as keyof PlanStatusSummary["counts"]];
+        if (v === undefined) return (
+          <Typography.Text type="secondary" data-testid={"plans-" + key + "-" + r.id}>—</Typography.Text>
+        );
+        return <span className="tp-num" data-testid={"plans-" + key + "-" + r.id}>{v}</span>;
+      },
+    })),
     // D279：阶段/责任人/四个时刻。六列都是 plan_record 的真实列（列表行自带，不需要
     // 额外请求）；没填就画「—」，不拿更新时间冒充实际时间，也不把「未指派」画成某个人。
     { title: "测试阶段", dataIndex: "stage", key: "stage", width: 110, defaultHidden: true,
@@ -1146,7 +1218,8 @@ function PlansPanel() {
       render: (v: string | null) => (v
         ? <span data-testid="plans-creator">{v}</span>
         : <Typography.Text type="secondary" data-testid="plans-creator">—</Typography.Text>) },
-    { title: "定时", key: "schedule", width: 190, defaultHidden: true,
+    // D709：title 对 MS i18n「定时任务」（track/zh-CN.js:321 一带；AUDIT-DOM.md:62 同列名）。
+    { title: "定时任务", key: "schedule", width: 190, defaultHidden: true,
       render: (_: unknown, r) => {
         if (!r.schedule_task_id) {
           return <Typography.Text type="secondary" data-testid={"plans-schedule-cell-" + r.id}>—</Typography.Text>;
@@ -1371,7 +1444,7 @@ function PlansPanel() {
         // 列表本身在，只是这一批现算值没取到：单独说清缺的是哪几列，不把整页判成失败。
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="plans-summary-error"
           message="状态/进度/通过率/用例数取数失败"
-          description="列表行仍然可用，但这四列现算值没取到（已画「—」而不是 0）。点「刷新」重试。" />
+          description="列表行仍然可用，但这些现算列没取到（已画「—」而不是 0）。点「刷新」重试。" />
       )}
       </>)}>
       <div data-testid="plans-table" className="tp-fill-body">

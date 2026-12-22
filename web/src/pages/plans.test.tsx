@@ -61,6 +61,8 @@ type PlanOut = components["schemas"]["PlanOut"];
  *  D279：再加阶段/计划与实际起止/责任人六列与 owner_name。 */
 type PlanRow = PlanOut & {
   followed?: boolean;
+  /** D709：所属模块列要读的 module_id（后端 PlanOut 有这一键；生成物本刀没重跑，手写补）。 */
+  module_id?: string | null;
   stage?: string | null;
   planned_start?: string | null;
   planned_end?: string | null;
@@ -111,6 +113,8 @@ interface BackendOpts {
   tree?: unknown;
   /** D275：批量状态失败（列表仍在，只缺状态/进度/通过率/用例数四列）。 */
   summaryFail?: boolean;
+  /** D709：摘要里省掉 ui_scenario 键（前端类型里它是可选；后端必给 int=0）。 */
+  omitUiScenario?: boolean;
   /** D279：责任人候选（弹窗里的成员下拉）。缺省 = 空列表。 */
   members?: { id: string; project_id: string; user_id: string; role_code: string;
     account: string | null; name: string | null }[];
@@ -127,7 +131,7 @@ function summaryOf(planId: string): unknown {
     total: 3, passed: 2, failed: 0, fake_error: 0, cancelled: 4, executed: 2, executing: 0,
     not_executed: 1,
     pass_rate: 2 / 3, execute_rate: 2 / 3,
-    counts: { functional_case: 1, api_case: 2, scenario: 0, ui_case: 0, adb_case: 0, perf_case: 0 },
+    counts: { functional_case: 1, api_case: 2, scenario: 0, ui_case: 0, ui_scenario: 0, adb_case: 0, perf_case: 0 },
   };
 }
 
@@ -218,7 +222,12 @@ function mockBackend(over: BackendOpts = {}) {
     if (url.endsWith("/plan-status-batch") && method === "POST") {
       if (over.summaryFail) return resp(503, LOAD503);
       const ids = (body as { plan_ids: string[] }).plan_ids;
-      return resp(200, { items: ids.map(summaryOf), total: ids.length });
+      const items = ids.map((id) => {
+        const s = summaryOf(id) as { counts: Record<string, number | undefined> };
+        if (over.omitUiScenario) delete s.counts.ui_scenario;
+        return s;
+      });
+      return resp(200, { items, total: ids.length });
     }
     // D212：高级搜索元数据 + 个人视图（工具条首载两请求）。
     if (url.includes("/filter-meta") && method === "GET") {
@@ -628,9 +637,10 @@ describe("D212 计划列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "描述", "标签", "状态", "进度", "通过率", "用例数", "测试阶段",
+    expect(labels).toEqual(["名称", "描述", "标签", "所属项目", "所属模块", "状态", "进度", "通过率",
+      "用例数", "功能用例数", "接口用例数", "场景用例数", "UI 场景用例数", "性能用例数", "测试阶段",
       "责任人", "计划开始", "计划结束", "实际开始", "实际结束", "归档", "创建时间", "更新时间",
-      "创建人", "定时", "手动状态"]);
+      "创建人", "定时任务", "手动状态"]);
     // 面板与表头必须同步动两次（勾上→出现、再勾掉→消失）：只改一边就是「面板能勾、
     // 表头不动」的假把手，而 defaultHidden 的清单与列定义正是最容易漂移的一对。
     fireEvent.click(boxes[labels.indexOf("描述")]);
@@ -697,7 +707,7 @@ describe("行渲染（只画后端答过的问题）", () => {
     expect(batch[0].body).toEqual({ project_id: "p1", plan_ids: ["p1", "p2"] });
   });
 
-  it("批量摘要失败：四列画「—」+ 提示条，绝不把「没取到」画成 0", async () => {
+  it("批量摘要失败：现算列画「—」+ 提示条，绝不把「没取到」画成 0", async () => {
     mockBackend({ summaryFail: true });
     await renderSettled();
     // 列表行仍在（失败只影响摘要那一批）
@@ -1305,5 +1315,68 @@ describe("plans 行内定时任务入口（D563）", () => {
       subject_id: "p1",
       cron: "0 2 * * *",
     });
+  });
+});
+
+// D709：MS 测试计划列表补列——所属项目 / 所属模块 / 五类用例计数。
+// 全部 defaultHidden：首屏宽度与列数（7 格）一列不多；列设置里勾回来后，
+// 值只许来自后端答过的东西（项目名来自 useAuth().project，模块路径来自模块树，
+// 五类计数来自同一次 /plan-status-batch 摘要的 counts），取不到画「—」不画 0。
+describe("D709 MS 计划列表补列（默认收起，值来自后端）", () => {
+  it("默认（从没设过偏好）：新增 7 列都收在「更多列」里，表头不乘客", async () => {
+    localStorage.clear();
+    mockBackend();
+    await renderSettled();
+    const thead = document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead).not.toContain("所属项目");
+    expect(thead).not.toContain("所属模块");
+    expect(thead).not.toContain("功能用例数");
+    expect(thead).not.toContain("接口用例数");
+    expect(thead).not.toContain("场景用例数");
+    expect(thead).not.toContain("UI 场景用例数");
+    expect(thead).not.toContain("性能用例数");
+  });
+
+  it("全列显示：所属项目=当前项目名，所属模块=模块全路径（递归拼），五类数来自摘要", async () => {
+    mockBackend({
+      fixedItems: [
+        plan("p1", { name: "结算回归", module_id: "m2" }),
+        plan("p2", { name: "老计划", archived: true }),
+      ],
+      fixedTotal: 2,
+      tree: { unassigned_count: 1, nodes: [{
+        id: "m1", parent_id: null, name: "回归", sort: 0, plan_count: 1,
+        children: [{ id: "m2", parent_id: "m1", name: "结算", sort: 0, plan_count: 1, children: [] }],
+      }] },
+    });
+    await renderSettled();
+    expect(screen.getByTestId("plans-project-p1").textContent).toBe("履约");
+    // 模块全路径：MS NodeTree buildNodePath 拼法 → "/回归/结算"；p2 无模块画「—」
+    await waitFor(() => expect(screen.getByTestId("plans-module-p1").textContent).toBe("/回归/结算"));
+    expect(screen.getByTestId("plans-module-p2").textContent).toBe("—");
+    // 五类计数 = 摘要 counts 原值（summaryOf：functional 1 / api 2 / 其余 0），不是 0 兜底
+    expect(screen.getByTestId("plans-case_functional-p1").textContent).toBe("1");
+    expect(screen.getByTestId("plans-case_api-p1").textContent).toBe("2");
+    expect(screen.getByTestId("plans-case_scenario-p1").textContent).toBe("0");
+    expect(screen.getByTestId("plans-case_ui_scenario-p1").textContent).toBe("0");
+    expect(screen.getByTestId("plans-case_perf-p1").textContent).toBe("0");
+    // 「定时任务」表头（MS i18n 词表）在场
+    expect(document.querySelector(".ant-table-thead")?.textContent ?? "").toContain("定时任务");
+  });
+
+  it("摘要失败：五类计数列全部画「—」，不画 0", async () => {
+    mockBackend({ summaryFail: true });
+    await renderSettled();
+    for (const k of ["case_functional", "case_api", "case_scenario", "case_ui_scenario", "case_perf"]) {
+      expect(screen.getByTestId("plans-" + k + "-p1").textContent).toBe("—");
+    }
+  });
+
+  it("摘要缺 ui_scenario 键（前端类型可选）：该格画「—」，其余四格照画数字", async () => {
+    mockBackend({ omitUiScenario: true });
+    await renderSettled();
+    expect(screen.getByTestId("plans-case_ui_scenario-p1").textContent).toBe("—");
+    expect(screen.getByTestId("plans-case_functional-p1").textContent).toBe("1");
+    expect(screen.getByTestId("plans-case_api-p1").textContent).toBe("2");
   });
 });
