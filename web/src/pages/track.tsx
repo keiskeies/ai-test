@@ -19,6 +19,7 @@
 // 率类卡（覆盖/评审/通过）：分母口径写在卡面正文（不藏 tooltip）；分母 0 → 后端回 null → 画「—」。
 // perm 门在**页内**（`can(perms, "track:read")`，同 analysis 不在路由层）。
 import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Card, Col, Row, Space, Table, Tag, Typography } from "antd";
 import EmptyState from "../ui/EmptyState";
@@ -52,6 +53,84 @@ function rateText(rate: number | null): string {
 /** 关联总数：后端恒出 4 张卡（count 可为 0），所以「有没有关联」只能把卡上的数加起来。 */
 function relTotal(buckets: { count: number }[]): number {
   return buckets.reduce((s, bk) => s + bk.count, 0);
+}
+
+/** 环图一段的配色：只用主题 token，浅/深两档主题自动跟随。 */
+const PRIO_RING_COLOR: Record<string, string> = {
+  P0: "var(--tp-func-error)",
+  P1: "var(--tp-func-warning)",
+  P2: "var(--tp-domain-ui)",
+  P3: "var(--tp-domain-logic)",
+};
+const REL_RING_COLOR: Record<string, string> = {
+  api_case: "var(--tp-domain-api)",
+  scenario: "var(--tp-domain-adb)",
+  perf_case: "var(--tp-domain-pilot)",
+  ui_case: "var(--tp-domain-ui)",
+};
+const BUG_STATUS_RING_COLOR: Record<string, string> = {
+  new: "var(--tp-func-processing)",
+  in_process: "var(--tp-domain-ui)",
+  resolved: "var(--tp-func-success)",
+  rejected: "var(--tp-func-warning)",
+  closed: "var(--tp-domain-logic)",
+};
+
+/** 图例色点：与环图同色，纯展示（aria-hidden，不抢读屏）。 */
+function LegendDot({ color }: { color: string }) {
+  return (
+    <span aria-hidden style={{ display: "inline-block", width: 8, height: 8,
+      borderRadius: "var(--tp-radius-xs)", background: color }} />
+  );
+}
+
+/**
+ * 只读环图（D703）：SVG stroke-dasharray 画段，零图表依赖。
+ * 分母取后端 total 与各段和二者较大值——不一致时差额留底轨（不静默补段，也不画成 0）。
+ * 中心数值走 valueTestId，沿用原卡的数字锚点（不新造一把数）。
+ */
+function TrackRing({ total, segs, label, value, valueTestId, sub, testIdPrefix }: {
+  total: number;
+  segs: { key: string; count: number; color: string }[];
+  label: string;
+  value: ReactNode;
+  valueTestId?: string;
+  sub?: ReactNode;
+  testIdPrefix: string;
+}) {
+  const SIZE = 148;
+  const R = 56;
+  const SW = 14;
+  const C = 2 * Math.PI * R;
+  const denom = Math.max(total, segs.reduce((s, x) => s + x.count, 0), 1);
+  let offset = 0;
+  return (
+    <div style={{ position: "relative", width: SIZE, height: SIZE, flex: "0 0 auto" }}>
+      <svg width={SIZE} height={SIZE} viewBox={"0 0 " + SIZE + " " + SIZE} role="img" aria-label={label}>
+        <circle cx={SIZE / 2} cy={SIZE / 2} r={R} fill="none" stroke="var(--tp-split)" strokeWidth={SW} />
+        {segs.map((s) => {
+          if (s.count <= 0) return null;
+          const len = (s.count / denom) * C;
+          const el = (
+            <circle key={s.key} data-testid={testIdPrefix + "-seg-" + s.key}
+              cx={SIZE / 2} cy={SIZE / 2} r={R} fill="none"
+              stroke={s.color} strokeWidth={SW}
+              strokeDasharray={len + " " + (C - len)} strokeDashoffset={-offset}
+              transform={"rotate(-90 " + SIZE / 2 + " " + SIZE / 2 + ")"} />
+          );
+          offset += len;
+          return el;
+        })}
+      </svg>
+      <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column",
+        alignItems: "center", justifyContent: "center", textAlign: "center", pointerEvents: "none" }}>
+        <span className="tp-text-xs tp-tertiary">{label}</span>
+        <span data-testid={valueTestId} style={{ fontSize: "var(--tp-fs-display-sm)",
+          lineHeight: 1, fontWeight: 600 }}>{value}</span>
+        {sub ? <span className="tp-text-xs tp-tertiary">{sub}</span> : null}
+      </div>
+    </div>
+  );
 }
 
 function TrackBody() {
@@ -183,7 +262,7 @@ function TrackBody() {
   return (
     <div data-testid="track-body">
       <Row gutter={[16, 16]}>
-        <Col span={24}>
+        <Col xs={24} lg={12}>
           <Card size="small" title="缺陷概览" data-testid="tk-bug"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收 · 项目全域</Typography.Text>}>
             {bugDeg ? (
@@ -220,7 +299,7 @@ function TrackBody() {
           </Card>
         </Col>
 
-        <Col span={24}>
+        <Col xs={24} lg={12}>
           <Card size="small" title="用例关联概览" data-testid="tk-relevance"
             extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
             {relDeg ? (
@@ -277,19 +356,29 @@ function TrackBody() {
 
         {/* ══ G13 扩展八卡（每卡独立请求独立降级；率类卡分母口径写在卡面正文）══ */}
 
-        <Col span={24}>
+        <Col xs={24} lg={12}>
           <Card size="small" title="用例数量按等级" data-testid="tk-prio"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 本仓四档 P0–P3</Typography.Text>}>
             {prioDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-prio-degrade">{prioDeg}</Typography.Text>
             ) : prio && (
               <>
-                <div className="tp-statstrip">
-                  {prio.buckets.map((bk) => (
-                    <StatBlock key={bk.level} size="md" label={bk.level} value={bk.count}
-                      testId={"tk-prio-" + bk.level} />
-                  ))}
-                  <StatBlock size="md" label="合计" value={prio.total} testId="tk-prio-total" />
+                {/* D703：MS 首页的环形等级分布。数值锚点沿用原 tk-prio-*（环中心是合计）。 */}
+                <div style={{ display: "flex", gap: "var(--tp-gap-lg)", alignItems: "center", flexWrap: "wrap" }}>
+                  <TrackRing total={prio.total} testIdPrefix="tk-prio-ring"
+                    label="用例数量" value={prio.total} valueTestId="tk-prio-total"
+                    sub={"P0–P3 · 共 " + prio.total + " 条"}
+                    segs={prio.buckets.map((bk) => ({ key: bk.level, count: bk.count,
+                      color: PRIO_RING_COLOR[bk.level] ?? "var(--tp-text-3)" }))} />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 120 }}>
+                    {prio.buckets.map((bk) => (
+                      <span key={bk.level} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <LegendDot color={PRIO_RING_COLOR[bk.level] ?? "var(--tp-text-3)"} />
+                        <span className="tp-text-sm tp-secondary">{bk.level}</span>
+                        <span className="tp-text-sm" data-testid={"tk-prio-" + bk.level}>{bk.count}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
                 {prio.out_of_vocab.length > 0 && (
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-prio-ooV">
@@ -321,7 +410,7 @@ function TrackBody() {
           </Card>
         </Col>
 
-        <Col span={24}>
+        <Col xs={24} lg={12}>
           <Card size="small" title="用例责任人分布" data-testid="tk-owner"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 按用例数 TOP 10</Typography.Text>}>
             {ownDeg ? (
