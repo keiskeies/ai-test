@@ -91,13 +91,15 @@ export default function LoginPage() {
           </div>
           <Form onFinish={onFinish} layout="vertical" className="tp-login-form">
             <Form.Item name="account" rules={[{ required: true, message: "请输入账号" }]} style={{ marginBottom: 16 }}>
-              <Input data-testid="login-account" placeholder="账号" autoComplete="username" className="tp-login-input" autoFocus />
+              {/* D721 文案对齐：MS 3.2.9 登录页 placeholder 为 ID or email / Password，提交钮 Sign In
+                  （见 docs/ms-3.2.9-live-evidence/AUDIT-DOM.md §1 登录页）；校验话术保留中文。 */}
+              <Input data-testid="login-account" placeholder="ID or email" autoComplete="username" className="tp-login-input" autoFocus />
             </Form.Item>
             <Form.Item name="password" rules={[{ required: true, message: "请输入密码" }]} style={{ marginBottom: 24 }}>
-              <Input.Password data-testid="login-password" placeholder="密码" autoComplete="current-password" className="tp-login-input" />
+              <Input.Password data-testid="login-password" placeholder="Password" autoComplete="current-password" className="tp-login-input" />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading} data-testid="login-submit" className="tp-login-submit">
-              登录
+              Sign In
             </Button>
           </Form>
           <p className="tp-login-foot">没有账号？请联系管理员开通（平台不开放注册）</p>

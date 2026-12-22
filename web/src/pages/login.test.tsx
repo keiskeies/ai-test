@@ -148,8 +148,11 @@ describe("页面骨架", () => {
     expect((screen.getByTestId("login-password") as HTMLInputElement).type).toBe("password");
     expect((screen.getByTestId("login-account") as HTMLInputElement).autocomplete).toBe("username");
     expect((screen.getByTestId("login-password") as HTMLInputElement).autocomplete).toBe("current-password");
-    // antd 给两字按钮插全角空格（「登 录」）：去空白再比，钉的是「按钮上有字且是登录」
-    expect((screen.getByTestId("login-submit").textContent ?? "").replace(/\s/g, "")).toBe("登录");
+    // D721：placeholder 与按钮文案对齐 MS 3.2.9 实采（ID or email / Password / Sign In）；
+    // 去空白再比，避开 antd 对短按钮插入的空格差异。
+    expect((screen.getByTestId("login-account") as HTMLInputElement).placeholder).toBe("ID or email");
+    expect((screen.getByTestId("login-password") as HTMLInputElement).placeholder).toBe("Password");
+    expect((screen.getByTestId("login-submit").textContent ?? "").replace(/\s/g, "")).toBe("SignIn");
     expect(document.body.textContent).toContain("平台不开放注册");
   });
 });
