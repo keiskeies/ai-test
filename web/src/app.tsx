@@ -90,6 +90,8 @@ import ProjectHomePage from "./pages/projectHome";
 // D343（审计 A2）：分析域（用例趋势/交叉分析/计划通过率/报表存档）。页面静态挂载，
 // 里面的 ECharts 图走 lazy 分片（analysisTrendChart），不背进主 chunk（同 workbenchTrend 的拆法）。
 import AnalysisPage from "./pages/analysis";
+// D702：报表统计一级模块「项目报表」（两张卡复用 /analysis 的两个统计工作台）。
+import ReportProjectPage from "./pages/reportProject";
 // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice）。静态挂载（只引 antd，无重依赖）。
 import TrackPage from "./pages/track";
 // D296：版本视图（按版本横切看五类资产规模，只读）
@@ -248,6 +250,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "share-manage", element: <ShareManagePage /> },
       // D343（审计 A2）：分析域（用例趋势 / 交叉分析 / 计划通过率 / 报表存档）。
       { path: "analysis", element: <AnalysisPage /> },
+      // D702：报表统计 → 项目报表（对位 MS #/report/project-statistics）。
+      { path: "report/project-statistics", element: <ReportProjectPage /> },
       // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice）。
       { path: "track", element: <TrackPage /> },
       { path: "reports/:id", element: (

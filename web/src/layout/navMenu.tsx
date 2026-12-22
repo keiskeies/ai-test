@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import {
   AndroidOutlined, ApiOutlined, BellOutlined, BookmarkOutlined, BoxesOutlined, BugOutlined,
-  ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
+  ChartOutlined, ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
   ExperimentOutlined, FileTextOutlined, FolderOutlined, GaugeOutlined, HddOutlined, ImportOutlined, LayersOutlined,
   NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
   ScheduleOutlined, SendOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
@@ -129,6 +129,12 @@ export const MENU: Group[] = [
       { key: "performance", label: "性能用例", testid: "nav-performance", to: "/performance-cases", icon: <GaugeOutlined /> },
       { key: "performance-reports", label: "性能报告", testid: "nav-performance-reports", to: "/performance-reports", icon: <FileTextOutlined /> },
     ],
+  },
+  {
+    // D702：MS 一级模块「报表统计」——项目报表（测试用例统计 / 测试用例趋势两张卡）。
+    key: "g-report", label: "报表统计", icon: <ChartOutlined />,
+    children: [{ key: "report-project", label: "项目报表", testid: "nav-report-project",
+      to: "/report/project-statistics", icon: <ChartOutlined /> }],
   },
   {
     // I-1（2026-12-12 计划 §4.5）：「任务中心」改名「执行中心」——这一组本来就全是
