@@ -1,4 +1,4 @@
-// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
+// 性能用例列表（D717，MS 9 列：ID/名称/创建人/创建时间/更新时间/报告/状态/操作，+勾选列）。
 // 行内「运行」真发 POST /performance-cases/{id}/run，成功后跳报告详情——指标来自后端真压测
 // 落库，页面不编造任何数。
 //
@@ -35,8 +35,9 @@ import ListPanel from "../ui/ListPanel";
 import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
-// F-16「报告数」的三态真源（数字 ↔ 「没取到」哨兵的唯一收口，numfmt.ts 文件头，D420）。
-import { fmtCount } from "../shared/numfmt";
+// F-16「报告」列的三态真源（数字 ↔ 「没取到」哨兵的唯一收口，numfmt.ts 文件头，D420）。
+import { fmtCount, NO_DATA } from "../shared/numfmt";
+import { fmtTime } from "../shared/timefmt";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -86,19 +87,24 @@ const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 // 「操作」不进清单：它带着运行/恢复的入口，被关掉等于把这张表的主要动作藏起来
 // （口径同 uiCases.tsx:86 的 ops）。
 //
+// D717：列集对齐 MeterSphere 性能用例列表（AUDIT-DOM.md:142 的 9 列）：
+//   ID / 名称 / 创建人 / 创建时间 / 更新时间 / 报告 / 状态 / 操作（+ 勾选列）。
 // 首屏列数算式（C-3② 的达标依据；「列」按台账 D15 的口径**含勾选列与操作列**）：
-//   清单 8 条里 defaultHidden 三条（持续时间、创建人、F-16 报告数）⇒ 默认可见 8 − 3 = 5
-//   首屏 = 勾选(1) + 名称 + 状态 + 并发 + 更新时间 + 最近结果 + 操作(1) = **7 ≤ 8** ✓
-//   （F-16 加了一列而首屏算式不变：它 defaultHidden，见下面那一条的取舍依据。）
-//   改前：无清单、无 defaultHidden ⇒ 勾选(1) + 7 个列定义 + 操作(1) = **9，已超限**。
-//   用户自己在面板勾回两条时回到 9 —— 那是用户点名要的：本站「收的是首屏密度，不是
+//   清单 12 条里 defaultHidden 五条（持续时间、创建人、报告、版本、启用状态）
+//   ⇒ 默认可见 12 − 5 = 7，首屏 = 勾选(1) + ID + 名称 + 创建时间 + 并发 + 更新时间
+//   + 状态（run 结果）+ 操作(1) = **8 ≤ 8** ✓
+//   用户自己在面板勾回时列数会超 8 —— 那是用户点名要的：本站「收的是首屏密度，不是
 //   数据」（口径逐字同 uiCases.tsx:90），所以达标按**默认视图**判，与另四站同一把尺子。
-// 为什么收这两列（不是别的）：C-3 点名的就是它两个。语义上也站得住 ——
-// 「持续时间」的换算（`${v} 秒`）与「创建人」的快照名都是 P2 元信息，而
-// 「状态 / 并发 / 更新时间 / 最近结果」才是「这条压测是什么、上次跑得怎样」的最小集。
+// 为什么收这五列：D717 要的 MS 列名里，创建人 / 创建时间 / 报告 / 启用状态都是次级元信息；
+// 首屏必须留给「这条压测是什么、上次跑得怎样」的最小集。
+// 注意：MS 自己的「状态」列装的是压测执行状态；我方同名 status 存的是 normal/recycled
+//   （回收站轴）。为了让 MS 的「状态」列名落在 run 结果徽标上（result 列），
+//   把原来的 normal/recycled 列改叫「启用状态」并默认收起（仍可在列设置里勾回）。
 const PERF_COL_CHOICES: ColumnChoice[] = [
+  { key: "id", label: "ID" },
   { key: "name", label: "名称" },
-  { key: "status", label: "状态" },
+  // D717：MS「状态」列名给 run 结果（原「最近结果」），标题见 allCols 的 result 列。
+  { key: "result", label: "状态" },
   { key: "concurrency", label: "并发" },
   { key: "duration", label: "持续时间", defaultHidden: true },
   // 列名**不改**成「负责人」：D4 实测这列读的是 `created_by_name`，创建人 ≠ 负责人，
@@ -117,10 +123,14 @@ const PERF_COL_CHOICES: ColumnChoice[] = [
   // ⚠️ 这一条与下面窄屏那一支的 `c.key !== "runs"` 是**一个动作的两半**：
   // product.contract.test.ts 的 NARROW_PAIRS 静态对账「窄屏硬收的列 == 清单 defaultHidden 集」，
   // 只改一边必红（它读源文件文本，不是组件行为；jsdom 的 matchMedia 桩恒 false 也永远看不到窄档）。
-  { key: "runs", label: "报告数", defaultHidden: true },
+  { key: "runs", label: "报告", defaultHidden: true },
   // 0129：版本列（列表 version_name 快照，缺省收起，保持首屏 ≤8 列）。
   { key: "version", label: "版本", defaultHidden: true },
-  { key: "result", label: "最近结果" },
+  // D717：normal/recycled 这一轴（回收站视图）改叫「启用状态」并默认收起——MS 9 列里
+  // 的「状态」是执行结果，不是回收站标记。列仍在，回收站视图照样按它区分行。
+  { key: "status", label: "启用状态", defaultHidden: true },
+  // D717：新建的「创建时间」列默认可见（MS 9 列里它是首屏列）。
+  { key: "created_at", label: "创建时间" },
 ];
 
 // 名称列地板。依据（web/.tmp/f14-geom.json，真浏览器实测）：w1024 档接口页收列后名称列
@@ -752,6 +762,15 @@ function Workbench() {
   const reorderEnabled = !recycled && canUpdate && !saving && !reordering && total !== null
     && items.length > 1 && items.length === total && !hasFilter && !failed;
   const allCols: NonNullable<AdminTableProps<PerfCase>["columns"]> = [
+    // D717：MS 列表首列「ID」。我方 id 是 UUID，整条画会把这一列撑到 200+；画前 8 位 +
+    // Tooltip 完整值——够当交叉引用，又不吃预算（照 api.tsx:1548-1554 的同款口径）。
+    { title: "ID", key: "id", width: 96,
+      render: (_: unknown, r: PerfCase) => (
+        <Tooltip title={r.id}>
+          <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
+            data-testid={"perf-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
+        </Tooltip>
+      ) },
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, r: PerfCase) => (
@@ -786,9 +805,10 @@ function Workbench() {
     // width 96 是**这次新加的**（原先这列没写 width，于是和名称列争同一份盈余 ⇒ w1024
     //   两列各 36px 竖排）。96 的依据：同域列表同一列取 88–96（api.tsx:1284 的 88、
     //   defects.tsx:993 的 96、runs.tsx:333 的 88、plans.tsx:794 的 96），而本页只画
-    //   「正常 / 已回收」两个短词，取上界 96 不裁字。列设置里状态**不**给收起：它是
-    //   「这摞行在不在回收站」的轴，收掉用户就分不清自己在看哪一摞。首屏因此是 7 而不是 8。
-    { title: "状态", dataIndex: "status", key: "status", width: 96,
+    //   「正常 / 已回收」两个短词，取上界 96 不裁字。
+    // D717：MS 9 列里的「状态」是执行结果（见下面 result 列），这一轴（normal/recycled）
+    //   改叫「启用状态」并默认收起（清单里同步 defaultHidden）。
+    { title: "启用状态", dataIndex: "status", key: "status", width: 96, defaultHidden: true,
       render: (v: string) => <Tag color={v === "normal" ? "success" : "default"}>{v === "normal" ? "正常" : "已回收"}</Tag> },
     { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 80 },
     // defaultHidden 与清单里那条**逐字同一件事**：`applyColumnPrefs(cols, null)`（没设过
@@ -801,6 +821,13 @@ function Workbench() {
     { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 110, defaultHidden: true,
       render: (v: string | null) => v || "—",
     },
+    // D717：MS 9 列里的「创建时间」。后端 PerfCaseOut 目前没回 created_at（schemas.py:339-378
+    //   只有 updated_at；模型上有 created_at）——按可选字段读，取不到画 NO_DATA 哨兵，
+    //   不拿 updated_at 顶替（两种时刻是两件事）。已作为 NEEDS SHARED 上报：后端 PerfCaseOut
+    //   需补 created_at（services._case_out）。
+    { title: "创建时间", key: "created_at", width: 160,
+      render: (_: unknown, r: PerfCase) =>
+        fmtTime((r as PerfCase & { created_at?: string | null }).created_at, { seconds: false }) ?? NO_DATA },
     // 模板默认 defaultHidden（计划 F-14 的统一策略），本站**显式豁免**：改前这列恒可见，
     //   顺手收掉它就是动了 C-3 没点名的列。宽度 160 保留本站原值（D8 记的四档之一）。
     //   精度跟着模板收成「到分钟」：原先这里写 fmtTime(v) 不带选项 ⇒ 画到秒，是 D8 记的
@@ -839,7 +866,7 @@ function Workbench() {
       //   表上看得见这一列、导出文件里压根没有这一列（导出走的是列定义而不是勾选偏好，
       //   所以这一列在导出里恒在，恒在的前提就是它有 dataIndex）。null 在 CSV 里是空格
       //   （cellText 对 null 出 ""，:45）、0 是 "0"，与屏上的 NO_DATA / 0 同一句话两种载体。
-      title: "报告数", key: "runs", dataIndex: "run_count", width: 88, defaultHidden: true,
+      title: "报告", key: "runs", dataIndex: "run_count", width: 88, defaultHidden: true,
       // 带行锚点 testid 而不是让测试去 body 里数裸数字：本页同时画并发数、持续时间、
       // 创建人等一串数字，`getAllByText("3")` 抓到的可能是并发那一格（假绿），
       // 口径同上面名称列的 perf-env-{id}、publicCases.tsx:400 的 pc-count-{id}。
@@ -859,7 +886,7 @@ function Workbench() {
       render: (v: string | null | undefined) => v || "—",
     },
     {
-      title: "最近结果", key: "result", width: 120,
+      title: "状态", key: "result", width: 120,
       render: (_: unknown, r: PerfCase) => {
         if (!r.last_run_id || !r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
         const m = RESULT_META[r.last_run_status] ?? { color: "default", label: r.last_run_status };
@@ -926,32 +953,30 @@ function Workbench() {
       },
     },
   ];
-  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那三条**（持续时间、创建人、
-  // F-16 报告数）——简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置
+  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那五条**（持续时间、创建人、
+  // 报告、版本、启用状态）——简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置
   // 收起、窄屏靠代码收起、两套各收各的」。本站原先窄屏一列不收（9 列硬塞）。
   // `c.key !== "runs"` 是 F-16 那一半：product.contract.test.ts 的 NARROW_PAIRS 把这个 filter
   // 与 PERF_COL_CHOICES 的 defaultHidden 集做**集合相等**断言（读源文件文本，不是组件行为；
   // jsdom 的 matchMedia 桩恒 false ⇒ 窄档在任何渲染断言里都看不见），只改清单不改这里必红。
   const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs" && c.key !== "version")
+    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs" && c.key !== "version" && c.key !== "status")
     : allCols;
   const columns = applyColumnPrefs(shownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
-  //   定宽列全开 = 状态96 + 并发80 + 持续时间100 + 创建人110 + 报告数88 + 更新时间160
-  //             + 最近结果120 + 操作96 = **850** ≥ 800 —— F-16 加进报告数那一列之后
-  //             自动保底**开始**生效（改前是 762 < 800，台账 D15 记的 666 是状态列还没写
-  //             width 时的那版）。本页在下面显式传 tableMinWidth，所以这一条只影响
-  //             「如果哪天有人摘掉显式传参」的判断，结论方向反了但取值不变。
-  //   默认视图减去 持续时间100 + 创建人110 + 报告数88 = 552，仍然够不着 800。
-  //   ⇒ 名称列没写 width，浏览器把容器（w1024 实测 772；本页无左树，故比 ui/adb 的 468 宽）
-  //     摊给它，且 tableOverflow=0 —— 列宽被摊薄去将就容器，永远不溢出，
-  //     所以任何「测横向溢出」的门都抓不到它（D15 记的正是这个假绿）。
-  // 保底取数：可见定宽列 + 勾选列 72（`useRowSelect`：本页没有跨页全选 fetchAllIds
-  //   ⇒ hook 自动取 SELECT_COL_WIDTH=72，不是带范围箭头的 88）+ 名称地板 180。
-  //   默认视图 = 状态96 + 并发80 + 更新时间160 + 最近结果120 + 操作96 + 72 + 180 = 804
-  //   （F-16 的报告数默认收起 ⇒ 默认视图这一行**一个字都不变**，与
-  //   web/.tmp/f14-geom-after.json 的实测 804 / 溢出 32 继续对得上；用户自己勾回它才 +88）。
-  // 取舍：选「出横向滚动条」而不是「名称压成一条缝」—— 竖排是信息不可读，滚动可恢复。
+  // D717：列集加了 ID(96) + 创建时间(160)，并把「状态」(96) 改成默认收起的启用状态。
+  //   默认视图定宽 = ID96 + 创建时间160 + 并发80 + 更新时间160 + 状态(result)120 + 操作150
+  //   = **766**；再加勾选列 72（`useRowSelect`：本页无跨页全选 fetchAllIds ⇒ 72 不是 88）
+  //   + 名称地板 180 = **1018**。
+  //   实测容器：w1440 = 1188（不溢出）、w1280 = 1028（不溢出，差 10）、w1024 = 772
+  //   ⇒ w1024 下溢出 1018 − 772 = **246**（D717 加列前同一档就溢 32）。
+  //   这是 D717 列集的硬后果：MS 9 列（含勾选 8 根 + 操作）在 1024 容器里装不下，
+  //   取舍仍是「出横向滚动条」而不是「名称压成一条缝」——竖排是信息不可读，滚动可恢复。
+  //   要零溢出得砍列或压 ops 宽（150 是 MS operator-width，product.contract 门钉死），
+  //   不在 D717 授权内，作为 NEEDS SHARED 上报。
+  //   全列（含 5 根 defaultHidden）定宽 = 766 + 96(status) + 100(duration) + 110(creator)
+  //   + 88(runs) + 100(version) = 1260；name 吃余量（`columnsScrollX` 只算数值型 width）。
+  // 保底取数：`columnsScrollX` 可见定宽和 + SELECT_COL_WIDTH 72 + PERF_NAME_FLOOR 180。
   const perfMinWidth = columnsScrollX(columns, SELECT_COL_WIDTH, PERF_NAME_FLOOR);
 
   if (!canRead) {

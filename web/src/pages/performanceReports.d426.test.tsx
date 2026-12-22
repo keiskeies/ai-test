@@ -94,22 +94,23 @@ function tableWidth(): number {
 }
 
 describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV 口径", () => {
-  it("默认可见列全等：勾选 + 名称/结果/RPS/错误率/P95/创建时间 + 操作 = 8 根 th", async () => {
+  it("默认可见列全等：勾选 + 名称/状态/TPS/错误率/P95/创建时间 + 操作 = 8 根 th", async () => {
     await renderPage();
     // 全等比对（不是逐个 not.toContain）：「错误」是「错误率」的子串，逐字包含尺
     // 在错误率在场时根本测不出「错误」列有没有漏藏；只比非空表头，一次定死列集。
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间", "操作"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "错误率", "P95", "创建时间", "操作"]);
     // 勾选列 + 操作列：合计 8，硬尺上限。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     // 收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
     // 13 → 15 是 D604 加了开始/结束时刻两根，15 → 16 是 D593 前置加了触发方式一根，
     // 16 → 17 是 0138 加了版本一根（三根都 defaultHidden，所以 th 仍是 8 根）。
+    // 17 → 18 是 D717 加「创建人」一根（defaultHidden，th 仍是 8 根）。
     // 这条数不是魔数：它由 performanceReports.tsx 的 PERF_REPORT_COL_CHOICES 条数决定，
     // 加一根可配列就必须同步这里——不同步就是「面板里少了一根」的假把手。
     // 也就是说本条红了的第一件事是去数 PERF_REPORT_COL_CHOICES，而不是改这里的数字。
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(17);
+    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(18);
   });
 
   it("勾回「总请求」：表头出现且表宽差值恰是其声明宽（scroll.x 现算，不写死）", async () => {
@@ -126,7 +127,7 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     // 收回去表宽要还原：只改一边 = 「面板能勾、表宽不动」的假把手。
     await toggleColumn("total_requests");
     await waitFor(() => expect(tableWidth()).toBe(before));
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "错误率", "P95", "创建时间", "操作"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "错误率", "P95", "创建时间", "操作"]);
   });
 
   it("窄档（1439 命中）只让位错误率与创建时间两根；宽档同腿阳性对照", async () => {
@@ -136,7 +137,7 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     cleanup();
     narrowMatches = true;
     await renderPage();
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "结果", "RPS", "P95", "操作"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "P95", "操作"]);
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(6);
     // 让位的是列、不是勾：窄档 + 面板里这两根仍在清单且勾着（藏列由裁决做，不偷用户偏好）。
     fireEvent.click(await screen.findByTestId("lt-cols"));
@@ -158,7 +159,7 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
       // 得真的全收起，漏一根就是「偏好说收起、表格里还站着」的假把手。
       hidden: ["case_name", "status", "total_requests", "success", "failed", "error",
         "rps", "error_rate", "avg_ms", "p95_ms", "concurrency", "actual_seconds", "created_at",
-        "started_at", "ended_at", "trigger_source", "version_name"],
+        "started_at", "ended_at", "trigger_source", "version_name", "created_by"],
     }));
     await renderPage();
     fireEvent.click(document.querySelector('[aria-label="导出 CSV"]') as HTMLElement);

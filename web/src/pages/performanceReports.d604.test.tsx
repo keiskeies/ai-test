@@ -111,17 +111,17 @@ describe("D604 报告列表：排序轴与起止时刻", () => {
 
   it("②点表头 ⇒ 带 ascend 重拉；再点 ⇒ 换 descend", async () => {
     await renderPage();
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("rps"));
     expect(lastRunUrl().searchParams.get("sort_order")).toBe("ascend");
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_order")).toBe("descend"));
     expect(lastRunUrl().searchParams.get("sort_field")).toBe("rps");
   });
 
   it("③换轴时必须丢旧游标（旧游标配新轴会被后端挡 400）", async () => {
     await renderPage();
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("rps"));
     // 首屏 size=200 且两行没分页，所以游标本就是空；这里钉的是「参数里不带 cursor 值」。
     expect(lastRunUrl().searchParams.get("cursor")).toBeNull();
@@ -133,25 +133,25 @@ describe("D604 报告列表：排序轴与起止时刻", () => {
 
   it("④第三次点击取消排序 ⇒ 参数消失，回到默认序", async () => {
     await renderPage();
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("rps"));
     // antd 的三态循环：无 → ascend → descend → 无。所以取消是**第三次**点击，
     // 少点一次就是「以为取消了其实换了方向」——那种 bug 在表头上看不出来。
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_order")).toBe("descend"));
-    await clickSorter("RPS");
+    await clickSorter("TPS");
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBeNull());
   });
 
   it("⑤起止时刻两列默认收起，勾回来表头出现且 null 画哨兵", async () => {
     await renderPage();
     // 默认收起：首屏不该有这两根（否则顶破 ≤8 的门）。
-    expect(thTexts()).not.toContain("开始时刻");
-    expect(thTexts()).not.toContain("结束时刻");
+    expect(thTexts()).not.toContain("开始时间");
+    expect(thTexts()).not.toContain("结束时间");
     await toggleColumn("started_at");
-    await waitFor(() => expect(thTexts()).toContain("开始时刻"));
+    await waitFor(() => expect(thTexts()).toContain("开始时间"));
     await toggleColumn("ended_at");
-    await waitFor(() => expect(thTexts()).toContain("结束时刻"));
+    await waitFor(() => expect(thTexts()).toContain("结束时间"));
     // 两态都要在场且各画各的：r1 有值（画真时刻），r2 是 null（画哨兵 NO_DATA）。
     //
     // 取格按**表头下标对齐**而不是硬算偏移：td 比 th 多一根（勾选列没有表头文案，
@@ -172,9 +172,9 @@ describe("D604 报告列表：排序轴与起止时刻", () => {
     };
     // 时刻按**显示时区**算而不是原样的 UTC 串：fmtTime 走 DISPLAY_TZ（东八区），
     // 10:00:05Z 画出来是 18:00:05。拿 UTC 串去比会永远不等——那是断言写错，不是代码错。
-    expect(cellByHead(rows[0], "开始时刻")).toContain("18:00:05");
-    expect(cellByHead(rows[0], "结束时刻")).toContain("18:00:17");
-    expect(cellByHead(rows[1], "开始时刻")).toBe("-");   // null 画哨兵，不拿 created_at 顶替
+    expect(cellByHead(rows[0], "开始时间")).toContain("18:00:05");
+    expect(cellByHead(rows[0], "结束时间")).toContain("18:00:17");
+    expect(cellByHead(rows[1], "开始时间")).toBe("-");   // null 画哨兵，不拿 created_at 顶替
   });
 
   it("⑥首屏 th 数仍 ≤8（新增两列不顶破硬尺）", async () => {

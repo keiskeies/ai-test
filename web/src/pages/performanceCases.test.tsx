@@ -171,18 +171,20 @@ beforeEach(() => {
 });
 
 describe("performanceCases 列表/弹窗/运行", () => {
-  it("列表列名对齐 MS：首屏画名称、状态、并发、更新时间、最近结果", async () => {
+  it("列表列名对齐 MS：首屏画 ID、名称、创建时间、并发、更新时间、状态", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
     // 操作列按 §3 收成「运行 + ⋯」后不再有表头文字（functionalCases 同口径），
     // 列本身还在：认行锚点的数量，不拿标题当存在性证据。
-    for (const h of ["名称", "状态", "并发", "更新时间", "最近结果"]) {
+    for (const h of ["ID", "名称", "创建时间", "并发", "更新时间", "状态"]) {
       expect(screen.getByRole("columnheader", { name: h }), "缺少列：" + h).not.toBeNull();
     }
     // F-14 / C-3②：「持续时间」「创建人」改为默认收起，所以它们**不该**在首屏表头里。
     // 这两句不是多余断言：收起机制坏在「清单标了、列对象没标」时，面板与表头会各说一套，
     // 只钉上面五条看不见（product.contract.test.ts 那条门注释记的就是这个形状）。
     expect(screen.queryByRole("columnheader", { name: "持续时间" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "报告" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "启用状态" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "创建人" })).toBeNull();
     // 2026-12-20 对位 MS：操作列有表头「操作」（沿用 MS 列名），行锚点仍按 testid 数。
     expect(screen.getByRole("columnheader", { name: "操作" })).not.toBeNull();
@@ -585,25 +587,25 @@ describe("performanceCases F-16 报告数列 / 保存并执行", () => {
     return box;
   }
 
-  it("列设置面板里有「报告数」，且表头默认没有它", async () => {
+  it("列设置面板里有「报告」，且表头默认没有它", async () => {
     mockRows(ROWS3);
     renderPage();
     await screen.findByText("跑过三次");
     // 表头那一句才是「首屏真的收起了」的证据：面板有 + 表头也有 = 假开关。
-    expect(screen.queryByRole("columnheader", { name: "报告数" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "报告" })).toBeNull();
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    expect(checkboxFor(panel, "报告数").checked, "面板里这一项该是未勾（默认收起）").toBe(false);
+    expect(checkboxFor(panel, "报告").checked, "面板里这一项该是未勾（默认收起）").toBe(false);
   });
 
-  it("勾回「报告数」：表头出现，3 画 3、null 画 NO_DATA、0 画 0", async () => {
+  it("勾回「报告」：表头出现，3 画 3、null 画 NO_DATA、0 画 0", async () => {
     mockRows(ROWS3);
     renderPage();
     await screen.findByText("跑过三次");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    fireEvent.click(checkboxFor(panel, "报告数"));
-    await waitFor(() => expect(screen.getByRole("columnheader", { name: "报告数" })).not.toBeNull());
+    fireEvent.click(checkboxFor(panel, "报告"));
+    await waitFor(() => expect(screen.getByRole("columnheader", { name: "报告" })).not.toBeNull());
     // 三格分别钉：数字照直出、没算的画 NO_DATA、真零画 0。
     // 认 testid 而不是在 body 里数裸数字 —— 本页同屏还画着并发数、时间戳里的各位数字，
     // getAllByText("3") 抓到哪一格全看运气（假绿），且行序一变就假红。
