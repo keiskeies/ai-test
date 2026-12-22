@@ -39,6 +39,7 @@ import { STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab
 import { statusMeta } from "../api/defect";
 import type { TrendPoint } from "./workbenchTrend";
 import ModalShell from "../ui/ModalShell";
+import WorkbenchTabs from "../ui/WorkbenchTabs";
 
 // 懒加载同 SceneEditor/报告详情的理由（app.tsx 注释）：工作台是 index 路由，
 // 静态引着 ECharts 会让**每一个页面**的首屏 main chunk 都背着它。dynamic import
@@ -993,6 +994,8 @@ export default function Workbench() {
             </Button>
           )}
         </Space>)} />
+
+      <WorkbenchTabs active="dash" />
 
       {/* §11.5.2 统计区：跟着当前项目走；没选项目时不猜一个项目画数（那是假数据） */}
       {project ? (

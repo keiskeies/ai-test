@@ -1,4 +1,4 @@
-﻿// 我创建的整页（7.1 / G18 工作台四页之一）：/workbench/creation 的列表视图
+// 我创建的整页（7.1 / G18 工作台四页之一）：/workbench/creation 的列表视图
 // （app.tsx:159。别和后端端点名 /workbench-created 混 —— 见 homeDrilldown.ts 注释）。
 //
 // D612 起四桶：功能用例 / 缺陷 / 场景 / 压测用例。原来只有前两桶（D238 口径：接口/场景/
@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import WorkbenchTabs from "../ui/WorkbenchTabs";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -126,6 +127,7 @@ export default function WorkbenchCreationPage() {
 
   return (
     <div className="tp-fill-stack" data-testid="page-wb-creation">
+      <WorkbenchTabs active="creation" />
       <PageHead title="我创建的"
         desc="当前项目里我创建的功能用例、缺陷、场景与压测用例（这四类真的记创建人：接口定义、接口用例、UI 用例与 ADB 用例那几张表至今没有创建人列，算不出来就不拿资产总数冒充）。数字与工作台「我的关注与创建」卡同源。" />
       <ProjectGate>

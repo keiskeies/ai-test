@@ -17,6 +17,7 @@ import type { Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import WorkbenchTabs from "../ui/WorkbenchTabs";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -239,6 +240,7 @@ export default function WorkbenchTodoPage() {
 
   return (
     <div className="tp-fill-stack" data-testid="page-wb-todos">
+      <WorkbenchTabs active="todo" />
       <PageHead title="我的待办"
         desc="待我执行＝计划里指派给我、还没有人工结论的功能用例；待我评审＝我是评审人且名下有未出结论的用例；其余七桶按「我负责 / 我创建且未完结」如实带出。数字与工作台待办卡同源。" />
       <ProjectGate>

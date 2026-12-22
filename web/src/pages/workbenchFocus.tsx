@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import WorkbenchTabs from "../ui/WorkbenchTabs";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -189,6 +190,7 @@ export default function WorkbenchFocusPage() {
 
   return (
     <div className="tp-fill-stack" data-testid="page-wb-focus">
+      <WorkbenchTabs active="focus" />
       <PageHead title="我的关注"
         desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义、接口用例与压测用例。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
       <ProjectGate>
