@@ -65,27 +65,31 @@ const DEFAULT_STATUS_OPTIONS = DEFECT_STATUSES.map((v) => ({ value: v, label: st
 
 // D216：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站视图独有的
 // 「删除人/删除时间」不在清单里——它们在正常视图不存在，跟着视图走比跟着偏好走更诚实。
+// D712：列名/列序对位 MeterSphere 缺陷列表 14 列（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:63：
+// 缺陷ID / 缺陷标题 / 缺陷平台 / 创建人 / 缺陷来源 / 缺陷描述 / 用例数 / 创建时间 / 更新时间 /
+// 严重程度 / 处理人 / 状态 / 操作，外加全选列）。MS 14 列之外的 TP 扩展列（优先级 / 平台状态 /
+// 标签 / 自定义字段 / 评论 / 关注 / 更新人）保留能力、排清单尾部并默认收起。
 const DEFECT_COL_CHOICES: ColumnChoice[] = [
-  { key: "num", label: "ID" },
-  { key: "title", label: "标题" },
-  { key: "status", label: "状态" },
-  { key: "priority", label: "优先级" },
-  { key: "severity", label: "严重程度" },
-  { key: "source", label: "缺陷来源" },
-  { key: "tags", label: "标签" },
-  { key: "custom", label: "自定义字段" },
-  { key: "handle", label: "处理人" },
-  { key: "links", label: "用例数" },
-  { key: "comments", label: "评论" },
-  { key: "follow", label: "关注" },
-  { key: "updby", label: "更新人" },
-  { key: "updat", label: "更新时间" },
-  // 0126：第三方平台字段列（默认收起）
-  { key: "platform", label: "平台", defaultHidden: true },
-  { key: "platform_status", label: "平台状态", defaultHidden: true },
-  // 0135：对齐 MS IssueList 的创建人/描述列（默认收起，首屏列数不变）
+  { key: "num", label: "缺陷ID" },
+  { key: "title", label: "缺陷标题" },
+  { key: "platform", label: "缺陷平台", defaultHidden: true },
   { key: "creator", label: "创建人", defaultHidden: true },
-  { key: "desc", label: "描述", defaultHidden: true },
+  { key: "source", label: "缺陷来源", defaultHidden: true },
+  { key: "desc", label: "缺陷描述", defaultHidden: true },
+  { key: "links", label: "用例数", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "updat", label: "更新时间", defaultHidden: true },
+  { key: "severity", label: "严重程度" },
+  { key: "handle", label: "处理人" },
+  { key: "status", label: "状态" },
+  // 以下为 MS IssueList 之外 TP 已有的扩展列（D712：保留能力，排后 + 默认收起）。
+  { key: "priority", label: "优先级" },
+  { key: "platform_status", label: "平台状态", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
+  { key: "custom", label: "自定义字段", defaultHidden: true },
+  { key: "comments", label: "评论", defaultHidden: true },
+  { key: "follow", label: "关注", defaultHidden: true },
+  { key: "updby", label: "更新人", defaultHidden: true },
 ];
 
 function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, members, flow,
@@ -1212,11 +1216,13 @@ function DefectsList() {
               ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
-          { title: "ID", key: "num", width: 80, render: (_, r) => (
+          // D712：列序对位 AUDIT-DOM.md:63 的 14 列（缺陷ID → … → 状态 → 操作）；
+          // TP 扩展列（优先级 / 平台状态 / 标签 / 自定义字段 / 评论 / 关注 / 更新人）排在其后。
+          { title: "缺陷ID", key: "num", width: 80, render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-row-id">
               {r.num}
             </Typography.Text>) },
-          { title: "标题", dataIndex: "title", key: "title", width: 320, fixed: "left", render: (v: string, r) => (
+          { title: "缺陷标题", dataIndex: "title", key: "title", width: 320, fixed: "left", render: (v: string, r) => (
             // 回收站行不是链接：defect_get 对已回收缺陷回 404（detail 只服务正常行）。
             // 按**行自己**的 recycled 判，而不是视图标记——在途/失败窗口里两者可能不同步。
             <CellMain title={v} sub={fmtTime(r.updated_at, { seconds: false }) ?? undefined}
@@ -1227,6 +1233,46 @@ function DefectsList() {
                     <span data-testid="defect-row-title">{v}</span>
                   </Typography.Link>)} />
           ) },
+          // 0135：对齐 MS IssueList 的描述/创建人/平台/平台状态列（全部默认收起，首屏不变）。
+          { title: "缺陷平台", dataIndex: "platform", key: "platform", width: 100, defaultHidden: true, render: (
+            (v: string | null | undefined) => (
+              <span data-testid="defect-row-platform">{v ?? "—"}</span>
+            )) },
+          { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
+            <span data-testid="defect-row-creator">{r.created_by_name ?? "—"}</span>) },
+          { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, defaultHidden: true, ellipsis: true,
+            render: (v: string | null) => (
+              <span data-testid="defect-row-source">{v ?? "—"}</span>) },
+          { title: "缺陷描述", dataIndex: "description", key: "desc", width: 200, defaultHidden: true, ellipsis: true,
+            render: (v: string | null) => (
+              <Typography.Text className="tp-text-sm" data-testid="defect-row-desc" ellipsis>
+                {v?.trim() ? v : "—"}
+              </Typography.Text>) },
+          // F-9：「用例数」= defect_case_link 的实时计数（后端 _counts() 的 group by，
+          // services.py:214-224），0 就是真 0，画 0 不画 —。宽 80 取窄数字档实测：
+          // 与 ID 列同档（列头 3 个汉字 ≈ 42px + 排序/内边距，数字两位内足够），
+          // 90 那档留给带图标的列，这里没有图标。key 沿用 links（列偏好按 key 存，
+          // 换 key 会让老用户的列设置对不上号）。
+          { title: "用例数", dataIndex: "link_count", key: "links", width: 80, align: "center", defaultHidden: true },
+          // D712：MS 第 8 列「创建时间」，此前 TP 没有这一列。与「更新时间」同为到分钟的时间、同宽 150。
+          { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-row-created">
+              {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+            </Typography.Text>) },
+          // D712：MS 第 9 列「更新时间」；回收站视图不画它（那两个位置换删除人/删除时间）。
+          ...(shownRecycled ? [] : [{ title: "更新时间", key: "updat", width: 150, defaultHidden: true,
+            render: (_: unknown, r: DefectRow) => (
+              <Typography.Text type="secondary" className="tp-text-sm">
+                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) }]),
+          // D280：严重程度（null = 未评估画「—」，不冒充「一般」）。
+          ...(narrowCols ? [] : [{ title: "严重程度", dataIndex: "severity", key: "severity", width: 88,
+            render: (v: string | null) => (v
+              ? <Tag color={severityMeta(v).color}
+                  data-testid="defect-row-severity">{severityMeta(v).label}</Tag>
+              : <span data-testid="defect-row-severity">—</span>) }]),
+          ...(narrowCols ? [] : [{ title: "处理人", key: "handle", width: 96, render: (_: unknown, r: DefectRow) => (
+            <span>{r.handle_user_name ?? memberName(r.handle_user_id)}</span>) }]),
           { title: "状态", dataIndex: "status", key: "status", width: 96, render: (v: string) => {
             const m = statusMeta(v);
             // 状态用点：缺陷流程是自定义图，"这一条到了哪一步"要一眼看出，不该先认色块
@@ -1234,27 +1280,7 @@ function DefectsList() {
           } },
           { title: "优先级", dataIndex: "priority", key: "priority", width: 72, render: (v: string) => (
             <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
-          // D280：严重程度（null = 未评估画「—」，不冒充「一般」）与缺陷来源
-          ...(narrowCols ? [] : [{ title: "严重程度", dataIndex: "severity", key: "severity", width: 88,
-            render: (v: string | null) => (v
-              ? <Tag color={severityMeta(v).color}
-                  data-testid="defect-row-severity">{severityMeta(v).label}</Tag>
-              : <span data-testid="defect-row-severity">—</span>) }]),
-          { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, defaultHidden: true, ellipsis: true,
-            render: (v: string | null) => (
-              <span data-testid="defect-row-source">{v ?? "—"}</span>) },
-          // 0135：对齐 MS IssueList 的描述/创建人/平台/平台状态列（全部默认收起，首屏不变）。
-          { title: "描述", dataIndex: "description", key: "desc", width: 200, defaultHidden: true, ellipsis: true,
-            render: (v: string | null) => (
-              <Typography.Text className="tp-text-sm" data-testid="defect-row-desc" ellipsis>
-                {v?.trim() ? v : "—"}
-              </Typography.Text>) },
-          { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
-            <span data-testid="defect-row-creator">{r.created_by_name ?? "—"}</span>) },
-          { title: "平台", dataIndex: "platform", key: "platform", width: 100, defaultHidden: true, render: (
-            (v: string | null | undefined) => (
-              <span data-testid="defect-row-platform">{v ?? "—"}</span>
-            )) },
+          // 以下为 MS IssueList 之外 TP 已有的扩展列（D712 保留能力，排后 + 默认收起）。
           { title: "平台状态", dataIndex: "platform_status", key: "platform_status", width: 110, defaultHidden: true,
             render: ((v: string | null | undefined) => (
               <span data-testid="defect-row-platform-status">{v ?? "—"}</span>
@@ -1265,14 +1291,6 @@ function DefectsList() {
             <Typography.Text className="tp-text-sm" data-testid="defect-row-custom">
               {customText(r)}
             </Typography.Text>) },
-          ...(narrowCols ? [] : [{ title: "处理人", key: "handle", width: 96, render: (_: unknown, r: DefectRow) => (
-            <span>{r.handle_user_name ?? memberName(r.handle_user_id)}</span>) }]),
-          // F-9：「用例数」= defect_case_link 的实时计数（后端 _counts() 的 group by，
-          // services.py:214-224），0 就是真 0，画 0 不画 —。宽 80 取窄数字档实测：
-          // 与 ID 列同档（列头 3 个汉字 ≈ 42px + 排序/内边距，数字两位内足够），
-          // 90 那档留给带图标的列，这里没有图标。key 沿用 links（列偏好按 key 存，
-          // 换 key 会让老用户的列设置对不上号）。
-          { title: "用例数", dataIndex: "link_count", key: "links", width: 80, align: "center", defaultHidden: true },
           { title: "评论", dataIndex: "comment_count", key: "comments", width: 70, align: "center", defaultHidden: true },
           { title: "关注", key: "follow", width: 90, defaultHidden: true, render: (_, r) => (
             canUpdate ? (
@@ -1298,10 +1316,6 @@ function DefectsList() {
           ] : [
             { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
               r.updated_by_name ?? "—") },
-            { title: "更新时间", key: "updat", width: 150, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
           ]),
           // 对位 MeterSphere IssueList：默认列宽 150px，3 枚圆形图标按「编辑(primary) →
           // 复制(success) → 删除(danger)」排序；回收站行换恢复(primary)/彻底删除(danger)。
@@ -1348,7 +1362,10 @@ function DefectsList() {
             return <RowActions testId="defect-row-actions" operators={ops} />;
           } },
         ], colPref)}
-        // 列宽合计 1662（回收站视图 1672，F-9 后「用例数」80 替了旧「关联用例」90）：
+        // 列宽合计（D712 新增「创建时间」150 后）：正常视图全列 2542，回收站视图 2552
+        // （换入 删除人 110 / 删除时间 150，换出 更新人 100 / 更新时间 150）；改前为 2392 / 2402。
+        // 两套视图列宽并集 2802（含 delby/delat，不属于任何单一视图）。
+        // 默认首屏 7 个数据列 902 + 勾选列 88 = 990 ≤ 1440 下 .ant-table-content clientWidth 1188（真机量宽零溢出）。
         // 显式宽让表在卡内横向滚动。
         // 不给宽时 table-layout:fixed 会把「标题」压成一列竖排单字（2026-11-24 真机）。
         cardFooter={(
