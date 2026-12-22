@@ -1,4 +1,4 @@
-﻿// 用例评审页（D194）组件测试：列表/权限门 + 详情结论提交/历史。
+// 用例评审页（D194）组件测试：列表/权限门 + 详情结论提交/历史。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -27,7 +27,7 @@ const REVIEW: ReviewRow = {
   description: null, pass_rule: "single", tags: ["回归", "冒烟"],
   start_at: null, end_at: null, started: true,
   status: "in_review", case_count: 1, pass_count: 0, resolved_count: 0, pass_rate: 0,
-  reviewer_count: 1, created_by: "u1", created_by_name: "张三",
+  reviewer_count: 1, reviewer_names: ["李四"], created_by: "u1", created_by_name: "张三",
   created_at: "2026-11-23T10:00:00+08:00", updated_at: "2026-11-23T10:00:00+08:00",
 };
 const RCASE: ReviewCaseRow = {
@@ -283,7 +283,8 @@ describe("评审列表 D221 高级搜索与列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "名称", "状态", "阶段", "通过率", "规则", "标签", "评审人", "创建人", "更新时间"]);
+    expect(labels).toEqual(["ID", "评审名称", "状态", "阶段", "通过率", "规则", "标签", "评审人",
+      "创建人", "更新时间", "所属项目", "所属模块", "创建时间", "截止时间", "用例数"]);
     fireEvent.click(boxes[labels.indexOf("通过率")]);
     await waitFor(() => expect(thead()).not.toContain("通过率"));
     expect(thead()).toContain("状态");
@@ -297,7 +298,7 @@ describe("评审列表 D221 高级搜索与列设置", () => {
     expect(tagCell.textContent).toContain("回归");
     expect(tagCell.textContent).toContain("冒烟");
 
-    fireEvent.click(screen.getByText("新建评审"));
+    fireEvent.click(screen.getByText("创建用例评审"));
     const input = await screen.findByTestId("review-field-tags")
       .then((el) => el.querySelector("input") as HTMLInputElement);
     fireEvent.change(input, { target: { value: "回归" } });
@@ -323,7 +324,7 @@ describe("评审列表 D221 高级搜索与列设置", () => {
   it("D296 只填名称即可创建（用例/评审人留空）→ POST 带空数组且跳详情", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
-    fireEvent.click(screen.getByText("新建评审"));
+    fireEvent.click(screen.getByText("创建用例评审"));
     fireEvent.change(await screen.findByTestId("review-field-name"),
       { target: { value: "先建后规划" } });
     fireEvent.click(screen.getByTestId("review-save"));

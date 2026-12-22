@@ -1,4 +1,4 @@
-﻿// 用例评审列表（D194）：评审模块树 + 评审列表 + 新建评审（选用例/评审人）。
+// 用例评审列表（D194）：评审模块树 + 评审列表 + 创建用例评审（选用例/评审人）。
 // 评审状态与通过率由后端读时聚合，前端不重算。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -35,14 +35,16 @@ import ModalShell from "../ui/ModalShell";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
-// D221：列设置面板（列表八列，操作列不在内）。「状态/通过率」是后端读时聚合的展示列，
+// D221：列设置面板（操作列不在内）。「状态/通过率」是后端读时聚合的展示列，
 // 可以藏但**不可筛**（筛选白名单见后端 CASE_REVIEW_LIST_FILTER）。
-// 2026-12-03 §7 列预算：勾选框 + 6 列 + 操作 = 8，所以「规则/创建人/更新时间」默认收起。
-// defaultHidden 必须同时落在这一份 choices 与下方 columns 定义上——只写一边，列设置面板
-// 与表格就会各说各话（已知坑）。
+// D724：按 MS 用例评审列表补齐列集（评审名称 / 评审人 / 所属项目 / 所属模块 / 创建人 /
+// 状态 / 创建时间 / 截止时间 / 标签 / 用例数 / 通过率 / 操作）。首屏可见列（含勾选与操作）
+// 仍须 ≤8，所以新增的「所属项目/所属模块/创建时间/截止时间/用例数」沿用 defaultHidden：
+// 列设置面板里可勾开，但默认收起。defaultHidden 必须同时落在这一份 choices 与下方 columns
+// 定义上——只写一边，列设置面板与表格就会各说各话（已知坑）。
 const REVIEW_COL_CHOICES: ColumnChoice[] = [
   { key: "num", label: "ID" },
-  { key: "name", label: "名称" },
+  { key: "name", label: "评审名称" },
   { key: "status", label: "状态" },
   { key: "stage", label: "阶段", defaultHidden: true },
   { key: "rate", label: "通过率" },
@@ -51,6 +53,11 @@ const REVIEW_COL_CHOICES: ColumnChoice[] = [
   { key: "reviewer_count", label: "评审人" },
   { key: "creator", label: "创建人", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
+  { key: "project", label: "所属项目", defaultHidden: true },
+  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "due", label: "截止时间", defaultHidden: true },
+  { key: "cases", label: "用例数", defaultHidden: true },
 ];
 
 function toModNodes(nodes: ReviewModuleNode[]): ModNode[] {
@@ -374,6 +381,21 @@ function ReviewsList() {
   }, [pid, inRecycled]);
   useEffect(() => { void loadTree(); }, [loadTree]);
 
+  // D724：MS「所属模块」列画模块全路径（同 plans.tsx 的 modulePathMap 拼法）。
+  // ReviewModuleNode 没有 path 字段，前端按 "/" + name 递归拼；树没取到或模块已删 → 查不到，画「—」。
+  const modulePathMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (nodes: ReviewModuleNode[], prefix: string): void => {
+      for (const n of nodes) {
+        const path = prefix + "/" + n.name;
+        map.set(n.id, path);
+        walk(n.children ?? [], path);
+      }
+    };
+    walk(tree, "");
+    return map;
+  }, [tree]);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -590,13 +612,13 @@ function ReviewsList() {
               </Checkbox>
             </>)}
             extra={(<>
-              {/* 动作在右（接口页口径）：刷新是次要动作只留图标，主按钮「新建评审」恒在最右。 */}
+              {/* 动作在右（接口页口径）：刷新是次要动作只留图标，主按钮「创建用例评审」恒在最右。 */}
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 data-testid="review-reload" onClick={() => { void reload(); void loadTree(); }} /></Tooltip>
               {canCreate && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="review-new"
                   onClick={() => setCreateOpen(true)}>
-                  新建评审
+                  创建用例评审
                 </Button>
               )}
             </>)} />
@@ -643,12 +665,12 @@ function ReviewsList() {
                   onClick={clearAllFilters}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="review-new-empty"
-                  onClick={() => setCreateOpen(true)}>新建评审</Button>
+                  onClick={() => setCreateOpen(true)}>创建用例评审</Button>
               ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", dataIndex: "num", width: 90 },
-            { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
+            { title: "评审名称", key: "name", dataIndex: "name", render: (v: string, r) => (
               <Space size={4}>
                 <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}>
                   <span data-testid="review-row-name">{v}</span>
@@ -675,12 +697,17 @@ function ReviewsList() {
                 const m = REVIEW_STAGE_META[code] ?? { label: code, color: "default" };
                 return <Tag color={m.color}>{m.label}</Tag>;
               } },
+            // D724：分母为 0 画「—」不画 0%（口径纪律：0/0 没有可信的百分比）。
             { title: "通过率", key: "rate", width: 160, render: (_, r) => (
-              <Space size={6}>
-                <Progress percent={r.pass_rate} size="small" style={{ width: 90 }}
-                  status={r.status === "completed" && r.pass_count < r.case_count ? "exception" : "normal"} />
-                <Typography.Text className="tp-text-sm">{r.pass_count}/{r.case_count}</Typography.Text>
-              </Space>) },
+              r.case_count > 0 ? (
+                <Space size={6}>
+                  <Progress percent={r.pass_rate} size="small" style={{ width: 90 }}
+                    status={r.status === "completed" && r.pass_count < r.case_count ? "exception" : "normal"} />
+                  <Typography.Text className="tp-text-sm">{r.pass_count}/{r.case_count}</Typography.Text>
+                </Space>
+              ) : (
+                <Typography.Text type="secondary" data-testid={"review-rate-" + r.id}>—</Typography.Text>
+              )) },
             { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, defaultHidden: true,
               render: (v: string) => (
               <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
@@ -695,13 +722,33 @@ function ReviewsList() {
                   </Space>
                 </Tooltip>;
               } }]),
-            ...(narrowCols ? [] : [{ title: "评审人", key: "reviewer_count", dataIndex: "reviewer_count", width: 80 }]),
+            // D724：MS 的「评审人」列画姓名（reviewer_names 去重列表）；没给姓名的旧数据画「—」。
+            ...(narrowCols ? [] : [{ title: "评审人", key: "reviewer_count", width: 80,
+              render: (_: unknown, r: ReviewRow) =>
+                r.reviewer_names?.length ? r.reviewer_names.join("、") : "—" }]),
             { title: "创建人", key: "creator", width: 110, defaultHidden: true,
               render: (_, r) => r.created_by_name ?? "—" },
             { title: "更新时间", key: "upd", width: 140, defaultHidden: true, render: (_, r) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
+            // D724：按 MS 用例评审列表补齐的 5 列（全部 defaultHidden，首屏列数不变）。
+            { title: "所属项目", key: "project", width: 120, defaultHidden: true, ellipsis: true,
+              render: (_: unknown, r) => (project?.name
+                ? <span data-testid={"reviews-project-" + r.id}>{project.name}</span>
+                : <Typography.Text type="secondary" data-testid={"reviews-project-" + r.id}>—</Typography.Text>) },
+            { title: "所属模块", key: "module", width: 180, defaultHidden: true, ellipsis: true,
+              render: (_: unknown, r: ReviewRow) => {
+                const path = r.module_id ? modulePathMap.get(r.module_id) : undefined;
+                return path
+                  ? <span data-testid={"reviews-module-" + r.id}>{path}</span>
+                  : <Typography.Text type="secondary" data-testid={"reviews-module-" + r.id}>—</Typography.Text>;
+              } },
+            { title: "创建时间", key: "created", width: 150, defaultHidden: true,
+              render: (_: unknown, r) => fmtTime(r.created_at, { seconds: false }) ?? "—" },
+            { title: "截止时间", key: "due", width: 150, defaultHidden: true,
+              render: (_: unknown, r) => fmtTime(r.end_at, { seconds: false }) ?? "—" },
+            { title: "用例数", key: "cases", width: 80, defaultHidden: true, render: (_: unknown, r) => r.case_count },
             // MeterSphere 原版 operator-width="220px"：编辑（primary 圆形）+ 删除（danger 圆形）。
             { title: "操作", key: "ops", width: 220, fixed: "right", render: (_, r) => {
               const ops: RowOperatorItem[] = [
