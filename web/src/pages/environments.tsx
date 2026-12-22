@@ -10,7 +10,7 @@ import { EnvManager } from "../api/EnvPanel";
 import type { EnvRow, Page } from "../api/api";
 import { SkeletonTable } from "../ui/Skeleton";
 
-function EnvironmentsWorkbench() {
+export function EnvironmentsWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);

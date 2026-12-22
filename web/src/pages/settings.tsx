@@ -36,6 +36,7 @@ import ProjectSettingsTab from "../settings/ProjectSettingsTab";
 import ProjectUserGroupsTab from "../settings/ProjectUserGroupsTab";
 import AuditTab from "../settings/AuditTab";
 import StateView from "../ui/StateView";
+import { ProjectSettingsShell } from "./projectSettings";
 
 /** 一枚分区：key 是稳定标识（也是 testid 后缀），scope 是排序的唯一依据。 */
 type TabDef = {
@@ -43,7 +44,7 @@ type TabDef = {
   node: ReactNode; show: boolean; scope: "project" | "platform";
 };
 
-function SettingsWorkbench() {
+export function SettingsWorkbench() {
   const { project, user, refreshProject } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
@@ -205,7 +206,7 @@ export default function SettingsPage() {
       <PageHead title="项目设置"
         desc="当前项目自己的配置：成员、角色、执行配置、模板与字段、缺陷状态、消息订阅、用户组与权限、操作日志；平台级配置已各自独立成页。" />
       <ProjectGate>
-        <SettingsWorkbench />
+        <ProjectSettingsShell members={<SettingsWorkbench />} />
       </ProjectGate>
     </div>
   );
