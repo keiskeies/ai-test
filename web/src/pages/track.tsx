@@ -133,6 +133,39 @@ function TrackRing({ total, segs, label, value, valueTestId, sub, testIdPrefix }
   );
 }
 
+function TrackOwnerBars({ items, total }: {
+  items: { user_id: string | null; name: string; count: number }[];
+  total: number;
+}) {
+  // 柱长按「占未回收功能用例总数的百分比」量，不是把最大一项拉满：否则 TOP1 永远满格，
+  // 读图的人会把 7/12 看成 100%。分母取后端 total（可能含长尾，柱短是如实的）。
+  const denom = Math.max(total, 1);
+  return (
+    <div data-testid="tk-owner-bars" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {items.map((it) => {
+        const key = it.user_id ?? "__unowned__";
+        const pct = Math.min(100, (it.count / denom) * 100);
+        return (
+          <div key={key} data-testid={"tk-owner-bar-" + key}
+            style={{ display: "flex", alignItems: "center", gap: "var(--tp-gap-sm)" }}>
+            <span className="tp-text-xs tp-secondary"
+              style={{ flex: "0 0 96px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {it.user_id === null ? "未定责" : (it.name || it.user_id)}
+            </span>
+            <span style={{ flex: 1, height: 12, background: "var(--tp-bg-inset)",
+              borderRadius: "var(--tp-radius-xs)", overflow: "hidden" }}>
+              <span style={{ display: "block", height: "100%", width: pct + "%",
+                background: "var(--tp-primary-500)", borderRadius: "var(--tp-radius-xs)" }} />
+            </span>
+            <span className="tp-text-xs" style={{ flex: "0 0 32px", textAlign: "right" }}
+              data-testid={"tk-owner-bar-count-" + key}>{it.count}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function TrackBody() {
   const nav = useNavigate();
   const { project, user } = useAuth();
@@ -262,100 +295,8 @@ function TrackBody() {
   return (
     <div data-testid="track-body">
       <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card size="small" title="缺陷概览" data-testid="tk-bug"
-            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收 · 项目全域</Typography.Text>}>
-            {bugDeg ? (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-bug-degrade">{bugDeg}</Typography.Text>
-            ) : bug && (
-              <>
-                {/* 2026-12-04 模块分隔审计：这里原是「卡里再放三张卡」（双层边框 + 两块白底压白底），
-                    一屏里第一眼看到的是两个相框而不是三个数。指标属于「卡内的一组」，
-                    按分隔规矩应走底色（.tp-statstrip 的竖线 + 无边框），不再各套一张卡。
-                    条要**横跨整张卡**：只占 3/8 宽时右侧空出一大块，竖线又短，读起来像残表。 */}
-                <div className="tp-statstrip" data-testid="tk-bug-strip">
-                  {/* 下钻（L-2）：总数→/defects；未结→/defects?unclosed=1（后端 DefectListIn.unclosed
-                      与 track_bug.unclosed 同一把尺 DEFECT_END_STATUSES）。遗留率/本周新建没有对应
-                      过滤维度，不挂假链接。 */}
-                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total"
-                    to="/defects" />
-                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed"
-                    to="/defects?unclosed=1" />
-                  <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
-                    unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
-                  <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
-                </div>
-                {bug.statuses.length > 0 && (
-                  <Space size={8} wrap data-testid="tk-bug-statuses" style={{ marginTop: 16 }}>
-                    {Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => (
-                      <Tag key={s} data-testid={"tk-bug-status-" + s} style={{ cursor: "pointer" }}
-                        onClick={() => nav("/defects?status=" + encodeURIComponent(s))}
-                        title={"查看状态为 " + s + " 的缺陷"}>{s} · {n}</Tag>
-                    ))}
-                  </Space>
-                )}
-              </>
-            )}
-          </Card>
-        </Col>
 
-        <Col xs={24} lg={12}>
-          <Card size="small" title="用例关联概览" data-testid="tk-relevance"
-            extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
-            {relDeg ? (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
-            ) : rel && (relTotal(rel.buckets) === 0 && rel.undisplayed.length === 0 ? (
-              // 判定条件是「一条关联都没有」而不是「buckets 为空」：后端那 4 张卡恒出
-              // （TRACK_DISPLAY_TYPES，count 可为 0），所以 `buckets.length === 0` 是对契约的
-              // 误解——真库里永不成立，这个空态在浏览器里是死代码（e2e 实测抓到）。
-              // undisplayed 只收 count>0 的隐藏类，两者同时为 0 才是真没有。
-              <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
-            ) : (
-              <>
-                {/* 同上：四类用例各一张小卡 = 四层多余边框，改成一排带竖线的指标。 */}
-                <div className="tp-statstrip">
-                  {rel.buckets.map((bk) => (
-                    <StatBlock key={bk.type} size="md" label={bk.label} value={bk.count}
-                      testId={"tk-relevance-" + bk.type} />
-                  ))}
-                </div>
-                {rel.undisplayed.length > 0 && (
-                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-undisp">
-                    另有内部类型 {rel.undisplayed.join(" / ")} 不在本页四类里（如实回显，不假装能画）
-                  </Typography.Text>
-                )}
-              </>
-            ))}
-          </Card>
-        </Col>
-
-        <Col span={24}>
-          <Card size="small" title="计划里失败态的用例" data-testid="tk-failed">
-            {failDeg ? (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-failed-degrade">{failDeg}</Typography.Text>
-            ) : fail && fail.items.length === 0 ? (
-              <EmptyState testId="tk-failed-empty" title="当前计划里没有失败态的用例" />
-            ) : fail ? (
-              <>
-                <Table<TrackFailedOut["items"][number]> size="small"
-                  rowKey={(row) => row.id}
-                  data-testid="tk-failed-table" pagination={{ pageSize: 10 }} dataSource={fail.items}
-                  columns={[
-                    { title: "类型", dataIndex: "subject_type", key: "t", width: 120,
-                      render: (t: string) => <Tag data-testid={"tk-failed-type-" + t}>{t}</Tag> },
-                    { title: "用例", dataIndex: "subject_name", key: "n" },
-                    { title: "所在计划", dataIndex: "plan_name", key: "p", width: 180 },
-                  ]} />
-                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-failed-total">
-                  共 {fail.total} 条处于失败态
-                </Typography.Text>
-              </>
-            ) : null}
-          </Card>
-        </Col>
-
-        {/* ══ G13 扩展八卡（每卡独立请求独立降级；率类卡分母口径写在卡面正文）══ */}
-
+        {/* ══ D703：MS 首页四卡（等级环图 / 关联环图 / 缺陷状态环图 / 责任人柱状图）══ */}
         <Col xs={24} lg={12}>
           <Card size="small" title="用例数量按等级" data-testid="tk-prio"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 本仓四档 P0–P3</Typography.Text>}>
@@ -390,7 +331,150 @@ function TrackBody() {
           </Card>
         </Col>
 
+        <Col xs={24} lg={12}>
+          <Card size="small" title="用例关联概览" data-testid="tk-relevance"
+            extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
+            {relDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
+            ) : rel && (relTotal(rel.buckets) === 0 && rel.undisplayed.length === 0 ? (
+              // 判定条件是「一条关联都没有」而不是「buckets 为空」：后端那 4 张卡恒出
+              // （TRACK_DISPLAY_TYPES，count 可为 0），所以 `buckets.length === 0` 是对契约的
+              // 误解——真库里永不成立，这个空态在浏览器里是死代码（e2e 实测抓到）。
+              // undisplayed 只收 count>0 的隐藏类，两者同时为 0 才是真没有。
+              <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
+            ) : (
+              <>
+                {/* D703：MS「关联用例数量统计」环形：四类占比；数值锚点沿用 tk-relevance-<type>。 */}
+                <div style={{ display: "flex", gap: "var(--tp-gap-lg)", alignItems: "center", flexWrap: "wrap" }}>
+                  <TrackRing total={relTotal(rel.buckets)} testIdPrefix="tk-relevance-ring"
+                    label="关联用例" value={relTotal(rel.buckets)}
+                    sub={"四类 · 共 " + relTotal(rel.buckets) + " 条"}
+                    segs={rel.buckets.map((bk) => ({ key: bk.type, count: bk.count,
+                      color: REL_RING_COLOR[bk.type] ?? "var(--tp-text-3)" }))} />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 140 }}>
+                    {rel.buckets.map((bk) => (
+                      <span key={bk.type} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <LegendDot color={REL_RING_COLOR[bk.type] ?? "var(--tp-text-3)"} />
+                        <span className="tp-text-sm tp-secondary">{bk.label}</span>
+                        <span className="tp-text-sm" data-testid={"tk-relevance-" + bk.type}>{bk.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {rel.undisplayed.length > 0 && (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-undisp">
+                    另有内部类型 {rel.undisplayed.join(" / ")} 不在本页四类里（如实回显，不假装能画）
+                  </Typography.Text>
+                )}
+              </>
+            ))}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={12}>
+          <Card size="small" title="缺陷概览" data-testid="tk-bug"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收 · 项目全域</Typography.Text>}>
+            {bugDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-bug-degrade">{bugDeg}</Typography.Text>
+            ) : bug && (
+              <>
+                {/* 2026-12-04 模块分隔审计：这里原是「卡里再放三张卡」（双层边框 + 两块白底压白底），
+                    一屏里第一眼看到的是两个相框而不是三个数。指标属于「卡内的一组」，
+                    按分隔规矩应走底色（.tp-statstrip 的竖线 + 无边框），不再各套一张卡。
+                    条要**横跨整张卡**：只占 3/8 宽时右侧空出一大块，竖线又短，读起来像残表。 */}
+                <div className="tp-statstrip" data-testid="tk-bug-strip">
+                  {/* 下钻（L-2）：总数→/defects；未结→/defects?unclosed=1（后端 DefectListIn.unclosed
+                      与 track_bug.unclosed 同一把尺 DEFECT_END_STATUSES）。遗留率/本周新建没有对应
+                      过滤维度，不挂假链接。 */}
+                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total"
+                    to="/defects" />
+                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed"
+                    to="/defects?unclosed=1" />
+                  <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
+                    unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
+                  <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
+                </div>
+                {bug.statuses.length > 0 && (
+                  <div style={{ display: "flex", gap: "var(--tp-gap-lg)", alignItems: "center",
+                    flexWrap: "wrap", marginTop: 16 }}>
+                    {/* D703：MS「测试计划遗留缺陷统计」环形。图形按 by_status 实见值画，中心为未结数
+                        （与「未结」指标同数，不另造数）；数值锚点仍在上面的 statstrip。 */}
+                    <TrackRing total={bug.total} testIdPrefix="tk-bug-ring"
+                      label="遗留缺陷" value={bug.unclosed} sub={"未结 / 共 " + bug.total + " 条"}
+                      segs={Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => ({
+                        key: s, count: n,
+                        color: BUG_STATUS_RING_COLOR[s] ?? "var(--tp-text-3)",
+                      }))} />
+                    <Space size={8} wrap data-testid="tk-bug-statuses">
+                      {Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => (
+                        <Tag key={s} data-testid={"tk-bug-status-" + s} style={{ cursor: "pointer" }}
+                          onClick={() => nav("/defects?status=" + encodeURIComponent(s))}
+                          title={"查看状态为 " + s + " 的缺陷"}>{s} · {n}</Tag>
+                      ))}
+                    </Space>
+                  </div>
+                )}
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={12}>
+          <Card size="small" title="用例责任人分布" data-testid="tk-owner"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 按用例数 TOP 10</Typography.Text>}>
+            {ownDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-degrade">{ownDeg}</Typography.Text>
+            ) : own && own.items.length === 0 ? (
+              // D417 账上正当无把手：本页只读摘要卡（TOP 10 分布），新建入口在功能用例页，
+              // 挂在这里等于把「去别处建数据」伪装成本卡的行动。
+              <EmptyState testId="tk-owner-empty" title="还没有未回收的功能用例" />
+            ) : own && (
+              <>
+                {/* D703：MS 的「用例责任人分布」是柱状图。本页用同源 own.items 画水平柱
+                    （不引图表库）；每根柱的数值与占比分母 total 都在柱标与指纹里。 */}
+                <TrackOwnerBars items={own.items} total={own.total} />
+                <Table<TrackOwnerOut["items"][number]> size="small" rowKey={(r) => r.user_id ?? "__unowned__"}
+                  data-testid="tk-owner-table" pagination={false} dataSource={own.items}
+                  columns={[
+                    { title: "责任人", key: "n", render: (_, r) => r.user_id === null ? "未定责" : (r.name || r.user_id) },
+                    { title: "用例数", dataIndex: "count", key: "c", width: 90 },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-total">
+                  共 {own.total} 条用例；榜外长尾 {own.other_count} 条（TOP 之外的如实合计，不是 0）
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        {/* ══ 其余统计卡（G13 扩展；每卡独立请求独立降级，率类卡分母口径写在卡面正文）══ */}
+
         <Col span={24}>
+          <Card size="small" title="计划里失败态的用例" data-testid="tk-failed">
+            {failDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-failed-degrade">{failDeg}</Typography.Text>
+            ) : fail && fail.items.length === 0 ? (
+              <EmptyState testId="tk-failed-empty" title="当前计划里没有失败态的用例" />
+            ) : fail ? (
+              <>
+                <Table<TrackFailedOut["items"][number]> size="small"
+                  rowKey={(row) => row.id}
+                  data-testid="tk-failed-table" pagination={{ pageSize: 10 }} dataSource={fail.items}
+                  columns={[
+                    { title: "类型", dataIndex: "subject_type", key: "t", width: 120,
+                      render: (t: string) => <Tag data-testid={"tk-failed-type-" + t}>{t}</Tag> },
+                    { title: "用例", dataIndex: "subject_name", key: "n" },
+                    { title: "所在计划", dataIndex: "plan_name", key: "p", width: 180 },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-failed-total">
+                  共 {fail.total} 条处于失败态
+                </Typography.Text>
+              </>
+            ) : null}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={12}>
           <Card size="small" title="自动化覆盖率" data-testid="tk-coverage">
             {covDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-coverage-degrade">{covDeg}</Typography.Text>
@@ -411,31 +495,6 @@ function TrackBody() {
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card size="small" title="用例责任人分布" data-testid="tk-owner"
-            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 按用例数 TOP 10</Typography.Text>}>
-            {ownDeg ? (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-degrade">{ownDeg}</Typography.Text>
-            ) : own && own.items.length === 0 ? (
-              // D417 账上正当无把手：本页只读摘要卡（TOP 10 分布），新建入口在功能用例页，
-              // 挂在这里等于把「去别处建数据」伪装成本卡的行动。
-              <EmptyState testId="tk-owner-empty" title="还没有未回收的功能用例" />
-            ) : own && (
-              <>
-                <Table<TrackOwnerOut["items"][number]> size="small" rowKey={(r) => r.user_id ?? "__unowned__"}
-                  data-testid="tk-owner-table" pagination={false} dataSource={own.items}
-                  columns={[
-                    { title: "责任人", key: "n", render: (_, r) => r.user_id === null ? "未定责" : (r.name || r.user_id) },
-                    { title: "用例数", dataIndex: "count", key: "c", width: 90 },
-                  ]} />
-                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-total">
-                  共 {own.total} 条用例；榜外长尾 {own.other_count} 条（TOP 之外的如实合计，不是 0）
-                </Typography.Text>
-              </>
-            )}
-          </Card>
-        </Col>
-
-        <Col span={24}>
           <Card size="small" title="用例评审率" data-testid="tk-review">
             {rrateDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-review-degrade">{rrateDeg}</Typography.Text>
