@@ -39,7 +39,8 @@ test("≤1200 主从页左树收抽屉，列表不被固定 288px 挤窄", async
 // 其中「筛选条 3 行吃 100px」「空态占满整屏」「主按钮是最饱和的亮绿」是
 // 2026-12-02 业主点名的三个「不像商业软件」症状，第四条是「密度不该是用户偏好」。
 // 都是"看起来"的问题，所以断言用真实的盒子与计算样式，不用源码文本。
-test("1440：左树内联 + 空态轻量 + 主按钮中性深墨 + 工具栏恒一行", async ({ page }) => {
+// （主按钮 2026-12-22 D685/D700 起是品牌紫 #783887，见 theme.ts action.primaryBg。）
+test("1440：左树内联 + 空态轻量 + 主按钮品牌紫 + 工具栏恒一行", async ({ page }) => {
   await seedProject(page, "t布局宽屏");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/api");
@@ -62,19 +63,20 @@ test("1440：左树内联 + 空态轻量 + 主按钮中性深墨 + 工具栏恒�
   expect(h).toBeGreaterThan(200);
   expect(h).toBeLessThan(300);
 
-  // ④ 主按钮是中性深墨（品牌绿只留在链接与选中态）
+  // ④ 主按钮是品牌紫（主题主色，链接/选中态同一色相）
   const btn = page.getByTestId("api-new");
   await expect(btn).toBeVisible();
   const rgb = await btn.evaluate((el) => {
     const m = getComputedStyle(el).backgroundColor.match(/\d+/g);
     return m ? m.slice(0, 3).map(Number) : [];
   });
-  // 中性深墨 #1D7257（antdTheme.ts:333-339 组件级 colorPrimary = t.action.primaryBg）：
-  // G 通道 114 在 100–130 之间（不是亮绿 #2BA47D 的 164，也不是黑），且 G > R（留绿相）。
+  // 品牌紫 #783887（theme.ts action.primaryBg；antdTheme.ts 的 Button 组件 colorPrimary）：
+  // 通道 120/56/135 —— 蓝最高、绿最低（紫相）。旧文案里的中性深墨 #1D7257 绿相已随 D685 改紫作废。
   expect(rgb.length).toBe(3);
   expect(rgb[0]).toBeGreaterThan(10); // 非纯黑
   for (const c of rgb) expect(c).toBeLessThan(160);
-  expect(rgb[1]).toBeGreaterThan(rgb[0]); // G > R：仍是绿相，不是灰黑
+  expect(rgb[2]).toBeGreaterThan(rgb[1]); // B > G：紫相
+  expect(rgb[0]).toBeGreaterThan(rgb[1]); // R > G：不是灰黑
 
   // ⑤ 工具栏恒一行：筛选件收进「高级搜索」浮层，打开不挤压表格
   const bar = page.getByTestId("list-toolbar");

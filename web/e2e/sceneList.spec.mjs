@@ -27,12 +27,17 @@ async function seedScenario(token, projectId, name) {
   return sc.body.id;
 }
 
-/** HTML5 拖拽（同 sceneCanvas.spec 的取证：dragTo 不带 DataTransfer，落点逻辑全靠载荷）。 */
-async function html5Drag(page, source, target) {
+/**
+ * HTML5 拖拽（同 sceneCanvas.spec 的取证：dragTo 不带 DataTransfer，落点逻辑全靠载荷）。
+ * D547 起画布节点按 clientY 分上下半（before/after）；不传坐标时 clientY=0 永远判成
+ * 上半 = 插到目标之前，测「往下拖落在其后」就会假红。传 clientY 明确落在下半。
+ */
+async function html5Drag(page, source, target, clientY) {
   const dt = await page.evaluateHandle(() => new DataTransfer());
+  const init = (extra) => (clientY === undefined ? extra : { ...extra, clientY });
   await source.dispatchEvent("dragstart", { dataTransfer: dt });
-  await target.dispatchEvent("dragover", { dataTransfer: dt });
-  await target.dispatchEvent("drop", { dataTransfer: dt });
+  await target.dispatchEvent("dragover", init({ dataTransfer: dt }));
+  await target.dispatchEvent("drop", init({ dataTransfer: dt }));
   await source.dispatchEvent("dragend", { dataTransfer: dt });
 }
 
@@ -165,7 +170,10 @@ test("D115 往下拖：a 落到 b 之后就是 b 紧接 a，两种模式同图�
   // 把「多挪一格」掩成「追加」，这一腿就白测了——第一版拖 c→d 就是这样假绿的。
   await page.getByTestId("scene-mode-canvas").click();
   await expect(page.getByTestId("scene-node-b")).toBeVisible();
-  await html5Drag(page, page.getByTestId("scene-node-b"), page.getByTestId("scene-node-c"));
+  // D547 上下半语义：要「落在 c 之后」必须把 clientY 给到 c 的下半（节点高 64）。
+  const cBox = await page.getByTestId("scene-node-c").boundingBox();
+  await html5Drag(page, page.getByTestId("scene-node-b"), page.getByTestId("scene-node-c"),
+    cBox.y + cBox.height - 4);
   await page.getByTestId("scene-mode-list").click();
   await expect.poll(topKeys).toEqual(["a", "c", "b", "d"]);
 
