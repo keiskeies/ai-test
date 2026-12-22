@@ -59,7 +59,7 @@ import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
-import { assetPriorityColumn, assetUpdatedColumn } from "../ui/assetColumns";
+import { PRIO_COLOR } from "../ui/assetColumns";
 import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
 import ListFooter from "../ui/ListFooter";
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
@@ -70,23 +70,32 @@ import { fileApi } from "../api/filelib";
 import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
 import type { Page } from "../api/api";
+import UiAutomationTabs from "./uiAutomationTabs";
 
 type Row = UiScenarioRow;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 type VarRow = { k: string; v: string };
 
-// 列设置候选（D690 验收修）：键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
-// 负责人/更新时间是 P2 元信息，默认收起 → 首屏 7 列（AGENTS §6 ≤8）。
-// 回收站两列（delby/delat）hideInSetting 不入候选；行操作列无 key 不入候选。
+// 列设置候选（D716 对位 MeterSphere UI 自动化 15 个数据列，AUDIT-DOM.md:80）：
+// 键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
+// 首屏默认只留 name/priority/enabled/step_count/last 5 列 → 加勾选 + 操作共 7 列
+// （AGENTS §6 ≤8）。其余 7 列 defaultHidden: true，仍可在列设置里恢复。
+// 回收站两列（delby/delat）hideInSetting 不入候选；行操作列 hideInSetting 不入候选。
 const UI_SCENARIO_COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "名称" },
-  { key: "priority", label: "优先级" },
-  { key: "enabled", label: "启用" },
-  { key: "step_count", label: "步骤数" },
-  { key: "owner", label: "负责人", defaultHidden: true },
-  { key: "last", label: "最近结果" },
-  { key: "upd", label: "更新时间", defaultHidden: true },
+  { key: "id", label: "ID", defaultHidden: true },
+  { key: "name", label: "场景名称" },
+  { key: "priority", label: "用例等级" },
+  { key: "enabled", label: "状态" },
   { key: "tags", label: "标签", defaultHidden: true },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "owner", label: "责任人", defaultHidden: true },
+  { key: "env", label: "运行环境", defaultHidden: true },
+  { key: "upd", label: "最后更新时间", defaultHidden: true },
+  { key: "step_count", label: "步骤数" },
+  { key: "last", label: "执行结果" },
+  { key: "pass", label: "通过率", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "schedule", label: "定时任务", defaultHidden: true },
 ];
 
 const COPY_FOLLOW = "__follow__";
@@ -191,6 +200,7 @@ function ScenariosWorkbench() {
   const [versions, setVersions] = useState<{ version_no: number; action: string; created_at: string | null; created_by_name: string | null }[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [scheduleRow, setScheduleRow] = useState<Row | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
   // 计划关联弹窗（复用通用 PlanPickerModal，subjectType=ui_scenario）。
   const [planPickOpen, setPlanPickOpen] = useState(false);
   const [planPickIds, setPlanPickIds] = useState<string[]>([]);
@@ -844,38 +854,91 @@ function ScenariosWorkbench() {
     importScenario(text);
   }
 
-  // 列定义（D690 验收修：提取为 allCols 供 applyColumnPrefs 消费，首屏默认收起负责人/更新时间）。
+  // 列定义（D716：列序/列名按 MeterSphere UI 自动化列表——AUDIT-DOM.md:80 的 15 个数据列，
+  // 加全选/行操作共 17 列；首屏仍只出 name/priority/enabled/step_count/last 5 个数据列）。
   // 显式 ColumnsType<Row> 标注让 render 回调参数获得上下文类型（内联进 applyColumnPrefs 会丢推断）。
   const allCols: Array<ColumnsType<Row>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
-            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
+            // MS 第 1 列「ID」：机器标识，短显 8 位 + 全文 tooltip（同 scenes.tsx:1604 的画法/宽 100）。
+            { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_: unknown, r: Row) => (
+              <Tooltip title={r.id}>
+                <Typography.Text className="tp-text-sm" type="secondary"
+                  data-testid={"ui-scenario-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
+              </Tooltip>) },
+            { title: "场景名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
               <span data-testid="ui-scenario-row-name">{v}</span>) },
-            assetPriorityColumn<Row>({ key: "priority", testId: (r) => "ui-scenario-prio-" + r.priority }),
-            { title: "启用", key: "enabled", dataIndex: "enabled", width: 78, render: (_: unknown, r: Row) => (
+            // 标题按 MS 叫「用例等级」，绘制仍用公共配色表 PRIO_COLOR（assetColumns.tsx:89）；
+            // 宽 80 是 assetPriorityColumn 的默认宽（assetColumns.tsx:105）。
+            { title: "用例等级", key: "priority", dataIndex: "priority", width: 80, render: (v: string, r: Row) => (
+              <Tag color={PRIO_COLOR[v] ?? "default"} data-testid={"ui-scenario-prio-" + r.priority}>{v}</Tag>
+            ) },
+            // MS「状态」= 启用/停用；可写时是行内 Switch，无写位时只读 StatusDot（宽 78 沿用原列）。
+            { title: "状态", key: "enabled", dataIndex: "enabled", width: 78, render: (_: unknown, r: Row) => (
               canUpdate ? (
                 <Switch size="small" checked={r.enabled} data-testid={"ui-scenario-enabled-" + r.id}
                   onChange={(next) => void toggleEnabled(r, next)} />
               ) : (
                 <StatusDot tone={r.enabled ? "ok" : "muted"}>{r.enabled ? "启用" : "停用"}</StatusDot>
               )) },
-            { title: "步骤数", key: "step_count", dataIndex: "step_count", width: 90, render: (v: number, r: Row) => (
-              // 口径：steps 数组长度（后端 step_count 同值）。0 步的场景跑起来是假绿，
-              // 保存期就被 §7.2 门拦（validateCommands empty_steps），这里只是如实回显。
-              <span data-testid={"ui-scenario-steps-" + r.id}>{v}</span>
-            ) },
             { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_, r: Row) => (
               // 0134：标签（NULL = 没打过）；列默认收起，不挤占首屏 7 列预算。
               (r.tags ?? []).length === 0
                 ? <Typography.Text type="secondary">—</Typography.Text>
                 : (r.tags ?? []).map((t) => <Tag key={t} data-testid={"ui-scenario-tag-" + t}>{t}</Tag>)
             ) },
-            { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
+            // 创建人：列表模型（api/uiScenario.ts 的 UiScenarioRow）没有 created_by / created_by_name，
+            // 后端 UiScenarioOut 也不回填 → 只画「—」并在 tooltip 说明，不拿 updated_by 冒充创建人。
+            // 宽 100 沿用 scenes.tsx:1609「创建人」列。
+            { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: Row) => (
+              <Tooltip title="列表接口未返回创建人字段">
+                <span data-testid={"ui-scenario-creator-" + r.id}>—</span>
+              </Tooltip>) },
+            { title: "责任人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
               <span>{ownerLabel(r.owner_id, members)}</span>) },
-            { title: "最近结果", key: "last", width: 110, render: (_, r) => {
+            // 运行环境：列表只有 env_id（无 env_name），环境名要再打一次 /envs → 不为展示列多发请求，
+            // 显示 8 位 id + tooltip 全文（不是假名字）；无 env_id 画「—」。宽 110 同 scenes.tsx:1611。
+            { title: "运行环境", key: "env", width: 110, defaultHidden: true, render: (_: unknown, r: Row) => (
+              r.env_id
+                ? <Tooltip title={r.env_id}><Typography.Text className="tp-text-sm" type="secondary"
+                    data-testid={"ui-scenario-env-" + r.id}>{r.env_id.slice(0, 8)}</Typography.Text></Tooltip>
+                : <span data-testid={"ui-scenario-env-" + r.id}>—</span>) },
+            // 正常视图的「最后更新时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
+            // key 仍是 upd（列设置里的旧 localStorage 偏好靠 key 续命）；标题按 MS 叫「最后更新时间」。
+            // 宽 132 沿用原 assetUpdatedColumn 调用传入的 132（同 scenes.tsx 更新时间列宽）。
+            ...(shownRecycled ? [] : [{
+              title: "最后更新时间", key: "upd", dataIndex: "updated_at", width: 132, defaultHidden: true,
+              render: (_: unknown, r: Row) => (
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid={"ui-scenario-updated-" + r.id}>
+                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+                </Typography.Text>) }]),
+            { title: "步骤数", key: "step_count", dataIndex: "step_count", width: 90, render: (v: number, r: Row) => (
+              // 口径：steps 数组长度（后端 step_count 同值）。0 步的场景跑起来是假绿，
+              // 保存期就被 §7.2 门拦（validateCommands empty_steps），这里只是如实回显。
+              <span data-testid={"ui-scenario-steps-" + r.id}>{v}</span>
+            ) },
+            { title: "执行结果", key: "last", width: 110, render: (_, r) => {
               if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
               const m = STATUSES[r.last_run_status] ?? null;
               return <StatusDot tone={toneOfTagColor(m?.color)}>
                 {m?.label ?? r.last_run_status}</StatusDot>;
             } },
+            // 通过率：列表模型没有 pass_rate，也没有按场景聚合的通过率接口 → 分母未知画「—」。
+            // （0% 是「跑了且全挂」的结论，不能顶没数据；AGENTS §6：分母为 0 画「—」。）
+            // 宽 88 沿用 scenes.tsx:1613「通过率」列。
+            { title: "通过率", key: "pass", width: 88, defaultHidden: true, render: (_: unknown, r: Row) => (
+              <Tooltip title="列表接口未返回通过率"><span data-testid={"ui-scenario-pass-" + r.id}>—</span></Tooltip>) },
+            // 创建时间：后端 created_at 有值，换算走 shared/timefmt（UTC 存、上海显示、不画秒）。
+            // 宽 150 沿用 scenes.tsx:1691「创建时间」列。
+            { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_: unknown, r: Row) => (
+              <Typography.Text className="tp-text-sm" type="secondary" data-testid={"ui-scenario-created-" + r.id}>
+                {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) },
+            // 定时任务：列表模型没有定时字段；后端只有项目级 /schedule-tasks 分页（同 scenes.tsx 的口径：
+            // 单列逐行反查不完）→ 宁画「—」不编。要看请走行内 ⋯「定时任务」。
+            // 宽 110 取「最近结果/责任人」同档中文列宽（表头 4 字 + 单元格「—」）。
+            { title: "定时任务", key: "schedule", width: 110, defaultHidden: true, render: (_: unknown, r: Row) => (
+              <Tooltip title="列表接口未返回定时任务字段">
+                <span data-testid={"ui-scenario-schedule-" + r.id}>—</span>
+              </Tooltip>) },
             // §11.4.18 回收站「删除人/删除时间」两列 —— 模板整组读 shownRecycled
             // （D180：跟数据走），单元格再按 r.status 逐行兜底；口径逐字同 uiSuites.tsx:460-474。
             ...(shownRecycled ? [
@@ -892,8 +955,6 @@ function ScenariosWorkbench() {
                     {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
                   </Typography.Text>) : <span>—</span>) },
             ] : []),
-            // 正常视图的「最后编辑时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
-            ...(shownRecycled ? [] : [assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 132 })]),
             // 行操作（对位 MeterSphere UiScenarioList）：操作列宽 200、固定右；正常行常驻
             // 圆形图标（执行/停止 → 编辑 → 复制 → 回收），其余低频项进 ⋯；回收行只给
             // 恢复 + 彻底删除两枚圆形图标。行身份按 r.status 逐行判（D180），恢复/彻底删除
@@ -984,7 +1045,9 @@ function ScenariosWorkbench() {
                     e.target.value = "";
                   }} />
                 <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new"
-                  onClick={() => openNew()}>新建场景</Button>
+                  onClick={() => openNew()}>创建场景</Button>
+                <Button data-testid="ui-scenario-create-command"
+                  onClick={() => setCmdOpen(true)}>创建指令</Button>
               </>
             )}
           </>)}>
@@ -1056,7 +1119,7 @@ function ScenariosWorkbench() {
                 <Button size="small" data-testid="ui-scenario-empty-clear" onClick={clearScenarioFilters}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="ui-scenario-new-empty"
-                  onClick={() => openNew()}>新建场景</Button>
+                  onClick={() => openNew()}>创建场景</Button>
               ) : undefined} />
           ) }}
           columns={applyColumnPrefs(allCols, colPref)}
@@ -1086,7 +1149,7 @@ function ScenariosWorkbench() {
           同名撞 409（含回收站墓碑）由 client toast 说人话，弹窗留在原地改名重试。
           步骤区改为共享 StepListEditor（与 uiCaseDetail 同款参数面板/校验），不再是 JSON 文本域。 */}
       <ModalShell centered open={form !== null} size="xl"
-        title={form?.mode === "edit" ? "编辑场景" : "新建场景"}
+        title={form?.mode === "edit" ? "编辑场景" : "创建场景"}
         data-testid="ui-scenario-form-modal"
         okText="保存" cancelText="取消" confirmLoading={busy}
         okButtonProps={{ "data-testid": "ui-scenario-form-ok" }}
@@ -1350,6 +1413,22 @@ function ScenariosWorkbench() {
         </Space>
       </ModalShell>
 
+      {/* D716：MS UI 自动化顶部「创建指令」的落点。本产品没有独立「指令」实体（场景步骤即指令序列），
+          这里只说明去哪创建，不发请求、不写死任何指令数据。 */}
+      <ModalShell centered open={cmdOpen} size="sm" title="创建指令"
+        data-testid="ui-scenario-command-modal" onCancel={() => setCmdOpen(false)}
+        footer={<Button data-testid="ui-scenario-command-close" onClick={() => setCmdOpen(false)}>知道了</Button>}>
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          <Typography.Text>
+            本产品没有独立的「指令」库：一个场景的步骤就是一条条指令。
+            请用「创建场景」打开步骤区，逐条添加并保存。
+          </Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            这个入口只做说明，不会创建任何数据。
+          </Typography.Text>
+        </Space>
+      </ModalShell>
+
       {dbgOpen && (
         <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
           error={dbgError} note={dbgNote} onClose={() => setDbgOpen(false)} />
@@ -1364,6 +1443,7 @@ export default function UiScenariosPage() {
     <div data-testid="page-ui-scenarios" className="tp-fill-stack">
       <PageHead title="UI 测试场景"
         desc="把多步 UI 操作编成一个可重复执行的场景：一步跑完出一份报告，可加入测试计划、挂附件，回收/彻底删除只动场景本身。" />
+      <UiAutomationTabs active="scenario" />
       <ProjectGate>
         {project ? <ScenariosWorkbench /> : null}
       </ProjectGate>

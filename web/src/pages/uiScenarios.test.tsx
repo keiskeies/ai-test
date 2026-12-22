@@ -591,3 +591,54 @@ describe("2026-12 场景实体升级（复制 / 调试 / 批量移动 / 导入 J
     expect(body.variables).toEqual({ host: "imported.example" });
   });
 });
+
+describe("D716：UI 自动化视图切换与列集对齐（AUDIT-DOM.md UI 自动化段）", () => {
+  it("顶部有 场景 / 用例 / 套件 三个整页链接，当前「场景」标 aria-current=page", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    const tabs = screen.getByTestId("ui-automation-tabs");
+    expect(tabs).toBeTruthy();
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("href")).toBe("/ui/scenarios");
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("href")).toBe("/ui/cases");
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("href")).toBe("/ui/suites");
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("aria-current")).toBeNull();
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("aria-current")).toBeNull();
+  });
+
+  it("「创建指令」只在有新建权限时出现；点开是说明窗，不发任何请求", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    expect(screen.getByTestId("ui-scenario-new").textContent).toContain("创建场景");
+    fireEvent.click(screen.getByTestId("ui-scenario-create-command"));
+    await screen.findByTestId("ui-scenario-command-modal");
+    expect(posts.length).toBe(0);
+    expect(screen.getByTestId("ui-scenario-command-modal").textContent).toContain("没有独立的「指令」库");
+    fireEvent.click(screen.getByTestId("ui-scenario-command-close"));
+  });
+
+  it("READONLY：创建指令 / 创建场景都不渲染（无权限不渲染，不是置灰）", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    expect(screen.queryByTestId("ui-scenario-create-command")).toBeNull();
+    expect(screen.queryByTestId("ui-scenario-new")).toBeNull();
+  });
+
+  it("列集向 MS 靠拢：首屏只有 场景名称/用例等级/状态/步骤数/执行结果/操作，新列默认收起", async () => {
+    mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-scenario-row-name");
+    expect(screen.getByText("场景名称")).toBeTruthy();
+    expect(screen.getByText("用例等级")).toBeTruthy();
+    expect(screen.getByText("状态")).toBeTruthy();
+    expect(screen.getByText("步骤数")).toBeTruthy();
+    expect(screen.getByText("执行结果")).toBeTruthy();
+    for (const hidden of ["ID", "创建人", "责任人", "运行环境", "最后更新时间", "通过率", "创建时间", "定时任务"]) {
+      expect(screen.queryByText(hidden), hidden + " 默认不该在首屏").toBeNull();
+    }
+  });
+});
