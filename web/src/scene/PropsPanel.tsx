@@ -8,7 +8,7 @@ import { Alert, Button, Input, InputNumber, Segmented, Select, Space, Spin, Swit
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
-import { ASSERT_TYPES } from "../api/req";
+import { ASSERT_COMPARATORS, ASSERT_TYPES } from "../api/req";
 import type { ExtractorRow, SceneAssertion } from "../api/req";
 import ExtractorListEditor from "../api/ExtractorListEditor";
 import { METHODS } from "../api/req";
@@ -1214,7 +1214,13 @@ export function AssertionListEditor({ items, onChange, prefix, addLabel, emptyHi
             // 切类型 = 换语义：上一类型的载荷键归零，否则旧 code 会跟着 status_code 存进
             // 断言数组，执行人看得见却永不执行（与 RequestEditor 的 D75 同一口径）。
             // enabled 是行级属性不是类型载荷，切类型不动它。
-            onChange={(v) => setAt(i, { type: v, path: undefined, expected: undefined, timeout_ms: null, code: null })} />
+            onChange={(v) => setAt(i, { type: v, path: undefined, expected: undefined, timeout_ms: null, code: null, comparator: undefined })} />
+          {a.type === "json_path_equals" && (
+            <Select data-testid={prefix + "-comparator-" + i} style={{ width: 110 }}
+              value={a.comparator ?? "equals"} disabled={ro} options={ASSERT_COMPARATORS}
+              // 选回等于 = 缺省值：写 undefined，pruneNull 后与老数据同形
+              onChange={(c) => setAt(i, { comparator: c === "equals" ? undefined : c })} />
+          )}
           {(a.type === "json_path_equals" || a.type === "regex" || a.type === "xpath") && (
             <Input data-testid={prefix + "-path-" + i} disabled={ro}
               placeholder={a.type === "xpath" ? "XPath，如 //order/@id"

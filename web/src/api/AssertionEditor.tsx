@@ -1,11 +1,11 @@
 // 断言行编辑器的唯一实现点（D397 从 RequestEditor 抽出）：请求编辑器、环境「全局断言」
 // 共用同一套行形状与 testid 口径。为什么必须只留一处：断言行有 type/path/expected/
-// timeout_ms/code/enabled 六个键，切类型要清载荷、排序即语义——两处各写一遍，
+// timeout_ms/code/enabled/comparator 七个键，切类型要清载荷、排序即语义——两处各写一遍，
 // 下次加一种断言类型必然只改到一处（PropsPanel 曾自抄一份，见 assertionTypes.contract）。
 import { lazy, Suspense } from "react";
 import { Button, Input, InputNumber, Select, Space, Spin, Switch, Tooltip } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
-import { ASSERT_TYPES } from "./req";
+import { ASSERT_COMPARATORS, ASSERT_TYPES } from "./req";
 import type { Assertion } from "./req";
 
 const CodeEditor = lazy(() => import("../components/CodeEditor"));
@@ -36,7 +36,14 @@ export default function AssertionEditor({ rows, onChange, prefix, ro = false }: 
             options={ASSERT_TYPES.map((t) => ({ value: t.value, label: t.label }))}
             // 切类型 = 换语义：上一类型的载荷键（path/expected/timeout_ms/code）一律归零，
             // 否则旧 code 会跟着 status_code 存进请求，执行人看见却永不执行。
-            onChange={(t) => write(i, { type: t, path: null, expected: null, timeout_ms: null, code: null })} />
+            onChange={(t) => write(i, { type: t, path: null, expected: null, timeout_ms: null, code: null, comparator: null })} />
+          {a.type === "json_path_equals" && (
+            <Select data-testid={prefix + "-assert-comparator-" + i} style={{ width: 120 }}
+              value={a.comparator ?? "equals"} disabled={ro}
+              options={ASSERT_COMPARATORS}
+              // equals 是缺省：选回等于时写 null（pruneNull / exclude_none 后与老数据同形）
+              onChange={(c) => write(i, { comparator: c === "equals" ? null : c })} />
+          )}
           {(a.type === "json_path_equals" || a.type === "regex" || a.type === "xpath") && (
             <Input data-testid={prefix + "-assert-path-" + i} style={{ width: 180 }}
               placeholder={a.type === "xpath" ? "XPath，如 //order/@id"

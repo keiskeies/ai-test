@@ -135,3 +135,59 @@ describe("AssertionListEditor（步骤/公共断言共用，D78）", () => {
       .toEqual(["body_contains", "status_code"]);
   });
 });
+
+describe("D539：场景断言编辑器比较符", () => {
+  it("json_path_equals 行出现比较符下拉，缺省显示 等于；其它类型行不出现", () => {
+    render(<AssertionListEditor items={[
+      { type: "json_path_equals", path: "$.code", expected: "0" },
+      { type: "status_code", expected: 200 },
+    ]} prefix="t-assert" addLabel="加断言" onChange={() => {}} />);
+    expect(screen.getByTestId("t-assert-comparator-0").textContent).toContain("等于");
+    expect(screen.queryByTestId("t-assert-comparator-1")).toBeNull();
+  });
+
+  function pickComparator(i: number, label: string): void {
+    const sel = screen.getByTestId("t-assert-comparator-" + i).closest(".ant-select")!
+      .querySelector(".ant-select-selector")!;
+    fireEvent.mouseDown(sel);
+    const opts = Array.from(document.querySelectorAll(".ant-select-item-option")) as HTMLElement[];
+    const opt = opts.find((o) => (o.textContent ?? "").trim() === label)!;
+    fireEvent.click(opt);
+  }
+
+  it("选 大于 → onChange 写 comparator:gt", () => {
+    const onChange = vi.fn();
+    render(<AssertionListEditor items={[{ type: "json_path_equals", path: "$.n", expected: "10" }]}
+      prefix="t-assert" addLabel="加断言" onChange={onChange} />);
+    pickComparator(0, "大于");
+    expect(onChange.mock.calls.at(-1)![0][0]).toMatchObject({ comparator: "gt" });
+  });
+
+  it("选回 等于 → comparator 归 undefined（公共断言保存会 pruneNull，与老数据同形）", () => {
+    const onChange = vi.fn();
+    render(<AssertionListEditor items={[{ type: "json_path_equals", path: "$.n", expected: "10", comparator: "gt" }]}
+      prefix="t-assert" addLabel="加断言" onChange={onChange} />);
+    pickComparator(0, "等于");
+    expect(onChange.mock.calls.at(-1)![0][0].comparator).toBeUndefined();
+  });
+
+  it("带 comparator 的 json_path_equals 切到 status_code → comparator 归 undefined", () => {
+    const onChange = vi.fn();
+    render(<AssertionListEditor items={[{ type: "json_path_equals", path: "$.n", expected: "10", comparator: "gt" }]}
+      prefix="t-assert" addLabel="加断言" onChange={onChange} />);
+    openTypeSelect("t-assert", 0);
+    const opt = Array.from(document.querySelectorAll(".ant-select-item-option"))
+      .find((o) => (o.textContent ?? "").includes("状态码"))!;
+    fireEvent.click(opt);
+    const row = onChange.mock.calls.at(-1)![0][0] as Record<string, unknown>;
+    expect(row.type).toBe("status_code");
+    expect(row.comparator).toBeUndefined();
+  });
+
+  it("ro=true 时比较符下拉 disabled", () => {
+    render(<AssertionListEditor items={[{ type: "json_path_equals", path: "$.n", expected: "10", comparator: "gt" }]}
+      prefix="t-assert" addLabel="加断言" ro onChange={() => {}} />);
+    const sel = screen.getByTestId("t-assert-comparator-0").closest(".ant-select")!;
+    expect(sel.className).toContain("ant-select-disabled");
+  });
+});

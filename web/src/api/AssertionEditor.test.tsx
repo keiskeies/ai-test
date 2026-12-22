@@ -105,7 +105,7 @@ describe("切类型归零上一类型的载荷", () => {
     let last: Assertion[] = [];
     render(<Harness initial={[{ type: "json_path_equals", path: "$.status", expected: "ok" }]} onChange={(v) => { last = v; }} />);
     pickType(0, "状态码");
-    expect(last[0]).toEqual({ type: "status_code", path: null, expected: null, timeout_ms: null, code: null });
+    expect(last[0]).toEqual({ type: "status_code", path: null, expected: null, timeout_ms: null, code: null, comparator: null });
   });
 
   it("script（带 code）切到 status_code：code 归 null（旧脚本不该跟着存进请求）", async () => {
@@ -115,7 +115,7 @@ describe("切类型归零上一类型的载荷", () => {
     const editor = await within(screen.getByTestId("ae-assert-code-0")).findByTestId("code-editor-stub");
     expect((editor as HTMLTextAreaElement).value).toBe("assert x==1");
     pickType(0, "状态码");
-    expect(last[0]).toEqual({ type: "status_code", path: null, expected: null, timeout_ms: null, code: null });
+    expect(last[0]).toEqual({ type: "status_code", path: null, expected: null, timeout_ms: null, code: null, comparator: null });
   });
 });
 
@@ -184,5 +184,67 @@ describe("timeout_ms（response_time_lt / script 共用）", () => {
     render(<Harness initial={[{ type: "response_time_lt", timeout_ms: 500 }]} onChange={(v) => { last = v; }} />);
     fireEvent.change(inputOf("ae-assert-timeout-0"), { target: { value: "1500" } });
     expect(last[0].timeout_ms).toBe(1500);
+  });
+});
+
+describe("D539：json_path_equals 的比较符下拉", () => {
+  it("json_path_equals 行出现比较符下拉，缺省显示 等于；其它类型行不出现", () => {
+    render(<Harness initial={[
+      { type: "json_path_equals", path: "$.code", expected: "0" },
+      { type: "regex", expected: "^x$" },
+      { type: "status_code", expected: 200 },
+    ]} />);
+    expect(screen.getByTestId("ae-assert-comparator-0")).toBeTruthy();
+    expect(screen.queryByTestId("ae-assert-comparator-1")).toBeNull();
+    expect(screen.queryByTestId("ae-assert-comparator-2")).toBeNull();
+    expect(screen.getByTestId("ae-assert-comparator-0").textContent).toContain("等于");
+  });
+
+  function pickComparator(i: number, label: string): void {
+    const sel = screen.getByTestId("ae-assert-comparator-" + i).closest(".ant-select")!
+      .querySelector(".ant-select-selector")!;
+    fireEvent.mouseDown(sel);
+    const opts = Array.from(document.querySelectorAll(".ant-select-item-option")) as HTMLElement[];
+    const opt = opts.find((o) => (o.textContent ?? "").trim() === label)!;
+    fireEvent.click(opt);
+  }
+
+  it("选 包含 → onChange 写 comparator:contains（其余字段不动）", () => {
+    let last: Assertion[] = [];
+    render(<Harness initial={[{ type: "json_path_equals", path: "$.msg", expected: "hi" }]} onChange={(v) => { last = v; }} />);
+    pickComparator(0, "包含");
+    expect(last[0]).toEqual({ type: "json_path_equals", path: "$.msg", expected: "hi", comparator: "contains" });
+  });
+
+  it("选回 等于 → comparator 写 null（缺省/老数据同形，不存冗余 equals）", () => {
+    let last: Assertion[] = [];
+    render(<Harness initial={[{ type: "json_path_equals", path: "$.msg", expected: "hi", comparator: "contains" }]} onChange={(v) => { last = v; }} />);
+    pickComparator(0, "等于");
+    expect(last[0].comparator).toBeNull();
+    expect(last[0].type).toBe("json_path_equals");
+  });
+
+  it("带 comparator 的 json_path_equals 切到 status_code → comparator 也归 null", () => {
+    let last: Assertion[] = [];
+    render(<Harness initial={[{ type: "json_path_equals", path: "$.n", expected: 3, comparator: "gt" }]} onChange={(v) => { last = v; }} />);
+    pickType(0, "状态码");
+    expect(last[0].comparator).toBeNull();
+  });
+
+  it("ro=true 时比较符下拉 disabled（只读不可改）", () => {
+    render(<Harness initial={[{ type: "json_path_equals", path: "$.n", expected: 3, comparator: "gt" }]} ro />);
+    const sel = screen.getByTestId("ae-assert-comparator-0").closest(".ant-select")!;
+    expect(sel.className).toContain("ant-select-disabled");
+  });
+
+  it("比较符选项 == req.ts ASSERT_COMPARATORS 的 7 项", async () => {
+    const { ASSERT_COMPARATORS } = await import("./req");
+    render(<Harness initial={[{ type: "json_path_equals", path: "$.a", expected: 1 }]} />);
+    const sel = screen.getByTestId("ae-assert-comparator-0").closest(".ant-select")!
+      .querySelector(".ant-select-selector")!;
+    fireEvent.mouseDown(sel);
+    const labels = Array.from(document.querySelectorAll(".ant-select-item-option-content"))
+      .map((n) => (n.textContent ?? "").trim());
+    for (const c of ASSERT_COMPARATORS) expect(labels).toContain(c.label);
   });
 });

@@ -61,6 +61,8 @@ export interface Assertion {
   expected?: unknown;
   timeout_ms?: number | null;
   code?: string | null; // script 用：沙箱脚本正文（§8.5）
+  // D539：json_path_equals 的比较符（7 档，见 ASSERT_COMPARATORS）；None/缺键 = equals。
+  comparator?: string | null;
   // D78 启用开关：缺省（键不存在）= 启用，与后端 evaluate() 的 `enabled is False` 跳过对齐。
   // 关掉的断言后端**不执行、不产结果行**——编辑器里的开关是真闸，不是装饰。
   enabled?: boolean;
@@ -222,6 +224,20 @@ export const ASSERT_TYPE_LABELS: Record<string, string> = Object.fromEntries(
 export function assertTypeLabel(type: string): string {
   return ASSERT_TYPE_LABELS[type] ?? type;
 }
+
+// D539：json_path_equals 的比较符词表（7 档，对齐 MS JSONPathAssertion 的 option 下拉）。
+// 缺省 / 不写 = equals（老数据没这个键，读侧必须照旧按相等判定）。
+// 本表与后端 shared/assertions.py 的 ASSERT_COMPARATORS 由 assertionComparators.contract.test.ts 钉同源。
+export const ASSERT_COMPARATORS: { value: string; label: string }[] = [
+  { value: "equals", label: "等于" },
+  { value: "contains", label: "包含" },
+  { value: "not_contains", label: "不包含" },
+  { value: "not_equals", label: "不等于" },
+  { value: "gt", label: "大于" },
+  { value: "lt", label: "小于" },
+  { value: "regex", label: "正则匹配" },
+];
+
 
 // 提取来源三选一 = 后端 scenario/engine/handlers.py 的 EXTRACT_SOURCES（D348/B11）。
 // `cookie`/`url` 有意缺席：响应对象上没有它们，硬接要先定「请求 cookie 还是 Set-Cookie」，
