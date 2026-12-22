@@ -877,8 +877,14 @@ function ApiWorkbench() {
       !== editorBaselineRef.current;
   })();
 
-  function openEditor(target: ApiDef | "new") {
-    setEditing(target); setResult(null);
+  /**
+   * 编辑态入场的**唯一**入口：所有编辑 state 在这里初始化，基线指纹也在这一刻当场抓。
+   * `keepResult`（D529）：调试结果下的「更新接口」成功后仍要走这里把基线重压到新库值上，
+   * 但那一份响应不能一起抹掉——用户正是看着它才点的更新。除此之外（点行编辑、新建）照旧清空。
+   */
+  function openEditor(target: ApiDef | "new", keepResult = false) {
+    setEditing(target);
+    if (!keepResult) setResult(null);
     if (target === "new") {
       setDraft(toDraft(null));
       // 新建默认沿用左侧协议筛选（若选的是已上线协议），否则 HTTP
@@ -1017,6 +1023,65 @@ function ApiWorkbench() {
   async function save(): Promise<void> {
     const out = await persistDefinition();
     if (out) setEditing(null);
+  }
+
+  /** D529：调试结果下的「更新接口」——把眼前这份定义写回它自己那一行。
+   *  persistDefinition 成功已 toast「已保存 v{n}」并 reload，后端 _out(produced=True) 的
+   *  回执带完整 request（api_test/services.py:281），所以拿回执重走 openEditor 把基线重压到
+   *  新库值上：不重压，库里已经新了而抽屉还挂着「未保存的修改」，那是比少一个按钮更坏的骗人。
+   *  keepResult=true 保住这份响应（openEditor 默认会 setResult(null)）。 */
+  async function updateFromDebug(): Promise<void> {
+    if (!canUpdate || !editing || editing === "new") return;
+    const saved = await persistDefinition();
+    if (saved) openEditor(saved, true);
+  }
+
+  /** D529：调试结果下的「另存为接口」——把眼前这份定义存成**新**接口，不动当前编辑态与基线
+   *  （创建的是兄弟接口，压基线会把未保存的改动静默洗平）。校验与请求清洗与 persistDefinition
+   *  逐字同口径：改那边记得改这里，两边必须拦住同样的坏输入。
+   *  同名不改也能另存：后端按（项目, 版本）判重名，撞了 409「接口名已存在」由 client 原话
+   *  toast——不在前端预检（两处各判一份重名规则，改天一侧变了就是两个答案）。 */
+  async function saveAsFromDebug(): Promise<void> {
+    if (!canCreate) return;
+    const name = form.name.trim();
+    const pathv = form.path.trim();
+    if (!name) { message.warning("接口名必填"); return; }
+    if (editorIsHttp && !pathv) { message.warning("路径必填"); return; }
+    if (!editorIsHttp && !protocolIdentity(editorProtocol, rawReq)) {
+      message.warning(editorProtocol === "tcp" ? "主机与端口必填"
+        : editorProtocol === "websocket" ? "地址必填（ws:// 或 wss://）"
+        : editorProtocol === "ssh" ? "连接必填（环境「SSH 连接」里的 id）"
+        : editorProtocol === "mqtt" ? "连接与主题必填（连接是环境「MQTT 连接」里的 id）"
+        : editorProtocol === "amqp" ? "连接必填（环境「AMQP 连接」里的 id）"
+        : "数据源必填");
+      return;
+    }
+    setSaving(true);
+    try {
+      const description = form.description.trim() ? form.description : null;
+      // 与 persistDefinition 的 blankDraft 判据同一条：HTTP 且 URL 空 = 草稿，整个 request
+      // 不发（后端 url 是 min_length=1）；但库里已有请求的接口清空 URL 是坏输入，照旧发出去让后端拒。
+      const hasReqUrl = Boolean(String(draft.url ?? "").trim());
+      const blankDraft = editorIsHttp && !hasReqUrl
+        && !(editing !== "new" && editing?.request);
+      const request = !editorIsHttp
+        ? rawReq
+        : blankDraft ? null : cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>;
+      await post<ApiDef>("/api-definitions", {
+        project_id: pid, name, protocol: editorProtocol,
+        method: editorIsHttp ? String(request?.method ?? "GET") : "",
+        path: editorIsHttp ? pathv : "",
+        request,
+        module_id: form.module_id, project_public: form.project_public,
+        description, tags: form.tags,
+        ...(form.version_id ? { version_id: form.version_id } : {}),
+        ...(form.status !== "draft" ? { status: form.status } : {}),
+        ...(form.owner_id ? { owner_id: form.owner_id } : {}),
+      });
+      message.success("接口已创建");
+      await reload();
+    } catch { /* client 已 toast（重名 409 原话） */ }
+    finally { setSaving(false); }
   }
 
   /** 0127 P0-3：保存并同步 CASE / MOCK / 依赖关系到目标版本（create-version）。 */
@@ -2135,6 +2200,24 @@ function ApiWorkbench() {
               draftAssertions={editorIsHttp ? draft.assertions : undefined}
               onApplyAssertions={editorIsHttp
                 ? (rows) => setDraft((d) => ({ ...d, assertions: rows })) : undefined} />
+            {/* D529：调试通了之后的两个落库方向（对位 MS 调试页的「更新接口 / 另存为接口」）。
+                只在真有过响应时出现——没调试过就没有「这份结果」可落，画两枚空钮是假门。
+                无权限的那一枚整项不渲染（§11.5.1）；两枚都画不出时整行不画。 */}
+            {result !== null && ((canUpdate && editing && editing !== "new") || canCreate) && (
+              <div data-testid="debug-act-row"
+                style={{ flex: "0 0 auto", display: "flex", gap: "var(--tp-gap-sm)", marginTop: "var(--tp-gap-sm)" }}>
+                {canUpdate && editing && editing !== "new" && (
+                  <Button size="small" data-testid="debug-act-update"
+                    loading={saving} disabled={saving}
+                    onClick={() => void updateFromDebug()}>更新接口</Button>
+                )}
+                {canCreate && (
+                  <Button size="small" data-testid="debug-act-saveas"
+                    loading={saving} disabled={saving}
+                    onClick={() => void saveAsFromDebug()}>另存为接口</Button>
+                )}
+              </div>
+            )}
           </main>
         </div>
       </DrawerShell>
