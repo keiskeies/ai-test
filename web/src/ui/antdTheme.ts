@@ -330,7 +330,7 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         defaultShadow: "none",
         dangerShadow: "none",
         fontWeight: 500,
-        // 实心主按钮的底：D685 后浅色 #783887 / 深色提亮紫 #B685C0，与 primary 同色相。
+        // 实心主按钮的底：D700 后浅色 #783887 / 深色提亮紫 #B685C0，与 primary 同色相。
         // 用**组件级** colorPrimary 而不是全局：antd 的 solid 按钮底取 token.colorPrimary
         // （button/style/index.js:364 genSolidButtonStyle），而 text/link 按钮的字色取
         // 全局 colorPrimaryText——所以这里单独定按钮的三档底。
