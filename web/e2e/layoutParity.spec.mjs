@@ -29,6 +29,13 @@ import { asUser, parkBallAway, seedProject } from "./helpers.mjs";
 // 并行还债时每个 agent 写自己的播种 spec，谁都不必改本文件。
 import { TIERS, READINGS, dumpReadings, measure, positiveControl, sweep } from "./layoutRulers.mjs";
 
+// D707：页签式外壳把打开过的每一页都挂在 .tp-pane 里（非当前页 visibility:hidden 但不卸载，
+// 见 layout/TabPanes.tsx:37-41）。sweep 逐次 goto 是同一文档的 SPA 导航，旧 pane 留在 DOM
+// 且按打开顺序排在前面；document.querySelector(".ant-table-content") 的 first-match 因此
+// 恒落在第一张隐藏表上——量到的是上一页的数（2026-12-21 实测：五页读数全是 /api 的）。
+// 所有表尺必须限定在当前可见的那张 pane 里；传 scope 后查不到会返回 null 而不会回退到 document。
+const ACTIVE_PANE = '.tp-pane[data-active="1"]';
+
 // 靶场端口唯一来源在 targetLane.mjs（TP_E2E_TARGET_PORT 可覆盖，理由见其文件头）。
 
 // 逐字抄 e2e/closeout.spec.mjs:20-23 的既有夹具：这条形状是被后端验过的。
@@ -66,7 +73,10 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
     })).status).toBe(201);
   }
   // 接口定义 + 用例（接口用例页跨接口平铺，靠 definition_id 挂）
-  for (const n of ["下单", "退款", "查单"]) {
+  // D701 后接口定义页的名称格不再拼路径（独立「路径」列），名称只有 4 个字；
+  // 而 layoutRulers 的竖排尺自证要求至少一格 ≥6 字（stackCtl）——种子名写长一点，
+  // 让尺子有文本可放，不然 @1680 报「找不到 ≥6 字的格子，竖排尺没处自证」。
+  for (const n of ["下单流程测试", "退款流程测试", "查单流程测试"]) {
     const def = await asUser(token, "post", "api-definitions", {
       data: { project_id: projectId, name: "接口" + n, method: "GET", path: "/x/" + n, request: REQ },
     });
@@ -89,11 +99,11 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
 
   await sweep(page, [
     // 基线对照页（版式口径的来源 api.tsx）：本轮没改它，它红了说明谓词错而不是页面错
-    { route: "/#/api", testId: "page-api", name: "基线 api" },
-    { route: "/#/api-cases", testId: "page-api-cases", name: "接口用例" },
-    { route: "/#/api-sync-sources", testId: "page-api-sync-sources", name: "同步源" },
-    { route: "/#/ui/suites", testId: "page-ui-suites", name: "UI 套件" },
-    { route: "/#/ui/reports", testId: "page-ui-reports", name: "UI 报告" },
+    { route: "/#/api", testId: "page-api", name: "基线 api", scope: ACTIVE_PANE },
+    { route: "/#/api-cases", testId: "page-api-cases", name: "接口用例", scope: ACTIVE_PANE },
+    { route: "/#/api-sync-sources", testId: "page-api-sync-sources", name: "同步源", scope: ACTIVE_PANE },
+    { route: "/#/ui/suites", testId: "page-ui-suites", name: "UI 套件", scope: ACTIVE_PANE },
+    { route: "/#/ui/reports", testId: "page-ui-reports", name: "UI 报告", scope: ACTIVE_PANE },
   ], "本轮新表");
 
   // projects 是跨项目页：本轮播的那条 + seedProject 建的都算它的行。
@@ -102,11 +112,11 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
   await page.setViewportSize({ width: 1680, height: 900 });
   await page.goto(APP + "/#/projects");
   await expect(page.getByTestId("page-projects")).toBeVisible();
-  await expect.poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+  await expect.poll(async () => (await measure(page, ACTIVE_PANE))?.rows ?? 0, { timeout: 15_000 })
     .toBeGreaterThan(0);
-  const pm = await measure(page);
+  const pm = await measure(page, ACTIVE_PANE);
   expect(pm.rows, "项目页一行都没有，分母是空的").toBeGreaterThan(0);
-  expect((await positiveControl(page)).delta, "项目页注入 +300 没被读出").toBeGreaterThanOrEqual(250);
+  expect((await positiveControl(page, ACTIVE_PANE)).delta, "项目页注入 +300 没被读出").toBeGreaterThanOrEqual(250);
   expect(pm.stackCtl?.detected, "项目页的竖排尺失明").toBe(true);
   expect(pm.over, `项目页横向溢出 ${pm.over}px`).toBe(0);
   expect(pm.firstScreen, `项目页首屏可见列 ${pm.firstScreen} > 8`).toBeLessThanOrEqual(8);
@@ -119,8 +129,9 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
 // 所以这里不再单开一条对照腿：单独开一条只能证明"某一页的尺活着"，证明不了逐页活。
 //
 // 本轮实测读数（三档 × 五页 + 跨项目页，全绿）：over 恒 0；cols/firstScreen 上限 8。
-// 1280 档基线 /#/api 的表头从 8 降到 6，是 shared/useNarrowColumns.ts 的窄屏收列
-// （视觉规范 §5.9：≤1439 收起 2 个最低优先级列），不是列丢了量不到——同一档 rows 仍是 3。
+// D707 后默认列集：/#/api 1680/1440 档 7 列（选择列 88 + 5 数据列 + 操作 200），1280 档
+// 再被 shared/useNarrowColumns.ts 收掉责任人，5 列；/#/ui/reports 三档 8 列（环境与耗时
+// 默认收起，列设置可勾回）。不是列丢了量不到——同一档 rows 仍是 1~3。
 // 跨项目页 /#/projects 有 1000 行数据仍 over=0、7 列。AGENTS.md §6 那条
 // 「首屏可见列 ≤8」在这里是**实测成立**，不需要为基线页开特例。
 //
@@ -175,7 +186,7 @@ test("§9.3 补齐：接口首页三档 + 工作空间跨项目档 + 系统仪�
   expect(ws.status).toBe(201);
 
   await sweep(page, [
-    { route: "/#/api-home", testId: "page-api-home", name: "接口首页" },
+    { route: "/#/api-home", testId: "page-api-home", name: "接口首页", scope: ACTIVE_PANE },
   ], "接口首页");
 
   // 跨项目页一档（与 /#/projects 同裁定）
@@ -183,11 +194,11 @@ test("§9.3 补齐：接口首页三档 + 工作空间跨项目档 + 系统仪�
   await page.goto(APP + "/#/workspaces");
   await parkBallAway(page);
   await expect(page.getByTestId("page-system-workspaces")).toBeVisible();
-  await expect.poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+  await expect.poll(async () => (await measure(page, ACTIVE_PANE))?.rows ?? 0, { timeout: 15_000 })
     .toBeGreaterThan(0);
-  const wm = await measure(page);
+  const wm = await measure(page, ACTIVE_PANE);
   expect(wm.rows, "空间页一行都没有，分母是空的").toBeGreaterThan(0);
-  expect((await positiveControl(page)).delta, "空间页注入 +300 没被读出").toBeGreaterThanOrEqual(250);
+  expect((await positiveControl(page, ACTIVE_PANE)).delta, "空间页注入 +300 没被读出").toBeGreaterThanOrEqual(250);
   expect(wm.stackCtl?.detected, "空间页的竖排尺失明").toBe(true);
   expect(wm.cols, "空间页一个表头都没量到，列数尺失明").toBeGreaterThan(0);
   expect(wm.barCtl?.detected, "空间页的工具栏尺失明").toBe(true);
@@ -266,12 +277,12 @@ test("§9.3 workbench 待办：三档表尺（工具栏尺按页型显式跳过�
     await page.goto(APP + "/#/workbench/todo");
     await parkBallAway(page);
     await expect(page.getByTestId("page-wb-todos")).toBeVisible();
-    await expect.poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+    await expect.poll(async () => (await measure(page, ACTIVE_PANE))?.rows ?? 0, { timeout: 15_000 })
       .toBeGreaterThan(0);
-    const m = await measure(page);
+    const m = await measure(page, ACTIVE_PANE);
     READINGS.push({ w: width, route: "/#/workbench/todo", ...m, barSkipped: true });
     const tag2 = `/#/workbench/todo @${width}`;
-    const ctl = await positiveControl(page);
+    const ctl = await positiveControl(page, ACTIVE_PANE);
     expect(ctl, `${tag2} 没找到滚动容器，尺子失明`).not.toBeNull();
     expect(ctl.delta, `${tag2} 注入 +300 没被读出，over=0 不可信`).toBeGreaterThanOrEqual(250);
     expect(m.stackCtl?.detected, `${tag2} 竖排尺失明`).toBe(true);
