@@ -160,7 +160,7 @@ describe("--tp-* CSS 变量 ↔ theme.ts Token", () => {
   it("分母站得住：浅色变量覆盖到了骨架/色/尺寸三类（防止抠法脱钩后这条变假绿）", () => {
     // 抠法一旦和 styles.css 的写法脱钩，unknown 会是空数组、mismatched 也是空的——
     // 两条都绿而实际一个变量都没比到。这三条分别盯住「尺寸」「色」「圆角字号」。
-    expect(vars["--tp-metric-topbar-h"], "尺寸类没抠到").toBe("56PX");
+    expect(vars["--tp-metric-topbar-h"], "尺寸类没抠到").toBe("44PX");
     expect(vars["--tp-text-1"], "中性色没抠到").toBeTruthy();
     expect(vars["--tp-radius-lg"], "圆角没抠到").toBeTruthy();
     expect(vars["--tp-tag-blue-bg"], "Tag 三段色没抠到").toBeTruthy();

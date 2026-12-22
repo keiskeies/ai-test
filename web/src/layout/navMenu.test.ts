@@ -100,20 +100,20 @@ describe("模块显隐", () => {
     expect(ps.has(ROUTES["ui-cases"])).toBe(false);
     expect(ps.has(ROUTES["ui-reports"])).toBe(false);      // G06
     expect(moduleLabels(mods)).not.toContain("UI 测试");
-    expect(moduleLabels(mods)).toContain("API 测试");     // 正对照：不是整棵树没挂
+    expect(moduleLabels(mods)).toContain("接口测试");     // 正对照：不是整棵树没挂
     expect(moduleLabels(mods).length).toBe(MENU.length - 1);
   });
 
-  it("关掉 API 测试 + API Mock：API 模块只剩数据集，模块必须在（未关的叶子撑着）", () => {
+  it("关掉接口测试 + API Mock：接口模块只剩数据集，模块必须在（未关的叶子撑着）", () => {
     const off = (k: AppFlagKey) => k !== "api.test" && k !== "mock.enable";
     const mods = modulesFor(true, off);
     const ps = leafPaths(mods);
     expect(ps.has(ROUTES.api)).toBe(false);
     expect(ps.has(ROUTES.scene)).toBe(false);
     expect(ps.has(ROUTES.mock)).toBe(false);
-    expect(moduleLabels(mods)).toContain("API 测试");
+    expect(moduleLabels(mods)).toContain("接口测试");
     // 模块里剩几项就说几项：只剩数据集一项
-    const gApi = mods.find((m) => m.label === "API 测试")!;
+    const gApi = mods.find((m) => m.label === "接口测试")!;
     expect(gApi.leaves.map((l) => l.to)).toEqual([ROUTES.datasets]);
   });
 
@@ -121,7 +121,7 @@ describe("模块显隐", () => {
     const off = (k: AppFlagKey) => !["api.test", "mock.enable", "ui.test", "testplan.enable"].includes(k);
     const labels = moduleLabels(modulesFor(true, off));
     expect(labels).not.toContain("UI 测试");
-    expect(labels).toContain("API 测试");
+    expect(labels).toContain("接口测试");
     expect(labels).toContain("执行中心");
     expect(labels.length).toBe(MENU.length - 1);
   });

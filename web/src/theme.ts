@@ -253,10 +253,13 @@ export const tpDark: typeof tp = {
  * 结构尺寸（单数真相）。CSS 侧以 `--tp-metric-*` 声明（kebab-case），
  * theme.drift.test.ts 逐项对表——改顶栏高度只改这里，样式表跟着走。
  */
+// D709（2026-12-22）：壳层对齐 MeterSphere 3.2.9 实采（AUDIT-SHELL.md §1）——
+// 顶栏 44px、侧栏展开 150 / 折叠 44。三处同源：这里、styles.css 的 --tp-metric-*、
+// theme.drift.test.ts 的断言，改哪一处都要一起改。
 export const metrics = {
-  topbarH: 56,
-  siderW: 208,
-  siderCollapsedW: 56,
+  topbarH: 44,
+  siderW: 150,
+  siderCollapsedW: 44,
   // 2026-12-08 业主：宽屏两侧空白太多 → 页边距 24 收回 16（原 2026-12-03 曾 16→24）。
   pagePad: 16,
   // 32 是工具型后台的通行控件高（原 30 与 13px 表格正文成比例，但按钮偏薄、点按框太小）。

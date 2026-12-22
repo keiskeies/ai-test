@@ -42,7 +42,7 @@ export const MENU: Group[] = [
   },
   {
     key: "g-api",
-    label: "API 测试",
+    label: "接口测试",
     icon: <ApiOutlined />,
     children: [
       { key: "api-home", label: "接口首页", testid: "nav-api-home", to: "/api-home", icon: <DashboardOutlined /> },

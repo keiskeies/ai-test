@@ -1,4 +1,4 @@
-// 满高链的源码契约。jsdom 没有布局引擎：flex 链断了、表头不钉了、rc-table 的行内
+﻿// 满高链的源码契约。jsdom 没有布局引擎：flex 链断了、表头不钉了、rc-table 的行内
 // overflow 把数据挡死了，测试全都照样绿——而这些都是这一轮实测踩到的真缺陷（20 行时
 // 第 11–20 行既看不见也滚不到；行内 style="overflow: auto hidden;" 压不过特异性）。
 // 所以对着 styles.css 的文本抠选择器，路子同 theme.drift.test.ts：读不到就抛错，不 skip。
@@ -149,26 +149,26 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     expect(badIconHack, "禁止用 transform 挪单个图标，图标必须留在点击框中心").toBe(false);
   });
 
-  it("菜单图标两态同尺寸：展开与折叠都 16px（2026-12-10 实拍「展开收起的图标大小不一致」）", () => {
+  it("菜单图标两态同尺寸：展开与折叠都 22px（D709 对齐 MeterSphere 3.2.9 rail 图标实采）", () => {
     // 2026-11-26 业主问「为何一级比二级小」：旧设计把一级当「不可点击的分组标签」，
     // 刻意压到 12px/text-3；当时把一级图标抬到 18px 与二级拉开层级。
     // 2026-12-10 侧栏只剩**一级**（二级搬进页签条），层级差异不存在了，两态却差了一档：
     // 展开走 inline-icon（16px），折叠走 vertical-icon（1em=14px），业主实拍一眼看出
-    // 「展开收起的图标大小不一致」。现在两态统一 16×16，容器与 svg 一起定尺寸。
+    // 「展开收起的图标大小不一致」。现在两态统一 22×22（D709：MS 3.2.9 rail 图标实采 22px，见 docs/ms-3.2.9-live-evidence/AUDIT-SHELL.md），容器与 svg 一起定尺寸。
     const L1_EXPANDED = ".ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title";
     const L1_COLLAPSED = ".ant-pro-layout .ant-pro-sider .ant-menu-submenu-title";
     assertRule(L1_EXPANDED, /font-size:\s*var\(--tp-fs-base\)/, "展开态一级标题退回 12px");
     assertRule(L1_COLLAPSED, /font-size:\s*var\(--tp-fs-base\)/, "折叠态一级标题退回 12px");
     assertRule(L1_EXPANDED, /color:\s*var\(--tp-text-2\)/, "一级标题退回 text-3 弱化");
     assertRule(L1_COLLAPSED, /color:\s*var\(--tp-text-2\)/, "折叠一级标题退回 text-3 弱化");
-    // 两种图标的 svg 必须同尺寸（Lucide 的 width=1em 会跟着字号缩，不显式定 px 就缩成 1em）
+    // 两种图标的 svg 必须同尺寸（Lucide 的 width=1em 会跟着字号缩，不显式定 px 就缩成 1em）。D709 起 22px。
     assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg",
-      /width:\s*16px/, "展开态图标不是 16px");
+      /width:\s*22px/, "展开态图标不是 22px");
     assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon svg",
-      /width:\s*16px/, "折叠态图标退回 1em（14px）——两态尺寸不一致");
+      /width:\s*22px/, "折叠态图标不是 22px——两态尺寸不一致");
     // 容器也要定尺寸：vertical 容器默认 16px、svg 若更大就会被挤变形
     assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon",
-      /width:\s*16px/, "折叠态图标容器尺寸没定");
+      /width:\s*22px/, "折叠态图标容器尺寸没定");
   });
 
   it("页框定高：内容区自己截断，页根一律吃掉页框", () => {

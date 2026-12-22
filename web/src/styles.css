@@ -20,9 +20,9 @@
 
 :root {
   /* ── 尺寸（TS 侧单数真相在 theme.ts 的 metrics，这里逐项同值） ── */
-  --tp-metric-topbar-h: 56px;
-  --tp-metric-sider-w: 208px;
-  --tp-metric-sider-collapsed-w: 56px;
+  --tp-metric-topbar-h: 44px;
+  --tp-metric-sider-w: 150px;
+  --tp-metric-sider-collapsed-w: 44px;
   --tp-metric-page-pad: 16px;
   --tp-metric-control-h: 32px;
   --tp-metric-scrollbar-w: 10px;
@@ -304,7 +304,7 @@ body {
    ② 组与组之间用 ProLayout 的 divider + 4px 空气分成块；
    ③ 一级 26 高、条目 32 高（2026-12-02 各收 4/2px：20 项菜单省下约 60px，
    915 视口里整棵树不再滚）。 */
-.ant-pro-layout .ant-pro-sider .ant-menu-item { height: 36px; line-height: 36px; }
+.ant-pro-layout .ant-pro-sider .ant-menu-item { height: 44px; line-height: 44px; }
 /* 必须带 .ant-menu：ProLayout 自己有一条 4 类选择器
    `.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title{fz:12px}`，
    少了 .ant-menu 会被它按优先级压回 12px（2026-11-26 实测）。 */
@@ -325,11 +325,11 @@ body {
    规则一次覆盖两种容器的 svg 与容器自身，两态不再各写一份。 */
 .ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg,
 .ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon svg {
-  width: 16px; height: 16px; flex: none;
+  width: 22px; height: 22px; flex: none;
 }
 .ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon,
 .ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon {
-  width: 16px; height: 16px;
+  width: 22px; height: 22px;
 }
 .ant-pro-layout .ant-pro-sider .ant-menu-item { color: var(--tp-text-2); font-weight: 500; }
 /* 折叠窄轨（56px）：叶子图标 17 枚 + 6 条 divider 已足以导航。分组标题行在折叠态
@@ -399,20 +399,20 @@ body {
    一条 8px 与侧栏同色的空白——e2e layoutOptimization.spec.mjs 钉着这一条。
    除此之外，顶栏底色/高度/内容区底色全部走 shell.tsx 的 ProLayout token。 */
 .ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed {
-  flex: 0 0 56px !important;
-  width: 56px !important;
-  min-width: 56px !important;
-  max-width: 56px !important;
+  flex: 0 0 44px !important;
+  width: 44px !important;
+  min-width: 44px !important;
+  max-width: 44px !important;
 }
 /* 折叠态的 sider 占位块：ProLayout 在 fixSiderbar 时往 layout 里插一个无类名的 div
    替 fixed 的 aside 占位，宽度写死 `collapsed ? 64 : siderWidth`。
    用行内 style 的属性选择器精确命中 64px 那个占位块：展开态是 208px，不会误伤；
    不依赖 :has()，老浏览器/e2e 也能解析。 */
 .ant-pro-layout .ant-layout-has-sider > div[style*="flex: 0 0 64px"] {
-  flex: 0 0 56px !important;
-  width: 56px !important;
-  min-width: 56px !important;
-  max-width: 56px !important;
+  flex: 0 0 44px !important;
+  width: 44px !important;
+  min-width: 44px !important;
+  max-width: 44px !important;
 }
 /* 顶栏真正上底色的是**外层** .ant-layout-header.ant-pro-layout-header
    （源码给 rgba(255,255,255,.4) + backdrop-filter: blur(8px)），它盖出的半透明条带
@@ -595,6 +595,66 @@ body {
   flex: 0 0 auto;
 }
 :root[data-theme="dark"] .tp-avatar { color: var(--tp-primary-300); }
+
+/* ─── D709 紫底 rail（只对浅色主题：深色主题保持原样式） ───────────────────────
+   MeterSphere 3.2.9 实采（AUDIT-SHELL.md §1）：左栏是 44px 深紫 rail（#783887），
+   展开 150px 带字；当前项是更深的紫底 #711B8E + 白字白图标，图标 22px。
+   浅色主题下才覆盖，深色主题继续用原来的 bg-container 深底，避免紫底 + 深色字。
+   选择器都带 :root:not([data-theme="dark"])，特异性高于原来的 4 类规则。
+   不新增 --tp-* 变量（theme.drift 的 unknown 检查会红），色值走既有 primary-600。 */
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-layout-sider.ant-pro-sider {
+  background: var(--tp-primary-600);
+  border-right-color: var(--tp-primary-600);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item {
+  color: rgba(255, 255, 255, .82);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, .12);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-selected {
+  color: #fff;
+  background: #711B8E;
+  font-weight: 600;
+}
+/* 原来的选中左竖条是给浅色底用的，紫底上换成整行深紫块，竖条去掉。 */
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu-item-selected::before {
+  display: none;
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title,
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu-submenu-title {
+  color: rgba(255, 255, 255, .72);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-pro-base-menu-divider,
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-divider {
+  border-color: rgba(255, 255, 255, .18);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-sider-brand {
+  color: #fff;
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-sider-brand:hover {
+  background: rgba(255, 255, 255, .12);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-logo-mark {
+  background: #fff;
+  color: var(--tp-primary-600);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .ant-pro-sider-footer {
+  border-block-start-color: rgba(255, 255, 255, .18);
+  color: #fff;
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-user-menu {
+  color: #fff;
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-user-menu:hover {
+  background: rgba(255, 255, 255, .12);
+}
+:root:not([data-theme="dark"]) .ant-pro-layout .ant-pro-sider .tp-avatar {
+  background: #fff;
+  color: var(--tp-primary-600);
+  border-color: rgba(255, 255, 255, .5);
+}
 
 /* 内容容器：ProLayout contentStyle 已置 0，这里负责页边距。
    2026-12-04（业主：整体高度固定一下，每个界面都要固定高度，不要一会高一会矮）：
