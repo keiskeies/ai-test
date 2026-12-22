@@ -5,7 +5,7 @@
 // 出现「深色下某处还是浅色」。工厂里只写一次映射，取 tokensFor(mode) 供值。
 //
 // 这里刻意**不**用 antd 的 darkAlgorithm：算法会自己推导一整套色，结果是我们的
-// 青竹绿与卡片层次被它改写，而设计文档 §11.6 的口径是「深色只换映射不改名」。
+// 主色紫与卡片层次被它改写，而设计文档 §11.6 的口径是「深色只换映射不改名」。
 // 全量显式映射的代价是组件 token 要手写，收益是深浅两套每一处都可解释。
 import { createElement, useEffect, useMemo, type ReactNode } from "react";
 import { App as AntApp, ConfigProvider, type ThemeConfig } from "antd";
@@ -134,10 +134,11 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       // 画在 8 处 type="text" + 3 处 type="link" 主色按钮、5 处 Typography type="danger"
       // 与 antd 的 outlined/danger 按钮上；*Hover（非 Text）同源，它兼任实心按钮的按下底，
       // 越深白字越清楚（errorHover 白字 6.89），两个用途同方向。
-      // success 的悬停就是主色梯度 700（浅 7.33 / 深 10.57），两套都不必另取值。
+      // success 自己一套绿梯（func.successHover，浅 7.35 / 深 8.48）：主色改紫后不再借
+      // primary 梯度，success 仍是绿。
       colorPrimaryTextHover: t.primary[700],
-      colorSuccessTextHover: t.primary[700],
-      colorSuccessHover: t.primary[700],
+      colorSuccessTextHover: t.func.successHover,
+      colorSuccessHover: t.func.successHover,
       colorPrimaryHover: dark ? t.primary[300] : t.primary[700],
       colorErrorHover: t.func.errorHover,
       colorErrorTextHover: t.func.errorHover,
@@ -225,21 +226,20 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
             colorErrorActive: t.func.errorActive,
             colorInfoActive: t.func.infoActive,
             colorWarningActive: t.func.warningActive,
-            colorSuccessActive: t.primary[500],
+            colorSuccessActive: t.func.successActive,
             // TextXxxActive 不从 *Active 派生，而是从 colorXxx 的**浅色梯度** index 6 反推
             // （#3A8C72/#C96865/#6184CF），所以钉了上一组仍然漏这一组——按下态字色真正
             // 画在 Typography.Link / Text type=danger 上，必须跟着一起翻向。
             // 字色引 func.*Hover 而不是上面那组 func.*Active：深色是「越按越亮」，而
             // func.*Active（#E07A73/#D9A63E/#6E97EE）是**实心按钮的底**，实测当字用比基色还暗
             // （选中底 5.21/6.86/5.30，基色 6.32/8.01/6.39）——照抄等于按下比常态还糊。
-            // 绿族同一条纪律：primary[500]（#3FBF95 选中底 6.59）比 success 常态
-            // #5BC49C 的 7.11 更低，所以按下与悬停同取梯度 700（9.35）——
-            // antd 自己也是 hover/active 同字色，靠底色变化表意。
+            // 绿族同一条纪律：success 也有自己的绿梯（successHover / successActive），
+            // 不再借 primary 梯度——主色改紫后借来的就是紫，success 的语义会断。
             colorPrimaryTextActive: t.primary[700],
             colorErrorTextActive: t.func.errorHover,
             colorInfoTextActive: t.func.infoHover,
             colorWarningTextActive: t.func.warningHover,
-            colorSuccessTextActive: t.primary[700],
+            colorSuccessTextActive: t.func.successActive,
           }
         : {}),
       colorSplit: t.split,
@@ -323,29 +323,29 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         horizontalItemGutter: 20,
       },
       Button: {
-        // 深色实心按钮是提亮底（绿 #52B391 / 红 #F08B84），白字只有 2.4:1——
+        // 深色实心按钮是提亮底（紫 #B685C0 / 红 #F08B84），白字只有 2.4:1——
         // 深色下改用深墨字（t.func.onDanger 即「实心按钮该有的读法」）。
         colorTextLightSolid: t.func.onDanger,
         primaryShadow: "none",
         defaultShadow: "none",
         dangerShadow: "none",
         fontWeight: 500,
-        // 实心主按钮的底（2026-12-02）：浅色改中性深墨、深色保持提亮品牌绿。
+        // 实心主按钮的底：D685 后浅色 #783887 / 深色提亮紫 #B685C0，与 primary 同色相。
         // 用**组件级** colorPrimary 而不是全局：antd 的 solid 按钮底取 token.colorPrimary
         // （button/style/index.js:364 genSolidButtonStyle），而 text/link 按钮的字色取
-        // 全局 colorPrimaryText——所以改这一处，按钮变中性，链接与选中态仍是青竹绿。
+        // 全局 colorPrimaryText——所以这里单独定按钮的三档底。
         colorPrimary: t.action.primaryBg,
         colorPrimaryHover: t.action.primaryBgHover,
         colorPrimaryActive: t.action.primaryBgActive,
-        // 深色下 colorPrimary 是提亮过的 400（#52B391）：白字对比只有 2.56:1。
-        // 主按钮文字改用深色（#08201A，≈6.4:1），浅色主题保持白字。
+        // 深色下主按钮底是提亮紫 #B685C0：白字只有 2.96:1，改用深字 #08201A（5.77:1）；
+        // 浅色主题仍是 #783887 白字 7.74:1。
         ...(dark ? { primaryColor: "#08201A" } : {}),
         // 实心 danger（Popconfirm 的「回收/删除」确定键，全站 20+ 处 okButtonProps.danger）
         // 的字色：antd 固定给 colorTextLightSolid=白，而深色下底是提亮红 #F08B84 → 白字 2.41。
         // 浅色底 #B03A33 白字 6.0 是对的，所以两套都由 token 给值而不是分支写死。
         dangerColor: t.func.onDanger,
       },
-      Input: { activeShadow: `0 0 0 3px ${dark ? "rgba(82,179,145,.18)" : "rgba(43,164,125,.12)"}` },
+      Input: { activeShadow: `0 0 0 3px ${dark ? "rgba(182,133,192,.18)" : "rgba(120,56,135,.12)"}` },
       Select: { optionSelectedBg: t.bg.selected },
       Tooltip: { colorBgSpotlight: dark ? "#2A333A" : "rgba(31,40,51,.92)", borderRadius: t.radius.md },
       Popover: { borderRadiusLG: t.radius.xl },

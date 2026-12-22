@@ -192,21 +192,21 @@ describe("手抄 Token 棘轮（只减不增）", () => {
     // fixture 把 Token 值放在「该留」的三类位置（字符串 / JSX 裸文本里的 URL / 阴影串）
     // 与「该剥」的两类（行注释 / 跨行块注释）里，只有后两处不计。
     const sample = [
-      'const a = "#2BA47D"; // 注释里的 #1D7257 不计',
-      'const url = "https://example.com/x"; /* 块注释 #2BA47D',
+      'const a = "#783887"; // 注释里的 #1D7257 不计',
+      'const url = "https://example.com/x"; /* 块注释 #783887',
       "   跨行也算注释 #9A6404 */",
-      'const b = { color: "#2BA47D", shadow: "0 16px 40px rgba(16,24,40,.16)" };',
+      'const b = { color: "#783887", shadow: "0 16px 40px rgba(16,24,40,.16)" };',
       // JSX 裸文本里的 URL：它在引号之外，靠 `:` 前缀那条判断才不会被误剥。
       "return <Text>文档见 https://ant.design/components/alert 与 #1D7257</Text>;",
     ].join("\n");
-    expect(handCopies(sample, vals), "fixture 该数到 4：两个 #2BA47D 加 shadow 加 JSX 文本里的 #1D7257；两处注释不计").toBe(4);
+    expect(handCopies(sample, vals), "fixture 该数到 4：两个 #783887 加 shadow 加 JSX 文本里的 #1D7257；两处注释不计").toBe(4);
     expect(stripComments(sample).includes("https://example.com/x"), "URL 字符串被当成注释吞了").toBe(true);
     expect(stripComments(sample).includes("ant.design/components/alert"), "JSX 裸文本里的 URL 被当成注释吞了").toBe(true);
     // 正则字面量同一条防线（`adb/commands.ts` 的 `/^https?:\/\/\S+$/` 就是这种形状）。
     // 它天然安全：字面量里想出现连续的 `//` 必须写成 `\/\/`，而那样两个斜杠就不相邻了——
     // 所以「斜杠成对」在真码里只可能是注释。这条断言把这条推理钉住，改写解析器时不会静默破。
     expect(
-      handCopies('const URL_RE = /^https?:\\/\\/\\S+$/; const c = "#1D7257"; // 注释里的 #2BA47D', vals),
+      handCopies('const URL_RE = /^https?:\\/\\/\\S+$/; const c = "#1D7257"; // 注释里的 #783887', vals),
       "正则字面量里的 \\/\\/ 被当成了行注释，后面的真码跟着掉",
     ).toBe(1);
   });

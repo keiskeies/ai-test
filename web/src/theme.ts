@@ -13,11 +13,17 @@ import type { ThemeMode } from "./ui/themeMode";
 
 export const tp = {
   primary: {
-    50: "#EAF6F1", 100: "#D6ECE2", 200: "#ABD9C7", 300: "#7CC3A6", 400: "#52B391",
-    500: "#2BA47D", 600: "#1D7257", 700: "#175A45", 800: "#124636", 900: "#0D3427",
+    // 2026-12-22 D685：主色对齐 MeterSphere 紫（在线站点实测 #783887，Element/Pro 紫）。
+    // 九档同色相（h≈289）；100/300/400/500/600/700 直接取 MS 应用 CSS 的 hover-bg /
+    // hover-border / disabled / hover-text / 常态 / 按下值，其余按同相补齐。
+    // 500 只做图形底、不做字色（白底 4.76:1，选中底 4.2:1）——字色口径从 600 起。
+    50: "#F5EEF6", 100: "#F2EBF3", 200: "#E4D7E7", 300: "#D7C3DB", 400: "#BC9CC3",
+    500: "#93609F", 600: "#783887", 700: "#6C327A", 800: "#5A2765", 900: "#401B48",
   },
   func: {
     success: "#1D7257", successBg: "#EAF6F1",
+    // success 自己的一套绿梯（与主色紫无关，改主色不许把它带成紫）：悬停/按下比常态更深。
+    successHover: "#175A45", successActive: "#124636",
     processing: "#4C86E8", processingBg: "#EDF3FE",
     // warning/error 与 tag 组同值原则：浅底徽标文字要 ≥4.5，#D48806/#D3564F 在
     // 各自浅底上只有 2.6/3.5，字色一并下沉（bg 不变，色相不变）。
@@ -33,7 +39,8 @@ export const tp = {
     // （errorTextHover=#bd5e55 选中底 3.87、infoTextHover=#78aaf5 只有 2.14），
     // 浅底上「悬停即模糊」。浅色这一族现场重取：同相、比基色深一档、
     // 六张浅色表面上最差值仍 ≥4.5（error 6.22 / warning 5.80 / info 5.94）。
-    // success 不另开键——它的悬停就是 primary 梯度 700，两套各自反向，直接引 t.primary[700]。
+    // success 的悬停/按下用自己一套绿梯（func.successHover / successActive）——主色改紫
+    // 之后 success 仍是绿，不再借 primary 梯度。
     // 深色方向相反（往亮走，error 7.60 / warning 9.47 / info 8.42）。
     infoHover: "#2E5AAE", warningHover: "#855402", errorHover: "#A3322B",
     // 实心 danger 按钮（Popconfirm「回收」那类 okButtonProps.danger）的字色：
@@ -41,19 +48,19 @@ export const tp = {
     onDanger: "#FFFFFF",
   },
   /**
-   * 实心主按钮的底色（2026-12-03 回到品牌绿，深浅两套同色相）。
+   * 实心主按钮的底色（2026-12-22 D685：品牌紫，深浅两套同色相）。
    *
    * 2026-12-02 曾改中性深墨（#1C2B26），理由是不想让按钮像营销页 CTA。代价是：
    * 浅色主按钮近黑、深色主按钮薄荷绿，**同一个动作在切换主题时换了身份**，
    * 全站最大的一块颜色也不再属于产品。业主 2026-12-03 判定这读起来像 demo。
    * 现改为"品牌绿 + 一屏只用一次"：识别度回来了，克制感由使用频次保证，不靠去色。
    *
-   * 对比度：浅色 #1D7257 压白字 5.84:1（AA 正文口径），hover 8.12、active 11.03；
-   * 深色沿用提亮绿 #52B391 + 深字（6.67:1）。只覆盖 Button 组件 token，
-   * 全局 colorPrimary（链接/选中）不动。
+   * 对比度：浅色 #783887 压白字 7.74:1（AA 正文口径），hover 8.84、active 10.98；
+   * 深色用提亮紫 #B685C0 + 深字 #08201A（5.77:1），hover 8.90、active 7.26。
+   * 只覆盖 Button 组件 token，全局 colorPrimary（链接/选中）走 primary 梯度。
    */
   action: {
-    primaryBg: "#1D7257", primaryBgHover: "#175A45", primaryBgActive: "#124435",
+    primaryBg: "#783887", primaryBgHover: "#6C327A", primaryBgActive: "#5A2765",
   },
   // 功能域色（§11.6.3）：画布左边条/域标签都从这里取。
   // logic 与 skip 同值（#8B8E94）但**语义不同**——一个是「这是逻辑控件」，一个是「这步没跑」，
@@ -61,8 +68,8 @@ export const tp = {
   domain: { api: "#5B8FF9", ui: "#9270CA", adb: "#47A861", logic: "#8B8E94", pilot: "#13A8A8" },
   code: { bg: "#151C24", border: "#2A343E", text: "#E7EBEE", subtle: "#94A2AE" },
   // text-3 两轮加深（#8A949E → #6B7680 → 现值）：表头/分组标题/描述都吃这个 token，
-  // 原值在浅底只有 2.9:1。现值是按**最暗的常用底**反解的——layout #F4F6F7 与选中底
-  // #EAF6F1 上分别是 5.2 / 4.9，全 surface 过 4.5。
+  // 原值在浅底只有 2.9:1。现值是按**最暗的常用底**反解的——layout #F1F4F6 与选中底
+  // #F7F2F8 上都约 5.2，全 surface 过 4.5。
   // text-4 保持「禁用/极弱提示」不参与正文对比，但按 3:1 下限取值（#8B959F）。
   // 2026-12-03 产品化改版：2 压深（正文辅助）、3 退到元信息位、1 加深（标题更实），
   // 四档在浅底分别是 15.6 / 7.1 / 5.2 / 3.1，1↔2↔3 的间距肉眼可辨且都过 WCAG AA。
@@ -75,7 +82,7 @@ export const tp = {
     // 「画了但看不见」，28 个列表页的表头全靠一条 1.10 的线撑着（业主第二次指着环境页
     // 说「没个边框」时一并量到）。现在 1.09：够当一条带，又不至于把表头做成第二张卡。
     layout: "#F1F4F6", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#F3F5F7",
-    hover: "#F1F5F3", selected: "#EAF6F1",
+    hover: "#F6F3F8", selected: "#F7F2F8",
     // 卡内分区底：比容器暗一档、与页面底几乎同亮度（对白 1.09 / 对页面底 1.01）。
     // 用在「一张卡里的一组指标 / 一组步骤 / 列表里的未选中占位」——替代那里的嵌套边框：
     // 卡内再画一圈 1px，一屏看过去就是双层相框（2026-12-04 在测试跟踪页实测到两组）。
@@ -84,13 +91,12 @@ export const tp = {
   /**
    * 模块树（2026-12-02 对齐 MeterSphere）：计数紫 + 行内动作蓝。
    *
-   * 这两个色**不属于**本项目的品牌梯度，但模块树是「照 MS 复刻」的指定件：
-   * 计数 #783887 是 MS 的报数色，动作 #409EFF 是它的 Element 主蓝。混进 primary
-   * 会让主按钮/链接跟着变紫，所以单开一组语义 Token，只给 ModuleTree 用——
-   * 与「深色只换映射不改名」同规：深色各提亮一档保证暗底对比（计数 6.6、动作 7.8）。
+   * 这两个色是「照 MS 复刻」的指定件：计数 #783887 是 MS 的报数色（D685 后恰与
+   * primary[600] 同值），动作 #409EFF 是它的 Element 主蓝。计数虽同值仍单开一组
+   * 语义 Token——它是模块树报数专用，不随主色梯度走——深色各提亮一档保证暗底对比。
    */
   tree: { count: "#783887", action: "#409EFF", rowBg: "#F5F7FA" },
-  // 中性线按底反解：边框在**最深的容器底**（hover/selected 绿相底）上也 ≥1.3。
+  // 中性线按底反解：边框在**最深的容器底**（hover/selected 紫相底）上也 ≥1.3。
   // 2026-12-03：边框回到辅助角色（卡片靠表面差 + s1 阴影分层），线色整体收亮一档。
   // 2026-12-04 模块分隔审计：上面那句只对了一半。`border` 同时被卡片外框和输入框共用，
   // 收亮之后卡片压页面底（#F4F6F7）只有 1.11，一屏十几张卡读成一张纸——「很多地方没有边框」
@@ -119,7 +125,7 @@ export const tp = {
     red: { fg: "#B03A33", bg: "#FBEBEA", bd: "#ECCBCA" },
     default: { fg: "#5F6B76", bg: "#F2F3F4", bd: "#D4D7D9" },
   },
-  chart: ["#2BA47D", "#5B8FF9", "#9270CA", "#D48806", "#47A861", "#13A8A8", "#D3564F", "#8B8E94"],
+  chart: ["#93609F", "#5B8FF9", "#9270CA", "#D48806", "#47A861", "#13A8A8", "#D3564F", "#8B8E94"],
   // 2026-12-02：把 system-ui / Segoe UI 提到最前。Windows 上原来的栈直接落到雅黑，
   // 英文与数字（IP、耗时、ID 全是它们）在 12–13px 下笔画糊成一团；Segoe UI 的数字
   // 更挺拔，中文仍由 PingFang / 鸿蒙 / 雅黑逐级回退，跨平台观感不变。
@@ -155,7 +161,7 @@ export const tp = {
 
 /**
  * 深色映射。与 tp **同形**：键一个不多一个不少（type 钉住），值按「深底浅字」重取。
- * 主色不动色相（青竹绿），只把可点击态提亮到 400/300 一档——深底上 600 号小字对比不足。
+ * 主色不动色相（MeterSphere 紫），只把可点击态提亮到 300/400 一档——深底上低序号对比不足。
  * 状态色同相提亮，保证与浅色主题「同一个绿/橙/红」的辨识不断档。
  */
 // `typeof tp` 是刻意的同形约束：漏一个键/多一个键在这里编译不过，
@@ -166,21 +172,22 @@ export const tpDark: typeof tp = {
   // 不重映射的代价实测过两次：① styles.css 深色块里 --tp-primary-* 早已是反向梯度，TS 侧没跟着换
   // → 同一个 primary[50] 在 CSS 里是深墨绿、在 React 内联里是浅米绿；② antdTheme 里任何
   // colorPrimaryXxx: t.primary[n] 都把浅色底写回深色主题。值与 styles.css 深色块逐一对齐
-  // （改一处必须同步另一处）；800/900 仍继承浅色——深色没有「更深的绿」可表达，梯度到 700 为止。
+  // （改一处必须同步另一处）；800/900 仍继承浅色——深色没有「更深的紫」可表达，梯度到 700 为止。
   primary: {
     ...tp.primary,
-    50: "#122A23", 100: "#1E3D32", 200: "#2C5443", 300: "#6FD3AC", 400: "#52B391",
-    500: "#3FBF95", 600: "#5BC49C", 700: "#8ADBB9",
+    50: "#2A1930", 100: "#3A2340", 200: "#4C2D55", 300: "#D2B0DA", 400: "#B685C0",
+    500: "#C79ACE", 600: "#D5B0DC", 700: "#E5C8E9",
   },
   func: {
     success: "#5BC49C", successBg: "rgba(91,196,156,.14)",
+    successHover: "#6FD3AC", successActive: "#8ADBB9",
     processing: "#7FA8F5", processingBg: "rgba(127,168,245,.14)",
     warning: "#E8B44A", warningBg: "rgba(232,180,74,.14)",
     error: "#F08B84", errorBg: "rgba(240,139,132,.14)",
     skip: "#9AA6AF", skipBg: "rgba(154,166,175,.12)",
     notRun: "#5A646C",
     // 按下态往**更亮**走（浅色往更深）：深底上降对比就是消失。antd 反推来的
-    // #3A8C72/#C96865/#6184CF 在选中底 #122A23 只有 3.75/4.09/4.13，不及 4.5。
+    // #3A8C72/#C96865/#6184CF 在选中底 #2A1930 只有 3.75/4.09/4.13，不及 4.5。
     infoActive: "#6E97EE", warningActive: "#D9A63E", errorActive: "#E07A73",
     // 悬停同方向（往亮走，但不能盖过按下态）：antd 推来的 #FCBBB3/#FFE7A3/#D6E7FF
     // 虽然亮，却比按下态更浅——悬停比按下更强调，鼠标一按反而变暗，方向是反的。
@@ -190,10 +197,10 @@ export const tpDark: typeof tp = {
     onDanger: "#2B1210",
   },
   domain: { api: "#7FA8F5", ui: "#BBA3E8", adb: "#6FC98A", logic: "#9AA6AF", pilot: "#4FC9C9" },
-  // 深底上中性深墨（#1C2B26）与背景几乎同色，主按钮会「消失」：深色仍用提亮品牌绿。
-  // 三档与全局 colorPrimary/Hover/Active 同值，因此深色的视觉与改版前逐像素一致。
+  // 深底上中性深墨（#1C2B26）与背景几乎同色，主按钮会「消失」：深色用提亮品牌紫。
+  // 三档与全局 colorPrimary/Hover/Active 同值（深色梯度反向，300–500 是前景档）。
   action: {
-    primaryBg: "#52B391", primaryBgHover: "#6FD3AC", primaryBgActive: "#3FBF95",
+    primaryBg: "#B685C0", primaryBgHover: "#D2B0DA", primaryBgActive: "#C79ACE",
   },
   code: { bg: "#0A0F13", border: "#1E282F", text: "#E7EBEE", subtle: "#8A98A3" },
   // 深色同理整体上提一档：原 text-2/3 在 #161C21 上只有 6.4 / 5.0，且 4 几乎不可见；
@@ -207,7 +214,7 @@ export const tpDark: typeof tp = {
     // 1.09，于是深色下「表头带 / 卡头带」两张皮：浅色看得出是一条带，深色看不出是带。
     // 1.10 是这条线在夜间的最低读数（与浅色对齐）。
     layout: "#0B0F13", container: "#141B21", elevated: "#1A232B", tableHead: "#1B242B",
-    hover: "#1D262D", selected: "#122A23",
+    hover: "#1D262D", selected: "#2A1930",
     // 深色的卡内分区要**压暗**（浅色是压灰）：底 → 卡 → 卡内分区，一档比一档暗回页面底附近，
     // 于是「卡里的一组」既不属于页面底、也不像另一张卡。
     // 2026-12-05：#10161B 对卡只有 1.048，环境管理左栏那条「导航轨」在夜间几乎不存在，
@@ -294,6 +301,7 @@ export const tpv = {
   },
   func: {
     success: "var(--tp-func-success)", successBg: "var(--tp-tag-green-bg)",
+    successHover: "var(--tp-func-success-hover)", successActive: "var(--tp-func-success-active)",
     processing: "var(--tp-func-processing)", processingBg: "var(--tp-tag-blue-bg)",
     warning: "var(--tp-func-warning)", warningBg: "var(--tp-tag-gold-bg)",
     error: "var(--tp-func-error)", errorBg: "var(--tp-tag-red-bg)",

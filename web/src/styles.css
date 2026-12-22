@@ -73,16 +73,19 @@
   --tp-gap-xxxl: 48px;
 
   /* ── 品牌 / 功能 / 域 ── */
-  --tp-primary-50: #EAF6F1;
-  --tp-primary-100: #D6ECE2;
-  --tp-primary-200: #ABD9C7;
-  --tp-primary-300: #7CC3A6;
-  --tp-primary-400: #52B391;
-  --tp-primary-500: #2BA47D;
-  --tp-primary-600: #1D7257;
-  --tp-primary-700: #175A45;
+  /* D685 MeterSphere 紫（#783887）九档：与 theme.ts primary 逐项同值。 */
+  --tp-primary-50: #F5EEF6;
+  --tp-primary-100: #F2EBF3;
+  --tp-primary-200: #E4D7E7;
+  --tp-primary-300: #D7C3DB;
+  --tp-primary-400: #BC9CC3;
+  --tp-primary-500: #93609F;
+  --tp-primary-600: #783887;
+  --tp-primary-700: #6C327A;
   --tp-func-processing: #4C86E8;
   --tp-func-success: #1D7257;
+  --tp-func-success-hover: #175A45;
+  --tp-func-success-active: #124636;
   --tp-func-warning: #9A6404;
   --tp-func-error: #B03A33;
   --tp-domain-api: #5B8FF9;
@@ -100,8 +103,8 @@
   --tp-bg-container: #FFFFFF;
   --tp-bg-elevated: #FFFFFF;
   --tp-bg-table-head: #F3F5F7;
-  --tp-bg-hover: #F1F5F3;
-  --tp-bg-selected: #EAF6F1;
+  --tp-bg-hover: #F6F3F8;
+  --tp-bg-selected: #F7F2F8;
   --tp-bg-inset: #F3F5F7;
   --tp-split: #EDF1F3;
   --tp-border: #E2E7EB;
@@ -144,16 +147,18 @@
 
 /* 深色映射：只换值。任何一处漏换都会在暗底上露出白块，所以宁多勿少。 */
 :root[data-theme="dark"] {
-  --tp-primary-50: #122A23;
-  --tp-primary-100: #1E3D32;
-  --tp-primary-200: #2C5443;
-  --tp-primary-300: #6FD3AC;
-  --tp-primary-400: #52B391;
-  --tp-primary-500: #3FBF95;
-  --tp-primary-600: #5BC49C;
-  --tp-primary-700: #8ADBB9;
+  --tp-primary-50: #2A1930;
+  --tp-primary-100: #3A2340;
+  --tp-primary-200: #4C2D55;
+  --tp-primary-300: #D2B0DA;
+  --tp-primary-400: #B685C0;
+  --tp-primary-500: #C79ACE;
+  --tp-primary-600: #D5B0DC;
+  --tp-primary-700: #E5C8E9;
   --tp-func-processing: #7FA8F5;
   --tp-func-success: #5BC49C;
+  --tp-func-success-hover: #6FD3AC;
+  --tp-func-success-active: #8ADBB9;
   --tp-func-warning: #E8B44A;
   --tp-func-error: #F08B84;
   --tp-domain-api: #7FA8F5;
@@ -171,7 +176,7 @@
   --tp-bg-elevated: #1A232B;
   --tp-bg-table-head: #1B242B;
   --tp-bg-hover: #1D262D;
-  --tp-bg-selected: #122A23;
+  --tp-bg-selected: #2A1930;
   --tp-bg-inset: #0C1216;
   --tp-split: #232C34;
   --tp-border: #2B353E;
@@ -1860,7 +1865,7 @@ body {
    现在按「导航轨」的读法：悬停提亮到容器底（浮起来一格），选中走品牌浅底（与表格选中同一口径）。 */
 .tp-modtree .ant-tree-treenode:hover {
   /* 2026-12-05：左卡回到容器白之后，hover 不能再走 elevated（在白底上等于白＝划过去没反应）。
-     走 bg-hover（#F1F5F3）这一档，对白卡 1.09，与表格行 hover 同一个读法。
+     走 bg-hover（#F6F3F8）这一档，对白卡 1.10，与表格行 hover 同一个读法。
      导航轨上的悬停另有规则（.tp-envsplit 那条），那里底色是 inset，要往亮走。 */
   background: var(--tp-bg-hover); border-radius: var(--tp-radius-sm);
 }
@@ -2229,7 +2234,7 @@ tr.tp-row-drop-target > td { background: var(--tp-bg-selected); }
 .tp-scope-count { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
 
 /* 树选中行加左侧定位条（C4 试点）：只有底色时，深色主题下"选中了哪一行"要靠对比度猜。
-   2px 品牌绿贴在面板左缘，扫读时先看到位置再看到底色。行高 38 → 上下各留 4px，不顶满。 */
+   2px 品牌紫贴在面板左缘，扫读时先看到位置再看到底色。行高 38 → 上下各留 4px，不顶满。 */
 .tp-modtree .ant-tree-treenode-selected { position: relative; }
 .tp-modtree .ant-tree-treenode-selected::before {
   content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
@@ -2260,7 +2265,7 @@ tr.tp-row-drop-target > td { background: var(--tp-bg-selected); }
 .tp-tree .ant-tree-node-selected,
 .tp-tree .ant-tree-node-selected:hover { background: transparent; color: var(--tp-text-1); }
 .tp-tree .ant-tree-treenode-selected { background: var(--tp-tree-row-bg); position: relative; }
-/* 选中条：2px 品牌绿贴左缘——深色主题下只靠底色分层，"选中哪一行"要靠对比度猜 */
+/* 选中条：2px 品牌紫贴左缘——深色主题下只靠底色分层，"选中哪一行"要靠对比度猜 */
 .tp-tree .ant-tree-treenode-selected::before {
   content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
   border-radius: 0 2px 2px 0; background: var(--tp-primary-500);
