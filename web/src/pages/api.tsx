@@ -65,23 +65,27 @@ import type { ApiDef, ApiDefCaseSummary, ApiDefChangeRow, MemberRow, Page, RunRo
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
 /** 列设置面板要露的列（key 必须与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
- *  表头不动」的假把手——api.test.tsx 的「勾掉方法 → 表头真消失」钉这一环）。
+ *  表头不动」的假把手——api.test.tsx 的「勾掉请求类型 → 表头真消失」钉这一环）。
+ *  标题用 MS 接口定义列表的词（接口名称 / 请求类型 / 接口状态 / 责任人 / 用例执行结果），
+ *  表头与列设置同一套字，免得同一个字段两处叫法。
  *  操作列不列：它带着恢复/彻底删除的入口，被关掉等于把回收站的出口藏起来。 */
 const API_COL_CHOICES: ColumnChoice[] = [
   // MS 列表首列是接口 ID；我方 id 是 UUID，画前 8 位（完整值进 Tooltip）才能当交叉引用用。
   { key: "id", label: "ID" },
-  { key: "name", label: "接口" },
-  { key: "method", label: "方法" },
+  { key: "name", label: "接口名称" },
+  { key: "method", label: "请求类型" },
   { key: "mod", label: "模块" },
-  { key: "status", label: "状态" },
+  { key: "status", label: "接口状态" },
   // MS 列表有「版本」列（v1.0.0）。我方 version_name 由后端一页一次解析（services.py:415），
   // 默认版本名就是 "v1.0.0"（versioning.py:41 DEFAULT_VERSION_NAME），与 MS 同口径。
   { key: "version", label: "版本" },
-  { key: "owner", label: "负责人" },
+  { key: "owner", label: "责任人" },
+  // MS 接口定义列表里「路径」是责任人之后的一等列，不再塞进名称格的副行。
+  { key: "path", label: "路径" },
   { key: "tags", label: "标签" },
   { key: "desc", label: "描述" },
   { key: "cases", label: "用例数" },
-  { key: "result", label: "用例结果" },
+  { key: "result", label: "用例执行结果" },
   // D370 的取消计数列此前**没进这张表**：它照常画在表里，却在列设置里勾不到，
   // 于是「藏了能勾回来」这句话对它不成立（藏死）。默认显隐一起落进默认列集后必须补上。
   { key: "cancelled", label: "取消" },
@@ -91,20 +95,22 @@ const API_COL_CHOICES: ColumnChoice[] = [
   { key: "badge", label: "最近结果" },
 ];
 
-/** 默认视图不给的 10 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
- *  账：可见 6 数据列 = 接口 220 + 方法 80 + 状态 88 + 版本 88 + 负责人 96 + 最近结果 104
- *  + 操作 200（MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚 28px 圆形图标 + ⋯）
- *  + 选择列 32 = 908，1680 窗口下容器实测 1124（见契约门的 CONTAINER_1680）。
- *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。2026-12-19
- *  补 MS 的「版本」列时是**换轴不是加列**：版本进、用例通过率出，th 仍是 8。通过率是后端
- *  回算的派生量、版本是 MS 原版的一等列，两者同在这里，换轴不损失任何列的可见性承诺。
+/** 默认视图不给的 11 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
+ *  账：可见 6 数据列 = 接口名称 220 + 请求类型 80 + 接口状态 88 + 责任人 96 + 路径 120
+ *  + 最近结果 104 + 操作 200（MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚
+ *  28px 圆形图标 + ⋯）+ 选择列 32 = 940，1680 窗口下容器实测 1124（见契约门的
+ *  CONTAINER_1680）。
+ *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。
+ *  2026-12-19 对齐 MS 列集是**换轴不是加列**：路径进（独立列，MS 同款排在责任人之后）、
+ *  版本出，th 仍是 8。版本被换下去后仍在列设置里，勾一下回来。
  *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
  *  api.columns.contract.test.ts 钉着这一条。 */
-const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id"];
+const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id", "version"];
 /** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽（32 = 16 内边距 ×2）。 */
 const API_SELECT_WIDTH = 32;
-/** 「接口」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
- *  但再窄就装不下「接口名 + path」两行——这是它的下限，也是表宽的组成部分。 */
+/** 「接口名称」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
+ *  但再窄连「接口名称 + 关注星」都要折行——220 沿用 2026-12-02 实测的底（当年含 path 副行；
+ *  如今路径独立成列仍按这笔底记账），也是表宽的组成部分。 */
 const API_NAME_FLOOR = 220;
 
 // D276：接口下落【非回收用例】的聚合执行结果。unknown 值渲染原文（不回落成友好标签）。
@@ -1526,10 +1532,10 @@ function ApiWorkbench() {
     </Card>
   );
 
-  // 默认视图的列集：6 数据列 = 704px（接口列吃满余量），1680 窗口下容器实测 1124，不横滚。
-  // 以前全开是 1922px，横滚 798px 才够得着「操作」——详情/回收站全在屏外。
+  // 默认视图的列集：6 数据列 = 708px（接口名称列吃满余量），1680 窗口下容器实测 1124，不横滚。
+  // 全开 18 列（含操作列）是 2146px，横滚 1022px 才够得着「操作」——详情/回收站全在屏外。
   // 收窄单列不是解法：每个宽度都顶到实测下限（120=102+16、158=回收站两钮、104=84+16），
-  // 再压就折行截字；能收的只有列集。被藏的 10 列在列设置里都在，勾一下回来。
+  // 再压就折行截字；能收的只有列集。被藏的 11 列在列设置里都在，勾一下回来。
   // colPref 为 null = 用户从没设过 → 用默认集（正是 loadColumnPrefs 注释里「读不到 →
   // 用列的默认显隐」那句话）；用户勾过的偏好原样生效，不再掺默认值。
   const effColPref: ColumnPref = colPref ?? { hidden: API_DEFAULT_HIDDEN };
@@ -1548,12 +1554,12 @@ function ApiWorkbench() {
           { key: "version", title: "版本", width: 88, render: (_: unknown, r: ApiDef) => (
             <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
               data-testid={"api-version-" + r.id}>{r.version_name || "—"}</Typography.Text>) },
-        // 「接口」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
+        // 「接口名称」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
         // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 32 + 220）。
         // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。
-        { key: "name", title: "接口", dataIndex: "name", render: (v: string, r) => (
-          // 双行单元格走 CellMain：主行 13/20 + 副行 12/18 mono，两行都单行省略。
-          // 交互件（详情链接、关注星）留在主行里，CellMain 只负责排版，不接管点击。
+        { key: "name", title: "接口名称", dataIndex: "name", render: (v: string, r) => (
+          // 单行单元格：路径已独立成列（MS 同款排法），CellMain 不带 sub。交互件（详情链接、
+          // 关注星）留在主行里；CellMain 只负责排版，不接管点击。
           <CellMain
             title={v}
             main={<Space size={4}>
@@ -1571,15 +1577,14 @@ function ApiWorkbench() {
                   icon={<StarOutlined
                     style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
               )}
-            </Space>}
-            sub={r.path} mono />
+            </Space>} />
         ) },
-        { key: "method", title: "方法", dataIndex: "method", width: 80, render: (v: string) => (
+        { key: "method", title: "请求类型", dataIndex: "method", width: 80, render: (v: string) => (
           <Tag data-testid="api-method" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
         { title: "模块", key: "mod", width: 100, render: (_, r) => (
           r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
             : <Typography.Text type="secondary">—</Typography.Text>) },
-        { key: "status", title: "状态", dataIndex: "status", width: 88, render: (v: string) => {
+        { key: "status", title: "接口状态", dataIndex: "status", width: 88, render: (v: string) => {
             const t = STATUS_TAG[v] ?? { tone: "muted" as const, label: v };
             return <StatusDot testId="api-status" tone={t.tone}>{t.label}</StatusDot>;
           } },
@@ -1587,11 +1592,21 @@ function ApiWorkbench() {
         // 的 owner_name（前端拉成员表换名字在权限上就是错的——/members 要 ensure_member）。
         // 宽度按实测内容下限：owner_name 最长是「演示项目管理员」7 字 = 94px（含 16 内边距），
         // 90 会在 1440 宽（实测列被压到 87）折成两行、行高 86→108。
-        ...(narrowCols ? [] : [{ title: "负责人", key: "owner", width: 96, render: (_: unknown, r: ApiDef) => (
+        ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 96, render: (_: unknown, r: ApiDef) => (
           // owner_id 为 null = 真没填负责人 →「—」；owner_id 有值但名字查不到（账号已删）
           // 说「已删除 <短id>」——查不到人 ≠ 没人负责，画「—」会把悬空负责人伪装成空缺。
           <span data-testid="api-row-owner">{!r.owner_id ? "—"
             : r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>) }]),
+        // MS 接口定义列表里「路径」是责任人之后的一等列（原来塞在名称格副行，宽度只由名称格
+        // 的 220 下限兜着，省略后只能看 title）。独立成列后按 120px 记账：路径是截断的一行，
+        // 完整值进 Tooltip；空路径照实画「—」（由输入校验保证一般不为空，但不装知道）。
+        { key: "path", title: "路径", width: 120, render: (_: unknown, r: ApiDef) => (
+          <Tooltip title={r.path}>
+            <Typography.Text className="tp-text-sm tp-mono" ellipsis
+              data-testid={"api-path-" + r.id}>
+              {r.path || "—"}
+            </Typography.Text>
+          </Tooltip>) },
         // D282：标签 / 描述（MS 蓝图 :1376 两列）。标签最多画两枚，其余进 Tooltip，
         // 不撑行高；空都画「—」（没写 ≠ 没取到，这一列是随行返回的）。
         { title: "标签", key: "tags", width: 150, render: (_, r) => {
@@ -1618,7 +1633,7 @@ function ApiWorkbench() {
               <Typography.Text type="secondary" data-testid={"api-cases-" + r.id}>—</Typography.Text></Tooltip>;
             return <span data-testid={"api-cases-" + r.id}>{s.case_count}</span>;
           } },
-        { title: "用例结果", key: "result", width: 96, render: (_, r) => {
+        { title: "用例执行结果", key: "result", width: 96, render: (_, r) => {
             const s = caseSummary[r.id];
             if (!s) return <Typography.Text type="secondary" data-testid={"api-result-" + r.id}>—</Typography.Text>;
             const t = CASE_RESULT[s.result] ?? { color: "default", label: s.result };
@@ -1821,8 +1836,10 @@ function ApiWorkbench() {
              当前值（clear 路径上是空串），不读闭包里的 qText——onChange 里**绝不**发请求。
              空/纯空白提交 = 不带 keyword 参数。 */
           lead={(
+            // 搜的时候说的是列名：接口名称 / 路径 / 标签 / 描述。不写 ID：后端 keyword 只 OR
+            // name/path/tags/description 四列（api_test/services.py:641-648），编号检索那儿没登记。
             <Input.Search data-testid="api-search" allowClear style={{ width: 240 }}
-              placeholder="搜索接口名/路径/标签/说明" value={qText}
+              placeholder="搜索接口名称/路径/标签/描述" value={qText}
               onChange={(e) => setQText(e.target.value)}
               onSearch={(v) => patchFilters({ kw: v.trim() })} />
           )}
@@ -1958,13 +1975,13 @@ function ApiWorkbench() {
                     onClick={() => openEditor("new")}>新建接口</Button>
                 ) : undefined} />
           ) }}
-          // 表宽由可见列现算（columnsScrollX）：默认视图 6 数据列 704，1680 窗口下容器实测
+          // 表宽由可见列现算（columnsScrollX）：默认视图 6 数据列 708，1680 窗口下容器实测
           // 1124~1150（有没有竖滚条差 26px），装得下（2026-12-02 实测 scrollWidth 1150 =
           // clientWidth 1150，一条横滚条都没有）。以前写死的 1800 是 15 列全开的下限，
           // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
-          // 不缩——多出来的全灌进「接口」列（实测撑到 916），所以这里必须是算出来的那个值。
+          // 不缩——多出来的全灌进「接口名称」列（实测撑到 916），所以这里必须是算出来的那个值。
           // fixed：auto 布局会把超出 table 宽的部分按比例摊给每一列，实测 1680 视口下 8 列各涨
-          // 12.7%（方法 80→90、最近结果 104→117、操作 158→178）——盈余落在短列就成了空隙。
+          // 12.7%（请求类型 80→90、最近结果 104→117、操作 158→178）——盈余落在短列就成了空隙。
           tableLayout="fixed"
           scroll={{ x: apiScrollX }}
           columns={apiColumns}
