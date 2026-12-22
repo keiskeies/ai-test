@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
@@ -51,6 +51,7 @@ import VersionHistoryTab from "../api/VersionHistoryTab";
 import CaseList, { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import ApiMockTab from "./api/ApiMockTab";
+import ApiCaseView from "./api/ApiCaseView";
 import ApiRelationsTab from "../api/ApiRelationsTab";
 import EnvSelect from "../api/EnvPanel";
 import { cleanRequest, varRefs, METHODS } from "../api/req";
@@ -211,6 +212,14 @@ function BadgeCell({ b, pending }: { b: Badge | undefined; pending: boolean }) {
   );
 }
 
+/** 页内视图 tab 的按钮样式：照 caseReview/ReviewWorkbench.tsx:639-646 的手工 tab 先例
+ *  （不用 antd Tabs：ink-bar 动画在 jsdom 量不到，这两条视图也不吃它）。 */
+function apiViewTabStyle(active: boolean) {
+  return { border: 0, background: "none", cursor: "pointer", padding: "6px 12px",
+    fontWeight: active ? 600 : 400,
+    borderBottom: active ? "2px solid var(--tp-primary-600)" : "2px solid transparent" } as const;
+}
+
 /** 左栏字段：标签（必填点红）+ 控件 + 一行提示。三个页签/五张表都没有的第二层信息在这里。 */
 function ApiWorkbench() {
   const { project, user } = useAuth();
@@ -223,6 +232,11 @@ function ApiWorkbench() {
   // D202：接口文档公开分享（写副作用，缺位不渲染）。
   const canShare = can(perms, "share:link:create");
   const canDebug = can(perms, "api:debug:run");
+  // D714：MS 接口定义页顶部的 API / CASE / 文档 三视图（本仓「文档」仍是既有抽屉）。
+  // 视图只是本页的一个 state，不占 URL（切了 tab 不丢已选的模块/筛选/页码）。
+  const navigate = useNavigate();
+  const canCaseRead = can(perms, "api:case:read");
+  const [apiView, setApiView] = useState<"api" | "case">("api");
 
   const [tree, setTree] = useState<ModNode[]>([]);
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
@@ -1805,6 +1819,22 @@ function ApiWorkbench() {
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
     <>
+    {/* D714：MS 接口定义页的 API / CASE 两视图（文档仍走既有「文档」抽屉）。手工 tablist，
+        照 caseReview/ReviewWorkbench.tsx:634-646 先例。CASE 需要 api:case:read 才出现；
+        回收站是阅读面的反面，那里两枚都藏（同「文档」按钮 L1898 的口径）。 */}
+    <div role="tablist" data-testid="api-view-tabs" aria-label="接口视图"
+      style={{ display: "flex", gap: 4, borderBottom: "1px solid var(--tp-split)",
+        marginBottom: 10, flex: "0 0 auto" }}>
+      <button type="button" role="tab" aria-selected={apiView === "api"} data-testid="api-view-api"
+        onClick={() => setApiView("api")} style={apiViewTabStyle(apiView === "api")}>API</button>
+      {canCaseRead && !inRecycled && (
+        <button type="button" role="tab" aria-selected={apiView === "case"} data-testid="api-view-case"
+          onClick={() => setApiView("case")} style={apiViewTabStyle(apiView === "case")}>CASE</button>
+      )}
+    </div>
+    {apiView === "case" ? (
+      <div className="tp-fill" data-testid="api-case-view-wrap"><ApiCaseView /></div>
+    ) : (
     <MasterDetail
       sideWidth={narrow ? 120 : 288}
       sideStyle={narrow ? { marginBottom: 8 } : undefined}
@@ -1872,9 +1902,18 @@ function ApiWorkbench() {
           )}
           </>)}
           extra={(<>
-          {/* 动作在右：刷新/导入/导出是次要动作，主按钮「新建接口」恒在最右。 */}
+          {/* 动作在右：刷新/导入/导出是次要动作，主按钮「创建接口」恒在最右。 */}
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             data-testid="api-reload" onClick={() => void reload()} /></Tooltip>
+          {/* D714：MS 头部命令里的「快捷调试」。本仓调试台在 /api-quick-debug（app.tsx:183），
+              这里只是一个入口；那位页面自己用 api:debug:run 整页锁死，所以缺位不渲染这枚钮
+              （同无权限按钮不渲染的口径）。回收站视图不出现（阅读/恢复面，不去发请求）。 */}
+          {canDebug && !inRecycled && (
+            <Tooltip title="快捷调试">
+              <Button icon={<PlayCircleOutlined />} aria-label="快捷调试" data-testid="api-quick-debug"
+                onClick={() => navigate("/api-quick-debug")} />
+            </Tooltip>
+          )}
           {((canCreate || canRead) && !inRecycled) && (
             <Dropdown trigger={["click"]} menu={{
               items: [
@@ -1888,7 +1927,7 @@ function ApiWorkbench() {
                 if (key === "export-jmx") void exportJmx(null);
               },
             }}>
-              <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+              <Tooltip title="更多操作"><Button icon={<MoreOutlined />} aria-label="更多操作"
                 data-testid="api-more" loading={exporting} /></Tooltip>
             </Dropdown>
           )}
@@ -1902,7 +1941,7 @@ function ApiWorkbench() {
           )}
           {canCreate && !inRecycled && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="api-new"
-              onClick={() => openEditor("new")}>新建接口</Button>
+              onClick={() => openEditor("new")}>创建接口</Button>
           )}
           </>)}
         />
@@ -2002,6 +2041,7 @@ function ApiWorkbench() {
         />
         </ListPanel>
     </MasterDetail>
+    )}
 
       <ModalShell centered open={saveSyncOpen} destroyOnHidden size="sm"
         title="保存并同步到版本" okText="保存并同步" cancelText="取消"
