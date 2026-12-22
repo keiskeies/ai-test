@@ -41,7 +41,9 @@ import { antdThemeFor } from "../ui/antdTheme";
 const TASK_TABS = ["任务中心", "运行记录", "全部报告", "分析", "定时任务", "分享管理"];
 const TRACK_TABS = ["功能用例", "公共用例库", "用例评审", "测试计划", "计划报告", "缺陷管理", "测试管理首页"];
 // G16：接口报告是 API 模块的第 8 个落点（在这之前漏加，导致固定段条数与断言全部错位）。
-const API_TABS = ["接口首页", "接口管理", "接口用例", "同步源", "场景编排", "数据集", "API Mock", "接口报告"];
+// D514：快捷调试（navMenu.tsx:55 /api-quick-debug）加进 g-api 后名册漏了它，固定段多 1 项
+// 导致下面按 index 断言的 11 条一起红。补回名册顺序，与 navMenu 的 g-api 逐项一致。
+const API_TABS = ["接口首页", "接口管理", "接口用例", "快捷调试", "同步源", "场景编排", "数据集", "API Mock", "接口报告"];
 
 function Harness() {
   const nav = useNavigate();
