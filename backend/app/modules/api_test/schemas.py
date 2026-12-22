@@ -15,7 +15,7 @@ from app.shared.env_scripts import MAX_CODE_CHARS
 
 # 提取来源词表的唯一真值在这里（D356 从 scenario/engine/handlers.py 搬过来：api_test 与
 # scenario 都在 import-linter 的 independence 清单里，横向 import 会把那条契约判破）。
-from app.shared.extract import EXTRACT_SOURCES
+from app.shared.extract import EXTRACT_EXPR_TYPES, EXTRACT_SOURCES
 
 # 键值对词表的唯一权威（D379）：两份 check_pairs 手抄并成这里的一份 + 各端一处宽度声明。
 from app.shared.pairs import pair_problems
@@ -153,6 +153,9 @@ class Extractor(BaseModel):
     expr: Any = None
     # 缺省 None = last_response（与 extract_value 的口径一致：None/"" 同路）
     from_: str | None = Field(default=None, alias="from")
+    # D540：last_response 时的表达式类型（jsonpath / regex / xpath）。
+    # 缺省 None 不落存储 = jsonpath（老数据没有这个键，同形）。
+    expr_type: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -169,6 +172,15 @@ class Extractor(BaseModel):
             return v
         if v not in EXTRACT_SOURCES:
             raise ValueError("提取来源必须是 " + "/".join(EXTRACT_SOURCES))
+        return v
+
+    @field_validator("expr_type")
+    @classmethod
+    def _expr_type(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return v
+        if v not in EXTRACT_EXPR_TYPES:
+            raise ValueError("提取表达式类型必须是 " + "/".join(EXTRACT_EXPR_TYPES))
         return v
 
 

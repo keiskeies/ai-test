@@ -19,7 +19,7 @@ from app.core.errors import ApiError
 from app.core.registry import REGISTRY
 from app.core.security import dec_key, enc_key
 from app.shared.assertions import assertion_config_problems, prune_rows
-from app.shared.extract import EXTRACT_SOURCES
+from app.shared.extract import EXTRACT_EXPR_TYPES, EXTRACT_SOURCES
 from app.shared.tls_material import TlsMaterialError, normalize_tls_material
 
 AUTH_TYPES: tuple[str, ...] = ("none", "basic", "bearer", "digest")
@@ -53,7 +53,7 @@ MAX_CERT_BYTES = 1024 * 1024
 MAX_TIMEOUT_MS = 600000
 
 _ASSERTION_KEYS = {"type", "path", "expected", "code", "timeout_ms", "enabled", "comparator"}
-_EXTRACTOR_KEYS = {"var", "from", "expr"}
+_EXTRACTOR_KEYS = {"var", "from", "expr", "expr_type"}  # D540：表达式类型三档
 _DB_KEYS = {"id", "name", "type", "host", "port", "database", "username",
             "password", "password_enc", "connect_timeout_ms", "options"}
 _TCP_KEYS = set(TCP_DEFAULTS)
@@ -523,6 +523,11 @@ def _validate_extractors(raw: Any) -> None:
             raise _bad("extractors[" + str(i) + "].from 不支持：" + repr(src))
         if src != "status" and (not isinstance(row.get("expr"), str) or not row["expr"].strip()):
             raise _bad("extractors[" + str(i) + "].expr 不能为空")
+        # D540：expr_type 缺省/空 = jsonpath（老行同形）；给了就必须是三档之一。
+        # 只在 last_response 时生效，header/status 给了也不报错（与 extract_value 的读法一致）。
+        expr_type = row.get("expr_type")
+        if expr_type not in (None, "") and expr_type not in EXTRACT_EXPR_TYPES:
+            raise _bad("extractors[" + str(i) + "].expr_type 不支持：" + repr(expr_type))
 
 
 def _validate_certificate(raw: Any) -> None:

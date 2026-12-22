@@ -251,6 +251,21 @@ def test_if_branch_shape() -> None:
     assert validate(wrap(ok)) == []
 
 
+def test_extract_expr_type_whitelist() -> None:
+    """D540：场景 extract 步骤的规则同样认 expr_type（与用例/环境同一份词表）。"""
+    def node(r):
+        return wrap({"key": "x", "kind": "extract", "config": {"rules": [r]}})
+
+    for t in ("jsonpath", "regex", "xpath", None, ""):
+        r = {"var": "v", "expr": "$.x"}
+        if t is not None:
+            r["expr_type"] = t
+        assert validate(node(r)) == [], (t, validate(node(r)))
+    bad = validate(node({"var": "v", "expr": "$.x", "expr_type": "yaml"}))
+    assert codes(bad) == ["missing_config"], bad
+    assert "expr_type" in bad[0]["message"] and "regex" in bad[0]["message"], bad
+
+
 def test_unknown_kind() -> None:
     issues = validate(wrap({"key": "x", "kind": "kafka_send"}))
     assert codes(issues) == ["unknown_kind"]

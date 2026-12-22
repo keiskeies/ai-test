@@ -17,6 +17,7 @@ from typing import Any, TypeGuard
 
 from app.shared.amqp_exec import AMQP_EXCHANGE_TYPES, AMQP_OPERATIONS
 from app.shared.dubbo_exec import DUBBO_SERIALIZATIONS
+from app.shared.extract import EXTRACT_EXPR_TYPES
 from app.shared.mqtt_exec import MQTT_OPERATIONS
 from app.shared.pairs import pair_problems
 from app.shared.tcp_exec import ENCODINGS, READ_MODES
@@ -397,6 +398,10 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
             miss.append("config.rules（至少一条提取规则）")
         elif any(not (isinstance(r, dict) and _text(r.get("var")) and _text(r.get("expr"))) for r in rules):
             miss.append("config.rules（每条规则都要有 var 与 expr）")
+        elif any(isinstance(r.get("expr_type"), str) and r.get("expr_type") != ""
+                 and r.get("expr_type") not in EXTRACT_EXPR_TYPES for r in rules):
+            # D540：expr_type 词表外 = 存进去后跑起来才报错，保存期先拦（与用例/环境同一个白名单）。
+            miss.append("config.rules（expr_type 必须是 " + "/".join(EXTRACT_EXPR_TYPES) + "）")
     elif kind == "assert":
         items = cfg.get("assertions")
         if not isinstance(items, list) or not items:

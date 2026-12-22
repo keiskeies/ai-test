@@ -246,6 +246,24 @@ async def test_env_assertion_comparator_roundtrip_and_422(client, make_user, ses
         assert bad_r.status_code == 422, (bad, bad_r.text)
 
 
+async def test_env_extractor_expr_type_roundtrip_and_422(client, make_user, session):
+    """D540：环境全局提取器的 expr_type 三档白名单——能存能读回，词表外 422。"""
+    _, h = await make_user("adv7e")
+    pid = await _project(client, h, "advproj7e")
+    rows = [{"var": "tk", "expr": "token=(\\w+)", "expr_type": "regex"},
+            {"var": "id", "expr": "//order/@id", "expr_type": "xpath"},
+            {"var": "plain", "expr": "$.data.id"}]
+    r = await _env(client, h, pid, "表达式类型环境", {"extractors": rows})
+    assert r.status_code == 201, r.text
+    out = await _resolve(client, h, session, pid, r.json()["id"])
+    assert [e.get("expr_type") for e in out.extractors] == ["regex", "xpath", None]
+    assert "expr_type" not in out.extractors[2], "缺省 jsonpath 不落新键，老行同形"
+    for bad in ("yaml", "JSONPath", 5):
+        bad_r = await _env(client, h, pid, "坏表达式类型", {
+            "extractors": [{"var": "tk", "expr": "$.x", "expr_type": bad}]})
+        assert bad_r.status_code == 422, (bad, bad_r.text)
+
+
 async def test_tcp_validation_422(client, make_user):
     _, h = await make_user("adv8")
     pid = await _project(client, h, "advproj8")
