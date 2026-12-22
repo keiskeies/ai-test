@@ -87,6 +87,8 @@ export interface Extractor {
   expr?: unknown;
   /** 缺省 = last_response（与后端 extract_value 的 None/"" 同路口径一致） */
   from?: string | null;
+  /** D540：last_response 时的表达式类型（jsonpath / regex / xpath）；缺省/不写 = jsonpath */
+  expr_type?: string | null;
 }
 
 /**
@@ -246,6 +248,15 @@ export const EXTRACT_SOURCES: { value: string; label: string }[] = [
   { value: "last_response", label: "响应体（JSONPath）" },
   { value: "header", label: "响应头" },
   { value: "status", label: "状态码" },
+];
+
+// D540：提取表达式类型（对齐 MS 的 Regex / JSONPath / XPath 三类）。
+// 本表与后端 shared/extract.py 的 EXTRACT_EXPR_TYPES 由 extractExprTypes.contract.test.ts 钉同源。
+// 缺省/不写 = jsonpath（老数据没有这个键）；只在 from=last_response 时生效。
+export const EXTRACT_EXPR_TYPES: { value: string; label: string }[] = [
+  { value: "jsonpath", label: "JSONPath" },
+  { value: "regex", label: "正则" },
+  { value: "xpath", label: "XPath" },
 ];
 
 export function pairsToRows(pairs?: Pair[] | null): PairRow[] {

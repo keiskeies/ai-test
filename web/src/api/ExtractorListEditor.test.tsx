@@ -55,6 +55,17 @@ function pickFrom(rowTestId: string, label: string): void {
   fireEvent.click(opt);
 }
 
+/** 展开某行的表达式类型下拉并按 label 点选项（D540）。 */
+function pickExprType(rowTestId: string, label: string): void {
+  const sel = screen.getByTestId(rowTestId).closest(".ant-select")!
+    .querySelector(".ant-select-selector")!;
+  fireEvent.mouseDown(sel);
+  const opt = (Array.from(document.querySelectorAll(".ant-select-item-option")) as HTMLElement[])
+    .find((o) => (o.textContent ?? "").trim() === label);
+  if (!opt) throw new Error("下拉里没有表达式类型「" + label + "」：词表变了本门要跟进");
+  fireEvent.click(opt);
+}
+
 /** 受控包装：真实调用点（PropsPanel / RequestEditor）都是外层 state 驱动。 */
 function Harness({ initial, prefix = "x", ro = false, sink }: {
   initial: ExtractorRow[]; prefix?: string; ro?: boolean; sink?: (rows: ExtractorRow[]) => void;
@@ -88,6 +99,55 @@ describe("cleanExtractors / emptyExtractorRow：提交前的清洗口径", () =>
   it("正对照：全空数组清洗后仍是空数组（不许凭空调出一行）", () => {
     expect(cleanExtractors([])).toEqual([]);
     expect(cleanExtractors([{ var: "" }])).toEqual([]);
+  });
+});
+
+describe("D540 表达式类型：默认 JSONPath，选别的才写 expr_type", () => {
+  it("选正则 → 行上多 expr_type=regex、占位符换成正则样例；选回 JSONPath 把键删掉", () => {
+    let last: ExtractorRow[] = [];
+    render(<Harness initial={[{ var: "tk", from: "last_response", expr: "$.a" }]}
+      prefix="e" sink={(r) => { last = r; }} />);
+    expect(screen.getByTestId("e-expr-type-0").textContent).toContain("JSONPath");
+    pickExprType("e-expr-type-0", "正则");
+    expect(last).toEqual([{ var: "tk", from: "last_response", expr: "$.a", expr_type: "regex" }]);
+    expect(screen.queryByPlaceholderText("JSONPath，如 $.data.id")).toBeNull();
+    expect(screen.getByPlaceholderText("正则，如 token=(\\w+)")).not.toBeNull();
+    pickExprType("e-expr-type-0", "JSONPath");
+    expect(last).toEqual([{ var: "tk", from: "last_response", expr: "$.a" }]);
+    expect(Object.keys(last[0]).sort()).toEqual(["expr", "from", "var"]);
+  });
+
+  it("响应头来源不画表达式类型选择；切回响应体时按旧数据默认 JSONPath 显示", () => {
+    render(<Harness initial={[{ var: "h", from: "header", expr: "X-T" }]} />);
+    expect(screen.queryByTestId("x-expr-type-0")).toBeNull();
+    pickFrom("x-from-0", "响应体（JSONPath）");
+    expect(screen.getByTestId("x-expr-type-0").textContent).toContain("JSONPath");
+  });
+
+  it("cleanExtractors 保留非默认 expr_type；jsonpath/header/status 不写这个键（老行逐字同形）", () => {
+    expect(cleanExtractors([
+      { var: "a", expr: "token=(\\w+)", expr_type: "regex" },
+      { var: "b", expr: "$.x", expr_type: "jsonpath" },
+      { var: "c", expr: "//id", expr_type: "xpath" },
+      { var: "d", from: "header", expr: "X-T", expr_type: "regex" },
+    ])).toEqual([
+      { var: "a", from: "last_response", expr: "token=(\\w+)", expr_type: "regex" },
+      { var: "b", from: "last_response", expr: "$.x" },
+      { var: "c", from: "last_response", expr: "//id", expr_type: "xpath" },
+      { var: "d", from: "header", expr: "X-T" },
+    ]);
+  });
+
+  it("只读门管住表达式类型选择（disabled）", () => {
+    render(<Harness initial={[{ var: "tk", from: "last_response", expr: "$.a", expr_type: "regex" }]} ro />);
+    const sel = screen.getByTestId("x-expr-type-0").closest(".ant-select")!;
+    expect(sel.className).toContain("ant-select-disabled");
+  });
+
+  it("老数据有 expr_type 时显示对应类型（regex 的老行不回显成 JSONPath）", () => {
+    render(<Harness initial={[{ var: "tk", expr: "token=(\\w+)", expr_type: "regex" }]} />);
+    expect(screen.getByTestId("x-expr-type-0").textContent).toContain("正则");
+    expect(screen.getByPlaceholderText("正则，如 token=(\\w+)")).not.toBeNull();
   });
 });
 
