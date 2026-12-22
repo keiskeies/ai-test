@@ -1487,7 +1487,7 @@ describe("最近结果状态点（scene-run-dot）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(1);
     const th = Array.from(rowsEl().ownerDocument.querySelectorAll<HTMLElement>("thead th"))
-      .find((n) => (n.textContent ?? "").includes("最近结果"));
+      .find((n) => (n.textContent ?? "").includes("执行结果"));
     expect(th).toBeDefined();
     const head = th as HTMLElement;
     // antd Tooltip 的 hover 处理器挂在它包住的那个 span 上（不是 th），只 hover th 弹不出来
@@ -2406,23 +2406,24 @@ describe("D214 场景列表高级搜索 / 列设置", () => {
     });
   });
 
-  it("列设置勾掉「优先级」只藏那一列（其余表头原样）", async () => {
+  it("列设置勾掉「用例等级」只藏那一列（其余表头原样）", async () => {
     localStorage.clear();
     mockD214();
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(1);
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    // 2026-12-03：优先级默认进「更多列」，首屏 7 列。
-    expect(thead()).not.toContain("优先级");
+    // 2026-12-23 对齐 MS 表头：用例等级默认进「更多列」；默认可见 = 场景名称/责任人/执行结果/通过率 + 操作。
+    expect(thead()).not.toContain("用例等级");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "ID", "版本", "创建人", "运行环境", "通过率", "优先级", "标签", "模块", "最近结果", "步骤数", "定时", "负责人", "更新时间", "创建时间"]);
-    fireEvent.click(boxes[labels.indexOf("优先级")]);
-    await waitFor(() => expect(thead()).toContain("优先级"));
-    fireEvent.click(boxes[labels.indexOf("优先级")]);
-    await waitFor(() => expect(thead()).not.toContain("优先级"));
+    // 顺序与文案逐字对齐 MS 场景列表（ID 在场景名称前）；「模块」是本仓既有列，排最后。
+    expect(labels).toEqual(["ID", "场景名称", "用例等级", "状态", "标签", "版本", "创建人", "责任人", "运行环境", "更新时间", "步骤数", "执行结果", "通过率", "创建时间", "定时任务", "模块"]);
+    fireEvent.click(boxes[labels.indexOf("用例等级")]);
+    await waitFor(() => expect(thead()).toContain("用例等级"));
+    fireEvent.click(boxes[labels.indexOf("用例等级")]);
+    await waitFor(() => expect(thead()).not.toContain("用例等级"));
     expect(thead()).toContain("通过率");
   });
 });

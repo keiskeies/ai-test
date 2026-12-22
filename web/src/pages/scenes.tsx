@@ -117,24 +117,27 @@ const RUN_DOT: Record<string, { color: string; label: string }> = {
 };
 
 // D214：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
-// 表头不动」的假把手——scenes.test.tsx 的列设置用例钉这一环）。回收站专属的
-// 「删除人/删除时间」是视图态列、操作列带恢复/彻底删除入口——都不进面板。
+// 表头不动」的假把手——scenes.test.tsx 的列设置用例钉这一环）。顺序 / 文案对齐 MS 场景列表：
+// ID 在场景名称前；「用例等级」「状态」「责任人」「执行结果」「定时任务」是 MS 的表头叫法。
+// 回收站专属的「删除人/删除时间」是视图态列、操作列带恢复/彻底删除入口——都不进面板。
+// 「模块」是 MS 列清单之外的既有本仓列（树过滤要用）：保留、默认隐藏、排最后。
 const SCENARIO_COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "名称" },
   { key: "id", label: "ID", defaultHidden: true },
-  { key: "version", label: "版本" },
-  { key: "creator", label: "创建人", defaultHidden: true },
-  { key: "env", label: "运行环境", defaultHidden: true },
-  { key: "pass", label: "通过率" },
-  { key: "prio", label: "优先级", defaultHidden: true },
+  { key: "name", label: "场景名称" },
+  { key: "prio", label: "用例等级", defaultHidden: true },
+  { key: "state", label: "状态", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
-  { key: "mod", label: "模块", defaultHidden: true },
-  { key: "run", label: "最近结果" },
+  { key: "version", label: "版本", defaultHidden: true },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "owner", label: "责任人" },
+  { key: "env", label: "运行环境", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
   { key: "steps", label: "步骤数", defaultHidden: true },
-  { key: "cron", label: "定时", defaultHidden: true },
-  { key: "owner", label: "负责人" },
-  { key: "upd", label: "更新时间" },
+  { key: "run", label: "执行结果" },
+  { key: "pass", label: "通过率" },
   { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "cron", label: "定时任务", defaultHidden: true },
+  { key: "mod", label: "模块", defaultHidden: true },
 ];
 
 // flatten / ownModuleIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
@@ -1583,7 +1586,12 @@ function ScenesWorkbench() {
                 ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
-            { key: "name", title: "名称", dataIndex: "name", width: 300, fixed: "left", render: (v: string, r) => (
+            // 列序对齐 MS：ID 是首列（机器标识，短显 + 全文 tooltip）；默认收起，勾列设置可见。
+            // 下方「场景名称」仍是 fixed:left 的滚动钉住列（ID 默认隐藏时它就是首列）。
+            { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_, r) => (
+              <Tooltip title={r.id}><Typography.Text className="tp-text-sm" type="secondary"
+                data-testid={"scene-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text></Tooltip>) },
+            { key: "name", title: "场景名称", dataIndex: "name", width: 300, fixed: "left", render: (v: string, r) => (
               <Space size={4}>
                 <CellMain title={v} sub={`${r.step_count} 步`}
                   main={<span data-testid="scene-row-name">{v}</span>} />
@@ -1599,20 +1607,91 @@ function ScenesWorkbench() {
                       style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
                 )}
               </Space>) },
-            // D292：MS 场景列表补列。ID 是机器标识，短显 + 全文 tooltip；版本是乐观锁计数；
-            // 通过率无终态画「—」（0% 是结论，不是没结论）。
-            { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_, r) => (
-              <Tooltip title={r.id}><Typography.Text className="tp-text-sm" type="secondary"
-                data-testid={"scene-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text></Tooltip>) },
-            { title: "版本", key: "version", width: 64, render: (_, r) => (
-              <Tag data-testid={"scene-version-" + r.id}>v{r.version}</Tag>) },
+            // 对位 MS「用例等级」：共享 assetPriorityColumn 的 title 写死「优先级」且没有 title 入参
+            // （NEEDS SHARED：共享件把 title 参数化）。这里本地 spread 只覆盖文字，渲染/配色/testid
+            // 仍走共享件，不改数据口径。
+            { ...assetPriorityColumn<Row>({ key: "prio", defaultHidden: true, testId: (r) => "scene-prio-" + r.priority }), title: "用例等级" },
+            // 对齐 MS「状态」列：本仓 Scenario.status 只有两个真值 normal=正常 / recycled=回收站；
+            // MS 的 Prepare/Underway/Finished 是它的流程轴，本仓 ScenarioOut 没有该字段——不编中文字，原码兜底。
+            // 宽度 96 与「标签」列同档（两字 Tag + 内边距即可放下）。默认收起。
+            { title: "状态", key: "state", width: 96, defaultHidden: true, render: (_, r) => {
+              const label = r.status === "normal" ? "正常" : r.status === "recycled" ? "回收站" : r.status;
+              return <Tag data-testid={"scene-state-" + r.id}>{label}</Tag>;
+            } },
+            // D284：标签列最多画两枚 + 「+N」（Tooltip 给全量）；空画「—」不画空 Tag。
+            { title: "标签", key: "tags", width: 150, defaultHidden: true, render: (_, r) => {
+              const ts = r.tags ?? [];
+              if (!ts.length) return (
+                <Typography.Text type="secondary" data-testid={"scene-tags-" + r.id}>—</Typography.Text>
+              );
+              return (
+                <Space size={4} data-testid={"scene-tags-" + r.id} wrap={false}>
+                  {ts.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+                  {ts.length > 2 && (
+                    <Tooltip title={ts.slice(2).join("、")}>
+                      <Tag>+{ts.length - 2}</Tag>
+                    </Tooltip>
+                  )}
+                </Space>
+              );
+            } },
+            // 对齐 MS「版本」：显示版本名 version_name（后端列表批量回填），不是乐观锁计数
+            // r.version（那是并发锁，不该当版本号给人看）。没挂版本 → —。默认收起（首屏 ≤8 列）。
+            { title: "版本", key: "version", width: 64, defaultHidden: true, render: (_, r) => (
+              r.version_name ? <Tag data-testid={"scene-version-" + r.id}>{r.version_name}</Tag>
+                : <Typography.Text className="tp-text-sm" type="secondary" data-testid={"scene-version-" + r.id}>—</Typography.Text>) },
             { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-creator-" + r.id}>{r.created_by_name ?? "—"}</span>) },
+            ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
+              <span>{ownerLabel(r.owner_id, members)}</span>) }]),
             { title: "运行环境", key: "env", width: 110, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-env-" + r.id}>{r.env_name ?? "—"}</span>) },
+            // 画法换到 ui/assetColumns（D8）；宽度 132 与 testid 都按原样传进去。
+            // 对齐 MS 首屏：不再显式 defaultHidden:false，走共享件默认收起（1440 零溢出的前提；
+            // NEEDS SHARED：ui/assetColumns.tsx 注释「场景页 upd 唯一可见」已过时）。
+            // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）——
+            // 换算现在只在 assetTimeCell 一处，这类事故没有第二个副本可错。
+            ...(narrowCols ? [] : [assetUpdatedColumn<Row>({
+              get: (r) => r.updated_at, width: 132, testId: "scene-updated",
+            })]),
+            { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, defaultHidden: true, render: (v: number) => (
+              <span data-testid="scene-steps">{v}</span>) },
+            { title: (
+              // 这列读的是场景行上的冗余列，它只在终态回写（orchestration.py:268 的 TERMINAL 门），
+              // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「执行结果」
+              // 时读的人会拿它当实时状态（D178 裁 ①：口径改准，不开 start 侧回写）。
+              <Tooltip title="最近一次真执行的终态（不含调试，也不反映正在跑的那次）">执行结果</Tooltip>
+            ), key: "run", width: 96, render: (_, r) => <RunDot status={r.last_run_status} /> },
             { title: "通过率", key: "pass", width: 88, render: (_, r) => (
               <span data-testid={"scene-pass-" + r.id}>
                 {r.pass_rate == null ? "—" : ratePct(r.pass_rate)}</span>) },
+            // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
+            { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_, r) => (
+              <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
+                {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) },
+            { title: (
+              <Tooltip title="该场景启用中的第一条定时任务 cron；有任务但全部停用显示「已暂停」，从未配置显示「—」">定时任务</Tooltip>
+            ), key: "cron", width: 96, defaultHidden: true, render: (_, r) => {
+              // 0133：列表定时真相由后端 ScenarioOut 一次补齐（schedule_cron/schedule_task_count）。
+              if (r.schedule_cron) {
+                return (
+                  <Tooltip title={r.schedule_cron + ((r.schedule_task_count ?? 1) > 1
+                    ? "（共 " + r.schedule_task_count + " 个任务，显示第一条启用中的）" : "")}>
+                    <Typography.Text className="tp-text-sm" data-testid="scene-cron">
+                      {r.schedule_cron}
+                    </Typography.Text>
+                  </Tooltip>
+                );
+              }
+              if ((r.schedule_task_count ?? 0) > 0) {
+                return <Tag data-testid="scene-cron">已暂停</Tag>;
+              }
+              return <Typography.Text type="secondary" data-testid="scene-cron">—</Typography.Text>;
+            } },
+            { title: "模块", key: "mod", width: 120, defaultHidden: true, render: (_, r) => (
+              r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
+                : <Typography.Text type="secondary">—</Typography.Text>) },
             // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
             // 单元格再按 r.status 逐行兜底。
             // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
@@ -1631,67 +1710,6 @@ function ScenesWorkbench() {
                     {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
                   </Typography.Text>) : <span>—</span>) },
             ] : []),
-            { title: "模块", key: "mod", width: 120, defaultHidden: true, render: (_, r) => (
-              r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
-                : <Typography.Text type="secondary">—</Typography.Text>) },
-            assetPriorityColumn<Row>({ key: "prio", defaultHidden: true, testId: (r) => "scene-prio-" + r.priority }),
-            // D284：标签列最多画两枚 + 「+N」（Tooltip 给全量）；空画「—」不画空 Tag。
-            { title: "标签", key: "tags", width: 150, defaultHidden: true, render: (_, r) => {
-              const ts = r.tags ?? [];
-              if (!ts.length) return (
-                <Typography.Text type="secondary" data-testid={"scene-tags-" + r.id}>—</Typography.Text>
-              );
-              return (
-                <Space size={4} data-testid={"scene-tags-" + r.id} wrap={false}>
-                  {ts.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
-                  {ts.length > 2 && (
-                    <Tooltip title={ts.slice(2).join("、")}>
-                      <Tag>+{ts.length - 2}</Tag>
-                    </Tooltip>
-                  )}
-                </Space>
-              );
-            } },
-            { title: (
-              // 这列读的是场景行上的冗余列，它只在终态回写（orchestration.py:268 的 TERMINAL 门），
-              // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「最近结果」
-              // 时读的人会拿它当实时状态（D178 裁 ①：口径改准，不开 start 侧回写）。
-              <Tooltip title="最近一次真执行的终态（不含调试，也不反映正在跑的那次）">最近结果</Tooltip>
-            ), key: "run", width: 96, render: (_, r) => <RunDot status={r.last_run_status} /> },
-            { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, defaultHidden: true, render: (v: number) => (
-              <span data-testid="scene-steps">{v}</span>) },
-            { title: (
-              <Tooltip title="该场景启用中的第一条定时任务 cron；有任务但全部停用显示「已暂停」，从未配置显示「—」">定时</Tooltip>
-            ), key: "cron", width: 96, defaultHidden: true, render: (_, r) => {
-              // 0133：列表定时真相由后端 ScenarioOut 一次补齐（schedule_cron/schedule_task_count）。
-              if (r.schedule_cron) {
-                return (
-                  <Tooltip title={r.schedule_cron + ((r.schedule_task_count ?? 1) > 1
-                    ? "（共 " + r.schedule_task_count + " 个任务，显示第一条启用中的）" : "")}>
-                    <Typography.Text className="tp-text-sm" data-testid="scene-cron">
-                      {r.schedule_cron}
-                    </Typography.Text>
-                  </Tooltip>
-                );
-              }
-              if ((r.schedule_task_count ?? 0) > 0) {
-                return <Tag data-testid="scene-cron">已暂停</Tag>;
-              }
-              return <Typography.Text type="secondary" data-testid="scene-cron">—</Typography.Text>;
-            } },
-            ...(narrowCols ? [] : [{ title: "负责人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
-              <span>{ownerLabel(r.owner_id, members)}</span>) }]),
-            // 画法换到 ui/assetColumns（D8）；宽度 132 与 testid 都按原样传进去。
-            // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）——
-            // 换算现在只在 assetTimeCell 一处，这类事故没有第二个副本可错。
-            ...(narrowCols ? [] : [assetUpdatedColumn<Row>({
-              get: (r) => r.updated_at, width: 132, defaultHidden: false, testId: "scene-updated",
-            })]),
-            // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
-            { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_, r) => (
-              <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
-                {fmtTime(r.created_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
             // 操作列对位 MeterSphere 场景列表（ApiScenarioList.vue operator-width="200"）：
             //   正常行 = opt-before 执行圆形（el-icon-video-play 蓝，PROJECT_API_SCENARIO:READ+RUN）
             //           + unTrashOperators 编辑/复制/删除圆形 + opt-behind（ScenarioExtendBtns，⋯）；
