@@ -158,7 +158,7 @@ function ApiHomeBody() {
       {data && (
         <>
           {/* ── counts：数字与列表默认视图同源；口径（*_note）逐格上屏，不藏 tooltip（D10）── */}
-          <Card size="small" title="数量总览" data-testid="apihome-counts" style={{ marginBottom: 12 }}
+          <Card size="small" title="接口数量统计" data-testid="apihome-counts" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               与各自列表页默认视图同源（口径见下）
             </Typography.Text>}>
@@ -208,7 +208,7 @@ function ApiHomeBody() {
           </Card>
 
           {/* ── P1-10 仪表盘：覆盖率 / 完成率（分母为 0 或缺权限位一律画「—」，不画 0%）── */}
-          <Card size="small" title="覆盖率与完成率" data-testid="apihome-dashboard" style={{ marginBottom: 12 }}
+          <Card size="small" title="接口覆盖率与完成率" data-testid="apihome-dashboard" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               {versionId ? "按所选版本口径" : "全部版本口径"}
             </Typography.Text>}>
@@ -253,19 +253,23 @@ function ApiHomeBody() {
             </Card>
           ) : (
             <>
-              <Card size="small" title="用例与场景执行统计" data-testid="apihome-deep-stats"
-                style={{ marginBottom: 12 }}>
-                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+              {/* D723：MS 把「接口用例」与「场景用例」分成两张卡，各自给「数量统计」标题。 */}
+              <div data-testid="apihome-deep-stats">
+                <Card size="small" title="接口用例数量统计" data-testid="apihome-deep-case-stats"
+                  style={{ marginBottom: 12 }}>
                   <EntityStatsBlock prefix="apihome-case" label="接口用例"
                     s={data.deep.case_stats}
                     to={versionId ? undefined : homeDrillHref("api_case")} />
+                </Card>
+                <Card size="small" title="场景用例数量统计" data-testid="apihome-deep-scenario-stats"
+                  style={{ marginBottom: 12 }}>
                   <EntityStatsBlock prefix="apihome-scenario" label="场景"
                     s={data.deep.scenario_stats}
                     to={versionId ? undefined : homeDrillHref("scenario")} />
-                </Space>
-              </Card>
+                </Card>
+              </div>
 
-              <Card size="small" title="场景定时任务统计" data-testid="apihome-deep-schedule"
+              <Card size="small" title="场景定时任务数量统计" data-testid="apihome-deep-schedule"
                 style={{ marginBottom: 12 }}>
                 {(() => {
                   const s = data.deep.scenario_schedule;
@@ -385,7 +389,7 @@ function ApiHomeBody() {
           )}
 
           {/* ── recent：窗口内更新的接口定义（更新时间降序是这一格的专属尺，见后端注释）── */}
-          <Card size="small" title="最近更新" data-testid="apihome-recent" style={{ marginBottom: 12 }}
+          <Card size="small" title="过去7天有更新的接口" data-testid="apihome-recent" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               近 {data.recent.days} 天内有更新、且与你可见的接口定义
             </Typography.Text>}>
@@ -407,13 +411,31 @@ function ApiHomeBody() {
                   <Table data-testid="apihome-recent-table" size="small" rowKey={(r) => r.id}
                     pagination={false} dataSource={data.recent.items}
                     columns={[
-                      { title: "名称", dataIndex: "name", key: "n" },
-                      { title: "方法", dataIndex: "method", key: "m", width: 90,
-                        render: (m: string) => <Tag>{m}</Tag> },
-                      { title: "路径", dataIndex: "path", key: "p", className: "tp-mono" },
+                      // D723：MS「过去7天有更新的接口」7 列（ID/名称/状态/路径/更新时间/关联CASE/关联场景）。
+                      // HomeRecentItem 只有 kind/id/name/method/path/updated_at：状态、关联 CASE、
+                      // 关联场景三个字段后端未回 → 占位「—」并在表格下方写明，不猜关联。
+                      { title: "ID", dataIndex: "id", key: "id", width: 90,
+                        ellipsis: true,
+                        render: (v: string) => <span className="tp-mono" title={v}>{v}</span> },
+                      { title: "名称", dataIndex: "name", key: "n", width: 200 },
+                      { title: "状态", key: "st", width: 70,
+                        render: (_: unknown, r: { id: string }) => (
+                          <span data-testid={"apihome-recent-status-" + r.id}>—</span>) },
+                      { title: "路径", dataIndex: "path", key: "p", width: 220, className: "tp-mono",
+                        ellipsis: true },
                       { title: "更新时间", dataIndex: "updated_at", key: "u", width: 170,
                         render: (v: string | null) => fmtTime(v) ?? "—" },
+                      { title: "关联CASE", key: "case", width: 90,
+                        render: (_: unknown, r: { id: string }) => (
+                          <span data-testid={"apihome-recent-case-" + r.id}>—</span>) },
+                      { title: "关联场景", key: "scene", width: 90,
+                        render: (_: unknown, r: { id: string }) => (
+                          <span data-testid={"apihome-recent-scene-" + r.id}>—</span>) },
                     ]} />
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-recent-placeholder-note"
+                    style={{ display: "block" }}>
+                    状态 / 关联CASE / 关联场景：当前 /api-home 的 recent 段未返回这三个字段，占位「—」，不猜。
+                  </Typography.Text>
                   {/* total 全量、items 裁到 50（后端 _RECENT_LIMIT）——裁切必须说出口，榜外不是 0。 */}
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-recent-total">
                     共 {data.recent.total} 条
@@ -471,14 +493,14 @@ function ApiHomeBody() {
           {!data.schedules ? (
             /* 老响应 / 老缓存里没有这一段：**画「没取到」，不崩整页**。见 api/apiHome.ts 的
                schedules 注释 —— 一张新卡片打崩整页，比少一张卡糟得多。 */
-            <Card size="small" title="定时任务" data-testid="apihome-schedules">
+            <Card size="small" title="运行中的定时任务" data-testid="apihome-schedules">
               <Typography.Text type="secondary" className="tp-text-sm"
                 data-testid="apihome-schedules-missing">
                 这一段没有取到
               </Typography.Text>
             </Card>
           ) : (
-          <Card size="small" title="定时任务" data-testid="apihome-schedules"
+          <Card size="small" title="运行中的定时任务" data-testid="apihome-schedules"
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               {/* 「已启用」不是「运行中」：Beat 每轮读 enabled 行现算 crontab，
                   行本身没有 running 态。把配置态说成运行态是撒谎。 */}
@@ -507,15 +529,32 @@ function ApiHomeBody() {
                   <Table<HomeScheduleItem>
                     size="small" rowKey="id" pagination={false}
                     columns={[
-                      { title: "名称", dataIndex: "name", key: "n" },
+                      // D723：MS「运行中的定时任务」7 列（ID/名称/任务类型/运行规则/任务状态/
+                      // 下次执行时间/创建人）。HomeScheduleItem 只有 id/name/subject_type/cron/
+                      // enabled/last_run：下次执行时间、创建人后端未回 → 占位「—」并写明，不猜。
+                      { title: "ID", dataIndex: "id", key: "id", width: 100, ellipsis: true,
+                        render: (v: string) => <span className="tp-mono" title={v}>{v}</span> },
+                      { title: "名称", dataIndex: "name", key: "n", width: 200, ellipsis: true },
                       // 主体类型走词表，不在页面里另写一份中文（shared/subjectVocab）。
-                      { title: "主体", dataIndex: "subject_type", key: "t",
+                      { title: "任务类型", dataIndex: "subject_type", key: "t", width: 120,
                         render: (v: string) => scheduleSubjectLabel(v) },
-                      { title: "执行计划", dataIndex: "cron", key: "c",
+                      { title: "运行规则", dataIndex: "cron", key: "c", width: 130,
                         render: (v: string) => <code>{v}</code> },
+                      { title: "任务状态", dataIndex: "enabled", key: "en", width: 100,
+                        render: (v: number) => (v ? "已启用" : "已停用") },
+                      { title: "下次执行时间", key: "next", width: 110,
+                        render: (_: unknown, r: HomeScheduleItem) => (
+                          <span data-testid={"apihome-sched-next-" + r.id}>—</span>) },
+                      { title: "创建人", key: "creator", width: 90,
+                        render: (_: unknown, r: HomeScheduleItem) => (
+                          <span data-testid={"apihome-sched-creator-" + r.id}>—</span>) },
                     ]}
                     dataSource={s.items}
                   />
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-schedules-placeholder-note"
+                    style={{ display: "block" }}>
+                    下次执行时间 / 创建人：当前 /api-home 的 schedules 段未返回这两个字段，占位「—」，不猜。
+                  </Typography.Text>
                   {/* 口径原文照上屏；停用数只在 >0 时说一句，避免 0 个停用也要念一遍。 */}
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="apihome-schedules-note">
                     {s.note}

@@ -105,7 +105,7 @@ function HomeBody() {
       )}
       {!data && !failed && <Spin data-testid="perf-home-loading" />}
 
-      <Card size="small" title="测试概览" data-testid="perf-home-cases" style={{ marginBottom: 16 }}>
+      <Card size="small" title="测试" data-testid="perf-home-cases" style={{ marginBottom: 16 }}>
         {casesDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-cases-degrade">{casesDeg}</Typography.Text>
         ) : data && (
@@ -152,7 +152,7 @@ function HomeBody() {
         )}
       </Card>
 
-      <Card size="small" title="报告概览与执行日历" data-testid="perf-home-reports" style={{ marginBottom: 16 }}>
+      <Card size="small" title="报告" data-testid="perf-home-reports" style={{ marginBottom: 16 }}>
         {reportsDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-reports-degrade">{reportsDeg}</Typography.Text>
         ) : data && (
@@ -199,7 +199,7 @@ function HomeBody() {
         )}
       </Card>
 
-      <Card size="small" title="运行中任务" data-testid="perf-home-running-card" style={{ marginBottom: 16 }}>
+      <Card size="small" title="运行中的任务" data-testid="perf-home-running-card" style={{ marginBottom: 16 }}>
         {runningDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-running-degrade">{runningDeg}</Typography.Text>
         ) : data && (

@@ -298,7 +298,7 @@ function TrackBody() {
 
         {/* ══ D703：MS 首页四卡（等级环图 / 关联环图 / 缺陷状态环图 / 责任人柱状图）══ */}
         <Col xs={24} lg={12}>
-          <Card size="small" title="用例数量按等级" data-testid="tk-prio"
+          <Card size="small" title="用例数量统计" data-testid="tk-prio"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 本仓四档 P0–P3</Typography.Text>}>
             {prioDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-prio-degrade">{prioDeg}</Typography.Text>
@@ -328,11 +328,30 @@ function TrackBody() {
                 )}
               </>
             )}
+            {/* D723：MS 用例数量统计卡上的「评审率 / 评审通过率」。前者直接回显 /track/review-rate
+                （分母＝进入评审的用例行，口径仍在下方评审率卡）；后者本仓没有聚合端点（评审列表只有
+                当前登录人的结论分布，不能当全量分母），画「—」并写明原因，不拿别处的数冒充。 */}
+            {(rrate || rrateDeg) && (
+              <div className="tp-statstrip" data-testid="tk-prio-review-strip" style={{ marginTop: 12 }}>
+                {rrateDeg ? (
+                  <Typography.Text type="secondary" className="tp-text-sm"
+                    data-testid="tk-prio-review-degrade">{rrateDeg}</Typography.Text>
+                ) : rrate && (
+                  <>
+                    <StatBlock size="md" label="评审率" value={rateText(rrate.rate)}
+                      unit={rrate.rate === null ? undefined : "%"} testId="tk-prio-review-rate" />
+                    <StatBlock size="md" label="评审通过率" value="—"
+                      hint="后端无评审通过率聚合，暂无法计算"
+                      testId="tk-prio-review-pass-rate" />
+                  </>
+                )}
+              </div>
+            )}
           </Card>
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card size="small" title="用例关联概览" data-testid="tk-relevance"
+          <Card size="small" title="关联用例数量统计" data-testid="tk-relevance"
             extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
             {relDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
@@ -368,11 +387,19 @@ function TrackBody() {
                 )}
               </>
             ))}
+            {/* D723：MS 关联用例数量统计卡上的「覆盖率」。回显 /track/coverage 的同一点值
+                （分母＝未回收功能用例，口径在同名自动化覆盖率卡），不另算一份。 */}
+            {cov && !covDeg && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-coverage-rate"
+                style={{ display: "block", marginTop: 8 }}>
+                覆盖率 {rateText(cov.rate)}{cov.rate === null ? "" : "%"}（与下方自动化覆盖率同源）
+              </Typography.Text>
+            )}
           </Card>
         </Col>
 
         <Col xs={24} lg={12}>
-          <Card size="small" title="缺陷概览" data-testid="tk-bug"
+          <Card size="small" title="测试计划遗留缺陷统计" data-testid="tk-bug"
             extra={<Typography.Text type="secondary" className="tp-text-sm">未回收 · 项目全域</Typography.Text>}>
             {bugDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-bug-degrade">{bugDeg}</Typography.Text>
@@ -536,7 +563,7 @@ function TrackBody() {
 
         {/* ⑬ 评审列表（我评审的 / 我创建的）：只列当前登录人的评审，行名进 /reviews/:id。 */}
         <Col span={24}>
-          <Card size="small" title="评审列表" data-testid="tk-reviewlist"
+          <Card size="small" title="用例评审" data-testid="tk-reviewlist"
             extra={<Space size={8}>
               <Button size="small" type={revScope === "reviewer" ? "primary" : "default"}
                 data-testid="tk-reviewlist-scope-reviewer"
@@ -558,6 +585,10 @@ function TrackBody() {
                 <Table<TrackReviewItem> size="small" rowKey={(r) => r.id}
                   data-testid="tk-reviewlist-table" pagination={false} dataSource={revItems}
                   columns={[
+                    // D723：MS「用例评审」首列序号＝后端评审单自带的 num（不按页内 index 另编号）。
+                    { title: "序号", dataIndex: "num", key: "num", width: 60,
+                      render: (v: number, r: TrackReviewItem) => (
+                        <span data-testid={"tk-reviewlist-num-" + r.id}>{v}</span>) },
                     { title: "名称", key: "n",
                       render: (_, r) => (
                         <a data-testid={"tk-reviewlist-name-" + r.id}
@@ -670,7 +701,7 @@ function TrackBody() {
         </Col>
 
         <Col span={24}>
-          <Card size="small" title="失败执行次数 TOP" data-testid="tk-ftop"
+          <Card size="small" title="过去7天测试计划失败用例TOP 10" data-testid="tk-ftop"
             extra={<Tag data-testid="tk-ftop-note">历史累计 · 不含 debug</Tag>}>
             {ftopDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-degrade">{ftopDeg}</Typography.Text>
@@ -683,14 +714,36 @@ function TrackBody() {
                   rowKey={(r) => r.subject_type + ":" + r.subject_id}
                   data-testid="tk-ftop-table" pagination={false} dataSource={ftop.items}
                   columns={[
-                    { title: "类型", dataIndex: "subject_type", key: "t", width: 120,
+                    // D723：MS「过去7天测试计划失败用例TOP 10」5 列。排名＝后端已按 (-次数, 类型, id)
+                    // 排好序的当前行序（index+1），不另造名次；后端窗口是历史累计、非过去 7 天，
+                    // 由卡内 note 原样点名，别把「过去7天」误读成数据已经被裁过窗。
+                    { title: "排名", key: "rank", width: 60,
+                      render: (_: unknown, __: TrackFailedTopOut["items"][number], i: number) => i + 1 },
+                    { title: "用例名称", dataIndex: "subject_name", key: "n" },
+                    { title: "用例类型", dataIndex: "subject_type", key: "t", width: 120,
                       render: (t: string) => <Tag>{t}</Tag> },
-                    { title: "对象", dataIndex: "subject_name", key: "n" },
+                    // 后端 TrackFailedTopItem 只有 subject_type/subject_id/subject_name/fail_count，
+                    // 没有所属计划字段，也不做 join 猜；画「—」并在卡底写明，不编。
+                    { title: "所属测试计划", key: "plan", width: 120,
+                      render: (_: unknown, r: TrackFailedTopOut["items"][number]) => (
+                        <span data-testid={"tk-ftop-plan-" + r.subject_id}>—</span>) },
                     { title: "失败次数", dataIndex: "fail_count", key: "c", width: 100 },
                   ]} />
                 <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-total">
                   共 {ftop.subject_total} 个对象失败过 {ftop.exec_total} 次（查询时聚合的历史执行次数，
                   与上方「当前失败态」是两把尺）
+                </Typography.Text>
+                {/* D723 诚实占位：后端 /track/failed-top 只回 subject_type/subject_id/subject_name/
+                    fail_count，无「所属测试计划」字段（run_record 未存 plan，不凭名字猜关联）。 */}
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-plan-note"
+                  style={{ display: "block" }}>
+                  所属测试计划：当前后端聚合未返回该字段，暂无法显示（占位「—」，不猜关联）。
+                </Typography.Text>
+                {/* D723 口径提示：标题对齐 MS「过去7天…」，但本仓 /track/failed-top 是历史累计
+                    全窗聚合，没有 7 天时间窗参数——必须在卡面写明，不能让标题替数据改口径。 */}
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-window-note"
+                  style={{ display: "block" }}>
+                  口径说明：本仓该榜为历史累计（后端未按 7 天窗口裁剪），不是严格的「过去7天」；标题沿用 MS 版式。
                 </Typography.Text>
               </>
             )}
@@ -698,7 +751,7 @@ function TrackBody() {
         </Col>
 
         <Col span={24}>
-          <Card size="small" title="启用中的定时任务" data-testid="tk-schedule"
+          <Card size="small" title="运行中的定时任务" data-testid="tk-schedule"
             extra={<Space size={8}>
               <Typography.Text type="secondary" className="tp-text-sm">本仓无「运行中」瞬时态 · 列表为启用中 + 最近回执</Typography.Text>
               <Button size="small" type="link" data-testid="tk-schedule-drill"
@@ -714,14 +767,21 @@ function TrackBody() {
                 <Table<TrackSchedulesOut["items"][number]> size="small" rowKey={(r) => r.id}
                   data-testid="tk-schedule-table" pagination={false} dataSource={sch.items}
                   columns={[
+                    // D723：MS「运行中的定时任务」7 列 + 条件操作列（有 schedule:task:update 才出）。
+                    // 序号按后端已定的 updated_at 倒序行序编号（index+1，不另排序）；「任务类型」
+                    // 沿用原「对象」列的内容（subject_type + subject_id 前 8 位，锚点不变，仍能
+                    // 认到具体对象）；「运行规则」＝cron 原文；「任务状态」＝最近回执三态。
+                    { title: "序号", key: "rank", width: 60,
+                      render: (_: unknown, __: TrackSchedulesOut["items"][number], i: number) => i + 1 },
                     { title: "名称", dataIndex: "name", key: "n" },
-                    { title: "对象", key: "s", width: 110,
+                    { title: "任务类型", key: "s", width: 110,
                       render: (_, r) => (
                         <span data-testid={"tk-schedule-subject-" + r.id}>
                           {r.subject_type + (r.subject_id ? " · " + r.subject_id.slice(0, 8) : "")}
                         </span>) },
-                    { title: "Cron", dataIndex: "cron", key: "c", width: 120 },
-                    { title: "最近触发", key: "f", width: 200,
+                    { title: "运行规则", dataIndex: "cron", key: "c", width: 120,
+                      render: (v: string) => <code>{v}</code> },
+                    { title: "任务状态", key: "f", width: 200,
                       // 回执三态如实画：null＝从没触发过（不代表失败），true/false＝最近一次成败
                       render: (_, r) => r.last_ok === null
                         ? <Tag data-testid={"tk-schedule-ok-" + r.id}>从没触发</Tag>
@@ -729,6 +789,13 @@ function TrackBody() {
                             {r.last_ok ? "成" : "败"}{r.last_fired_at ? " · " + r.last_fired_at : ""}
                             {r.consecutive_failures > 0 ? ` · 连败 ${r.consecutive_failures}` : ""}
                           </Tag> },
+                    // D723 诚实占位：TrackScheduleItem 只有 id/name/subject_type/subject_id/cron/
+                    // last_fired_at/last_ok/consecutive_failures，没有 next_run 与 creator；
+                    // schedule 表也没有下回触发时刻的快照，画「—」不猜。
+                    { title: "下次执行时间", key: "next", width: 110,
+                      render: (_, r) => <span data-testid={"tk-schedule-next-" + r.id}>—</span> },
+                    { title: "创建人", key: "creator", width: 80,
+                      render: (_, r) => <span data-testid={"tk-schedule-creator-" + r.id}>—</span> },
                     ...(canCloseTask ? [{ title: "操作", key: "ops", width: 88,
                       render: (_: unknown, r: TrackSchedulesOut["items"][number]) => (
                         <Button size="small" danger loading={closingId === r.id}
@@ -738,6 +805,11 @@ function TrackBody() {
                   ]} />
                 <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-total">
                   启用中 {sch.enabled_total} 个（榜上列最近更新的 {sch.items.length} 个）
+                </Typography.Text>
+                {/* D723 诚实占位说明：MS 的「下次执行时间 / 创建人」本仓 schedule 表没有该列。 */}
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-placeholder-note"
+                  style={{ display: "block" }}>
+                  下次执行时间 / 创建人：当前后端未返回这两个字段，占位「—」，不猜。
                 </Typography.Text>
               </>
             )}
