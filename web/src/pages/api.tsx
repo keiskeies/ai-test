@@ -95,19 +95,22 @@ const API_COL_CHOICES: ColumnChoice[] = [
   { key: "badge", label: "最近结果" },
 ];
 
-/** 默认视图不给的 11 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
- *  账：可见 6 数据列 = 接口名称 220 + 请求类型 80 + 接口状态 88 + 责任人 96 + 路径 120
+/** 默认视图不给的 12 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
+ *  账：可见 5 数据列 = 接口名称 220 + 请求类型 80 + 接口状态 88 + 责任人 96
  *  + 最近结果 104 + 操作 200（MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚
- *  28px 圆形图标 + ⋯）+ 选择列 32 = 940，1680 窗口下容器实测 1124（见契约门的
- *  CONTAINER_1680）。
+ *  28px 圆形图标 + ⋯）+ 选择列 88（SELECT_COL_WIDTH_SCOPE：全套范围箭头占的实测宽）
+ *  = 876，1440 窗口下容器实测 884 装得下；1680 下容器实测 1124，余量全给接口名称。
  *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。
  *  2026-12-19 对齐 MS 列集是**换轴不是加列**：路径进（独立列，MS 同款排在责任人之后）、
- *  版本出，th 仍是 8。版本被换下去后仍在列设置里，勾一下回来。
+ *  版本出；2026-12-22 三档真浏览器实测 1440 差 56px / 1280 差 16px（账里选择列还按 32
+ *  记，实际 88），于是路径也进默认收起集（列设置仍可勾回）、选择列按 88 记账——
+ *  默认 th 变 7 格（5 数据列 + 勾选 + 操作）。
  *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
  *  api.columns.contract.test.ts 钉着这一条。 */
-const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id", "version"];
-/** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽（32 = 16 内边距 ×2）。 */
-const API_SELECT_WIDTH = 32;
+const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id", "version", "path"];
+/** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽。用 SELECT_COL_WIDTH_SCOPE
+ *  （88）而不是 72：本页 columnWidth={SELECT_COL_WIDTH_SCOPE}，表头「全选范围」箭头多占 16px。 */
+const API_SELECT_WIDTH = 88;
 /** 「接口名称」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
  *  但再窄连「接口名称 + 关注星」都要折行——220 沿用 2026-12-02 实测的底（当年含 path 副行；
  *  如今路径独立成列仍按这笔底记账），也是表宽的组成部分。 */
@@ -1532,10 +1535,10 @@ function ApiWorkbench() {
     </Card>
   );
 
-  // 默认视图的列集：6 数据列 = 708px（接口名称列吃满余量），1680 窗口下容器实测 1124，不横滚。
-  // 全开 18 列（含操作列）是 2146px，横滚 1022px 才够得着「操作」——详情/回收站全在屏外。
   // 收窄单列不是解法：每个宽度都顶到实测下限（120=102+16、158=回收站两钮、104=84+16），
-  // 再压就折行截字；能收的只有列集。被藏的 11 列在列设置里都在，勾一下回来。
+  // 再压就折行截字；能收的只有列集。被藏的 12 列在列设置里都在，勾一下回来。
+  // D707 换轴：默认 5 数据列 588 + 选择列 88 + 操作 200 = 876，1440 容器实测 884 装得下；
+  // 1680 容器实测 1124，余量全给接口名称。全开 18 列（含操作列）2202px，1124 下横滚 1078。
   // colPref 为 null = 用户从没设过 → 用默认集（正是 loadColumnPrefs 注释里「读不到 →
   // 用列的默认显隐」那句话）；用户勾过的偏好原样生效，不再掺默认值。
   const effColPref: ColumnPref = colPref ?? { hidden: API_DEFAULT_HIDDEN };
@@ -1555,7 +1558,7 @@ function ApiWorkbench() {
             <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
               data-testid={"api-version-" + r.id}>{r.version_name || "—"}</Typography.Text>) },
         // 「接口名称」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
-        // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 32 + 220）。
+        // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 88 + 220）。
         // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。
         { key: "name", title: "接口名称", dataIndex: "name", render: (v: string, r) => (
           // 单行单元格：路径已独立成列（MS 同款排法），CellMain 不带 sub。交互件（详情链接、
@@ -1975,9 +1978,9 @@ function ApiWorkbench() {
                     onClick={() => openEditor("new")}>新建接口</Button>
                 ) : undefined} />
           ) }}
-          // 表宽由可见列现算（columnsScrollX）：默认视图 6 数据列 708，1680 窗口下容器实测
-          // 1124~1150（有没有竖滚条差 26px），装得下（2026-12-02 实测 scrollWidth 1150 =
-          // clientWidth 1150，一条横滚条都没有）。以前写死的 1800 是 15 列全开的下限，
+          // 表宽由可见列现算（columnsScrollX）：D707 默认视图 876（5 数据列 588 + 选择列 88
+          // + 操作 200），1440 容器实测 884、1680 实测 1124，三档都不横滚（真浏览器量过）。
+          // 以前写死的 1800 是旧列全开的下限，
           // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
           // 不缩——多出来的全灌进「接口名称」列（实测撑到 916），所以这里必须是算出来的那个值。
           // fixed：auto 布局会把超出 table 宽的部分按比例摊给每一列，实测 1680 视口下 8 列各涨

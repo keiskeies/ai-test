@@ -63,8 +63,9 @@ function daysAgoIso(days: number): string {
   return d.toISOString().replace("Z", "").replace(/:\d{2}\.\d{3}$/, "");
 }
 
-// 首屏可见列含操作列 ≤ 8（交互规范 §7）：默认 7 根数据列 + 操作列。
-// 「耗时」默认收起（§7 同源裁定：通过率环已把「这次跑得怎么样」说完，毫秒数是第二眼）。
+// 首屏可见列含操作列 ≤ 8（交互规范 §7）：D707 三档真浏览器实测后默认 6 根数据列 + 勾选 + 操作。
+// 「耗时」默认收起（§7 同源裁定：通过率环已把「这次跑得怎么样」说完，毫秒数是第二眼）；
+// D707 起「环境」也默认收起：默认可见 9 列在 1680 就破 ≤8，1280 还横向溢 82px。
 // F-7 接线：这七列的列名与顺序由 `ui/reportColumns.tsx` 给（名称/触发方式/结果/通过率/耗时/
 // 开始时间）—— 触发方式与结果的相对次序因此与今天对调（模板的 ORDER 才是四站统一的列序）。
 // 列设置面板的 label 跟着列头改：面板写「用例」而表头写「名称」就是同一张表两套叫法。
@@ -74,7 +75,7 @@ const COL_CHOICES: ColumnChoice[] = [
   { key: "status", label: "结果" },
   { key: "pass", label: "通过率" },
   { key: "elapsed", label: "耗时", defaultHidden: true },
-  { key: "env", label: "环境" },
+  { key: "env", label: "环境", defaultHidden: true },
   { key: "creator", label: "执行人" },
   { key: "time", label: "开始时间" },
 ];
@@ -112,10 +113,10 @@ const EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
 };
 
 /** 名称列柔性地板 220：沿用 perfReports 对同类「名称/链接」单元格的实测口径（PERF_NAME_FLOOR
- *  同源同型内容同一把尺）。**接线后的账**：默认可见定宽列 触发 96 + 结果 104 + 通过率 92
- *  + 环境 104 + 执行人 104 + 开始时间 168 + 操作 150 = 818，+ 勾选列 72 + 地板 220 = 1110
- *  （「耗时」92 默认收起，不计入；勾回时 columnsScrollX 自己加回去）。
- *  未在本视口实测——布局门由业主在真浏览器验收（jsdom 无排版引擎，见 AGENTS.md §6）。 */
+ *  同源同型内容同一把尺）。**D707 实测后的账**：默认可见定宽列 触发 96 + 结果 104 + 通过率 92
+ *  + 执行人 104 + 开始时间 168 + 操作 150 = 714，+ 勾选列 72 + 地板 220 = 1006
+ *  （「耗时」92 与「环境」104 默认收起，不计入；勾回时 columnsScrollX 自己加回去）。
+ *  真浏览器三档实测：1680/1440 首屏 8 列、零溢出，1280 容器 1028 ≥ 1006 零溢出。 */
 const NAME_FLOOR = 220;
 
 /** 制品取字节的三态（reportDetail.tsx 同纪律）：没取到 ≠ 取到了，不许装绿图/碎图标。 */
@@ -762,7 +763,8 @@ function UiReportsWorkbench() {
       // 收它在本页做；与 COL_CHOICES 的 defaultHidden 同一口径，两处必须一起改。
       ...(c.key === "elapsed" ? { defaultHidden: true } : {}),
     })),
-    { title: "环境", dataIndex: "env_name", key: "env", width: 104,
+    // D707：环境也默认收起（默认 9 列 > 8、1280 溢 82）；列设置里仍可勾回。
+    { title: "环境", dataIndex: "env_name", key: "env", width: 104, defaultHidden: true,
       render: (v: string | null) => v ?? "-" },
     { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104,
       render: (v: string | null) => v ?? "-" },

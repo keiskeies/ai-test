@@ -73,8 +73,10 @@ function colWidths(): Record<string, number | null> {
 
 const widths = colWidths();
 
-// 选择列由 rowSelection 生成，不在 columns 里：它的实测宽是 32px，是表宽的组成部分。
-const SELECTION_COL = 32;
+// 选择列由 rowSelection 生成，不在 columns 里：本页 columnWidth={SELECT_COL_WIDTH_SCOPE}（88，
+// 表头「全选范围」箭头比旧 72 的实测值多 16px），是表宽的组成部分。D707 实测 1440 档
+// 原账按 32 记少 56px，正好等于 88 − 32。
+const SELECTION_COL = 88;
 // 「接口」列不吃声明宽，只在下限之上吃盈余；下限值就是它从表宽里预留的那一份。
 const NAME_FLOOR = 220;
 // 1680 窗口下表格容器实测宽（2026-12-02，接口页默认九列：1150 无竖滚、1124 有竖滚）。
@@ -126,7 +128,7 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
     });
   });
 
-  it("两个表宽常量与账本口径一致（32 = 选择列、220 = 接口列下限）", () => {
+  it("两个表宽常量与账本口径一致（88 = 选择列 SCOPE 宽、220 = 接口列下限）", () => {
     const sel = raw.match(/const API_SELECT_WIDTH = (\d+)/)?.[1];
     const floor = raw.match(/const API_NAME_FLOOR = (\d+)/)?.[1];
     expect(sel, "API_SELECT_WIDTH 没了或不是数字").toBe(String(SELECTION_COL));
