@@ -1,4 +1,4 @@
-// D718 项目设置顶部四视图：项目信息 / 项目成员 / 项目环境 / 文件管理 +「更多选项」折叠。
+﻿// D718 项目设置顶部四视图：项目信息 / 项目成员 / 项目环境 / 文件管理 +「更多选项」折叠。
 // 参考 MeterSphere 项目设置顶部的四枚页签。这里是**页内状态切换**，不是四条新路由：
 // 内容全部复用既有实现（成员 = settings.tsx 的八分区左侧页签；环境 = EnvironmentsWorkbench；
 // 文件 = FilesList），所以不碰 app.tsx / navMenu.tsx，旧路由与旧入口照旧可用。
@@ -8,6 +8,7 @@
 // 顶部视图条再挂 role=tab 会当场把那条已有断言打红，也会让读屏把「换视图」听成「换分区」。
 // 视图条就是导航：<nav> + button + aria-current="page"（同 ui/WorkbenchTabs.tsx 的口径）。
 import { useState, type ReactNode } from "react";
+import { DownOutlined, UpOutlined } from "@ant-design/icons";
 import { useAuth } from "../auth/store";
 import { NO_DATA } from "../shared/numfmt";
 import { EnvironmentsWorkbench } from "./environments";
@@ -105,7 +106,7 @@ export function ProjectSettingsShell({ initialTab = "members", members }: {
           aria-controls="project-settings-more-panel" onClick={() => setMoreOpen((v) => !v)}
           style={{ marginLeft: "auto", background: "none", border: "none", cursor: "pointer",
             color: "var(--tp-text-2)", padding: "6px 2px" }}>
-          更多选项 {moreOpen ? "▴" : "▾"}
+          更多选项 {moreOpen ? <UpOutlined /> : <DownOutlined />}
         </button>
       </nav>
       {moreOpen && (
