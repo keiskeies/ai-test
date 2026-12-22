@@ -22,7 +22,7 @@
 //    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个模块下」由侧栏高亮说，这条栏不重复说。
 //  - 溢出策略 = 横向滚动（条尾的「更多」下拉与 ⓘ 说明已按业主 2026-12-10 要求删除——
 //    顶栏里每一格都要有用，两个只解释自己的钮不值这个位置）。不猜"最多几个页签"这种没依据的数字。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CloseOutlined } from "../ui/icons";
@@ -69,6 +69,10 @@ type BarItem = { key: string; path: string; title: string; closable: boolean; te
 export default function ShellTabs() {
   const nav = useNavigate();
   const loc = useLocation();
+  // 顶栏页签的 hover 字色：MS 的横向菜单 hover 只把字色提到 #303133（与选中同色）、
+  // 底色仍是 #fff，没有色块。TestPilot 没有这一层规则时，指针压在页签上毫无反馈，
+  // 「可点 / 当前页」只能靠下划线猜。这里只换字色（text-1 = 选中字色），不填底。
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
   const { tabs } = useShellTabs(); // 活动项按 loc.pathname 现算，不读 store 里的 activeKey
   const meta = usePageMeta((s) => s.meta);
   const pid = useAuth((s) => s.project?.id ?? null);
@@ -145,8 +149,9 @@ export default function ShellTabs() {
 
   return (
     // 这条栏住在顶栏里（业主 2026-12-10「顶部不要面包屑，换成 tab」）：底色与下边线
-    // 归顶栏，栏自己只管「占满剩余宽度 + 内部横向滚动」。选中态用底边 2px 竖线
-    //（与 MeterSphere 同款），不是整块填色。
+    // 归顶栏，栏自己只管「占满剩余宽度 + 内部横向滚动」。选中态用底边 2px 下划线
+    // （MeterSphere 3.2.9 实测：y=37–38 的 2px #783887，宽 48px = 页签整项宽，
+    //  即 padding 0 10px 的外沿；font-size 14、无加粗），不是整块填色。
     // 高度继承顶栏、不外溢：顶栏内层是 56px 的 flex 行，栏里任何一处比它高都会把
     // 整条栏顶到 y=-1（实测关闭按钮因此跑到顶栏上方、点空）。所以这里不写 height:100%，
     // 让 flex 的行高决定；内部用 align-items: stretch 但页签按钮自己不留额外高度。
@@ -179,6 +184,8 @@ export default function ShellTabs() {
               )}
               <button type="button" role="tab" aria-selected={active} data-testid={"shell-tab-" + i}
                 title={t.path || t.title}
+                onMouseEnter={() => setHoverKey(t.key)}
+                onMouseLeave={() => setHoverKey((k) => (k === t.key ? null : k))}
                 onClick={() => {
                   if (!t.path) { usePilot.getState().openWindow(); return; }
                   if (!active) nav(t.path);
@@ -187,7 +194,8 @@ export default function ShellTabs() {
                   display: "inline-flex", alignItems: "center", minWidth: 0, background: "transparent",
                   border: "none", borderBottom: active ? "2px solid var(--tp-primary-600)" : "2px solid transparent",
                   cursor: active ? "default" : "pointer", padding: "0 10px", boxSizing: "border-box",
-                  color: active ? "var(--tp-text-1)" : "var(--tp-text-3)", fontSize: "var(--tp-fs-base)",
+                  color: active || hoverKey === t.key ? "var(--tp-text-1)" : "var(--tp-text-3)",
+                  fontSize: "var(--tp-fs-base)",
                 }}>
                 <span data-testid={t.testid} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
               </button>

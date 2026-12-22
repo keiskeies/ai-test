@@ -805,3 +805,47 @@ describe("G12 多页签栏已挂进壳层内容区", () => {
     expect(screen.getByTestId("shell-tab-0")).not.toBeNull();
   });
 });
+
+// D704：顶部二级页签的下划线视觉对齐 MeterSphere 3.2.9（在线实测，见
+// docs/ms-3.2.9-live-evidence/AUDIT-SHELL.md）。MS 的 is-active 是 `border-bottom:2px solid #783887`
+// 且下划线宽 = 页签整项宽（48px，文字只有 25px）——靠的是 .el-menu-item 的 padding 0 10px；
+// 字色 active #303133 / inactive dimgray，horizontal hover 只把字色提到 #303133、底色仍 #fff。
+// jsdom 没有排版引擎，这里只能钉住行内样式这一份「写的值」；实际像素在真浏览器里量过。
+describe("D704 顶部页签下划线视觉对齐 MS", () => {
+  async function renderTabs() {
+    resetShellTabs();
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    const bar = await screen.findByTestId("shell-tabs");
+    return Array.from(bar.querySelectorAll<HTMLElement>('[role="tab"]'));
+  }
+
+  it("选中项 2px 主色下划线、未选中 2px 透明；左右各 10px 内边距让线跟着整项宽", async () => {
+    const tabs = await renderTabs();
+    expect(tabs.length).toBeGreaterThan(1);
+    const active = tabs.filter((t) => t.getAttribute("aria-selected") === "true");
+    expect(active.length).toBe(1);
+    // 2px 用 --tp-primary-600（浅色 #783887 = MS 实测色），透明占位同宽防切换时整排跳 2px。
+    expect(active[0].style.borderBottom).toBe("2px solid var(--tp-primary-600)");
+    for (const t of tabs.filter((x) => x.getAttribute("aria-selected") !== "true")) {
+      expect(t.style.borderBottom).toBe("2px solid transparent");
+    }
+    // MS 实测下划线 48px = 文字 25px + 两侧 10px 内边距 + 条宽；没有这条 padding 就只剩字宽。
+    for (const t of tabs) expect(t.style.padding).toBe("0px 10px");
+    expect(active[0].style.fontSize).toBe("var(--tp-fs-base)");
+  });
+
+  it("鼠标悬停只把未选中项字色提到正文色，不填底色（MS horizontal hover 底色仍 #fff）", async () => {
+    const tabs = await renderTabs();
+    const inactive = tabs.find((t) => t.getAttribute("aria-selected") !== "true")!;
+    expect(inactive.style.color).toBe("var(--tp-text-3)");
+    fireEvent.mouseEnter(inactive);
+    expect(inactive.style.color).toBe("var(--tp-text-1)");
+    expect(inactive.style.backgroundColor).toBe("transparent");
+    fireEvent.mouseLeave(inactive);
+    expect(inactive.style.color).toBe("var(--tp-text-3)");
+    // hover 不要顺手改选中态或下划线：线仍由 active 决定
+    expect(inactive.style.borderBottom).toBe("2px solid transparent");
+    expect(inactive.getAttribute("aria-selected")).toBe("false");
+  });
+});
