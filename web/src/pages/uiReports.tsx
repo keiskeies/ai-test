@@ -47,6 +47,7 @@ import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/l
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
 import { SELECTABLE_TRIGGERS, STATUSES, STEP_STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
+import { SUBJECT_TYPES } from "../shared/runVocab";
 import { subjectHref, type SubjectType } from "../shared/subjectRoute";
 import { PassRing } from "./reports";
 
@@ -71,13 +72,21 @@ function daysAgoIso(days: number): string {
 // 列设置面板的 label 跟着列头改：面板写「用例」而表头写「名称」就是同一张表两套叫法。
 const COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
+  // D722：对齐 MeterSphere 2.10 UI 测试→测试报告列集：名称 / 报告类型 / 创建人 / 创建时间 /
+  // 结束时间 / 触发方式 / 状态 / 操作（+全选）。「报告类型」「结束时间」是本页新增列，
+  // 默认收起守住首屏 ≤8 列（当前 6 数据列 + 勾选 72 + 操作 150 = 8）；列设置里可勾回。
+  { key: "reportType", label: "报告类型", defaultHidden: true },
   { key: "trigger", label: "触发方式" },
-  { key: "status", label: "结果" },
+  { key: "status", label: "状态" },
   { key: "pass", label: "通过率" },
   { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境", defaultHidden: true },
-  { key: "creator", label: "执行人" },
-  { key: "time", label: "开始时间" },
+  // D722：MS 列头「创建人」「创建时间」；这一格装的是 started_at（列表出参没有
+  // created_at，ui_test/report_schemas.py:55 只发 started_at）——字段口径仍按后端事实，
+  // 标题按 MS 对齐（NEEDS SHARED：待后端补 created_at）。
+  { key: "creator", label: "创建人" },
+  { key: "time", label: "创建时间" },
+  { key: "finish", label: "结束时间", defaultHidden: true },
 ];
 const COL_KEYS = COL_CHOICES.map((c) => c.key);
 
@@ -105,6 +114,8 @@ function reportSlot(r: UiReportItem): ReportColumnRow {
  *  今天这七列各写各的 dataIndex，接线后由这张表代写 —— 对应关系与上面 reportSlot 同源。 */
 const EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
   name: "subject_name",
+  // D722 新列「报告类型」取自行上的 subject_type（ui_case / ui_scenario）。
+  reportType: "subject_type",
   trigger: "trigger",
   status: "status",
   pass: "pass_rate",
@@ -118,6 +129,25 @@ const EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
  *  （「耗时」92 与「环境」104 默认收起，不计入；勾回时 columnsScrollX 自己加回去）。
  *  真浏览器三档实测：1680/1440 首屏 8 列、零溢出，1280 容器 1028 ≥ 1006 零溢出。 */
 const NAME_FLOOR = 220;
+
+// D722：模板 `ui` 站 AXES.reportType=false（reportColumns.tsx:163），不产出「报告类型」列；
+// 本页在页内就地补列（不动模板，模板的轴判据是四站共用的一份）。取值只能看行的 subject_type
+// （列表出参没有 report_type 全名），所以用共享词表 SUBJECT_TYPES 翻译；查不到原样出码，不编。
+const REPORT_TYPE_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean } = {
+  title: "报告类型", key: "reportType", dataIndex: "subject_type", width: 96, defaultHidden: true,
+  render: (v: string | undefined) => {
+    const label = v ? SUBJECT_TYPES[v]?.label : undefined;
+    return <span data-testid="ui-report-col-reportType">{label ?? (v ?? "—")}</span>;
+  },
+};
+// D722：MS 的「结束时间」列。UI 报告列表出参 UiReportItemOut 只有 started_at，没有
+// finished_at / created_at（ui_test/report_schemas.py:48-56）→ 这一格只能诚实画「—」占位，
+// 不拿 started_at + elapsed_ms 现算（那会把「后端没给的数」演成读数）。默认收起；
+// 待后端补 finished_at 字段后把 render 接上即可（NEEDS SHARED 已报）。
+const FINISH_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean } = {
+  title: "结束时间", key: "finish", width: 168, defaultHidden: true,
+  render: () => <span data-testid="ui-report-col-finish">—</span>,
+};
 
 /** 制品取字节的三态（reportDetail.tsx 同纪律）：没取到 ≠ 取到了，不许装绿图/碎图标。 */
 type BlobLoad = { kind: "loading" } | { kind: "ok"; url: string } | { kind: "error"; message: string };
@@ -757,17 +787,25 @@ function UiReportsWorkbench() {
       },
     }, reportSlot).map((c) => ({
       ...c,
+      // D722：列名对位 MS 的 UI 测试报告——「状态」「创建时间」。模板给 ui 站的默认标题是
+      // 「结果」「开始时间」（reportColumns.tsx:309 / TIME_TITLE.ui），本页按 MS 列名覆盖。
+      ...(c.key === "status" ? { title: "状态" } : {}),
+      ...(c.key === "time" ? { title: "创建时间" } : {}),
       ...(EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey]
         ? { dataIndex: EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey] } : {}),
       // 耗时默认收起：模板返回全列、不替页面藏列（`ui/reportColumns.tsx:15-17`），
       // 收它在本页做；与 COL_CHOICES 的 defaultHidden 同一口径，两处必须一起改。
       ...(c.key === "elapsed" ? { defaultHidden: true } : {}),
-    })),
+    }))
+    // D722：报告类型紧跟在名称之后（MS 的列序），默认收起；flatMap 只负责插位。
+    // 不进模板：模板 AXES.ui.reportType=false（reportColumns.tsx:163），四站轴判据是共享一份的。
+    .flatMap((c) => (c.key === "name" ? [c, REPORT_TYPE_COLUMN] : [c])),
     // D707：环境也默认收起（默认 9 列 > 8、1280 溢 82）；列设置里仍可勾回。
     { title: "环境", dataIndex: "env_name", key: "env", width: 104, defaultHidden: true,
       render: (v: string | null) => v ?? "-" },
-    { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104,
+    { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 104,
       render: (v: string | null) => v ?? "-" },
+    FINISH_COLUMN,
   ], colPref);
 
   if (!canRead) {

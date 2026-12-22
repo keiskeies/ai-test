@@ -11,11 +11,21 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
+import { Segmented } from "antd";
+import { useState } from "react";
 import { ReportsWorkbench } from "./reports";
+
+// D722：对齐 MeterSphere 2.10 接口测试→测试报告：顶端「场景 / 用例」两段切换，
+// 默认「用例」（既有行为，apiReports.test.tsx:126 钉着首请求 subject_type=api_case）。
+// 切换只改传给工作台的 presetSubject，不另拉数据、不换路由：工作台的 useEffect 会把
+// subjectType 跟进并回第 1 页（reports.tsx:340-344）。
+type ApiReportSubject = "api_case" | "scenario";
 
 function GatedApiReports() {
   const { project, user } = useAuth();
   const perms = patternsForProject(project, user?.is_system_admin);
+  // hooks 必须无条件调用：useState 放在权限门提前 return 之前；缺位时这一段不渲染。
+  const [subject, setSubject] = useState<ApiReportSubject>("api_case");
   if (!can(perms, "api:run:read")) {
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }} data-testid="api-reports-no-gate">
@@ -25,7 +35,15 @@ function GatedApiReports() {
       </div>
     );
   }
-  return <ReportsWorkbench presetSubject="api_case" />;
+  return (
+    <>
+      <div data-testid="api-reports-subject-toggle" style={{ paddingBottom: "var(--tp-gap-sm)" }}>
+        <Segmented value={subject} onChange={(v) => setSubject(v as ApiReportSubject)}
+          options={[{ label: "场景", value: "scenario" }, { label: "用例", value: "api_case" }]} />
+      </div>
+      <ReportsWorkbench presetSubject={subject} />
+    </>
+  );
 }
 
 export default function ApiReportsPage() {

@@ -34,11 +34,38 @@ import { fmtTime } from "../shared/timefmt";
 import { ratePct } from "../shared/passRate";
 import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
-import { columnsScrollX } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { SELECT_COL_WIDTH } from "../ui/useRowSelect";
 
 // 筛选项三件套（MS QueryTestPlanReportRequest 的前三个字段：name/testPlanName/creator）。
 type Filters = { name: string; testPlanName: string; creator: string };
 const EMPTY_FILTERS: Filters = { name: "", testPlanName: "", creator: "" };
+
+// D722 对齐 MeterSphere 2.10 测试跟踪→报告页的列集与列名：
+//   名称 / 测试计划名称 / 创建人 / 创建时间 / 触发方式 / 状态 / 运行耗时(s) / 通过率 / 操作。
+// 本页原本还有用例数 / 通过 / 失败 / 执行率四列；MS 没有，默认收起但列设置里仍可勾回。
+// 首屏 ≤8 列（含全选与操作）：默认留下 名称 / 测试计划名称 / 状态 / 触发方式 / 运行耗时(s) / 创建人
+// 六根数据列 + 勾选 + 操作 = 8 列；真浏览器实测 1680/1440/1280 三档横向溢出均为 0
+// （1280 时 .ant-table-content clientWidth=1086、scroll.x=1086，列宽被 AntD 摊满到容器）。
+// 之所以「通过率」也默认收起：上述六根列已满 8 列上限，通过率与创建时间/用例数等一起进列设置。
+// 面板 label 必须与表头 title 逐字一致（同一个列的两种叫法是本仓踩过的坑）。
+const PLAN_REPORT_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "plan_name", label: "测试计划名称" },
+  { key: "status", label: "状态" },
+  { key: "trigger_mode", label: "触发方式" },
+  { key: "elapsed_ms", label: "运行耗时(s)" },
+  { key: "total", label: "用例数", defaultHidden: true },
+  { key: "passed", label: "通过", defaultHidden: true },
+  { key: "failed", label: "失败", defaultHidden: true },
+  { key: "pass_rate", label: "通过率", defaultHidden: true },
+  { key: "execute_rate", label: "执行率", defaultHidden: true },
+  { key: "created_by_name", label: "创建人" },
+  { key: "created_at", label: "创建时间", defaultHidden: true },
+  { key: "ops", label: "操作" },
+];
+const PLAN_REPORT_COL_KEYS = PLAN_REPORT_COL_CHOICES.map((c) => c.key);
 
 function statusTag(status: string) {
   const m = PLAN_DISPLAY[status];
@@ -64,6 +91,8 @@ function PlanReportsWorkbench() {
   const [renaming, setRenaming] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
+  // D722：列设置偏好（首次引入 plan_report_list 键，无历史偏好可兼容）。
+  const [colPref, setColPref] = useColumnPrefs("plan_report_list", PLAN_REPORT_COL_KEYS);
 
   // query 必须 memo 化（useServerList 靠引用变不发请求）；筛选项空串归一成 undefined。
   const query = useMemo(() => ({
@@ -130,9 +159,9 @@ function PlanReportsWorkbench() {
     });
   }, [pid, reload, selected]);
 
-  const columns: ColumnsType<PlanReportCrossRow> = useMemo(() => {
-    const cols: ColumnsType<PlanReportCrossRow> = [
-      { title: "报告名称", dataIndex: "name", key: "name", width: 220,
+  const columns: Array<ColumnsType<PlanReportCrossRow>[number] & { defaultHidden?: boolean }> = useMemo(() => {
+    const cols: Array<ColumnsType<PlanReportCrossRow>[number] & { defaultHidden?: boolean }> = [
+      { title: "名称", dataIndex: "name", key: "name", width: 220,
         render: (_v, r) => (editingId === r.id ? (
           <Space size={4} data-testid={"plan-report-rename-cell-" + r.id}>
             <Input size="small" defaultValue={r.name} maxLength={200} autoFocus
@@ -148,7 +177,7 @@ function PlanReportsWorkbench() {
         ) : (
           <a data-testid={`plan-report-row-name-${r.id}`} onClick={() => openDetail(r)}>{r.name}</a>
         )) },
-      { title: "所属计划", dataIndex: "plan_name", key: "plan_name", width: 160,
+      { title: "测试计划名称", dataIndex: "plan_name", key: "plan_name", width: 160,
         // 孤儿报告（计划已删）plan_name 为 null：画「—」不编名（口径②）。
         render: (v: string | null) => (v ?? "—") },
       { title: "状态", dataIndex: "status", key: "status", width: 100,
@@ -160,23 +189,24 @@ function PlanReportsWorkbench() {
           const m = TRIGGERS[v];
           return <span data-testid={"plan-report-trigger-" + v}>{m ? m.icon + " " + m.label : v}</span>;
         } },
-      { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed_ms", width: 100,
+      // D722：MS 列头逐字是「运行耗时(s)」；render 仍走 fmtDuration（实测 1.2 s，既有测试钉着）。
+      { title: "运行耗时(s)", dataIndex: "elapsed_ms", key: "elapsed_ms", width: 100,
         // 0135：执行容器耗时；null/缺键 = 没有可算的 run 窗口（事后快照/仅人工），画「—」。
         render: (v: number | null | undefined) => (v == null ? "—" : fmtDuration(v)) },
-      { title: "用例数", dataIndex: "total", key: "total", width: 90,
+      { title: "用例数", dataIndex: "total", key: "total", width: 90, defaultHidden: true,
         render: (v: number) => String(v) },
-      { title: "通过", dataIndex: "passed", key: "passed", width: 80,
+      { title: "通过", dataIndex: "passed", key: "passed", width: 80, defaultHidden: true,
         render: (v: number) => String(v) },
-      { title: "失败", dataIndex: "failed", key: "failed", width: 80,
+      { title: "失败", dataIndex: "failed", key: "failed", width: 80, defaultHidden: true,
         render: (v: number) => String(v) },
       // 两率只走 ratePct（唯一算式副本），外壳不重算（口径①）。
-      { title: "通过率", dataIndex: "pass_rate", key: "pass_rate", width: 100,
+      { title: "通过率", dataIndex: "pass_rate", key: "pass_rate", width: 100, defaultHidden: true,
         render: (v: number) => ratePct(v) },
-      { title: "执行率", dataIndex: "execute_rate", key: "execute_rate", width: 100,
+      { title: "执行率", dataIndex: "execute_rate", key: "execute_rate", width: 100, defaultHidden: true,
         render: (v: number) => ratePct(v) },
       { title: "创建人", dataIndex: "created_by_name", key: "created_by_name", width: 110,
         render: (v: string | null) => (v ?? "—") },
-      { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170,
+      { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170, defaultHidden: true,
         render: (v: string | null) => (fmtTime(v) ?? "—") },
     ];
     // MeterSphere 原版 operator-width="110px"：查看报告（primary 圆形）+ 删除（danger 圆形）。
@@ -202,6 +232,9 @@ function PlanReportsWorkbench() {
     return cols;
   }, [openDetail, remove, canDelete, canUpdate, editingId, editName, renaming, saveRename]);
 
+  // 列设置（D722）：表头、列设置面板与 scroll.x 三处必须同一套「过完偏好的列」。
+  const shownCols = useMemo(() => applyColumnPrefs(columns, colPref), [columns, colPref]);
+
   if (!canRead) {
     return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：testplan:report:read", 403,
       { perm: "testplan:report:read" })} projectName={project?.name ?? "当前项目"} context="计划报告中心" />;
@@ -221,6 +254,7 @@ function PlanReportsWorkbench() {
               onChange={(e) => { setFilters((f) => ({ ...f, creator: e.target.value })); setCurrent(1); }} />
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
               onClick={() => void reload()} /></Tooltip>
+            <ColumnSettingsPopover allColumns={PLAN_REPORT_COL_CHOICES} pref={colPref} onChange={setColPref} />
             {canDelete && selected.length > 0 && (
               <Button danger loading={batchBusy} data-testid="plan-reports-batch-delete"
                 onClick={batchDelete}>删除所选（{selected.length}）</Button>
@@ -228,12 +262,16 @@ function PlanReportsWorkbench() {
           </Space>
         </>
       )}>
-        <AdminTable<PlanReportCrossRow> rowKey="id" loading={loading} dataSource={rows} columns={columns}
+        <AdminTable<PlanReportCrossRow> rowKey="id" loading={loading} dataSource={rows} columns={shownCols}
           rowSelection={canDelete ? {
             selectedRowKeys: selected,
             onChange: (keys) => setSelected(keys.map(String)),
           } : undefined}
-          scroll={{ x: columnsScrollX(columns, canDelete ? 1 : 0, 220) }}
+          // D722：原 canDelete ? 1 : 0 是错值（勾选列实际 72，见 useRowSelect.SELECT_COL_WIDTH）。
+          // 弹性下限传 0：本页「名称」列自己写了 width: 220（reports.tsx 的模板名称列不写宽，
+          // 才需要 200 的 NAME_FLOOR）。再传 220 等于把名称列算两遍——实测 1280 会多出
+          // 106px 横向滚动（1192 > 1086）。
+          scroll={{ x: columnsScrollX(shownCols, canDelete ? SELECT_COL_WIDTH : 0, 0) }}
           locale={{ emptyText: (
             <EmptyState
               variant={error ? "error" : hasFilter ? "filtered" : "first"}
