@@ -1,7 +1,7 @@
 // 我的关注整页（7.1 / G18 工作台四页之一）：路由 /workbench/focus，取数走 GET /workbench-focus
 // （路由带 workbench/ 前缀、端点带 - 后缀，两者不同形，写清楚免得找错）。
 //
-// 与工作台「我的关注与创建」卡的关系：卡上 followed_plan / followed_functional_case /
+// 与工作台「我的关注 · 我创建的」卡的关系：卡上 followed_plan / followed_functional_case /
 // followed_defect 来自 /workbench-stats，本页各桶 total 来自 /workbench-focus——两端在后端
 // 吃同一份 Select（follow_queries.followed_*_src）。「计数与对应列表一致」由这份共享谓词
 // 在结构上保证：本页**不拼任何过滤条件**，也不在前端数行数冒充总数。
@@ -192,7 +192,7 @@ export default function WorkbenchFocusPage() {
     <div className="tp-fill-stack" data-testid="page-wb-focus">
       <WorkbenchTabs active="focus" />
       <PageHead title="我的关注"
-        desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义、接口用例与压测用例。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
+  desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义、接口用例与压测用例。计数与工作台「我的关注 · 我创建的」卡同源；回收对象不藏行，只标状态。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="focus-error"
@@ -409,7 +409,7 @@ export default function WorkbenchFocusPage() {
             )}
             <div className="tp-cardfoot">
               <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
-                总数与工作台「我的关注与创建」卡同一个查询算出；关注对象进了回收站也照列，只标状态。
+ 总数与工作台「我的关注 · 我创建的」卡同一个查询算出；关注对象进了回收站也照列，只标状态。
               </Typography.Text>
               <ListPager current={page} pageSize={size} total={total}
                 onPage={setPage} onPageSize={setSize} />

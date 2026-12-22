@@ -702,8 +702,8 @@ const STATS_FOR_DRILL: WorkbenchStats = {
   },
 };
 
-// D238 我的关注与创建；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 压测用例）。
-describe("D238 我的关注与创建", () => {
+// D238 我的关注 · 我创建的；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 压测用例）。
+describe("D238 我的关注 · 我创建的", () => {
   const STATS: WorkbenchStats = {
     ...EMPTY_STATS,
     contribution: {

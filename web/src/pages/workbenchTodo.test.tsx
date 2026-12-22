@@ -1,5 +1,7 @@
 // 我的待办整页（/workbench/todo）组件测试：fetch 全 mock，验八桶渲染 + 计数同源。
 // D614 补六桶（用例/计划/缺陷/接口定义/接口用例/场景）；旧两桶（待我执行/待我评审）回归照钉。
+// D710：顶层 8 桶改 MS 名（功能用例/测试计划/用例评审/缺陷管理/接口定义/接口用例/接口自动化/性能测试），
+// 「待我执行」收进「功能用例」的子视图；另加 列表/仪表盘 与 「全部项目」下拉。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +17,7 @@ Object.defineProperty(window, "matchMedia", {
 
 import WorkbenchTodoPage from "./workbenchTodo";
 import { useAuth } from "../auth/store";
+import { resetVersionOptions } from "../shared/versionOptions";
 
 const PROJECT = { id: "p1", name: "履约回归", description: null, status: "normal", my_role: "MEMBER" };
 
@@ -33,11 +36,17 @@ const TODO_PAGE = {
   page: 1, size: 20,
 };
 
-function mockBackend() {
+function mockBackend(projects = [{ id: "p1", name: "履约回归", archived: false, current: true }]) {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/workbench-todos")) {
       return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(TODO_PAGE)) } as unknown as Response;
+    }
+    if (url.includes("/workbench-projects")) {
+      return { ok: true, status: 200, json: async () => ({ items: projects }) } as unknown as Response;
+    }
+    if (url.includes("/project-version-options")) {
+      return { ok: true, status: 200, json: async () => [] } as unknown as Response;
     }
     throw new Error("未 mock 的请求: " + url);
   }) as unknown as typeof fetch;
@@ -48,20 +57,21 @@ function renderPage() {
 }
 
 function clickTab(name: string) {
-  // 精确匹配（不用正则子串）：「用例」会同时命中「接口用例」，「接口」会命中「接口用例」。
+  // 精确匹配（不用正则子串）：「接口用例」会同时命中「接口定义」的同前缀子串。
   fireEvent.click(screen.getByRole("tab", { name }));
 }
 
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  resetVersionOptions();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
 
-describe("我的待办整页（D614 八桶）", () => {
+describe("我的待办整页（D614 八桶 → D710 八桶）", () => {
   it("八桶计数卡都渲染", async () => {
     mockBackend();
     renderPage();
@@ -72,55 +82,57 @@ describe("我的待办整页（D614 八桶）", () => {
     }
   });
 
-  it("八页签都在", async () => {
+  it("D710 八页签都在（MS 名），不再有旧顶层「待我执行」", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
     const tabs = screen.getByTestId("todos-tabs");
-    for (const label of ["待我执行", "待我评审", "用例", "计划", "缺陷", "接口", "接口用例", "场景"]) {
+    for (const label of ["功能用例", "测试计划", "用例评审", "缺陷管理", "接口定义", "接口用例", "接口自动化", "性能测试"]) {
       expect(tabs.textContent).toContain(label);
     }
+    expect(screen.queryByRole("tab", { name: /^待我执行/ })).toBeNull();
   });
 
-  it("切到用例桶：画用例行（名称可点、状态、编号）", async () => {
+  it("D710 功能用例默认子视图是「待我执行」；点「待我处理」画用例行", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
-    clickTab("用例 1");
+    expect(screen.getByTestId("todos-open-exec-lk1")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("todos-sub-case"));
     await waitFor(() => expect(screen.getByTestId("todos-open-case-fc1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-case-fc1").textContent).toContain("下单用例");
     expect(screen.getByTestId("todos-table").textContent).toContain("准备中");
   });
 
-  it("切到计划桶：画计划行（名称可点）", async () => {
+  it("切到测试计划：画计划行（名称可点）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
-    clickTab("计划 1");
+    clickTab("测试计划 1");
     await waitFor(() => expect(screen.getByTestId("todos-open-plan-pl1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-plan-pl1").textContent).toContain("结算回归");
   });
 
-  it("切到缺陷桶：画缺陷行（名称、编号、状态）", async () => {
+  it("切到缺陷管理：画缺陷行（名称、编号、状态）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
-    clickTab("缺陷 1");
+    clickTab("缺陷管理 1");
     await waitFor(() => expect(screen.getByTestId("todos-open-defect-df1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-defect-df1").textContent).toContain("登录超时");
   });
 
-  it("切到接口桶：画接口行（名称可点、状态草稿）", async () => {
+  it("切到接口定义：画接口行（名称可点、状态草稿）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
-    clickTab("接口 1");
+    clickTab("接口定义 1");
     await waitFor(() => expect(screen.getByTestId("todos-open-api-def-ad1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-api-def-ad1").textContent).toContain("下单接口");
     expect(screen.getByTestId("todos-table").textContent).toContain("草稿");
   });
 
-  it("切到接口用例桶：画用例行（名称可点、状态正常）", async () => {
+  it("切到接口用例：画用例行（名称可点、状态正常）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
@@ -129,11 +141,11 @@ describe("我的待办整页（D614 八桶）", () => {
     expect(screen.getByTestId("todos-open-api-case-ac1").textContent).toContain("下单用例");
   });
 
-  it("切到场景桶：画场景行（名称可点、状态正常）", async () => {
+  it("切到接口自动化：画场景行（名称可点、状态正常）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("todos-total-exec");
-    clickTab("场景 1");
+    clickTab("接口自动化 1");
     await waitFor(() => expect(screen.getByTestId("todos-open-scenario-sc1")).toBeTruthy());
     expect(screen.getByTestId("todos-open-scenario-sc1").textContent).toContain("下单场景");
   });
@@ -153,5 +165,38 @@ describe("我的待办整页（D614 八桶）", () => {
     render(<MemoryRouter initialEntries={["/workbench/todo?bucket=nope"]}><WorkbenchTodoPage /></MemoryRouter>);
     await screen.findByTestId("todos-total-exec");
     await waitFor(() => expect(screen.getByTestId("todos-open-exec-lk1")).toBeTruthy());
+  });
+
+  // D710：列表 / 仪表盘 同一份数据两种画法；仪表盘不画表格。
+  it("D710 切到仪表盘：画八桶读数，不画待办表与页签", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("todos-total-exec");
+    fireEvent.click(screen.getByTestId("todos-view-dashboard"));
+    await waitFor(() => expect(screen.getByTestId("todos-dashboard")).toBeTruthy());
+    for (const t of ["case", "plan", "review", "defect", "api_def", "api_case", "scenario", "perf_case"]) {
+      expect(screen.getByTestId("todos-dash-" + t)).toBeTruthy();
+    }
+    expect(screen.queryByTestId("todos-table")).toBeNull();
+    expect(screen.queryByTestId("todos-tabs")).toBeNull();
+    fireEvent.click(screen.getByTestId("todos-view-list"));
+    await waitFor(() => expect(screen.getByTestId("todos-tabs")).toBeTruthy());
+  });
+
+  // D710：「全部项目」是下拉里真实的一格；无跨项目聚合端点 → 只画诚实空态，不编数。
+  it("D710 选「全部项目」：画诚实空态，不拿单项目数字充数", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("todos-total-exec");
+    const sel = screen.getByTestId("todos-project-select");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as HTMLElement);
+    await waitFor(() => expect(document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")).toBeTruthy());
+    const opts = Array.from(document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"));
+    const allOpt = opts.find((n) => n.textContent === "全部项目");
+    expect(allOpt).toBeTruthy();
+    fireEvent.click(allOpt as Element);
+    await waitFor(() => expect(screen.getByTestId("todos-all-projects-empty")).toBeTruthy());
+    expect(screen.queryByTestId("todos-table")).toBeNull();
+    expect(screen.queryByTestId("todos-total-exec")).toBeNull();
   });
 });

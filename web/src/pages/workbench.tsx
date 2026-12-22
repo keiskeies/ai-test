@@ -111,7 +111,7 @@ export interface WorkbenchStats {
       report_count?: number; latest_report_id?: string | null;
     }>;
   };
-  // D238 我的关注与创建；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 性能用例）。
+  // D238 我的关注 · 我创建的；D612 把「我创建的」从 2 类补到 4 类（+ 场景 / + 性能用例）；D710 卡名按 MS 拆成两段。
   // 四类的判据是「这张表真有一列 created_by 且建时真写了值」，证据抄在
   // backend/app/modules/workbench/follow_queries.py 模块注。**接口定义 / 接口用例 /
   // UI 用例 / ADB 用例四类不在这里，且这不是「还没做」**：那四张表没有 created_by 列，
@@ -229,7 +229,7 @@ const CARD_DEFS: Array<{ key: CardKey; label: string }> = [
   { key: "stats", label: "统计卡与趋势" },
   { key: "recent", label: "最近执行 / 我最近编辑" },
   { key: "todos", label: "我的待办" },
-  { key: "contribution", label: "我的关注与创建" },
+  { key: "contribution", label: "我的关注 · 我创建的" },
   // D324：五块面板（人员概览/接口覆盖率/缺陷处理人/计划概览/接口变更）
   { key: "panels", label: "工作台面板" },
   { key: "quick", label: "快捷入口" },
@@ -806,10 +806,10 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
       </div>
 
       <div style={cardStyle("contribution")}>
-      {/* D238 + D612：我的关注与创建。四桶来自 contribution 的四个 *_created 字段，
+      {/* D238 + D612：我的关注 · 我创建的（D710 卡名按 MS 对齐）。四桶来自 contribution 的四个 *_created 字段，
           判据（哪四类有 created_by、哪四类没有且为什么没有）抄在 WorkbenchStats 的
           contribution 注释与后端 follow_queries 模块注——这里只画数，不重述判据。 */}
-      <Card size="small" title="我的关注与创建" style={{ marginTop: 16 }} data-testid="wb-contribution"
+      <Card size="small" title="我的关注 · 我创建的" style={{ marginTop: 16 }} data-testid="wb-contribution"
         extra={st && (
           <Space size={10}>
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-contribution-counts">

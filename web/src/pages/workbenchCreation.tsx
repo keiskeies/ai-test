@@ -129,7 +129,7 @@ export default function WorkbenchCreationPage() {
     <div className="tp-fill-stack" data-testid="page-wb-creation">
       <WorkbenchTabs active="creation" />
       <PageHead title="我创建的"
-        desc="当前项目里我创建的功能用例、缺陷、场景与压测用例（这四类真的记创建人：接口定义、接口用例、UI 用例与 ADB 用例那几张表至今没有创建人列，算不出来就不拿资产总数冒充）。数字与工作台「我的关注与创建」卡同源。" />
+  desc="当前项目里我创建的功能用例、缺陷、场景与压测用例（这四类真的记创建人：接口定义、接口用例、UI 用例与 ADB 用例那几张表至今没有创建人列，算不出来就不拿资产总数冒充）。数字与工作台「我的关注 · 我创建的」卡同源。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="creation-error"

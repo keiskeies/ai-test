@@ -9,13 +9,16 @@
 // D614：待办补六桶（用例/计划/缺陷/接口定义/接口用例/场景），与原有两桶（待我执行/待我评审）
 // 共八桶。每桶一条 Select 住 todo_queries，本页只翻当页。性能桶判 P2 不做（台账 E 265）。
 // 0137：性能桶补上（第九桶 perf_case），并接入忽略、状态变更、版本筛选、项目侧栏与报告链接。
+// D710（对齐 MS 待办页）：顶层 8 桶＝功能用例 / 测试计划 / 用例评审 / 缺陷管理 / 接口定义 /
+// 接口用例 / 接口自动化 / 性能测试；旧「待我执行」并入功能用例的子视图。另加 列表 / 仪表盘
+// 切换与「全部项目」下拉。跨项目聚合后端没有端点，选它只给诚实说明，不编数。
 //
 // 诚实口径：请求失败时各读数画「-」而不是 0（「没取到」≠「没有待办」，workbench.tsx
 // 的钉死口径同族）；空态分清「真没有」与「没取到」。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Segmented, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import WorkbenchTabs from "../ui/WorkbenchTabs";
 import EmptyState from "../ui/EmptyState";
@@ -34,6 +37,14 @@ import { CASE_STATUS_OPTIONS, functionalApi } from "../api/functional";
 import { allowedStatuses, defectApi, statusMeta } from "../api/defect";
 
 type Tab = "exec" | "review" | "case" | "plan" | "defect" | "api_def" | "api_case" | "scenario" | "perf_case";
+// D710：MS 待办页的 8 个顶层页签（key 沿用 URL 的旧桶名）。「待我执行」不再独占顶层，
+// 收进「功能用例」的子视图，与「待我处理」共用同一张页签与同一份 todo 查询结果。
+type TopTab = "case" | "plan" | "review" | "defect" | "api_def" | "api_case" | "scenario" | "perf_case";
+type CaseSub = "case" | "exec";
+type TodoView = "list" | "dashboard";
+const TOP_TABS: TopTab[] = ["case", "plan", "review", "defect", "api_def", "api_case", "scenario", "perf_case"];
+// 「全部项目」在下拉里是一个真实可选项：后端没有跨项目聚合端点，选中后只画诚实空态。
+const ALL_PROJECTS = "__all_projects__";
 
 // D617：待办 8 桶的下钻入口（工作台待办卡 → /workbench/todo?bucket=<桶>）。
 // 写端统一走 shared/homeDrilldown 的 todoDrillHref（不许手拼 '?bucket='）。
@@ -44,6 +55,15 @@ const PERF_BUCKET_HREF = "/workbench/todo?bucket=perf_case";
 
 function isBucket(s: string | null): s is Tab {
   return s !== null && (BUCKETS as string[]).includes(s);
+}
+
+/** D710：?bucket= 的读端。旧链接 ?bucket=exec 落「功能用例 → 待我执行」；缺省/非法也落
+ *  待我执行（既有 e2e 的默认视图）；?bucket=review 等仍按旧桶名直达各自页签。 */
+function parseLoc(bucket: string | null): { top: TopTab; sub: CaseSub } {
+  if (bucket === "exec") return { top: "case", sub: "exec" };
+  if (bucket === "case") return { top: "case", sub: "case" };
+  if (bucket && (TOP_TABS as string[]).includes(bucket)) return { top: bucket as TopTab, sub: "case" };
+  return { top: "case", sub: "exec" };
 }
 
 // 0137：可「忽略」的桶（与后端 workbench/services.py IGNORABLE_BUCKETS 逐字一致）。
@@ -68,20 +88,37 @@ const NO_DATA = "-";
 export default function WorkbenchTodoPage() {
   const { project, setProject, user } = useAuth();
   const nav = useNavigate();
-  // D617 写法 B：URL 当唯一真相。?bucket= 是 8 桶的进场口径——首帧读它定 tab，
-  // 之后点页签/换桶都写回 URL（setSp），页签已开着再点另一个桶也生效（首屏快照写法
-  // 在多页签壳里会静默失效，台账 §2.2 事实二）。非法/缺省的 ?bucket= 一律回落 exec。
+  // D617 写法 B：URL 当唯一真相（D710 沿用）。?bucket= 编码 8 个顶层页签与「功能用例」的
+  // 两个子视图：?bucket=exec → 功能用例·待我执行（缺省/非法也落这里，保住既有链接），
+  // ?bucket=case → 功能用例·待我处理，其余桶名仍直达各自页签。点页签/子视图写回 URL。
   const [sp, setSp] = useSearchParams();
   const urlTab = sp.get("bucket");
-  const [tab, setTab] = useState<Tab>(isBucket(urlTab) ? urlTab : "exec");
+  const loc = parseLoc(urlTab);
+  const [tab, setTab] = useState<TopTab>(loc.top);
+  const [sub, setSub] = useState<CaseSub>(loc.sub);
+  // D710：列表 / 仪表盘切换（两者吃同一份 /workbench-todos 结果，不另起请求）。
+  const [view, setView] = useState<TodoView>("list");
+  // D710：「全部项目」是下拉里的一格；后端没有跨项目聚合端点，选它只画说明（不发请求）。
+  const [allMode, setAllMode] = useState(false);
   // URL 上的 bucket 变了（别的页签推了不同桶）→ 本页跟着换，不重挂载也生效。
   useEffect(() => {
-    if (isBucket(urlTab) && urlTab !== tab) setTab(urlTab);
-  }, [urlTab, tab]);
-  const pickTab = useCallback((t: Tab) => {
-    setTab(t);
-    setSp((prev) => { const n = new URLSearchParams(prev); n.set("bucket", t); return n; }, { replace: true });
+    if (loc.top !== tab || (loc.top === "case" && loc.sub !== sub)) {
+      setTab(loc.top);
+      if (loc.top === "case") setSub(loc.sub);
+    }
+  }, [urlTab, tab, sub]); // loc 由 urlTab 派生
+  const writeBucket = useCallback((b: Tab) => {
+    setSp((prev) => { const n = new URLSearchParams(prev); n.set("bucket", b); return n; }, { replace: true });
   }, [setSp]);
+  const pickTab = useCallback((t: TopTab) => {
+    setTab(t);
+    if (t === "case") { setSub("case"); writeBucket("case"); } else writeBucket(t);
+  }, [writeBucket]);
+  const pickSub = useCallback((s: CaseSub) => {
+    setSub(s); writeBucket(s === "exec" ? "exec" : "case");
+  }, [writeBucket]);
+  // 当前真正露脸的桶（功能用例页签下是 sub）。计数、忽略、分页都跟着它走。
+  const shownTab: Tab = tab === "case" ? sub : tab;
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [versionId, setVersionId] = useState<string | undefined>(undefined);
@@ -116,7 +153,8 @@ export default function WorkbenchTodoPage() {
   );
 
   const load = useCallback(async () => {
-    if (!project) return;
+    // D710：「全部项目」没有跨项目聚合端点——不发请求、不拿某个项目的数字冒充全量。
+    if (!project || allMode) return;
     setLoading(true);
     try {
       const r = await workbenchListApi.todos(query);
@@ -126,13 +164,13 @@ export default function WorkbenchTodoPage() {
       setErr(e instanceof ApiErr ? e.message : "待办读取失败");
       setData(null);
     } finally { setLoading(false); }
-  }, [project, query]);
+  }, [project, query, allMode]);
 
   useEffect(() => { void load(); }, [load]);
   // 换页签回第 1 页：停在第 3 页换桶，落的是另一桶无关的切片（listPagination 注释③同 hazard）。
-  useEffect(() => { setPage(1); }, [tab]);
+  useEffect(() => { setPage(1); }, [tab, sub]);
   // 换桶 / 刷新列表后清空勾选：上一桶的 id 不该被当成这一桶的忽略对象。
-  useEffect(() => { setSelectedKeys([]); }, [tab, data]);
+  useEffect(() => { setSelectedKeys([]); }, [shownTab, data]);
   // 换项目回第 1 页，并清掉上一项目的版本筛选（版本 id 不属于新项目）。
   useEffect(() => { setPage(1); setVersionId(undefined); }, [project?.id]);
 
@@ -148,13 +186,13 @@ export default function WorkbenchTodoPage() {
     if (t === "perf_case") return data.todo_perf_case_total ?? null;
     return data.todo_scenario_total;
   };
-  const total = bucketTotal(tab);
+  const total = bucketTotal(shownTab);
 
   const ignoreIds = useCallback(async (ids: string[]) => {
-    if (!project || ids.length === 0 || !IGNORABLE.includes(tab)) return;
+    if (!project || ids.length === 0 || !IGNORABLE.includes(shownTab)) return;
     setIgnoring(true);
     try {
-      const r = await workbenchMetaApi.ignore(project.id, tab, ids);
+      const r = await workbenchMetaApi.ignore(project.id, shownTab, ids);
       message.success(`已忽略 ${r.ignored} 条`
         + (r.already_ignored > 0 ? `（另有 ${r.already_ignored} 条此前已忽略）` : ""));
       setSelectedKeys([]);
@@ -162,7 +200,7 @@ export default function WorkbenchTodoPage() {
     } catch (e) {
       message.error(e instanceof ApiErr ? e.message : "忽略失败");
     } finally { setIgnoring(false); }
-  }, [project, tab, load]);
+  }, [project, shownTab, load]);
 
   const updateCaseStatus = useCallback(async (id: string, next: string) => {
     if (!project) return;
@@ -187,7 +225,7 @@ export default function WorkbenchTodoPage() {
   }, [project, load]);
 
   // 每桶表格的行勾选：只有可忽略桶 + 有 workbench:update 才出现。
-  const rowSel = canIgnore && IGNORABLE.includes(tab) ? {
+  const rowSel = canIgnore && IGNORABLE.includes(shownTab) ? {
     selectedRowKeys: selectedKeys,
     onChange: (keys: Key[]) => setSelectedKeys(keys.map(String)),
   } : undefined;
@@ -251,19 +289,38 @@ export default function WorkbenchTodoPage() {
         )}
         <div className="tp-fill-body">
           <Card size="small" className="tp-listpanel">
-            {(projects.length > 1 || versionOpts.length > 0) && (
+            {/* D710：列表 / 仪表盘是同一份 /workbench-todos 的两种画法，不另起请求。 */}
+            <div style={{ padding: "12px 16px 0", display: "flex", justifyContent: "flex-end" }}>
+              <Segmented size="small" data-testid="todos-view-switch" value={view}
+                onChange={(v) => setView(v as TodoView)}
+                options={[
+                  { label: <span data-testid="todos-view-list">列表</span>, value: "list" },
+                  { label: <span data-testid="todos-view-dashboard">仪表盘</span>, value: "dashboard" },
+                ]} />
+            </div>
+            {(projects.length > 0 || versionOpts.length > 0) && (
               <div data-testid="todos-filters"
                 style={{ padding: "12px 16px 0", display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-                {projects.length > 1 && (
+                {projects.length > 0 && (
                   <Space size={6}>
                     <Typography.Text type="secondary" className="tp-text-sm">项目</Typography.Text>
-                    <Select size="small" data-testid="todos-project-select" value={project?.id}
+                    <Select size="small" data-testid="todos-project-select"
+                      value={allMode ? ALL_PROJECTS : project?.id}
                       style={{ minWidth: 160 }}
-                      options={projects.map((p) => ({
-                        value: p.id,
-                        label: p.archived ? p.name + "（已归档）" : p.name,
-                      }))}
+                      options={[
+                        { value: ALL_PROJECTS, label: "全部项目" },
+                        ...projects.map((p) => ({
+                          value: p.id,
+                          label: p.archived ? p.name + "（已归档）" : p.name,
+                        })),
+                      ]}
                       onChange={(pid: string) => {
+                        if (pid === ALL_PROJECTS) {
+                          // 没有跨项目聚合端点：不发请求、不留旧项目数字冒充全量。
+                          setAllMode(true); setData(null); setErr(null);
+                          return;
+                        }
+                        setAllMode(false);
                         if (pid === project?.id) return;
                         const p = projects.find((x) => x.id === pid);
                         if (!p) return;
@@ -289,6 +346,14 @@ export default function WorkbenchTodoPage() {
                 )}
               </div>
             )}
+            {allMode ? (
+              <div style={{ padding: "12px 16px 0" }}>
+                <EmptyState variant="locked" testId="todos-all-projects-empty"
+                  title="全部项目暂不支持汇总"
+                  desc="待办按项目分别统计。请在上方「项目」下拉里选择具体项目查看。" />
+              </div>
+            ) : view === "list" ? (
+            <>
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("exec", "待我执行", "todos-total-exec", "计划内指派给我、尚无结论的功能用例")} />
               <StatBlock {...statProps("review", "待我评审", "todos-total-review", "我是评审人、名下有未出结论的用例")} />
@@ -300,20 +365,29 @@ export default function WorkbenchTodoPage() {
               <StatBlock {...statProps("scenario", "待处理场景", "todos-total-scenario", "我负责且未回收")} />
               <StatBlock {...statProps("perf_case", "待处理压测用例", "todos-total-perf-case", "我创建且状态正常的压测用例")} />
             </div>
-            <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
+            <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as TopTab)}
               style={{ padding: "0 16px" }}
               items={[
-                { key: "exec", label: `待我执行${data ? " " + data.my_execution_total : ""}` },
-                { key: "review", label: `待我评审${data ? " " + data.my_review_total : ""}` },
-                { key: "case", label: `用例${data ? " " + data.todo_case_total : ""}` },
-                { key: "plan", label: `计划${data ? " " + data.todo_plan_total : ""}` },
-                { key: "defect", label: `缺陷${data ? " " + data.todo_defect_total : ""}` },
-                { key: "api_def", label: `接口${data ? " " + data.todo_api_def_total : ""}` },
+                { key: "case", label: `功能用例${data ? " " + data.todo_case_total : ""}` },
+                { key: "plan", label: `测试计划${data ? " " + data.todo_plan_total : ""}` },
+                { key: "review", label: `用例评审${data ? " " + data.my_review_total : ""}` },
+                { key: "defect", label: `缺陷管理${data ? " " + data.todo_defect_total : ""}` },
+                { key: "api_def", label: `接口定义${data ? " " + data.todo_api_def_total : ""}` },
                 { key: "api_case", label: `接口用例${data ? " " + data.todo_api_case_total : ""}` },
-                { key: "scenario", label: `场景${data ? " " + data.todo_scenario_total : ""}` },
-                { key: "perf_case", label: `压测${data && data.todo_perf_case_total != null ? " " + data.todo_perf_case_total : ""}` },
+                { key: "scenario", label: `接口自动化${data ? " " + data.todo_scenario_total : ""}` },
+                { key: "perf_case", label: `性能测试${data && data.todo_perf_case_total != null ? " " + data.todo_perf_case_total : ""}` },
               ]} />
-            {canIgnore && IGNORABLE.includes(tab) && (
+            {tab === "case" && (
+              <div style={{ padding: "0 16px 8px" }}>
+                <Segmented size="small" data-testid="todos-sub-switch" value={sub}
+                  onChange={(v) => pickSub(v as CaseSub)}
+                  options={[
+                    { label: <span data-testid="todos-sub-exec">待我执行{data ? " " + data.my_execution_total : ""}</span>, value: "exec" },
+                    { label: <span data-testid="todos-sub-case">待我处理{data ? " " + data.todo_case_total : ""}</span>, value: "case" },
+                  ]} />
+              </div>
+            )}
+            {canIgnore && IGNORABLE.includes(shownTab) && (
               <div data-testid="todos-batch-bar" style={{ padding: "0 16px 8px" }}>
                 <Space size={8} wrap>
                   <Button size="small" data-testid="todos-batch-ignore" loading={ignoring}
@@ -327,7 +401,7 @@ export default function WorkbenchTodoPage() {
                 </Space>
               </div>
             )}
-            {tab === "exec" && (
+            {shownTab === "exec" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="link_id" loading={loading}
                 dataSource={data?.my_executions ?? []} pagination={false}
                 locale={{ emptyText: emptyFor("exec") }}
@@ -348,7 +422,7 @@ export default function WorkbenchTodoPage() {
                     ) },
                 ]} />
             )}
-            {tab === "review" && (
+            {shownTab === "review" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="review_id" loading={loading}
                 dataSource={data?.my_reviews ?? []} pagination={false}
                 locale={{ emptyText: emptyFor("review") }}
@@ -363,7 +437,7 @@ export default function WorkbenchTodoPage() {
                     ) },
                 ]} />
             )}
-            {tab === "case" && (
+            {shownTab === "case" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
                 dataSource={data?.todo_cases ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -392,7 +466,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("case"),
                 ]} />
             )}
-            {tab === "plan" && (
+            {shownTab === "plan" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="plan_id" loading={loading}
                 dataSource={data?.todo_plans ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -406,7 +480,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("plan"),
                 ]} />
             )}
-            {tab === "defect" && (
+            {shownTab === "defect" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="defect_id" loading={loading}
                 dataSource={data?.todo_defects ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -436,7 +510,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("defect"),
                 ]} />
             )}
-            {tab === "api_def" && (
+            {shownTab === "api_def" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="definition_id" loading={loading}
                 dataSource={data?.todo_api_defs ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -453,7 +527,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("api_def"),
                 ]} />
             )}
-            {tab === "api_case" && (
+            {shownTab === "api_case" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
                 dataSource={data?.todo_api_cases ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -470,7 +544,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("api_case"),
                 ]} />
             )}
-            {tab === "scenario" && (
+            {shownTab === "scenario" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="scenario_id" loading={loading}
                 dataSource={data?.todo_scenarios ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -487,7 +561,7 @@ export default function WorkbenchTodoPage() {
                   ...opCol("scenario"),
                 ]} />
             )}
-            {tab === "perf_case" && (
+            {shownTab === "perf_case" && (
               <Table className="tp-tablecard" data-testid="todos-table" rowKey="case_id" loading={loading}
                 dataSource={data?.todo_perf_cases ?? []} pagination={false}
                 rowSelection={rowSel}
@@ -520,6 +594,23 @@ export default function WorkbenchTodoPage() {
               <ListPager current={page} pageSize={size} total={total}
                 onPage={setPage} onPageSize={setSize} />
             </div>
+            </>
+            ) : (
+              /* D710：仪表盘视图＝同一份 /workbench-todos 的八桶读数，不画表格/分页/勾选。 */
+              <div className="tp-statstrip" data-testid="todos-dashboard" style={{ padding: "12px 16px 0" }}>
+                {TOP_TABS.map((t) => (
+                  <StatBlock key={t} {...statProps(t,
+                    t === "case" ? "功能用例" : t === "plan" ? "测试计划" : t === "review" ? "用例评审" :
+                    t === "defect" ? "缺陷管理" : t === "api_def" ? "接口定义" : t === "api_case" ? "接口用例" :
+                    t === "scenario" ? "接口自动化" : "性能测试",
+                    "todos-dash-" + t,
+                    t === "case" ? "我创建且未完结的功能用例" : t === "plan" ? "我是负责人且未归档" :
+                    t === "review" ? "我是评审人、名下有未出结论的用例" : t === "defect" ? "我提的且未关闭" :
+                    t === "api_def" ? "我负责且草稿态" : t === "api_case" ? "我负责且未回收" :
+                    t === "scenario" ? "我负责且未回收" : "我创建且状态正常的压测用例")} />
+                ))}
+              </div>
+            )}
           </Card>
         </div>
       </ProjectGate>
