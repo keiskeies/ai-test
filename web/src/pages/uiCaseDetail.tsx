@@ -314,6 +314,11 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   return (
     // 满高写法与 adbCaseDetail 统一：.tp-fill 从 metrics 反解遮挡（旧写法是各页抄一份视口减法）
     <div className="tp-fill">
+      {/* D726：MS 详情页头部有可见的名称；本页此前只在输入框里能看名字（只读时看不出在看哪条）。
+          这里只补一行只读标题，ui-case-meta 内部的顺序/间距/testid 一字不动。 */}
+      <Typography.Title level={4} data-testid="ui-case-title" style={{ marginTop: 0, marginBottom: 8 }}>
+        {isNew ? "新建 UI 用例" : (name || "未命名 UI 用例")}
+      </Typography.Title>
       <Space wrap size={8} style={{ marginBottom: 8 }} data-testid="ui-case-meta">
         <Input data-testid="case-name" style={{ width: 256 }} maxLength={200} value={name}
           disabled={!canUpdate} placeholder="用例名（项目内唯一）" onChange={(e) => setName(e.target.value)} />

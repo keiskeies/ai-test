@@ -320,6 +320,9 @@ function Detail() {
         </Space>
       </Space>
 
+      {/* D726：MS 的计划详情把「计划名/状态/进度」摆成一屏的头部信息区；本仓有卡无区名。
+          只补一行小节标题，卡内 testid 与断言一字不动。 */}
+      <Typography.Title level={5} style={{ margin: 0 }} data-testid="plan-detail-overview-title">计划概览</Typography.Title>
       <PlanStatusCard plan={plan} status={status} statusError={statusError} displayMeta={dm} />
 
       {/* D298：MS 的计划详情把「用例 / 缺陷 / 报告」收进页签；本仓原来三张卡纵向堆叠，

@@ -414,6 +414,11 @@ function Detail({ id }: { id: string }) {
           {row.tags.map((t) => <Tag key={t}>{t}</Tag>)}
         </Space>
         <Divider style={{ margin: "12px 0" }} />
+        {/* D726：MS IssueEditDetail 用 ms-form-divider「基础信息」把标题/状态头与表单隔开；
+            本仓此前 Divider 后直接接字段，无分区名。只加一行小节标题，标题 level4 与 testid 不动。 */}
+        <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 8 }} data-testid="defect-detail-basic-section">
+          基础信息
+        </Typography.Title>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
           <div>
             <Typography.Text strong>标题</Typography.Text>

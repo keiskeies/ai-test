@@ -43,6 +43,7 @@ import { flattenModules } from "./functionalCases";
 import PublicLibraryPicker from "./functionalCases/PublicLibraryPicker";
 import RelationGraphDrawer from "./functionalCases/RelationGraphDrawer";
 import ScrollArea from "../ui/ScrollArea";
+import ResizableSplit from "../ui/ResizableSplit";
 import { SkeletonDetail } from "../ui/Skeleton";
 
 import { versionApi } from "../api/version";
@@ -1092,11 +1093,18 @@ function Detail({ id }: { id: string }) {
           用 ScrollArea 而不是裸 div：滚动阴影 + 底部渐隐在这里最有意义——侧栏比主栏长时，
           到底了要看得出来。 */}
       <ScrollArea fill label="用例内容与从属数据" testId="fcd-columns-wrap">
-      <div data-testid="fcd-columns" style={{
-        display: "flex", gap: 12, alignItems: "flex-start", paddingRight: 4,
-      }}>
-        {/* ── 主栏：用例内容 + 各类从属数据（MS 详情的主区域） ── */}
-        <div data-testid="fcd-main" style={{ flex: "1 1 auto", minWidth: 0 }}>
+      {/* D720：两栏之间是可拖拽分隔条（ResizableSplit），宽度偏好按项目落 localStorage。
+          原 gap:12 的间距由 10px 热区 + 6px 可视条承担，paddingRight:4 不变。 */}
+      <ResizableSplit
+        testId="fcd-columns"
+        storageKey="functional-case-detail.split"
+        projectId={pid}
+        label="调整用例内容与属性栏宽度"
+        style={{ paddingRight: 4 }}
+        left={(
+          <>
+            {/* ── 主栏：用例内容 + 各类从属数据（MS 详情的主区域） ── */}
+            <div data-testid="fcd-main" style={{ minWidth: 0 }}>
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <Space size={8} wrap style={{ marginBottom: 12 }}>
               <Tag color={PRIO_COLOR[row.priority] ?? "default"}>{row.priority}</Tag>
@@ -1105,6 +1113,11 @@ function Detail({ id }: { id: string }) {
               {row.recycled && <Tag color="red">回收站</Tag>}
             </Space>
             <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="fc-detail-title">{row.name}</Typography.Title>
+            {/* D726：MS 的用例详情把主表单从从属卡片里分出来（用例详情 / 关联用例 / 关联缺陷 / 评论 …）；
+                本仓主卡此前只有标题+表单，没有分区名。只补一行小节标题，字段与 testid 一字不动。 */}
+            <Typography.Title level={5} style={{ marginTop: 4, marginBottom: 8 }} data-testid="fcd-section-content">
+              用例内容
+            </Typography.Title>
             <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
               <EditorField label="用例名称" required>
                 <Input data-testid="fcd-field-name" maxLength={255} value={name} disabled={!canUpdate}
@@ -1219,12 +1232,13 @@ function Detail({ id }: { id: string }) {
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />
           </div>
-        </div>
-
-        {/* ── 侧栏：属性 + 所属评审 + 元信息（常驻，不随主栏滚走） ── */}
-        <aside data-testid="fcd-side" style={{
-          flex: "0 0 clamp(300px, 24vw, 360px)", position: "sticky", top: 0,
-        }}>
+            </div>
+          </>
+        )}
+        right={(
+          <>
+            {/* ── 侧栏：属性 + 所属评审 + 元信息（常驻，不随主栏滚走） ── */}
+            <aside data-testid="fcd-side" style={{ position: "sticky", top: 0 }}>
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <Typography.Title level={5} style={{ marginTop: 0 }}>用例属性</Typography.Title>
             <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
@@ -1359,8 +1373,10 @@ function Detail({ id }: { id: string }) {
               </Typography.Text>
             )}
           </div>
-        </aside>
-      </div>
+            </aside>
+          </>
+        )}
+      />
       </ScrollArea>
       {saveErr && <Alert type="error" showIcon style={{ marginTop: 12 }} message={saveErr} />}
       {canUpdate && (
