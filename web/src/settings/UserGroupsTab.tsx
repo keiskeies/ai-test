@@ -1,4 +1,4 @@
-﻿// 用户组接进信息架构（G3 / 计划 6.4）：平台设置页里直接进「组织 → 用户组」。
+// 用户组接进信息架构（G3 / 计划 6.4）：平台设置页里直接进「组织 → 用户组」。
 //
 // 此前用户组只藏在「组织」列表某一行的 ⋯ 菜单里（OrgTab），没有自己的入口——
 // 找它的人要先知道"用户组住在组织下面"。这一页把这条路径摆平：选组织 → 看组列表
@@ -34,6 +34,9 @@ import RowActions from "../ui/RowActions";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
+import { fmtTime } from "../shared/timefmt";
 import { ApiErr, get } from "../api/client";
 import { ORG_CAP, ORG_CAP_OPTIONS, hasCap, orgApi, type OrgGroupRow, type OrgItem } from "../api/org";
 import {
@@ -50,6 +53,22 @@ const CAP_LABEL: Record<string, string> = Object.fromEntries(
   ORG_CAP_OPTIONS.map((o) => [o.value, o.label]),
 );
 
+// MS「用户组与权限」列表的 9 列表头（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:113）：名称 / 所属类型 / 成员 /
+// 应用范围 / 创建时间 / 更新时间 / 操作人 / 描述 / 操作。权限位是 TP 的治理列，MS 没有；
+// 与创建时间/更新时间/操作人一起默认收起进列设置，首屏 = 名称/所属类型/成员/应用范围/
+// 描述 + 操作 = 6 格 ≤ 8。所有 9 个候选都在列设置里可勾出。
+const UG_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "type", label: "所属类型" },
+  { key: "mc", label: "成员" },
+  { key: "scope", label: "应用范围" },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "updated", label: "更新时间", defaultHidden: true },
+  { key: "creator", label: "操作人", defaultHidden: true },
+  { key: "desc", label: "描述" },
+  { key: "perms", label: "权限位", defaultHidden: true },
+];
+
 // ── 0130：统一用户组面板（SYSTEM / WORKSPACE / PROJECT）────────────────────────
 // 作用域下拉的数据源：工作空间 / 项目清单各自只取一次（失败可点重试，不静默假空）。
 interface ScopeOpt { id: string; name: string; my_role?: string | null; my_perms?: string[] }
@@ -62,6 +81,7 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
+  const [ugColPref, setUgColPref] = useColumnPrefs("user_group_unified", UG_COL_CHOICES.map((c) => c.key));
 
   const [workspaces, setWorkspaces] = useState<ScopeOpt[]>([]);
   const [projects, setProjects] = useState<ScopeOpt[]>([]);
@@ -361,7 +381,7 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
 
   const canCreateNow = isSystemAdmin || Boolean(groupType && scopeId && canManageScope(groupType, scopeId));
 
-  const cols: ColumnsType<GroupRow> = [
+  const cols: Array<ColumnsType<GroupRow>[number] & { defaultHidden?: boolean }> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, g: GroupRow) => (
@@ -372,24 +392,31 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       ),
     },
     {
-      title: "类型", dataIndex: "type", key: "type", width: 100,
+      title: "所属类型", dataIndex: "type", key: "type", width: 100,
       render: (v: string) => <Tag>{groupTypeLabel(v)}</Tag>,
     },
     {
-      title: "作用域", dataIndex: "scope_id", key: "scope", width: 160,
+      title: "应用范围", dataIndex: "scope_id", key: "scope", width: 160,
       render: (v: string | null, g: GroupRow) => (
         <span className="tp-text-sm" data-testid={"ug-scope-" + g.id}>
           {g.type === "SYSTEM" ? "全局" : scopeName(v)}
         </span>
       ),
     },
+    // MS 的创建时间 / 更新时间 / 操作人（GroupRow 带这三个字段）。
+    { title: "创建时间", dataIndex: "created_at", key: "created", width: 150, defaultHidden: true,
+      render: (v: string | null) => <span className="tp-text-sm">{fmtTime(v) ?? "—"}</span> },
+    { title: "更新时间", dataIndex: "updated_at", key: "updated", width: 150, defaultHidden: true,
+      render: (v: string | null) => <span className="tp-text-sm">{fmtTime(v) ?? "—"}</span> },
+    { title: "操作人", dataIndex: "created_by", key: "creator", width: 110, defaultHidden: true,
+      render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span> },
     {
-      title: "说明", dataIndex: "description", key: "desc",
+      title: "描述", dataIndex: "description", key: "desc",
       render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
     },
     { title: "成员", dataIndex: "member_count", key: "mc", width: 70 },
     {
-      title: "权限位", dataIndex: "perms", key: "perms",
+      title: "权限位", dataIndex: "perms", key: "perms", defaultHidden: true,
       render: (v: string[]) => (v.length
         ? <Space size={4} wrap>{v.map((p) => <Tag key={p} className="tp-mono">{p}</Tag>)}</Space>
         : <span className="tp-text-sm">未授予权限位</span>),
@@ -416,16 +443,18 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       },
     },
   ];
+  const shownCols = applyColumnPrefs(cols, ugColPref);
 
   return (
     <div data-testid="user-groups-unified">
       <ListPanel toolbar={(<>
         <FilterBar actions={(
           <Space size={8} wrap>
+            <ColumnSettingsPopover allColumns={UG_COL_CHOICES} pref={ugColPref} onChange={setUgColPref} />
             <Button icon={<ReloadOutlined />} aria-label="刷新" data-testid="ug-refresh"
               loading={loading} onClick={() => void loadGroups()}>刷新</Button>
             {canCreateNow && (
-              <Button type="primary" data-testid="ug-create" onClick={openCreate}>新建用户组</Button>
+              <Button type="primary" data-testid="ug-create" onClick={openCreate}>创建用户组</Button>
             )}
           </Space>
         )}>
@@ -449,7 +478,7 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
           </Space>
         )}
       </>)}>
-        <AdminTable<GroupRow> rowKey="id" loading={loading} dataSource={rows} columns={cols}
+        <AdminTable<GroupRow> rowKey="id" loading={loading} dataSource={rows} columns={shownCols}
           onRow={(g) => ({ "data-testid": "ug-row-" + g.id } as React.HTMLAttributes<HTMLTableRowElement>)}
           locale={{ emptyText: denied
             ? <EmptyState compact variant="locked" testId="ug-locked"

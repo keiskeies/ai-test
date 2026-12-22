@@ -789,7 +789,8 @@ describe("D244 高级搜索 + 列设置（三件套铺到平台用户）", () =>
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     // D691：来源列加入候选（默认收起，但列设置面板仍列出全部候选供勾选）。
     // 0130：手机号与 ID 两列同样默认收起、可选。
-    expect(labels).toEqual(["账号", "姓名", "邮箱", "手机号", "创建时间", "类型", "状态", "来源", "ID"]);
+    // MS 表头词表（「名称」「用户来源」）+ 新增的「用户组」占位列（默认收起）。
+    expect(labels).toEqual(["名称", "姓名", "邮箱", "手机号", "创建时间", "类型", "状态", "用户来源", "ID", "用户组"]);
     fireEvent.click(boxes[labels.indexOf("邮箱")]);
     await waitFor(() => expect(thead()).not.toContain("邮箱"));
     expect(thead()).toContain("创建时间");

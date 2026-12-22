@@ -12,7 +12,7 @@
 //      非系统管理员见「导出所选」（摆一枚点了必然 403 的删除钮是假门）。
 // 文件名必须带 .test.tsx：vitest.config.ts 只把 *.test.tsx 交给 jsdom。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Modal, message } from "antd";
 
 Object.defineProperty(window, "matchMedia", {
@@ -173,7 +173,13 @@ describe("工作空间 Tab：列表与按钮门（按逐行 my_role 显隐）", 
     render(<WorkspaceTab isSysAdmin />);
     expect(await screen.findByTestId("workspace-row-w1")).toBeTruthy();
     expect(screen.getByTestId("tab-workspaces").textContent).toContain("核心交易空间");
-    expect(screen.getByTestId("tab-workspaces").textContent).toContain("研发中心");
+    // 所属组织/我的角色默认收进列设置（MS 表头只有 名称/描述/成员/操作）。
+    // 列设置里仍能勾出，且勾出后两列照常渲染。
+    fireEvent.click(screen.getByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    fireEvent.click(within(panel).getByLabelText("所属组织") as HTMLElement);
+    fireEvent.click(within(panel).getByLabelText("我的角色") as HTMLElement);
+    await waitFor(() => expect(screen.getByTestId("tab-workspaces").textContent).toContain("研发中心"));
     expect(screen.getByTestId("tab-workspaces").textContent).toContain("平台管理员");
     expect(screen.getByTestId("ws-create")).toBeTruthy();
   });

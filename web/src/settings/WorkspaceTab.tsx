@@ -1,4 +1,4 @@
-﻿// 工作空间（计划 6.1 / G1，方案 B）：管理与分组层——管空间、空间成员、项目归属与配额。
+// 工作空间（计划 6.1 / G1，方案 B）：管理与分组层——管空间、空间成员、项目归属与配额。
 // 边界（口径与后端 workspace_services 一字不差）：「可见 / 可切换 / 可配额」，
 // 不做行级隔离：本 Tab 不授予任何项目数据权限，项目可见性仍按成员制。
 //
@@ -19,6 +19,8 @@ import RowActions from "../ui/RowActions";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 import { get } from "../api/client";
 import { orgApi, type OrgItem } from "../api/org";
 import {
@@ -66,8 +68,21 @@ function canManage(r: WorkspaceItem): boolean {
   return r.my_role === "SYSTEM_ADMIN" || r.my_role === "WORKSPACE_ADMIN";
 }
 
+// MS「工作空间」列表表头 4 列（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:112）：
+// 名称 / 描述 / 成员 / 操作。所属组织、项目、我的角色是 TP 的治理辅助列（MS 放在
+// 详情/成员页），默认收起进列设置；首屏 = 4 数据列 + 勾选 + 操作 = 6 格 ≤ 8。
+const WS_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "description", label: "描述" },
+  { key: "mc", label: "成员" },
+  { key: "org", label: "所属组织", defaultHidden: true },
+  { key: "pc", label: "项目", defaultHidden: true },
+  { key: "my_role", label: "我的角色", defaultHidden: true },
+];
+
 export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [rows, setRows] = useState<WorkspaceItem[]>([]);
+  const [colPref, setColPref] = useColumnPrefs("workspace", WS_COL_CHOICES.map((c) => c.key));
   const [q, setQ] = useState("");
   const [loadErr, setLoadErr] = useState("");
   const [open, setOpen] = useState(false);
@@ -453,9 +468,9 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     });
   };
 
-  const cols: ColumnsType<WorkspaceItem> = [
+  const cols: Array<ColumnsType<WorkspaceItem>[number] & { defaultHidden?: boolean }> = [
     {
-      title: "工作空间", dataIndex: "name", key: "name",
+      title: "名称", dataIndex: "name", key: "name",
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
     },
     {
@@ -465,13 +480,13 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       ),
     },
     {
-      title: "所属组织", dataIndex: "org_name", key: "org", width: 160,
+      title: "所属组织", dataIndex: "org_name", key: "org", width: 160, defaultHidden: true,
       render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
     },
     { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
-    { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
+    { title: "项目", dataIndex: "project_count", key: "pc", width: 80, defaultHidden: true },
     {
-      title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120,
+      title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120, defaultHidden: true,
       render: (v: string | null) => (v
         ? <Tag>{WS_ROLE_LABEL[v] ?? v}</Tag>
         : <span className="tp-text-sm">—</span>),
@@ -499,15 +514,21 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       ),
     },
   ];
+  // 列设置（D426 同款 ColumnSettingsPopover）：defaultHidden 只在 pref 为空时生效；
+  // pref 有值时 applyColumnPrefs 已按用户勾选过滤并按 order 重排。
+  const shownCols = applyColumnPrefs(cols, colPref);
 
   return (
     <div data-testid="tab-workspaces" className="tp-fill-body">
       {/* 与 OrgTab 同一套容器与左右分区：一张面板卡，左 = 搜索，右 = 新建空间。 */}
       <ListPanel toolbar={(<>
-        <FilterBar actions={isSysAdmin ? (
-          <Button type="primary" data-testid="ws-create" onClick={openCreate}>新建空间</Button>
-        ) : undefined}>
-          <Input.Search allowClear placeholder="按名称搜索" style={{ width: 240 }}
+        <FilterBar actions={<>
+          <ColumnSettingsPopover allColumns={WS_COL_CHOICES} pref={colPref} onChange={setColPref} />
+          {isSysAdmin ? (
+            <Button type="primary" data-testid="ws-create" onClick={openCreate}>创建工作空间</Button>
+          ) : null}
+        </>}>
+          <Input.Search allowClear placeholder="根据名称搜索" style={{ width: 240 }}
             data-testid="ws-search" onSearch={(v) => setQ(v)} />
         </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="ws-error">{loadErr}</Typography.Text> : null}
@@ -519,11 +540,11 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
           ? [{ key: "remove", label: "批量删除", danger: true, testId: "workspace-batch-remove", onClick: batchRemove }]
           : [{
             key: "export", label: "导出所选", testId: "workspace-batch-export",
-            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "工作空间"),
+            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), shownCols, "工作空间"),
           }], "workspace-batch-bar", batchBusy)}
         onRow={(r) => ({ "data-testid": "workspace-row-" + r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
         rowSelection={sel.rowSelection}
-        columns={cols}
+        columns={shownCols}
         // 搜索是服务端条件（load 依赖 q）：被它筛空要说「筛选」而不是「还没有」。
         locale={{ emptyText: loadErr
           ? <EmptyState compact variant="error" title="工作空间没取到，以上方的加载失败提示为准" />
@@ -534,7 +555,7 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
             : <EmptyState compact variant="first" title="还没有工作空间"
                 primary={isSysAdmin && (
                   <Button size="small" type="primary" data-testid="ws-create-empty"
-                    onClick={openCreate}>新建空间</Button>
+                    onClick={openCreate}>创建工作空间</Button>
                 )} /> }} />
       </ListPanel>
 

@@ -38,7 +38,9 @@ const PAGE = 50;
 
 // D244：列设置面板要露的列（key 与下方 cols 的 key 逐字一致；ops 是操作钮，不可隐藏）。
 const USER_COL_CHOICES: ColumnChoice[] = [
-  { key: "account", label: "账号" },
+  // MS 用户列表表头（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:111）：ID / 名称 / 用户组 / 邮箱 / 状态 /
+  // 创建时间 / 用户来源 / 操作。账号列改叫「名称」（值仍是 account，testid 不变）。
+  { key: "account", label: "名称" },
   { key: "name", label: "姓名" },
   { key: "email", label: "邮箱" },
   // 0130：手机号/ID 是 P1 补齐字段，首屏列预算已满（含勾选列与操作列 ≤8），默认收起。
@@ -47,8 +49,12 @@ const USER_COL_CHOICES: ColumnChoice[] = [
   { key: "admin", label: "类型" },
   { key: "status", label: "状态" },
   // D691（缺口 S5）：来源是 P2 元信息，默认收起（首屏 ≤8 纪律，AGENTS §6）。
-  { key: "source", label: "来源", defaultHidden: true },
+  { key: "source", label: "用户来源", defaultHidden: true },
   { key: "id", label: "ID", defaultHidden: true },
+  // MS 的「用户组」列。后端 UserOut 没有组归属字段（只有逐用户 GET
+  // /system/users/{id}/groups，N+1 不可取）→ 无数据可画，画「—」且默认收起；
+  // 记为 NEEDS SHARED，等后端列表带 groups 后再接。
+  { key: "groups", label: "用户组", defaultHidden: true },
 ];
 
 // 高级搜索候选：状态与类型直接用页面渲染词表（启用/停用、平台管理员/普通用户）。
@@ -436,7 +442,7 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   // D691：AdminTable 列类型（带 defaultHidden/hideInSetting），让来源列能默认收起。
   const cols: Array<ColumnsType<UserRowOut>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
-    { title: "账号", key: "account", dataIndex: "account", render: (v: string) => (
+    { title: "名称", key: "account", dataIndex: "account", render: (v: string) => (
       <Typography.Text data-testid="user-account">{v}</Typography.Text>) },
     { title: "姓名", key: "name", dataIndex: "name" },
     { title: "邮箱", key: "email", dataIndex: "email", render: (v: string | null) => v ?? "—" },
@@ -451,12 +457,15 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
       <Tag data-testid="user-status" color={v === "active" ? "green" : "red"}
         >{v === "active" ? "启用" : "停用"}</Tag>) },
     // D691（缺口 S5）：来源列。词表 shared/userSourceVocab.ts，查不到原样出码。
-    { title: "来源", key: "source", dataIndex: "source", width: 96, defaultHidden: true, render: (v: string | undefined) => {
+    { title: "用户来源", key: "source", dataIndex: "source", width: 96, defaultHidden: true, render: (v: string | undefined) => {
       const m = sourceMeta(v);
       return <Tag data-testid="user-source" color={m.color}>{m.label}</Tag>;
     } },
     { title: "ID", key: "id", dataIndex: "id", width: 180, defaultHidden: true, render: (v: string) => (
       <span className="tp-mono tp-text-sm" data-testid="user-id">{v}</span>) },
+    // MS「用户组」列占位——UserOut 不带组归属，画「—」不编组名（NEEDS SHARED）。
+    { title: "用户组", key: "groups", width: 160, defaultHidden: true, render: () => (
+      <span className="tp-text-sm" data-testid="user-groups">—</span>) },
     // 2026-12-03 §3：编辑 + 启停收成「编辑 + ⋯」。启停是有后果的方向性动作（停用即挡登录），
     // 收进菜单并把确认框单独起一层；三句确认文案逐字搬过去，不改一个字。
     // 0130：删除按 system:user:delete 门（缺省不渲染），自己的行不给（后端必 400）。
