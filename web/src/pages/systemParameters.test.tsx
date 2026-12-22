@@ -307,12 +307,12 @@ async function openTab(name: string): Promise<void> {
   fireEvent.click(await screen.findByRole("tab", { name }));
 }
 
-describe("系统参数页：模块开关（0130）", () => {
+describe("系统参数页：模块管理（0130）", () => {
   it("回填六档开关；明示当前不改变界面；改动后保存 PUT {modules}", async () => {
     mockBackend({}, { modules: { api: false } });
     renderPage();
     await screen.findByTestId("sysparam-site_url");
-    await openTab("模块开关");
+    await openTab("模块管理");
     const apiSw = await screen.findByTestId("sysmodule-api");
     expect(apiSw.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId("sysmodule-ui").getAttribute("aria-checked")).toBe("true");
@@ -334,12 +334,12 @@ describe("系统参数页：模块开关（0130）", () => {
   });
 });
 
-describe("系统参数页：显示与品牌（0130）", () => {
+describe("系统参数页：显示设置（0130）", () => {
   it("回填配置；明说当前前端未读取；非法主题色前端拦下不发 PUT，合法后整字段保存", async () => {
     mockBackend({}, { display: { sys_title: "旧标题", theme_style: "theme-light" } });
     renderPage();
     await screen.findByTestId("sysparam-site_url");
-    await openTab("显示与品牌");
+    await openTab("显示设置");
     const title = await screen.findByTestId("sysdisplay-sys_title") as HTMLInputElement;
     await waitFor(() => expect(title.value).toBe("旧标题"));
     expect(screen.getByTestId("sysdisplay-hint").textContent).toContain("暂不会随之变化");
@@ -365,7 +365,7 @@ describe("系统参数页：显示与品牌（0130）", () => {
   });
 });
 
-describe("系统参数页：全局邮件（0130）", () => {
+describe("系统参数页：邮件设置（0130）", () => {
   const SMTP_INITIAL = {
     host: "smtp.example.com", port: 587, account: "bot@example.com",
     has_password: true, password_hint: "****cret", from_addr: "bot@example.com",
@@ -376,7 +376,7 @@ describe("系统参数页：全局邮件（0130）", () => {
     mockBackend({}, { smtp: SMTP_INITIAL });
     renderPage();
     await screen.findByTestId("sysparam-site_url");
-    await openTab("全局邮件");
+    await openTab("邮件设置");
     const host = await screen.findByTestId("smtp-host") as HTMLInputElement;
     await waitFor(() => expect(host.value).toBe("smtp.example.com"));
     const pwd = screen.getByTestId("smtp-password") as HTMLInputElement;
@@ -418,7 +418,7 @@ describe("系统参数页：全局邮件（0130）", () => {
     mockBackend({}, { smtp: SMTP_INITIAL });
     renderPage();
     await screen.findByTestId("sysparam-site_url");
-    await openTab("全局邮件");
+    await openTab("邮件设置");
     await waitFor(() => expect((screen.getByTestId("smtp-host") as HTMLInputElement).value).toBe("smtp.example.com"));
 
     fireEvent.click(screen.getByTestId("smtp-test-connect"));

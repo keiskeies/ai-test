@@ -1,5 +1,8 @@
-// 系统参数（对齐 MeterSphere「系统参数设置」）：基本配置 / 模块开关 / 显示与品牌 / 全局邮件。
-// 四个页签都走平台级权限 system:info:read / system:info:update（仅系统管理员家族）。
+// 系统参数（对齐 MeterSphere「系统参数设置」）：基本配置 / 邮件设置 / LDAP设置 / 模块管理 / 显示设置 / 认证设置。
+// 六页签的形状照抄 MS SystemParameterSetting.vue（D719）；其中 LDAP设置 与 认证设置 的真实配置
+// 在「认证源」页（pages/authSources.tsx），这里只给诚实空态 + 直达链接，不另造一份表单。
+// 存储与读写的仍是原来的四块：基本配置 / 模块开关 / 显示与品牌 / 全局邮件。
+// 全部走平台级权限 system:info:read / system:info:update（仅系统管理员家族）。
 //
 // 诚实口径（D10）：
 // · 基本配置只有 site_url / help_url 有真消费点；prometheus_url / selenium_grid_url 存了不生效，
@@ -10,12 +13,14 @@
 //   不回显明文、留空=保持不变、新值=覆盖、勾选清除=清空；测试连接/发信只探测、结果不落库。
 //   通知渠道的「邮箱」渠道仍读渠道自己的 SMTP 配置（notify/senders.py），两者互不覆盖。
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Alert, Button, Card, Form, Input, InputNumber, Select, Space, Switch, Tabs, Tooltip,
   Typography, message,
 } from "antd";
 import { ReloadOutlined, SaveOutlined, ToolOutlined } from "../ui/icons";
 import { PageHead } from "../layout/ProjectGate";
+import StateView from "../ui/StateView";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -580,6 +585,43 @@ function SmtpSection({ canUpdate }: { canUpdate: boolean }) {
   );
 }
 
+// ── 页签：LDAP设置 / 认证设置（D719，照 MS 六页签补齐）──────────────────────────
+//
+// MS 的这两个页签（LdapSetting.vue / MxAuth.vue）就是认证源配置。本仓已经把 LDAP / CAS / OIDC /
+// OAuth2 登录源收在一页（pages/authSources.tsx，/system/auth-sources）——同一个配置不画两份表单，
+// 否则两处各存一份，用户改了这边那边还是旧值。所以这里给「空态 + 去认证源页」的直达动作。
+// 两个区块都不发任何请求：没点开时系统参数页仍只有原来那四个 GET（测试 mockBackend 只回这四条）。
+
+function LdapSection() {
+  return (
+    <Card title="LDAP设置">
+      <StateView kind="empty" title="LDAP 登录源在「认证源」页配置"
+        testId="sysparam-ldap-empty"
+        desc="LDAP 凭据、字段映射与测试连接都在认证源页统一维护；这里不再重复放一份表单。"
+        action={(
+          <Link to="/system/auth-sources" data-testid="sysparam-ldap-link" className="tp-text-sm">
+            去认证源页配置
+          </Link>
+        )} />
+    </Card>
+  );
+}
+
+function AuthSection() {
+  return (
+    <Card title="认证设置">
+      <StateView kind="empty" title="登录认证源在「认证源」页配置"
+        testId="sysparam-auth-empty"
+        desc="CAS / OIDC / OAuth2 等登录源及登录入口开关都在认证源页统一维护。"
+        action={(
+          <Link to="/system/auth-sources" data-testid="sysparam-auth-link" className="tp-text-sm">
+            去认证源页配置
+          </Link>
+        )} />
+    </Card>
+  );
+}
+
 // ── 页体 ─────────────────────────────────────────────────────────────────────
 
 function Workbench() {
@@ -597,9 +639,11 @@ function Workbench() {
     <div className="tp-fill tp-fill-body" data-testid="sysparam-workbench">
       <Tabs data-testid="sysparam-tabs" defaultActiveKey="basic" items={[
         { key: "basic", label: "基本配置", children: <BasicSection canUpdate={canUpdate} /> },
-        { key: "modules", label: "模块开关", children: <ModulesSection canUpdate={canUpdate} /> },
-        { key: "display", label: "显示与品牌", children: <DisplaySection canUpdate={canUpdate} /> },
-        { key: "smtp", label: "全局邮件", children: <SmtpSection canUpdate={canUpdate} /> },
+        { key: "smtp", label: "邮件设置", children: <SmtpSection canUpdate={canUpdate} /> },
+        { key: "ldap", label: "LDAP设置", children: <LdapSection /> },
+        { key: "modules", label: "模块管理", children: <ModulesSection canUpdate={canUpdate} /> },
+        { key: "display", label: "显示设置", children: <DisplaySection canUpdate={canUpdate} /> },
+        { key: "auth", label: "认证设置", children: <AuthSection /> },
       ]} />
       {/* 0130：授权管理的只读嵌入已移除——独立入口在「平台治理 → 授权管理」(/license)，
           一个功能只留一个入口（LicenseSection 组件本体保留给旧测试与复用）。 */}
@@ -621,7 +665,7 @@ export default function SystemParametersPage() {
   return (
     <div data-testid="page-system-parameters" className="tp-fill-stack">
       <PageHead title="系统参数"
-        desc="平台基础参数、模块开关、显示品牌与全局邮件；站点地址保存后立即生效，其余配置的生效范围以各页说明为准。" />
+        desc="六页签：基本配置、邮件设置、LDAP设置、模块管理、显示设置、认证设置；站点地址保存后立即生效，其余配置的生效范围以各页说明为准。" />
       <Workbench />
     </div>
   );
