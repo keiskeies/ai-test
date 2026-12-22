@@ -608,11 +608,12 @@ describe("功能用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "用例类型", "执行方式", "版本", "模块",
-      "执行结果", "责任人", "自定义字段", "更新人", "更新时间"]);
+    expect(labels).toEqual(["编号", "用例名称", "评审结果", "标签", "所属模块", "更新时间", "创建人", "创建时间",
+      "用例描述", "执行结果", "责任人", "用例等级", "用例状态", "用例类型", "执行方式", "版本", "自定义字段",
+      "更新人"]);
     fireEvent.click(boxes[labels.indexOf("自定义字段")]);
     await waitFor(() => expect(thead()).not.toContain("自定义字段"));
-    expect(thead()).toContain("优先级");
+    expect(thead()).toContain("用例等级");
   });
 });
 
@@ -637,8 +638,10 @@ async function pickTag(testid: string, tag: string): Promise<void> {
   await waitFor(() => expect((sel.textContent ?? "").includes(tag)).toBe(true));
 }
 
+// tableLayout=fixed + scroll.x（D711）后 rc-table 会在 tbody 里多画一行隐藏的 measure-row
+// 复刻选择列（title 含 fc-sel-scope）。只取真正的数据行，同 api.test.tsx 的既有口径。
 const rowBoxes = (): HTMLInputElement[] =>
-  Array.from(document.querySelectorAll(".ant-table-tbody input[type='checkbox']")) as HTMLInputElement[];
+  Array.from(document.querySelectorAll(".ant-table-tbody tr.ant-table-row input[type='checkbox']")) as HTMLInputElement[];
 
 /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。
  *  只点**表格行里**那一枚（左树的「更多操作」也叫这个名字，按 aria-label 取会先撞上它）。 */
@@ -687,7 +690,8 @@ describe("D395 表头全选范围", () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
 
-    fireEvent.click(screen.getByTestId("fc-sel-scope"));
+    // measure-row 会复刻一份选择列 title，取表头那一份（第一份），同 api.test.tsx:407。
+    fireEvent.click(screen.getAllByTestId("fc-sel-scope")[0]);
     await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择所有数据（共 205 条）"));
     // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
@@ -712,7 +716,8 @@ describe("D395 表头全选范围", () => {
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
     const before = size200Calls();
 
-    fireEvent.click(screen.getByTestId("fc-sel-scope"));
+    // measure-row 会复刻一份选择列 title，取表头那一份（第一份），同 api.test.tsx:407。
+    fireEvent.click(screen.getAllByTestId("fc-sel-scope")[0]);
     await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择可见数据（共 20 条）"));
     await waitFor(() => expect(rowBoxes().length > 0 && rowBoxes().every((b) => b.checked)).toBe(true));

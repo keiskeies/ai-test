@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import { Alert, Button, Card, Checkbox, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Checkbox, Drawer, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { InputRef } from "antd";
 import {
   ExportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
@@ -14,6 +14,7 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
 import type { RowActionItem, RowOperatorItem } from "../ui/RowActions";
@@ -31,6 +32,8 @@ import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { MasterDetailRow } from "../ui/MasterDetail";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
 // G16：脑图的第二种看法（只读骨架 + 就地编步骤），组件自持取数与权限判定。
@@ -58,7 +61,7 @@ import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
 
@@ -101,23 +104,34 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 
 // D219：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站独有的
 // 「恢复/彻底删除」操作列不进清单——它跟着视图走，不跟着偏好走。
+// D711：列清单/顺序/文案对齐 MeterSphere 功能用例 15 列（AUDIT-DOM.md:60）。
+// 缺的四列「创建人/创建时间/用例描述/用例等级」补进来（前三列默认收起，
+// 「用例等级」是原「优先级」的 MS 叫法）；多出的用案类型/执行方式/版本/
+// 自定义字段/更新人仍留在列设置里、默认收起。首屏可见 = 编号/用例名称/
+// 用例等级/用例状态/责任人/更新时间 6 个数据列 + 勾选 + 操作 = 8 格。
 const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
   { key: "num", label: "编号" },
-  { key: "name", label: "名称" },
+  { key: "name", label: "用例名称" },
   { key: "review", label: "评审结果", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
-  { key: "prio", label: "优先级" },
+  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "updat", label: "更新时间" },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "ctime", label: "创建时间", defaultHidden: true },
+  { key: "desc", label: "用例描述", defaultHidden: true },
+  { key: "exec", label: "执行结果", defaultHidden: true },
+  { key: "owner", label: "责任人" },
+  { key: "prio", label: "用例等级" },
   { key: "case_status", label: "用例状态" },
   { key: "case_type", label: "用例类型", defaultHidden: true },
   { key: "method", label: "执行方式", defaultHidden: true },
   { key: "version", label: "版本", defaultHidden: true },
-  { key: "module", label: "模块", defaultHidden: true },
-  { key: "exec", label: "执行结果", defaultHidden: true },
-  { key: "owner", label: "责任人" },
   { key: "custom", label: "自定义字段", defaultHidden: true },
   { key: "updby", label: "更新人", defaultHidden: true },
-  { key: "updat", label: "更新时间" },
 ];
+// 名称列的下限（px）：表宽 = 可见固定列之和 + 选择列 + 这一格下限（columnsScrollX）。
+// 名称列不写 width，table-layout: fixed 下它吃掉其余列之外的全部；下限只是保底。
+const FC_NAME_FLOOR = 180;
 
 /** D277：评审/执行两列的词表。未发生（null）在渲染里单独画「未评审/未执行」，
  *  不并进这两个表——「没发生过」与「结果是 pending/blocked」是两句话。 */
@@ -734,6 +748,9 @@ function CasesList() {
   /** 行详情抽屉（2026-12-03）：列表里先看，完整编辑再跳页。 */
   const [preview, setPreview] = useState<CaseRow | null>(null);
   const narrowCols = useNarrowColumns();
+  // W4（D711）：≤1200 时左树收成抽屉（同 scenes.tsx），否则列表被 288 常驻树挤到 <700。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // 深链 ?detail=<id>：分享/刷新后仍打开同一条（行到货后再认，避免拿空列表判否）。
   const openPreview = (r: CaseRow) => {
     setPreview(r);
@@ -1442,27 +1459,208 @@ function CasesList() {
     ],
   };
 
-  return (
-    <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
-      {!(showMind && mindFull) && (
-      <div style={{ width: "var(--tp-metric-aside-w)", flex: "0 0 var(--tp-metric-aside-w)", marginRight: "var(--tp-metric-col-gap)" }} className="tp-fill-side" data-testid="fc-tree-aside">
-        {/* 与接口/场景两页同构：树住进吃满列高的白卡（此前裸 div + overflow:auto，
-            空树时左栏只剩 40px 高的一条，与右侧表格的底边完全对不上）。 */}
-        <Card size="small">
-        <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledModules)}
-          inRecycled={inRecycled} onToggleRecycled={toggleRecycled}
-          selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
-          onChanged={() => { void loadTree(); void reload(); }}
-          canManage={canModuleDelete} canCreate={canModuleCreate}
-          apiBase="/functional-modules" allLabel="全部用例" noun="用例"
-            totalCount={total}
-          loadError={treeError}
-          countTip="徽标是该模块直属的用例数（不含子模块）"
-          deleteHint="模块下还有子模块或用例时会被拒绝（409）；请先移走或回收它们。" />
-        </Card>
+  // D711：左树与右栏改走 ui/MasterDetail 的主从两栏（同 api.tsx / scenes.tsx 先例）。
+  // ≤1200（narrow）时左树收成抽屉入口：常驻 288 会把右栏表格挤到 700 以下（实测 1024
+  // 时 clientWidth 只有 526，表格横向溢出 104px）。桌面与窄屏共用同一棵树，窄屏选中即关抽屉。
+  const treeNode = (
+    <Card size="small" data-testid="fc-tree-aside">
+      {/* 与接口/场景两页同构：树住进吃满列高的白卡（此前裸 div + overflow:auto，
+          空树时左栏只剩 40px 高的一条，与右侧表格的底边完全对不上）。 */}
+      <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledModules)}
+        inRecycled={inRecycled} onToggleRecycled={toggleRecycled}
+        selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); if (narrow) setTreeDrawerOpen(false); }}
+        onChanged={() => { void loadTree(); void reload(); }}
+        canManage={canModuleDelete} canCreate={canModuleCreate}
+        apiBase="/functional-modules" allLabel="全部用例" noun="用例"
+          totalCount={total}
+        loadError={treeError}
+        countTip="徽标是该模块直属的用例数（不含子模块）"
+        deleteHint="模块下还有子模块或用例时会被拒绝（409）；请先移走或回收它们。" />
+    </Card>
+  );
+
+
+  // D711：列定义上移成局部常量，表宽由 columnsScrollX 现算。列顺序按 MeterSphere 3.2.9
+  // 在线实采（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:60）与 FUNCTIONAL_COL_CHOICES 一致。
+  const fcColumns = applyColumnPrefs<NonNullable<AdminTableProps<CaseRow>["columns"]>[number]>([
+    { title: "ID", key: "num", width: 80, render: (_, r) => (
+      <Typography.Text type="secondary" className="tp-text-sm">{r.num}</Typography.Text>) },
+    { title: "用例名称", dataIndex: "name", key: "name",
+      render: (v: string, r: CaseRow) => (
+      <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <CellMain title={v} sub={r.description ?? undefined}
+            main={r.recycled ? v : (
+              <Typography.Link data-testid="fc-row-name" onClick={() => openPreview(r)}>
+                {v}
+              </Typography.Link>
+            )} />
+        </div>
+        {canUpdate && (
+          <Button type="text" size="small" data-testid={"fc-follow-" + r.id}
+            data-followed={r.followed ? "1" : "0"}
+            aria-label={r.followed ? "取消关注" : "关注"}
+            onClick={() => void toggleFollow(r)}
+            icon={<StarOutlined
+              style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+        )}
       </div>
-      )}
-      <div style={{ flex: 1, minWidth: 0 }} className="tp-fill tp-fill-body">
+    ) },
+    // D277：评审结果/执行结果来自一次批量投影。四态分开画：
+    // 摘要缺席 →「—」+ 没取到；摘要在场但值为 null →「未评审/未执行」（真事实）。
+    { title: "评审结果", key: "review", width: 96, defaultHidden: true, render: (_, r) => {
+        const s = summaries[r.id];
+        if (!s) return <Tooltip title={summaryError ? "评审摘要取数失败" : "评审摘要加载中"}>
+          <Typography.Text type="secondary" data-testid={"fc-review-" + r.id}>—</Typography.Text></Tooltip>;
+        if (!s.review_result) return <Typography.Text type="secondary" data-testid={"fc-review-" + r.id}>未评审</Typography.Text>;
+        const m = REVIEW_META[s.review_result] ?? { color: "default", label: s.review_result };
+        return <Tooltip title={s.review_name ? "评审：" + s.review_name : undefined}>
+          <Tag color={m.color} data-testid={"fc-review-" + r.id}>{m.label}</Tag></Tooltip>;
+      } },
+    // D283：标签（最多画两枚，其余进 Tooltip；空画「—」）
+    { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_, r) => {
+        if (!r.tags.length) return <Typography.Text type="secondary"
+          data-testid={"fc-tags-" + r.id}>—</Typography.Text>;
+        return <Tooltip title={r.tags.join("、")}>
+          <Space size={4} data-testid={"fc-tags-" + r.id}>
+            {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+            {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
+          </Space>
+        </Tooltip>;
+      } },
+    { title: "所属模块", key: "module", width: 130, defaultHidden: true, render: (_, r) => (
+      r.module_id ? (modNames[r.module_id] ?? "—") : "未分类") },
+    // D711：更新时间 150（13px 文本实测「2026-11-24 13:08」约 107px + 左右 24px 内边距；
+    // 120 会把日期与时刻折成两行，原值 150 保留）。
+    ...(narrowCols ? [] : [{ title: "更新时间", key: "updat", width: 150, render: (_: unknown, r: CaseRow) => (
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) }]),
+    // D711：MS 第 7 列「创建人」，默认收起（列设置可勾回）。
+    { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: CaseRow) => r.created_by_name ?? "—" },
+    // D711：MS 第 8 列「创建时间」，同更新时间口径（到分钟）。
+    { title: "创建时间", key: "ctime", width: 150, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
+    // D711：MS 第 9 列「用例描述」；单行省略。
+    { title: "用例描述", dataIndex: "description", key: "desc", width: 200, defaultHidden: true, ellipsis: true,
+      render: (v: string | null) => v ?? "—" },
+    { title: "执行结果", key: "exec", width: 96, defaultHidden: true, render: (_, r) => {
+        const s = summaries[r.id];
+        if (!s) return <Tooltip title={summaryError ? "执行摘要取数失败" : "执行摘要加载中"}>
+          <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>—</Typography.Text></Tooltip>;
+        if (!s.exec_result) return <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>未执行</Typography.Text>;
+        const m = EXEC_META[s.exec_result] ?? { color: "default", label: s.exec_result };
+        return <Tooltip title={s.exec_at ? "执行于 " + fmtTime(s.exec_at) : undefined}>
+          <StatusDot tone={toneOfTagColor(m.color)}
+            testId={"fc-exec-" + r.id}>{m.label}</StatusDot></Tooltip>;
+      } },
+    // D281：责任人（空 = 还没定人，画「—」；不拿创建人冒充）
+    ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 80, render: (_: unknown, r: CaseRow) => (
+      <span data-testid={"fc-owner-" + r.id}>{r.owner_name ?? "—"}</span>) }]),
+    // D711：「用例等级」四字表头在 12px 字号 + 12px 左右内边距下要 72px 才不折行，
+    // 70px 实测折成两行（表头 57px 高），取 76 留一点余量。
+    { title: "用例等级", dataIndex: "priority", key: "prio", width: 76, render: (v: string) => (
+      <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
+    // D291：MS v2 内置必填下拉的列表回显。词表外的值渲染原文（R112），不吞。
+    { title: "用例状态", dataIndex: "case_status", key: "case_status", width: 88,              render: (v: string, r) => (
+        // 状态用「点 + 字」：这一列是「这条用例走到哪一步」，不是分类。
+        // 描边 Tag 一列排开时读者要先认色块，再读字，扫读反而慢。
+        <StatusDot tone={toneOfTagColor(CASE_STATUS_COLOR[v])}
+          testId={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</StatusDot>) },
+    // 0125：用例类型 / 执行方式（旧数据空 → 画「—」，不编默认值）
+    { title: "用例类型", key: "case_type", width: 100, defaultHidden: true, render: (_, r) => (
+      r.case_type
+        ? <Tag data-testid={"fc-case-type-" + r.id}>
+            {(CASE_TYPE_OPTIONS.find((o) => o.value === r.case_type)?.label ?? r.case_type)}</Tag>
+        : <Typography.Text type="secondary" data-testid={"fc-case-type-" + r.id}>—</Typography.Text>) },
+    { title: "执行方式", key: "method", width: 100, defaultHidden: true, render: (_, r) => (
+      r.method
+        ? <Tag data-testid={"fc-method-" + r.id}>
+            {(METHOD_OPTIONS.find((o) => o.value === r.method)?.label ?? r.method)}</Tag>
+        : <Typography.Text type="secondary" data-testid={"fc-method-" + r.id}>—</Typography.Text>) },
+    // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
+    { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
+      r.version_name
+        ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
+        : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
+    { title: "自定义字段", key: "custom", width: 220, defaultHidden: true, render: (_, r) => (
+      <Typography.Text className="tp-text-sm">{customText(r)}</Typography.Text>) },
+    { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_, r) => r.updated_by_name ?? "—" },
+    // 对位 MeterSphere TestCaseList：operator-width=180px，主操作是文字按钮
+    // （查看 = 读权限/始终、复制 = create、删除 = delete，我方回收映射为删除；
+    // 回收站为恢复 update / 彻底删除 delete）。编辑与查看引用仍留在 ⋯ 菜单。
+    { title: "操作", key: "ops", width: 180, fixed: "right", render: (_, r) => {
+      if (r.recycled) {
+        const ops: RowOperatorItem[] = [
+          ...(canUpdate ? [{
+            key: "restore", label: "恢复", icon: null, variant: "text" as const,
+            testId: "fc-restore", onClick: () => void restoreOne(r),
+          }] : []),
+          ...(canDelete ? [{
+            key: "purge", label: "彻底删除", icon: null, variant: "text" as const, tone: "danger" as const,
+            testId: "fc-purge", onClick: () => { setPurge(r); setPurgeName(""); },
+          }] : []),
+        ];
+        return <RowActions testId="fc-row-actions" operators={ops} />;
+      }
+      const ops: RowOperatorItem[] = [
+        {
+          key: "view", label: "查看", icon: null, variant: "text" as const,
+          testId: "fc-row-open", onClick: () => openPreview(r),
+        },
+        ...(canCreate ? [{
+          key: "copy", label: "复制", icon: null, variant: "text" as const,
+          testId: "fc-row-copy", onClick: () => openCopyOne(r),
+        }] : []),
+        ...(canDelete ? [{
+          key: "del", label: "删除", icon: null, variant: "text" as const, tone: "danger" as const,
+          testId: "fc-del",
+          onClick: () => {
+            Modal.confirm({
+              centered: true, title: "把「" + r.name + "」放入回收站？",
+              content: "软删，可恢复；彻底删除需逐字确认名称。",
+              okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+              onOk: async () => { await removeOne(r); },
+            });
+          },
+        }] : []),
+      ];
+      // 次要项留在 ⋯ 菜单：查看引用 → 编辑（危险项已提升为行内文字按钮）。
+      // **refs 不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+      // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+      // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+      // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+      const items: RowActionItem[] = [
+        { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
+        ...(canUpdate ? [{
+          key: "edit", label: "编辑", testId: "fc-edit",
+          onClick: () => { setEditing(r); setFormOpen(true); },
+        }] : []),
+      ];
+      return <RowActions testId="fc-row-actions" operators={ops} items={items} />;
+    } }
+  ], colPref);
+  // 表宽 = 可见列声明宽之和 + 选择列 SELECT_COL_WIDTH_SCOPE(88) + 名称列下限 FC_NAME_FLOOR(180)
+  //（scrollX.contract 的现算口径，同 api.tsx 的 apiScrollX）。名称列不写 width：
+  // table-layout: fixed 下它吃掉其余列之外的全部盈余，下限只是保底。
+  const fcScrollX = columnsScrollX(fcColumns, SELECT_COL_WIDTH_SCOPE, FC_NAME_FLOOR);
+  return (
+    <div className="tp-fill">
+      <MasterDetailRow
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={showMind && mindFull ? undefined : narrow ? (
+          <>
+            <Button data-testid="fc-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
         {/* 视图切换条：与 MS 的页签同位（右栏顶端、左树右侧），不跟筛选条混在一起——
             切到脑图时筛选条会收起（脑图不吃列表条件），切回来还在。
             D318：minder.enable（默认关）关掉后没有「脑图」这一档。此时整条切换器都不画——
@@ -1676,153 +1874,14 @@ function CasesList() {
                     onClick={openNewForm}>新建用例</Button>
                 ) : undefined} />
           ) }}
-          columns={applyColumnPrefs([
-            { title: "ID", key: "num", width: 90, render: (_, r) => (
-              <Typography.Text type="secondary" className="tp-text-sm">{r.num}</Typography.Text>) },
-            { title: "名称", dataIndex: "name", key: "name", width: 280, fixed: "left",
-              render: (v: string, r: CaseRow) => (
-              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <CellMain title={v} sub={r.description ?? undefined}
-                    main={r.recycled ? v : (
-                      <Typography.Link data-testid="fc-row-name" onClick={() => openPreview(r)}>
-                        {v}
-                      </Typography.Link>
-                    )} />
-                </div>
-                {canUpdate && (
-                  <Button type="text" size="small" data-testid={"fc-follow-" + r.id}
-                    data-followed={r.followed ? "1" : "0"}
-                    aria-label={r.followed ? "取消关注" : "关注"}
-                    onClick={() => void toggleFollow(r)}
-                    icon={<StarOutlined
-                      style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
-                )}
-              </div>
-            ) },
-            // D277：评审结果/执行结果来自一次批量投影。四态分开画：
-            // 摘要缺席 →「—」+ 没取到；摘要在场但值为 null →「未评审/未执行」（真事实）。
-            { title: "评审结果", key: "review", width: 96, defaultHidden: true, render: (_, r) => {
-                const s = summaries[r.id];
-                if (!s) return <Tooltip title={summaryError ? "评审摘要取数失败" : "评审摘要加载中"}>
-                  <Typography.Text type="secondary" data-testid={"fc-review-" + r.id}>—</Typography.Text></Tooltip>;
-                if (!s.review_result) return <Typography.Text type="secondary" data-testid={"fc-review-" + r.id}>未评审</Typography.Text>;
-                const m = REVIEW_META[s.review_result] ?? { color: "default", label: s.review_result };
-                return <Tooltip title={s.review_name ? "评审：" + s.review_name : undefined}>
-                  <Tag color={m.color} data-testid={"fc-review-" + r.id}>{m.label}</Tag></Tooltip>;
-              } },
-            // D283：标签（最多画两枚，其余进 Tooltip；空画「—」）
-            { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_, r) => {
-                if (!r.tags.length) return <Typography.Text type="secondary"
-                  data-testid={"fc-tags-" + r.id}>—</Typography.Text>;
-                return <Tooltip title={r.tags.join("、")}>
-                  <Space size={4} data-testid={"fc-tags-" + r.id}>
-                    {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
-                    {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
-                  </Space>
-                </Tooltip>;
-              } },
-            { title: "优先级", dataIndex: "priority", key: "prio", width: 72, render: (v: string) => (
-              <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
-            // D291：MS v2 内置必填下拉的列表回显。词表外的值渲染原文（R112），不吞。
-            { title: "用例状态", dataIndex: "case_status", key: "case_status", width: 100,              render: (v: string, r) => (
-                // 状态用「点 + 字」：这一列是「这条用例走到哪一步」，不是分类。
-                // 描边 Tag 一列排开时读者要先认色块，再读字，扫读反而慢。
-                <StatusDot tone={toneOfTagColor(CASE_STATUS_COLOR[v])}
-                  testId={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</StatusDot>) },
-            // 0125：用例类型 / 执行方式（旧数据空 → 画「—」，不编默认值）
-            { title: "用例类型", key: "case_type", width: 100, defaultHidden: true, render: (_, r) => (
-              r.case_type
-                ? <Tag data-testid={"fc-case-type-" + r.id}>
-                    {(CASE_TYPE_OPTIONS.find((o) => o.value === r.case_type)?.label ?? r.case_type)}</Tag>
-                : <Typography.Text type="secondary" data-testid={"fc-case-type-" + r.id}>—</Typography.Text>) },
-            { title: "执行方式", key: "method", width: 100, defaultHidden: true, render: (_, r) => (
-              r.method
-                ? <Tag data-testid={"fc-method-" + r.id}>
-                    {(METHOD_OPTIONS.find((o) => o.value === r.method)?.label ?? r.method)}</Tag>
-                : <Typography.Text type="secondary" data-testid={"fc-method-" + r.id}>—</Typography.Text>) },
-            // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
-            { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
-              r.version_name
-                ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
-                : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
-            { title: "模块", key: "module", width: 130, defaultHidden: true, render: (_, r) => (
-              r.module_id ? (modNames[r.module_id] ?? "—") : "未分类") },
-            { title: "执行结果", key: "exec", width: 96, defaultHidden: true, render: (_, r) => {
-                const s = summaries[r.id];
-                if (!s) return <Tooltip title={summaryError ? "执行摘要取数失败" : "执行摘要加载中"}>
-                  <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>—</Typography.Text></Tooltip>;
-                if (!s.exec_result) return <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>未执行</Typography.Text>;
-                const m = EXEC_META[s.exec_result] ?? { color: "default", label: s.exec_result };
-                return <Tooltip title={s.exec_at ? "执行于 " + fmtTime(s.exec_at) : undefined}>
-                  <StatusDot tone={toneOfTagColor(m.color)}
-                    testId={"fc-exec-" + r.id}>{m.label}</StatusDot></Tooltip>;
-              } },
-            // D281：责任人（空 = 还没定人，画「—」；不拿创建人冒充）
-            ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 90, render: (_: unknown, r: CaseRow) => (
-              <span data-testid={"fc-owner-" + r.id}>{r.owner_name ?? "—"}</span>) }]),
-            { title: "自定义字段", key: "custom", width: 220, defaultHidden: true, render: (_, r) => (
-              <Typography.Text className="tp-text-sm">{customText(r)}</Typography.Text>) },
-            { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_, r) => r.updated_by_name ?? "—" },
-            ...(narrowCols ? [] : [{ title: "更新时间", key: "updat", width: 150, render: (_: unknown, r: CaseRow) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) }]),
-            // 对位 MeterSphere TestCaseList：operator-width=180px，主操作是文字按钮
-            // （查看 = 读权限/始终、复制 = create、删除 = delete，我方回收映射为删除；
-            // 回收站为恢复 update / 彻底删除 delete）。编辑与查看引用仍留在 ⋯ 菜单。
-            { title: "操作", key: "ops", width: 180, fixed: "right", render: (_, r) => {
-              if (r.recycled) {
-                const ops: RowOperatorItem[] = [
-                  ...(canUpdate ? [{
-                    key: "restore", label: "恢复", icon: null, variant: "text" as const,
-                    testId: "fc-restore", onClick: () => void restoreOne(r),
-                  }] : []),
-                  ...(canDelete ? [{
-                    key: "purge", label: "彻底删除", icon: null, variant: "text" as const, tone: "danger" as const,
-                    testId: "fc-purge", onClick: () => { setPurge(r); setPurgeName(""); },
-                  }] : []),
-                ];
-                return <RowActions testId="fc-row-actions" operators={ops} />;
-              }
-              const ops: RowOperatorItem[] = [
-                {
-                  key: "view", label: "查看", icon: null, variant: "text" as const,
-                  testId: "fc-row-open", onClick: () => openPreview(r),
-                },
-                ...(canCreate ? [{
-                  key: "copy", label: "复制", icon: null, variant: "text" as const,
-                  testId: "fc-row-copy", onClick: () => openCopyOne(r),
-                }] : []),
-                ...(canDelete ? [{
-                  key: "del", label: "删除", icon: null, variant: "text" as const, tone: "danger" as const,
-                  testId: "fc-del",
-                  onClick: () => {
-                    Modal.confirm({
-                      centered: true, title: "把「" + r.name + "」放入回收站？",
-                      content: "软删，可恢复；彻底删除需逐字确认名称。",
-                      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
-                      onOk: async () => { await removeOne(r); },
-                    });
-                  },
-                }] : []),
-              ];
-              // 次要项留在 ⋯ 菜单：查看引用 → 编辑（危险项已提升为行内文字按钮）。
-              // **refs 不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-              // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-              // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-              // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-              const items: RowActionItem[] = [
-                { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
-                ...(canUpdate ? [{
-                  key: "edit", label: "编辑", testId: "fc-edit",
-                  onClick: () => { setEditing(r); setFormOpen(true); },
-                }] : []),
-              ];
-              return <RowActions testId="fc-row-actions" operators={ops} items={items} />;
-            } },
-          ], colPref)}
-          // 显式宽合计 1582 > 卡片可用宽：表在卡内横向滚动，无宽的名称列不会被压成 0。
+          // D711：table-layout: fixed + 现算 scroll.x（columnsScrollX）。此前 16 列显式宽合计 1582、
+          // 写死最小宽 962：1440 视口实测容器 942，溢出 20px；且列设置藏列后表宽不会缩。
+          // 现在表宽 = 可见列声明宽 + 选择列 88 + 名称列下限 180，盈余全给无宽的名称列；
+          // tableMinWidth={0} 关掉 AdminTable 按数字宽合计自动写的 --tp-table-min（它会顶住表宽）。
+          tableLayout="fixed"
+          tableMinWidth={0}
+          scroll={{ x: fcScrollX }}
+          columns={fcColumns}
           cardFooter={(
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
@@ -2191,7 +2250,7 @@ function CasesList() {
           objectType="functional_case" objectId={refsRow?.id ?? ""} projectId={pid}
           objectName={refsRow?.name} />
 
-      </div>
+      </MasterDetailRow>
     </div>
   );
 }
