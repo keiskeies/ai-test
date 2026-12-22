@@ -231,6 +231,21 @@ async def test_assertions_extractors_roundtrip(client, make_user, session):
     assert bad_extract.status_code == 422
 
 
+async def test_env_assertion_comparator_roundtrip_and_422(client, make_user, session):
+    """D539：环境全局断言的 comparator 是白名单里的新键——能存能读回，词表外 422。"""
+    _, h = await make_user("adv7c")
+    pid = await _project(client, h, "advproj7c")
+    cmp_row = {"type": "json_path_equals", "path": "$.data.id", "expected": "42", "comparator": "gt"}
+    r = await _env(client, h, pid, "比较符环境", {"assertions": [cmp_row]})
+    assert r.status_code == 201, r.text
+    out = await _resolve(client, h, session, pid, r.json()["id"])
+    assert out.assertions[0]["comparator"] == "gt"
+    for bad in ("nope", "", 5):
+        bad_r = await _env(client, h, pid, "坏比较符", {
+            "assertions": [{**cmp_row, "comparator": bad}]})
+        assert bad_r.status_code == 422, (bad, bad_r.text)
+
+
 async def test_tcp_validation_422(client, make_user):
     _, h = await make_user("adv8")
     pid = await _project(client, h, "advproj8")

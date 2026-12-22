@@ -62,7 +62,7 @@ FIDELITY_MATRIX: dict[str, tuple[str, str]] = {
     "CSVDataSet": ("拒绝", "引用本地 csv 文件，服务端不可达，逐条 note"),
     "ResponseAssertion(状态码)": ("支持", "测试字段是 Assertion.response_code 或含位值 2048(Response Code) → status_code 断言"),
     "ResponseAssertion(文本contains)": ("降级", "contains/matches 子集映射为 body_contains（substring 语义），取首个模式并 note"),
-    "JSONPathAssertion": ("支持", "path+expected → json_path_equals；INVERT/EXPECT_NULL/ALLOW_MISSING 语义位无对应，note 后跳过"),
+    "JSONPathAssertion": ("支持", "path+expected+ASS_OPTION → json_path_equals + comparator（7 档）；ISREGEX 缺省按 JMeter 默认 true 读成 regex；INVERT/EXPECT_NULL/VALIDATE_TARGET 无对应仍 note 后跳过；DOCUMENT 选项拒绝"),
     "DurationAssertion": ("支持", "duration → response_time_lt"),
     "Size/JMESearch/JSR223断言": ("拒绝", "无 §7.1 断言类型对应，逐条 note"),
     "UserDefinedVariables": ("忽略", "JMeter 变量→平台环境变量映射属环境模块职责，导入不越权建变量"),
@@ -232,10 +232,32 @@ def _assertions_of(elements: list[etree._Element], where: str,
         elif tag == "JSONPathAssertion":
             path, expected = _prop(a, "JSON_PATH") or "", _prop(a, "EXPECTED_VALUE") or ""
             flags = [n for n in ("INVERT", "EXPECT_NULL", "VALIDATE_TARGET") if _bool_prop(a, n)]
+            option = (_prop(a, "ASS_OPTION") or "").strip()
+            is_regex_raw = _prop(a, "ISREGEX")
+            # JSONPathAssertion.isUseRegex() 缺省就是 true（property 没写时 getPropertyAsBoolean 给 true）——
+            # 手写/野 JMX 常常只写 JSON_PATH+EXPECTED_VALUE，MS 也是 option 为空或 REGEX 时设 true。
+            is_regex = is_regex_raw is None or is_regex_raw.lower() == "true"
             if flags:
                 errors.append(f"{where}：JSONPath 断言带 {'/'.join(flags)} 语义位，§7.1 无对应位，已跳过")
-            elif path:
-                out.append({"type": "json_path_equals", "path": path, "expected": expected})
+            elif not path:
+                pass
+            elif option == "DOCUMENT":
+                errors.append(f"{where}：JSONPath 断言 option=DOCUMENT（文档校验）§7.1 无对应，已跳过")
+            elif option not in ("", "REGEX", "EQUALS", "CONTAINS", "NOT_CONTAINS", "NOT_EQUALS", "GT", "LT"):
+                errors.append(f"{where}：JSONPath 断言 option={option!r} 无 §7.1 比较符对应，已跳过")
+            elif option not in ("", "REGEX") and is_regex:
+                # isUseRegex=true 时 JMeter 直接走正则分支，ASS_OPTION 根本不读——两种写法打架，不猜。
+                errors.append(f"{where}：JSONPath 断言 ISREGEX=true 与 option={option} 冲突（JMeter 会按正则执行），已跳过")
+            else:
+                if option == "REGEX" or (option == "" and is_regex):
+                    comparator = "regex"
+                else:
+                    comparator = option.lower() if option not in ("", "EQUALS") else "equals"
+                row: dict[str, Any] = {"type": "json_path_equals", "path": path, "expected": expected}
+                # equals 是缺省：不落 comparator 键，equals 行往返仍是原形状（深比无损）。
+                if comparator != "equals":
+                    row["comparator"] = comparator
+                out.append(row)
         elif tag == "DurationAssertion":
             raw = _prop(a, "Duration.value") or ""
             if raw.isdigit() and 1 <= int(raw) <= 120000:

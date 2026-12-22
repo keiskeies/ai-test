@@ -1,3 +1,5 @@
+import json
+
 from app.shared.assertions import ResponseView, evaluate, prune_rows
 
 R = ResponseView(status=200, headers={"content-type": "application/json", "x-trace": "t1"},
@@ -281,3 +283,133 @@ def test_xpath_type_accepted_by_schema():
     from app.modules.api_test.schemas import ASSERTION_TYPES
 
     assert "xpath" in ASSERTION_TYPES
+
+
+# —— D539：json_path_equals 的 7 档比较符（MS JSONPathAssertion option 对齐） ——
+
+CR = ResponseView(status=200, headers={"content-type": "application/json"},
+                  body_text=json.dumps({"code": 0, "data": {"token": "tk", "msg": "hello world",
+                                                 "n": 10, "f": 2.5, "items": ["a", "b"],
+                                                 "obj": {"k": "v"}, "nil": None, "ok": True}}),
+                  elapsed_ms=10)
+
+
+def _c(path, comparator, expected, resp=CR):
+    a = {"type": "json_path_equals", "path": path, "expected": expected}
+    if comparator is not None:
+        a["comparator"] = comparator
+    return evaluate([a], resp)[0]
+
+
+def test_comparator_absent_and_equals_keep_old_semantics():
+    """缺键 / comparator=equals 走同一个 _eq：'0'==0 的数字归一必须原样保留，老数据不变。"""
+    for comparator in (None, "equals"):
+        assert _c("$.code", comparator, "0")["passed"]
+        assert _c("$.data.token", comparator, "tk")["passed"]
+        assert not _c("$.data.token", comparator, "t")["passed"]
+        # equals 不做包含：'hello world' 的期望 'hello' 不通过（那是 contains 的活）
+        assert not _c("$.data.msg", comparator, "hello")["passed"]
+
+
+def test_comparator_contains_not_contains_not_equals():
+    assert _c("$.data.msg", "contains", "lo wor")["passed"]
+    assert not _c("$.data.msg", "contains", "nope")["passed"]
+    assert _c("$.data.msg", "not_contains", "nope")["passed"]
+    assert not _c("$.data.msg", "not_contains", "hello")["passed"]
+    assert _c("$.data.token", "not_equals", "other")["passed"]
+    assert not _c("$.data.token", "not_equals", "tk")["passed"]
+    # not_equals 也走 _eq 数字归一：'0' 与 0 相等 ⇒ 否定为 False
+    assert not _c("$.code", "not_equals", "0")["passed"]
+
+
+def test_comparator_contains_stringifies_objects_like_ms():
+    """MS DocumentUtils.objectToString：dict/list 紧凑 JSON、None='null'、bool 小写、数字用 str。"""
+    assert _c("$.data.obj", "contains", '"k":"v"')["passed"]
+    assert _c("$.data.items", "contains", '"a"')["passed"]
+    assert _c("$.data.nil", "contains", "null")["passed"]
+    assert _c("$.data.ok", "contains", "true")["passed"]
+    assert _c("$.data.n", "contains", "1")["passed"]  # 10 含 1
+    assert _c("$.data.f", "contains", "2.5")["passed"]
+
+
+def test_comparator_gt_lt_numeric():
+    assert _c("$.data.n", "gt", 9)["passed"]
+    assert _c("$.data.n", "gt", "9.5")["passed"]
+    assert not _c("$.data.n", "gt", 10)["passed"]
+    assert _c("$.data.n", "lt", 11)["passed"]
+    assert not _c("$.data.n", "lt", "2")["passed"]
+    assert _c("$.data.f", "gt", "2.4")["passed"]
+    assert _c("$.data.f", "lt", "2.6")["passed"]
+    assert not _c("$.data.f", "gt", "2.50")["passed"]  # Decimal 比较：2.5 == 2.50，不是 >
+
+
+def test_comparator_gt_lt_non_numeric_is_error_and_false():
+    for cmp in ("gt", "lt"):
+        bad = _c("$.data.token", cmp, 3)
+        assert not bad["passed"] and "需要数值" in bad["error"]
+        bad2 = _c("$.data.n", cmp, "abc")
+        assert not bad2["passed"] and "需要数值" in bad2["error"]
+    # 非有限值（Infinity/NaN 字符串）也判不了，不给 IEEE 特殊值开后门
+    assert not _c("$.data.token", "gt", "Infinity")["passed"]
+
+
+def test_comparator_regex_is_full_match():
+    """MS regex 分支是 Pattern.matches()＝整串；'t' 不能匹 'tk'，必须写 't.*'。"""
+    assert _c("$.data.token", "regex", "tk")["passed"]
+    assert _c("$.data.token", "regex", "t.")["passed"]
+    assert not _c("$.data.token", "regex", "t")["passed"]
+    assert _c("$.data.n", "regex", r"1\d")["passed"]
+    assert not _c("$.data.n", "regex", "1")["passed"]
+    bad = _c("$.data.token", "regex", "(unclosed[")
+    assert not bad["passed"] and bad["error"].startswith("正则写法不合法：")
+
+
+def test_comparator_invalid_is_loud_not_silently_equals():
+    row = _c("$.data.token", "nonsense", "tk")
+    assert not row["passed"] and "不支持的比较符" in row["error"]
+
+
+def test_comparator_validation_and_schema():
+    import pytest
+
+    from app.modules.api_test.schemas import ASSERTION_TYPES, Assertion
+    from app.shared.assertions import ASSERT_COMPARATORS, assertion_config_problems
+
+    assert "json_path_equals" in ASSERTION_TYPES
+    assert len(ASSERT_COMPARATORS) == 7 and len(set(ASSERT_COMPARATORS)) == 7
+    # 配置校验：缺键/None/词表内都可以，词表外（含空串）报出来
+    assert assertion_config_problems([{"type": "json_path_equals", "path": "$.a", "expected": 1}]) == []
+    assert assertion_config_problems([{"type": "json_path_equals", "path": "$.a", "expected": 1, "comparator": None}]) == []
+    for cmp in ASSERT_COMPARATORS:
+        assert assertion_config_problems([{"type": "json_path_equals", "path": "$.a", "expected": 1, "comparator": cmp}]) == []
+    bad = assertion_config_problems([{"type": "json_path_equals", "path": "$.a", "expected": 1, "comparator": "nope"}])
+    assert bad and "comparator" in bad[0] and "不支持" in bad[0]
+    assert assertion_config_problems([{"type": "json_path_equals", "path": "$.a", "expected": 1, "comparator": ""}])
+    # pydantic 模型同样把词表外值挡在 422
+    assert Assertion(type="json_path_equals", path="$.a", expected=1, comparator="gt").comparator == "gt"
+    assert Assertion(type="json_path_equals", path="$.a", expected=1).comparator is None
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Assertion(type="json_path_equals", path="$.a", expected=1, comparator="nope")
+    with pytest.raises(ValidationError):
+        Assertion(type="json_path_equals", path="$.a", expected=1, comparator="")
+
+
+def test_comparator_rows_keep_exact_key_set():
+    """结果行键集不变（ADB/UI 有精确 set 断言）：comparator 不新塞结果键。"""
+    rows = evaluate([{"type": "json_path_equals", "path": "$.data.token", "expected": "tk", "comparator": "contains"}], CR)
+    assert set(rows[0]) == {"type", "passed", "expected", "actual", "error", "path"}
+    assert rows[0]["error"] is None
+
+
+def test_default_equals_comparator_prunes_null_cleanly():
+    from app.modules.api_test.schemas import Assertion
+    from app.shared.assertions import prune_rows
+
+    a = Assertion(type="json_path_equals", path="$.code", expected="0", comparator="equals")
+    dumped = a.model_dump(exclude_none=True)
+    assert dumped["comparator"] == "equals"
+    assert "comparator" not in Assertion(type="json_path_equals", expected=1).model_dump(exclude_none=True)
+    assert prune_rows([{"type": "json_path_equals", "path": "$.a", "expected": 1, "comparator": None}]) == [
+        {"type": "json_path_equals", "path": "$.a", "expected": 1}]

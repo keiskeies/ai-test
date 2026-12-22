@@ -174,6 +174,16 @@ def add_assertions(parent_ht: Any, assertions: list[dict[str, Any]], where: str,
             jmx_bool_prop(jp, "EXPECT_NULL", False)
             jmx_bool_prop(jp, "INVERT", False)
             jmx_bool_prop(jp, "VALIDATE_TARGET", False)
+            # D539：MS JSONPathAssertion 的 option ↔ comparator 是同一套 7 档语义。
+            # MS 的 REGEX 档写 ASS_OPTION=REGEX + ISREGEX=true；其余档 ISREGEX=false + 大写 option。
+            # 缺省 equals 不写 comparator，导出保持老 JMX 形状（回读不产生新键，往返深比才无损）。
+            cmp_value = a.get("comparator") or "equals"
+            if cmp_value == "regex":
+                jmx_bool_prop(jp, "ISREGEX", True)
+                jmx_str_prop(jp, "ASS_OPTION", "REGEX")
+            else:
+                jmx_bool_prop(jp, "ISREGEX", False)
+                jmx_str_prop(jp, "ASS_OPTION", "EQUALS" if cmp_value == "equals" else cmp_value.upper())
         elif atype == "response_time_lt":
             tms = a.get("timeout_ms")
             if not (isinstance(tms, int) and 1 <= tms <= 120000):

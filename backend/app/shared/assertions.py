@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from lxml import etree
@@ -27,6 +28,10 @@ ASSERTION_TYPES: tuple[str, ...] = (
     "script",
     "xpath",
 )
+
+# D539 JSONPath 值断言比较符（对齐 MS JSONPathAssertion 的 7 档 option，缺省 = equals 兼容老数据）。
+# 词表与前端 web/src/api/req.ts 的 ASSERT_COMPARATORS 由 assertionComparators.contract.test.ts 钉同源。
+ASSERT_COMPARATORS: tuple[str, ...] = ("equals", "contains", "not_contains", "not_equals", "gt", "lt", "regex")
 
 
 def assertion_config_problems(items: Any) -> list[str]:
@@ -49,6 +54,10 @@ def assertion_config_problems(items: Any) -> list[str]:
             continue
         if "enabled" in a and not isinstance(a["enabled"], bool):
             problems.append("assertions[" + str(i) + "].enabled 必须是布尔值")
+        # comparator 缺省/None 都按 equals（老数据不带这个键）；空串不在词表里，也要判非法。
+        cmp = a.get("comparator")
+        if cmp is not None and cmp not in ASSERT_COMPARATORS:
+            problems.append("assertions[" + str(i) + "].comparator 不支持：" + repr(cmp))
         exp = a.get("expected")
         if t in ("status_code", "json_path_equals", "body_contains") and exp is None:
             problems.append("assertions[" + str(i) + "]（" + str(t) + "）缺 expected")
@@ -89,6 +98,56 @@ def _eq(actual: Any, expected: Any) -> bool:
     return type(na) is type(ne) and na == ne
 
 
+def _text_of(value: Any) -> str:
+    """比较符做字符串运算时的取值口径：照 MS DocumentUtils.objectToString 的常用档位。
+
+    None → "null"、布尔小写、dict/list 走紧凑 JSON（Gson 无空格）。差异登记：Java 的 List.toString
+    是 `[a, b]`（无引号、带空格），这里统一走 JSON——含中文、含引号的元素在 Java 侧本来就不可
+    直读；数组上的 contains 只在标量路径上承诺等价。数字用 Python str（1.0 → "1.0"）。"""
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return str(value)
+
+
+def _compare_values(actual: Any, expected: Any, comparator: str) -> tuple[bool, str | None]:
+    """json_path_equals 的比较符求值 → (passed, error)。
+
+    equals / not_equals 复用 _eq（'0'==0 数字归一，老语义不能因 D539 变）；gt/lt 照 MS 用十进制
+    比较（Decimal(str) 避免 float 二进制误差把 0.1+0.2 那一类判歪）；regex 照 MS 的
+    Pattern.matches() = 整串匹配（re.fullmatch，不是 search）。无法比较是求值错误，归 error。"""
+    if comparator == "equals":
+        return _eq(actual, expected), None
+    if comparator == "not_equals":
+        return not _eq(actual, expected), None
+    if comparator in ("contains", "not_contains"):
+        hit = _text_of(expected) in _text_of(actual)
+        return (hit if comparator == "contains" else not hit), None
+    if comparator in ("gt", "lt"):
+        left, right = _text_of(actual), _text_of(expected)
+        try:
+            a_dec, e_dec = Decimal(left), Decimal(right)
+            if not (a_dec.is_finite() and e_dec.is_finite()):
+                # Java BigDecimal 不认 Infinity/NaN，照它「比较失败 → false」而不是让 IEEE 特殊值判过。
+                raise InvalidOperation
+            passed = a_dec > e_dec if comparator == "gt" else a_dec < e_dec
+        except InvalidOperation:
+            return False, "比较符 " + comparator + " 需要数值，无法比较：" + left[:80] + " 与 " + right[:80]
+        return passed, None
+    if comparator == "regex":
+        pattern = "" if expected is None else _text_of(expected)
+        try:
+            return re.fullmatch(pattern, _text_of(actual)) is not None, None
+        except re.error as e:
+            return False, "正则写法不合法：" + str(e)
+    return False, "不支持的比较符：" + repr(comparator)
+
+
 def _row(a: dict, passed: bool, actual: Any = None, error: str | None = None) -> dict:
     row = {"type": a.get("type"), "passed": passed, "expected": a.get("expected"),
            "actual": actual, "error": error}
@@ -106,6 +165,11 @@ def _eval_one(a: dict, resp: ResponseView, variables: dict[str, Any] | None) -> 
         # 与 json_path_equals 同一套 _eq 数字归一（'abc' 对 200 仍判不过）。
         return _row(a, _eq(resp.status, exp), resp.status)
     if t == "json_path_equals":
+        comparator = a.get("comparator")
+        if comparator is None:
+            comparator = "equals"  # 缺键 = 老数据 = equals，不许把老断言判歪
+        if comparator not in ASSERT_COMPARATORS:
+            return _row(a, False, None, "不支持的比较符：" + repr(comparator))
         try:
             doc = json.loads(resp.body_text) if resp.body_text else None
         except (ValueError, TypeError):
@@ -114,7 +178,8 @@ def _eval_one(a: dict, resp: ResponseView, variables: dict[str, Any] | None) -> 
             actual = jsonpath_get(doc, a.get("path") or "$")
         except JsonPathMissing as e:
             return _row(a, False, None, str(e))
-        return _row(a, _eq(actual, exp), actual)
+        passed, error = _compare_values(actual, exp, comparator)
+        return _row(a, passed, actual, error)
     if t == "body_contains":
         return _row(a, str(exp) in (resp.body_text or ""), (resp.body_text or "")[:200])
     if t == "regex":

@@ -7,6 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# D539：JSONPath 值断言的比较符词表（唯一真值在 shared/assertions.py，前端同源由契约测试钉）。
+from app.shared.assertions import ASSERT_COMPARATORS
+
 # 脚本正文长度上限与环境脚本同源（D496）：两处各写一个数，迟早一边改另一边没改。
 from app.shared.env_scripts import MAX_CODE_CHARS
 
@@ -103,6 +106,7 @@ class Assertion(BaseModel):
     expected: Any = None
     timeout_ms: int | None = None    # response_time_lt 用 / script 单条超时
     code: str | None = None          # script 用：脚本正文（1B §8.5）
+    comparator: str | None = None    # D539：json_path_equals 的比较符，缺省 = equals
     # D78 启用开关：缺省 None = 启用（老数据不带这个键必须照旧执行）；只有显式 False 才跳过。
     # exclude_none 落库（case_services）保证 None 不占存储位，缺省语义与历史逐字一致。
     enabled: bool | None = None
@@ -120,6 +124,15 @@ class Assertion(BaseModel):
     def _t(cls, v: str) -> str:
         if v not in ASSERTION_TYPES:
             raise ValueError("断言类型必须是 " + "/".join(sorted(ASSERTION_TYPES)))
+        return v
+
+    @field_validator("comparator")
+    @classmethod
+    def _comparator(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        if v not in ASSERT_COMPARATORS:
+            raise ValueError("比较符必须是 " + "/".join(ASSERT_COMPARATORS))
         return v
 
 

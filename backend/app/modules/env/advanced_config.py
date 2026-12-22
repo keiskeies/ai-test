@@ -52,7 +52,7 @@ MAX_ENV_EXTRACTORS = 100
 MAX_CERT_BYTES = 1024 * 1024
 MAX_TIMEOUT_MS = 600000
 
-_ASSERTION_KEYS = {"type", "path", "expected", "code", "timeout_ms", "enabled"}
+_ASSERTION_KEYS = {"type", "path", "expected", "code", "timeout_ms", "enabled", "comparator"}
 _EXTRACTOR_KEYS = {"var", "from", "expr"}
 _DB_KEYS = {"id", "name", "type", "host", "port", "database", "username",
             "password", "password_enc", "connect_timeout_ms", "options"}
