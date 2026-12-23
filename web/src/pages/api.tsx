@@ -298,6 +298,9 @@ function ApiWorkbench() {
   const [seq, setSeq] = useState(0); // 每次 load 自增：徽标 effect 靠它重跑（ids 不变时也要刷新）
 
   const [editing, setEditing] = useState<ApiDef | "new" | null>(null);
+  // D729：接口编辑抽屉的一级页签（对齐 MS 的 API / TEST / CASE / MOCK 四格）。
+  // 只是本页 state，不进 URL、也不进编辑器指纹：切页签不等于改动了接口。
+  const [editTab, setEditTab] = useState<"api" | "test" | "case" | "mock">("api");
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
   // D399：协议。editorProtocol = 编辑既有接口时以库内为准（不可改）；新建时由下拉选。
   const [filterProtocol, setFilterProtocol] = useState<string | null>(null);
@@ -307,6 +310,8 @@ function ApiWorkbench() {
   const protocolOptions = useProtocols(pid);
   const editorProtocol = editing && editing !== "new" ? (editing.protocol ?? "http") : newProtocol;
   const editorIsHttp = editorProtocol === "http";
+  // 已入库的那一条（新建时 "new" 没有 id，CASE / MOCK 无从挂载）；
+  const editingDef = editing && editing !== "new" ? editing : null;
   const [form, setForm] = useState({ name: "", path: "", module_id: null as string | null, project_public: true,
     description: "", tags: [] as string[], version_id: null as string | null,
     // D400：状态与责任人可写（对齐 MS 基础信息）。发送条件见 save()：状态与库里不同才发、
@@ -907,7 +912,12 @@ function ApiWorkbench() {
    */
   function openEditor(target: ApiDef | "new", keepResult = false) {
     setEditing(target);
-    if (!keepResult) setResult(null);
+    if (!keepResult) {
+      setResult(null);
+      // 每次重新进场都从 API（请求定义）开始；D529「更新接口」保留了调试响应，
+      // 那种 keepResult 入场必须留在 TEST 上，不能把人刚点过的结果页闪走。
+      setEditTab("api");
+    }
     if (target === "new") {
       setDraft(toDraft(null));
       // 新建默认沿用左侧协议筛选（若选的是已上线协议），否则 HTTP
@@ -1157,6 +1167,9 @@ function ApiWorkbench() {
         ...(editingId ? { subject_definition_id: editingId } : {}),
       }, { signal: ac.signal });
       setResult(r);
+      // 点「调试」就是奔着看结果去的：成功后直接翻到 TEST 页签，别让人在 API
+      // 面前等一个不会出现在这里的响应。
+      setEditTab("test");
       await reload();
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") {
@@ -2216,7 +2229,19 @@ function ApiWorkbench() {
           </aside>
 
           <main className="tp-record-editor__main">
-            <section className="tp-record-editor__pane tp-record-editor__pane--fill">
+            <div className="tp-editor-tabs" role="tablist" aria-label="接口编辑页签" data-testid="api-editor-tabs">
+              {(["api", "test", "case", "mock"] as const).map((k) => (
+                <button key={k} type="button" role="tab" id={"api-editor-tab-" + k}
+                  aria-controls={"api-editor-panel-" + k}
+                  aria-selected={editTab === k}
+                  data-testid={"api-editor-tab-" + k}
+                  className={"tp-editor-tab" + (editTab === k ? " tp-editor-tab--active" : "")}
+                  onClick={() => setEditTab(k)}>{k.toUpperCase()}</button>
+              ))}
+            </div>
+            {editTab === "api" && (
+            <section className="tp-record-editor__pane tp-record-editor__pane--fill"
+              role="tabpanel" id="api-editor-panel-api" aria-labelledby="api-editor-tab-api">
               <header className="tp-record-editor__pane-head">
                 <div className="tp-record-editor__pane-title">请求定义</div>
                 <span className="tp-record-editor__pane-sub">
@@ -2246,6 +2271,11 @@ function ApiWorkbench() {
                 )}
               </div>
             </section>
+            )}
+            {editTab === "test" && (
+              <section className="tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--test"
+                data-testid="api-editor-test" role="tabpanel" id="api-editor-panel-test"
+                aria-labelledby="api-editor-tab-test">
             {/* 「让 Pilot 分析」的对象名：编辑既有接口用定义名，新建只有用户此刻填的名；
                 两处都为空时 DebugPanel 拿到假值 → 钮不渲染（不给点了没内容的假门）。 */}
             <DebugPanel result={result}
@@ -2278,6 +2308,41 @@ function ApiWorkbench() {
                 )}
               </div>
             )}
+              </section>
+            )}
+            {editTab === "case" && (editingDef ? (
+              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                data-testid="api-editor-cases" role="tabpanel" id="api-editor-panel-case"
+                aria-labelledby="api-editor-tab-case">
+                <CaseList def={editingDef} envId={envId} perms={perms}
+                  onChanged={() => { void reload(); }} />
+              </div>
+            ) : (
+              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                data-testid="api-editor-cases-empty" role="tabpanel" id="api-editor-panel-case"
+                aria-labelledby="api-editor-tab-case">
+                <EmptyState testId="api-editor-cases-empty-state"
+                  title="保存接口后，就能在这里维护接口用例"
+                  desc="用例是接口下的覆盖层：先保存当前接口，再回来新增用例。"
+                  primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
+              </div>
+            ))}
+            {editTab === "mock" && (editingDef ? (
+              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                data-testid="api-editor-mock" role="tabpanel" id="api-editor-panel-mock"
+                aria-labelledby="api-editor-tab-mock">
+                <ApiMockTab def={editingDef} perms={perms} />
+              </div>
+            ) : (
+              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                data-testid="api-editor-mock-empty" role="tabpanel" id="api-editor-panel-mock"
+                aria-labelledby="api-editor-tab-mock">
+                <EmptyState testId="api-editor-mock-empty-state"
+                  title="保存接口后，就能在这里配置 Mock 规则"
+                  desc="Mock 规则绑定已保存的接口：先保存当前接口，再回来添加规则。"
+                  primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
+              </div>
+            ))}
           </main>
         </div>
       </DrawerShell>

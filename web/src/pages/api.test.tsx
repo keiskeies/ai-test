@@ -997,10 +997,13 @@ describe("新建接口页版式（D287）", () => {
     mockEmpty();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     fireEvent.click(await screen.findByTestId("api-new"));
+    // D729：调试面板现在在 TEST 页签里（四个一级页签：API / TEST / CASE / MOCK）
+    fireEvent.click(screen.getByTestId("api-editor-tab-test"));
     const panel = await screen.findByTestId("debug-panel");
     expect(within(panel).getByText("调试结果")).not.toBeNull();
     expect(panel.querySelector(".ant-empty")).toBeNull();
-    // Body 页签 type=none：给一块「当前不发送请求体」的空态，不是纯白
+    // 回到 API 页签找请求编辑器的 Body 页签；type=none：给一块「当前不发送请求体」的空态，不是纯白
+    fireEvent.click(screen.getByTestId("api-editor-tab-api"));
     fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
     expect(await screen.findByTestId("req-body-empty")).not.toBeNull();
     expect(screen.getByText("当前不发送请求体")).not.toBeNull();

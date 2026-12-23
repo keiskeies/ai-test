@@ -1429,6 +1429,55 @@ body {
   padding: 16px 20px 20px;
   background: var(--tp-bg-layout);
 }
+/* D729：编辑抽屉的一级页签（API / TEST / CASE / MOCK），连体四格，对齐 MS 的页签条。 */
+.tp-editor-tabs {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-self: flex-start;
+  margin-bottom: var(--tp-gap-sm);
+  border: 1px solid var(--tp-border-strong);
+  border-radius: var(--tp-radius-md);
+  overflow: hidden;
+  background: var(--tp-bg-container);
+}
+.tp-editor-tab {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--tp-border-strong);
+  background: transparent;
+  color: var(--tp-text-2);
+  font: inherit;
+  font-size: var(--tp-fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 32px;
+  padding: 0 16px;
+  cursor: pointer;
+}
+.tp-editor-tab:last-child { border-right: 0; }
+.tp-editor-tab:hover { color: var(--tp-text-1); background: var(--tp-bg-table-head); }
+.tp-editor-tab:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
+.tp-editor-tab--active,
+.tp-editor-tab--active:hover { background: var(--tp-primary-600); color: var(--tp-bg-container); }
+.tp-record-editor__pane--test {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 16px 16px;
+}
+.tp-record-editor__pane--scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+}
+/* D729：编辑抽屉的 CASE / MOCK 面板比详情抽屉窄（1024 时内容宽 303），复用的 CaseList 工具栏
+   与 ApiMockTab 标题行是 nowrap 的 antd Space，会把说明文字压成一字一列。只在本抽屉
+   的滚动页签里允许换行，并给 CASE 说明 220 的伸缩基准：1024 不再竖排，宽屏仍是说明在左、按钮在右。 */
+.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space { flex-wrap: wrap; }
+.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space > .ant-space-item:first-child { flex: 1 1 220px; min-width: 0; }
+.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space > .ant-space-item:last-child .ant-space { flex-wrap: wrap; max-width: 100%; }
+.tp-record-editor__pane--scroll [data-testid="apimock-tab"] .tp-filterbar-main > .ant-space { flex-wrap: wrap; }
 .tp-record-editor__pane {
   background: var(--tp-bg-container);
   border: 1px solid var(--tp-border-strong);
