@@ -1499,8 +1499,8 @@ body {
 .tp-editor-tab:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
 .tp-editor-tab--active,
 .tp-editor-tab--active:hover { background: var(--tp-primary-600); color: var(--tp-bg-container); }
-/* D731：接口定义页外层多标签页（接口列表 / 各条编辑 tab / +）。页签条恒在，编辑态只是
-   下方内容让位给整页编辑器；页签超出可横滚，+ 钮固定在条尾。 */
+/* D731/D732：接口定义页外层多标签页（接口列表 / 各条编辑 tab / +）。页签条恒在，编辑态只是
+   下方内容让位给整页编辑器；页签超出可横滚，+ 钮紧跟最后一个标签页（MS 的页签条读法）。 */
 .tp-api-tabs-shell {
   flex: 1 1 auto;
   min-height: 0;
@@ -1517,7 +1517,9 @@ body {
   border-bottom: 1px solid var(--tp-split);
 }
 .tp-api-tabs__list {
-  flex: 1 1 auto;
+  /* D732：不再吃满整行——+ 钮要贴在最后一个标签页右边。有富余时列表按内容宽，
+    标签多到溢出时才缩回来（min-width:0 + overflow-x:auto 负责横滚）。 */
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1573,6 +1575,27 @@ body {
 }
 .tp-api-tab__close:hover, .tp-api-tab__close:focus-visible { opacity: 1; background: var(--tp-bg-table-head); }
 .tp-api-tab__close:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: 0; }
+/* D732：页签条的 + 钮——按 MS 截图采样：55×32 浅紫底（primary-100）、primary-300 描边、
+   primary-600 的 + 字。高度走 --tp-metric-control-h 与相邻控件同高；宽度只够装一枚 +。 */
+.tp-api-tabs__add.ant-btn {
+  flex: 0 0 auto;
+  width: 55px;
+  height: var(--tp-metric-control-h);
+  padding: 0;
+  border: 1px solid var(--tp-primary-300);
+  border-radius: var(--tp-radius-md);
+  background: var(--tp-primary-100);
+  color: var(--tp-primary-600);
+  box-shadow: none;
+}
+.tp-api-tabs__add.ant-btn:not(:disabled):hover,
+.tp-api-tabs__add.ant-btn:not(:disabled):focus-visible {
+  background: var(--tp-primary-200);
+  border-color: var(--tp-primary-300);
+  color: var(--tp-primary-600);
+}
+.tp-api-tabs__add.ant-btn:not(:disabled):active { background: var(--tp-primary-300); color: var(--tp-primary-600); }
+.tp-api-tabs__add.ant-btn .anticon { font-size: var(--tp-fs-md); color: var(--tp-primary-600); }
 /* 外壳里的正文要吃掉剩余高度：.tp-fill 的视口算式在这里收回 flex，编辑页与文档 pane 同理。 */
 .tp-api-tabs-shell > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
 .tp-api-tabs-shell > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
@@ -2067,23 +2090,50 @@ body {
   background: var(--tp-bg-container); color: var(--tp-text-1);
   font-size: var(--tp-fs-md); line-height: 1;
 }
+/* D732：协议框按 MS 截图做成独立白框（参考 106×40，这里高度走 --tp-metric-control-h=32，
+   与相邻两件同高；宽度 106 来自参考采样——262 的栏里搜索+更多连体就只剩 150，搜索占位
+   被裁成「搜」；90 时占位能完整显示，故取 90，比例也更接近 MS 原图）。
+   它是 antd Select（.tp-modtree-proto 在根上），外框留在根、内层 selector 只留字与箭头。 */
+.tp-modtree-proto.ant-select {
+  width: 90px !important; height: var(--tp-metric-control-h); padding: 0;
+}
+.tp-modtree-proto.ant-select .ant-select-selector {
+  height: calc(var(--tp-metric-control-h) - 2px) !important;
+}
 .tp-modtree-proto .anticon { font-size: 12px; color: var(--tp-text-4); }
-.tp-modtree-searchgroup { display: flex; align-items: stretch; flex: 1 1 0; min-width: 0; }
+.tp-modtree-searchgroup {
+  /* D732：MS 的搜索 + 更多操作是一段连体控件——整体一层 border/圆角/裁切，里面搜索框与
+     更多钮都去掉自己的边框，只留中间一条竖线。之前是两枚各自带框的小方块。 */
+  display: flex; align-items: stretch; flex: 1 1 0; min-width: 0;
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md);
+  overflow: hidden; background: var(--tp-bg-container);
+}
 .tp-modtree-searchgroup .ant-input-affix-wrapper {
-  flex: 1 1 auto; min-width: 0; height: var(--tp-metric-control-h);
+  flex: 1 1 auto; min-width: 0; height: calc(var(--tp-metric-control-h) - 2px);
   padding: 0 6px; background: var(--tp-bg-container);
+  border: 0; border-radius: 0; box-shadow: none;
+}
+/* antd 的聚焦/悬停会把边框与阴影画回来（再说一层回字框）——连体里只留整体那一层。 */
+.tp-modtree-searchgroup .ant-input-affix-wrapper:hover,
+.tp-modtree-searchgroup .ant-input-affix-wrapper:focus,
+.tp-modtree-searchgroup .ant-input-affix-wrapper-focused,
+.tp-modtree-searchgroup .ant-input-affix-wrapper:focus-within {
+  border: 0 !important; border-radius: 0; box-shadow: none !important;
 }
 .tp-modtree-searchgroup .ant-input-affix-wrapper .ant-input { font-size: var(--tp-fs-md); }
 .tp-modtree-searchgroup .ant-input-prefix { color: var(--tp-text-4); margin-inline-end: 4px; }
 .tp-modtree-searchgroup .ant-input-affix-wrapper-focused { position: relative; z-index: 1; }
 .tp-modtree-more.ant-btn {
-  flex: 0 0 auto; width: var(--tp-metric-control-h); height: var(--tp-metric-control-h);
-  padding: 0; border-radius: var(--tp-radius-md);
-  background: var(--tp-bg-table-head); color: var(--tp-text-2);
+  /* D732：更多操作是「文字 + 后置下箭头」（MS ApiModuleHeader），不再是一枚 32 方的图标钮。
+     它在连体盒内：无独立边框/圆角，左侧一条分隔线，浅灰紫底与搜索框同高。 */
+  flex: 0 0 auto; width: auto; height: calc(var(--tp-metric-control-h) - 2px);
+  padding: 0 8px; border: 0; border-left: 1px solid var(--tp-border); border-radius: 0;
+  background: var(--tp-bg-table-head); color: var(--tp-text-1);
+  font-size: var(--tp-fs-md); line-height: 1; white-space: nowrap;
   box-shadow: none;
 }
-.tp-modtree-more.ant-btn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); border-color: var(--tp-border); }
-.tp-modtree-more.ant-btn .anticon { font-size: 12px; color: var(--tp-text-4); margin-inline-start: 2px; }
+.tp-modtree-more.ant-btn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); border-left-color: var(--tp-border); }
+.tp-modtree-more.ant-btn .anticon { font-size: 10px; color: var(--tp-text-3); margin-inline-start: 3px; }
 
 /* 回收站：树外第一行，形状与树行一致（图标 + 文本 + 右对齐计数） */
 .tp-modtree-recycled {
@@ -2603,13 +2653,6 @@ tr.tp-row-drop-target > td { background: var(--tp-bg-selected); }
 .tp-modtree-proto.ant-select .ant-select-selection-placeholder {
   font-size: var(--tp-fs-md); line-height: 1;
 }
-
-.tp-modtree-section {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 6px 4px 4px; color: var(--tp-text-4);
-  font-size: var(--tp-fs-sm); line-height: 18px;
-}
-.tp-modtree-section .tp-num { font-variant-numeric: tabular-nums; }
 
 /* 底部入口：虚线整行按钮，明确是"可以点"而不是一行灰色说明 */
 .tp-modtree-new-btn.ant-btn {

@@ -291,7 +291,7 @@ function ApiWorkbench() {
   // D286：标签精确筛选（与关键词/模块/回收站并行 AND）——tagText 是输入框现值，
   // tagKw 是已提交值；空/纯空白提交 = 参数不上线。
   // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
-  // URL 只做进场口径，见下面 sp 附近的 effect。
+  // URL 做进场口径（?protocol= 的初值在 filterProtocol 的 lazy initializer 里读；见下）。
   const gvVersion = useCurrentVersion(pid);
   const setGvVersion = useGlobalVersion((s) => s.setVersion);
   // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
@@ -332,8 +332,18 @@ function ApiWorkbench() {
   // 只是本页 state，不进 URL、也不进编辑器指纹：切页签不等于改动了接口。
   const [editTab, setEditTab] = useState<"api" | "test" | "case" | "mock">("api");
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
+  // D513：协议轴要写回 URL（patchFilters 里的 setSp），所以 useSearchParams 提到协议 state 之前。
+  const [sp, setSp] = useSearchParams();
   // D399：协议。editorProtocol = 编辑既有接口时以库内为准（不可改）；新建时由下拉选。
-  const [filterProtocol, setFilterProtocol] = useState<string | null>(null);
+  // D732：接口列表的默认视图按 MS 只筛 HTTP（协议框默认回显 HTTP，对应后端 protocol="http"）。
+  //   · 初值在 lazy initializer 里一次读齐（URL ?protocol= 优先，大小写归一；首页协议下钻传 HTTP）；
+  //   · 首页「接口定义数」下钻 ?drill=api_def 的计数含全部协议 → 该入口不带协议筛选，不被 HTTP 截断；
+  //   · 用 initializer 而非 mount 后 effect 设默认：首 render 的 query 就是最终值，只发一次列表请求。
+  const [filterProtocol, setFilterProtocol] = useState<string | null>(() => {
+    const raw = sp.get("protocol");
+    if (raw) return raw.toLowerCase();
+    return sp.get("drill") === "api_def" ? null : "http";
+  });
   const [newProtocol, setNewProtocol] = useState("http");
   // 非 HTTP 的请求 JSON（HTTP 仍走 Draft，两边互不干扰）
   const [rawReq, setRawReq] = useState<Record<string, unknown>>({});
@@ -423,15 +433,16 @@ function ApiWorkbench() {
   // D417：「这一屏是被筛空的」这件事只能有一个判据。它同时决定空态的 variant 与空态里
   // 画哪枚主行动（被筛空 → 清除筛选；真没有 → 新建）。两处各写一遍三元早晚分叉——
   // 分叉的样子就是「嘴上说被筛了，手却递给你一枚新建」。回收站不参与：空回收站是「真没有」。
-  const isFiltered = hasAdv || Boolean(kw.trim()) || Boolean(moduleId);
+  // D732：默认的 HTTP 是「默认视图」不是用户筛的条件——HTTP 下筛空仍算「还没有接口」，
+  // 只有切到非 HTTP 协议或「全部协议」之外的其它轴才算被筛空（否则一进页就把新人按在清除筛选上）。
+  const isFiltered = hasAdv || Boolean(kw.trim()) || Boolean(moduleId)
+    || (filterProtocol !== null && filterProtocol !== "http");
   // 任一筛选（模块/已提交关键词/高级搜索/回收站开关）变化必回第 1 页：停在第 7 页改筛选，
   // 落的是新条件下无关的切片甚至空页（runs.tsx:84 同款 hazard，listPagination.tsx 注释③）。
   // 四类筛选只有 patchFilters 这一个写入口，回页钉在唯一入口处——各自 setState 漏接一个 reset 没人拦得住。
-  // D513：useSearchParams 提前到 patchFilters 之前——协议轴要在 patchFilters 里写回 URL。
-  const [sp, setSp] = useSearchParams();
   // D617：首页「接口定义数」格的下钻入口（shared/homeDrilldown 写端拼 ?drill=api_def）。
-  // 写法 B：URL 当唯一真相——每次 sp 变化重算筛选，页签已开着也生效（首屏快照写法在
-  // 多页签壳里会静默失效，见台账 §2.2 事实二）。只认 drill=api_def 这一个值，别的一律当没带。
+  // 只认 drill=api_def 这一个值，别的一律当没带。D732 起 drill 入口的协议轴为 null（全部协议），
+  // 与首页 definitions 计数的全协议口径一致；?protocol= 仍优先（下次点协议下钻带 HTTP 时按 HTTP 筛）。
   const drillDef = sp.get("drill") === "api_def";
   const patchFilters = useCallback((p: {
     moduleId?: string | null; kw?: string; tag?: string; advFilter?: FilterDoc; inRecycled?: boolean;
@@ -523,15 +534,14 @@ function ApiWorkbench() {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
-  // D513：协议筛选进 URL（?protocol=）——刷新/分享/回退都还原协议轴。进场读一次；
-  // 之后以 patchFilters 的写为准（写回 URL 在 patchFilters 里，避免双写打架）。
-  // 只认首帧：sp 后续变化（别的参数写入）不再重灌 filterProtocol，否则用户切协议会被打回。
-  const protoReadRef = useRef(false);
+  // D513/D732：协议筛选进 URL（?protocol=）——刷新/分享/回退都还原协议轴。初值由
+  // filterProtocol 的 initializer 读（首屏只发一次请求）；这里只做后续 sp 变化的同步：
+  // 带 protocol 参数就按它回显（大小写归一，?protocol=HTTP 来自首页协议下钻）。
+  // 没有 protocol 参数时**不回灌 HTTP**：用户选「全部协议」时 patchFilters 已把 state 置 null
+  // 并删掉参数，回灌会把「全部协议」当场打回默认 HTTP。
   useEffect(() => {
-    if (protoReadRef.current) return;
-    protoReadRef.current = true;
     const p = sp.get("protocol");
-    if (p) setFilterProtocol(p);
+    if (p) setFilterProtocol(p.toLowerCase());
   }, [sp]);
   const deepRef = useRef<{ consumed: boolean; target: string | null }>({ consumed: false, target: null });
   const [firstLoaded, setFirstLoaded] = useState(false);
@@ -560,9 +570,10 @@ function ApiWorkbench() {
   };
 
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步4b 逐字一致。
-  // D617：?drill=api_def 时预置一条高级条件 status = complete——首页「接口定义数」的口径是
-  // 「非回收站的全部定义」（home_services.py 同源红线），列表默认视图同口径；回收与否是页面开关
-  // 不是属性（API_LIST_FILTER 刻意不可筛），所以这里只钉 status，不动 inRecycled。
+  // D617/D732：?drill=api_def 时预置一条高级条件 status = complete——首页「接口定义数」的口径是
+  // 「非回收站的全部定义」（home_services.py 的同源红线）；该下钻的协议轴为 null（全协议），
+  // 否则首页数字会被默认的 HTTP 筛截成一小撮。回收与否是页面开关不是属性
+  // （API_LIST_FILTER 刻意不可筛），所以这里只钉 status，不动 inRecycled。
   const drillFilter = useMemo<FilterDoc>(() => drillDef
     ? { search_mode: "AND", conditions: [{ field: "status", operator: "=", value: "complete" }] }
     : emptyFilter(), [drillDef]);
@@ -579,7 +590,8 @@ function ApiWorkbench() {
   const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: ApiQuery): string => {
     const q = new URLSearchParams({ project_id: axes.pid, size: String(sizeArg), current: String(currentArg) });
     if (axes.inRecycled) q.set("recycled", "true");
-    // D399：协议筛选（null = 全部协议，参数不上线）
+    // D399/D732：协议筛选（null = 全部协议，参数不上线）。默认视图 filterProtocol="http"，
+    // 所以列表请求默认带 protocol=http（后端 protocol 只有 truthy 才过滤，不传即全协议）。
     if (axes.protocol) q.set("protocol", axes.protocol);
     if (axes.kw.trim()) q.set("keyword", axes.kw.trim()); // 空/纯空白 = 不过滤，参数整个不上线
     // D286：标签精确筛选（后端 FIND_IN_SET；与关键字的包含搜索并存）
@@ -2034,9 +2046,10 @@ function ApiWorkbench() {
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
     <>
-    {/* D731：外层多标签页（对齐 MeterSphere 接口定义页的页签条）。「接口列表」恒在且不可关，
+    {/* D731/D732：外层多标签页（对齐 MeterSphere 接口定义页的页签条）。「接口列表」恒在且不可关，
         每条接口一枚编辑 tab（新建 tab 保存成功后才回填 defId）；+ 下拉给新建、快捷调试、关闭全部。
-        编辑态只是外壳切走：页签条还在，下方让位给整页编辑器。 */}
+        编辑态只是外壳切走：页签条还在，下方让位给整页编辑器。D732：+ 钮改浅紫底描边，
+        并紧跟最后一个标签页（.tp-api-tabs__list 改 flex:0 1 auto，不再把 + 挤到条尾）。 */}
     <div className="tp-api-tabs-shell" data-testid="api-tabs-shell">
       <div className="tp-api-tabs" data-testid="api-outer-tabs">
         <div className="tp-api-tabs__list" role="tablist" aria-label="接口标签页">
@@ -2082,7 +2095,8 @@ function ApiWorkbench() {
             if (key === "close-all") closeAllTabs();
           },
         }}>
-          <Button type="primary" ghost icon={<PlusOutlined />} data-testid="api-tab-add" aria-label="新建标签页" />
+          <Button type="default" className="tp-api-tabs__add" icon={<PlusOutlined />}
+            data-testid="api-tab-add" aria-label="新建标签页" />
         </Dropdown>
       </div>
       {editing === null && (<>
@@ -2314,13 +2328,13 @@ function ApiWorkbench() {
                         // 无权限分支整串逐字保留（诚实权限文案是既有契约）。
                         : canCreate ? "还没有接口" : "还没有接口（你没有新建权限）"}
                 primary={shownRecycled ? undefined
-                  // 摘条件只摘**决定 variant** 的那几维（kw / advFilter / moduleId）——版本、
-                  // 环境、「我关注的」不在谓词里，动它们等于替用户改了他没抱怨过的筛选。
+                  // 摘条件只摘**决定 variant** 的那几维（kw / advFilter / moduleId /
+                  // 非默认协议）——版本、环境、「我关注的」不在谓词里，动它们等于替用户改了他没抱怨过的筛选。
                   // patchFilters 自带 setCurrent(1)，不另拼页码。
                   // 「清除筛选」不看新建权限：被自己筛空的人未必有建权，摘条件是读动作。
                   : isFiltered ? (
                     <Button size="small" data-testid="api-empty-clear"
-                      onClick={() => patchFilters({ kw: "", advFilter: emptyFilter(), moduleId: null })}>
+                      onClick={() => patchFilters({ kw: "", advFilter: emptyFilter(), moduleId: null, protocol: null })}>
                       清除筛选
                     </Button>
                   ) : canCreate ? (
@@ -2416,7 +2430,10 @@ function ApiWorkbench() {
                     value={editorProtocol}
                     options={protocolOptions.items.map((x) => ({
                       value: x.value,
-                      label: x.enabled ? x.label : x.label + "（" + x.batch + "）",
+                      // D732：与左栏顶栏的协议框同一份显示文案——HTTP 只写 HTTP，其余保词表 label
+                      label: x.enabled
+                        ? (x.value === "http" ? "HTTP" : x.label)
+                        : x.label + "（" + x.batch + "）",
                       disabled: !x.enabled,
                     }))}
                     onChange={(v) => { setNewProtocol(v); setRawReq({}); }} />

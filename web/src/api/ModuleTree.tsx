@@ -2,7 +2,8 @@
 // 数据由父组件加载（列表要共用同一棵树做子树过滤）；这里只管展示与变更动作。
 //
 // 2026-12-02 按 MeterSphere 的模块面板整体复刻：
-//   · 顶栏三件：协议标识（HTTP）/ 搜索 / 更多操作；
+//   · 顶栏三件：协议标识（HTTP）/ 搜索 + 更多操作（连体）；D732 起去掉「接口模块」分区标签，
+//     更多操作是「更多操作 + 下箭头」的文字钮（与 MS ApiModuleHeader 同形）；
 //   · 回收站是树外的第一行（垃圾桶图标 + 计数），不再是标题栏里的一枚图标钮；
 //   · 模块行 = 文件夹图标 + 名称 + 右对齐紫色计数，悬停时右侧长出「重命名 / 新建子模块 /
 //     删除」三枚蓝色动作（MS 就是这样，计数被三枚钮顶到左边）；
@@ -420,7 +421,8 @@ export default function ModuleTree(p: Props) {
   return (
     <div data-testid="module-tree" className="tp-modtree tp-modtree--sections">
       <div className="tp-modtree-header">
-      {/* 顶栏：协议 | 搜索 + 更多操作（MS 里搜索与「更多」是一段连体控件） */}
+      {/* 顶栏：协议 | 搜索 + 更多操作（MS 里搜索与「更多」是一段连体控件，D732 把边框/圆角
+          画在 .tp-modtree-searchgroup 整体上，里面两件只留分隔线） */}
       <div className="tp-modtree-toolbar" data-testid="module-toolbar">
         {/* 协议筛选只属于接口域：只有父页传了 onProtocolChange（api.tsx）才有这一格。
             场景/UI/功能用例/文件等复用方不传 → 顶栏从两行收成一行，也不再出现
@@ -437,8 +439,11 @@ export default function ModuleTree(p: Props) {
             popupMatchSelectWidth={false}
             options={(p.protocolOptions ?? []).map((x) => ({
               value: x.value,
+              // D732：顶栏这格与 MS 一致只写「HTTP」（词表里它是 HTTP/HTTPS 的全称）；
               // 未上线协议置灰并写明批次：看得见「以后会有」，但点不动
-              label: x.enabled ? x.label : x.label + "（" + x.batch + "）",
+              label: x.enabled
+                ? (x.value === "http" ? "HTTP" : x.label)
+                : x.label + "（" + x.batch + "）",
               disabled: !x.enabled,
             }))}
             onChange={(v) => p.onProtocolChange?.(v ?? null)}
@@ -462,20 +467,14 @@ export default function ModuleTree(p: Props) {
             <Tooltip title="更多操作：
              展开全部 / 收起全部">
               <Button size="small" className="tp-modtree-more" data-testid="module-more"
-                aria-label="更多操作" icon={<MoreOutlined />} />
+                aria-label="更多操作" icon={<ArrowDownOutlined />} iconPosition="end">更多操作</Button>
             </Tooltip>
           </Dropdown>
         </div>
       </div>
 
-      {/* 分区标签：此前工具栏下面紧接着就是「回收站」，读者分不清它是筛选器还是树节点。
-          一行 12px 的「接口模块 / N」把它定成目录区，空白面板也有了层级起点。 */}
-      {!p.inRecycled && (
-        <div className="tp-modtree-section" data-testid="module-section">
-          <span>{noun}模块</span>
-        </div>
-      )}
-
+      {/* D732：去掉「接口模块」分区标签——MS 顶栏下面直接就是「回收站」行，
+          多一行标题只把树往下顶。回收站以下就是目录本体，层级靠行本身读。 */}
       {p.canManage && (
         <button type="button" className="tp-modtree-recycled" data-testid="module-recycled-toggle"
           aria-label={p.inRecycled ? "退出回收站" : "回收站"}

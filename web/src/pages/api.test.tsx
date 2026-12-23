@@ -3980,3 +3980,108 @@ describe("D513 接口列表协议筛选器（URL 双向同步）", () => {
     expect(screen.getByTestId("api-row").textContent).toContain("TCP 口");
   });
 });
+
+// D732：接口定义页的左栏顶栏对齐 MS 后，接口列表默认视图只筛 HTTP；首页「接口定义数」下钻
+// ?drill=api_def 仍按全协议口径，URL 显式 ?protocol= 优先（大小写归一）。
+// 钉：① 默认挂载首屏只发一次请求，协议轴 protocol=http 同时上线到列表与模块树；
+// ② 大写 ?protocol=HTTP 归一；③ drill 入口不带 protocol（带 status=complete 条件）；
+// ④ 清空协议（全部协议）后请求不带 protocol；⑤ 非 HTTP 协议筛空才给「清除筛选」，点它把轴清掉。
+describe("D732 接口列表默认 HTTP 协议视图", () => {
+  function lastDropdown2(): HTMLElement {
+    const dds = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    return dds[dds.length - 1] as HTMLElement;
+  }
+  function optionByText(label: string): HTMLElement | undefined {
+    return Array.from(lastDropdown2().querySelectorAll(".ant-select-item-option-content"))
+      .find((n) => n.textContent === label) as HTMLElement | undefined;
+  }
+  async function pickProtocol(label: string): Promise<void> {
+    const sel = await screen.findByTestId("module-protocol");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    await waitFor(() => expect(optionByText(label)).toBeTruthy(), { timeout: 4000 });
+    fireEvent.click(optionByText(label)!);
+  }
+  const emptyDesc = () => document
+    .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
+
+  it("默认没带 protocol：首屏请求带 protocol=http（列表 + 模块树），300ms 内只发一次列表请求，URL 不写默认值", async () => {
+    const h = serverMock([def({ id: "d1", name: "HTTP 接口", protocol: "http" })]);
+    render(<MemoryRouter><LocationProbe /><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    await new Promise((r) => setTimeout(r, 300));
+    const listCalls = h.listUrls.filter((u) => u.includes("/api-definitions?"));
+    expect(listCalls).toHaveLength(1);
+    expect(new URL(listCalls[0], "http://x").searchParams.get("protocol")).toBe("http");
+    // 模块树的请求也带同一条协议轴（两边同源，不会「树全、列表筛」）
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    const mod = calls.filter((u) => u.includes("/api-modules"));
+    expect(mod.length).toBeGreaterThan(0);
+    expect(new URL(mod[0], "http://x").searchParams.get("protocol")).toBe("http");
+    // 默认视图不往地址栏写 protocol（只有用户改过 / URL 带进来才写）
+    expect(String((globalThis as Record<string, unknown>).__tpLoc ?? "")).not.toContain("protocol=");
+  });
+
+  it("?protocol=HTTP（首页协议下钻的大写写法）大小写归一：请求带 protocol=http，回显 HTTP", async () => {
+    const h = serverMock([def({ id: "d1", name: "HTTP 接口", protocol: "http" })]);
+    render(<MemoryRouter initialEntries={["/api?protocol=HTTP"]}><ApiPage /></MemoryRouter>);
+    const sel = await screen.findByTestId("module-protocol");
+    await waitFor(() => expect(sel.querySelector(".ant-select-selection-item")?.textContent).toBe("HTTP"));
+    await waitFor(() => expect(h.listUrls.length).toBeGreaterThan(0));
+    expect(lastListQ(h).get("protocol")).toBe("http");
+    expect(await screen.findAllByTestId("api-row")).toHaveLength(1);
+  });
+
+  it("?drill=api_def（接口定义数下钻）：没有 protocol 参数，filter 带 status=complete（全协议口径）", async () => {
+    const h = serverMock([
+      def({ id: "d1", name: "HTTP 接口", protocol: "http" }),
+      def({ id: "d2", name: "TCP 口", protocol: "tcp", method: "TCP" }),
+    ]);
+    render(<MemoryRouter initialEntries={["/api?drill=api_def"]}><ApiPage /></MemoryRouter>);
+    await waitFor(() => expect(h.listUrls.length).toBeGreaterThan(0));
+    const q = lastListQ(h);
+    expect(q.get("protocol")).toBeNull();
+    const f = JSON.parse(q.get("filter") ?? "{}") as { conditions?: { field: string; value: string }[] };
+    expect((f.conditions ?? []).some((c) => c.field === "status" && c.value === "complete")).toBe(true);
+    // 全协议：http 行与 tcp 行都在（不被默认 HTTP 截掉）
+    await waitFor(() => expect(screen.queryAllByTestId("api-row")).toHaveLength(2));
+  });
+
+  it("选「全部协议」（清空下拉）→ URL 删掉 protocol，列表请求不再带 protocol，两行都回来", async () => {
+    const h = serverMock([
+      def({ id: "d1", name: "HTTP 接口", protocol: "http" }),
+      def({ id: "d2", name: "TCP 口", protocol: "tcp", method: "TCP" }),
+    ]);
+    render(<MemoryRouter><LocationProbe /><ApiPage /></MemoryRouter>);
+    await waitFor(() => expect(h.listUrls.length).toBeGreaterThan(0));
+    expect(lastListQ(h).get("protocol")).toBe("http");
+    const sel = await screen.findByTestId("module-protocol");
+    await waitFor(() => expect(sel.querySelector(".ant-select-clear")).not.toBeNull());
+    fireEvent.mouseDown(sel.querySelector(".ant-select-clear")!);
+    await waitFor(() => expect(lastListQ(h).get("protocol")).toBeNull());
+    expect(String((globalThis as Record<string, unknown>).__tpLoc)).not.toContain("protocol=");
+    await waitFor(() => expect(screen.queryAllByTestId("api-row")).toHaveLength(2));
+  });
+
+  it("默认 HTTP 筛空（空列表）：仍是「还没有接口」空态，不给 api-empty-clear", async () => {
+    serverMock([]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await waitFor(() => expect(document.querySelector(".ant-table-placeholder")).not.toBeNull());
+    expect(emptyDesc()).toBe("还没有接口");
+    expect(screen.queryByTestId("api-empty-clear")).toBeNull();
+    expect(screen.getByTestId("api-new-empty")).not.toBeNull();
+  });
+
+  it("切 TCP 筛空才给「清除筛选」，点它把协议轴清掉（请求不带 protocol，URL 无 protocol）", async () => {
+    const h = serverMock([def({ id: "d1", name: "HTTP 接口", protocol: "http" })]);
+    render(<MemoryRouter><LocationProbe /><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    await pickProtocol("TCP");
+    await waitFor(() => expect(screen.queryByTestId("api-row")).toBeNull());
+    const clear = await screen.findByTestId("api-empty-clear");
+    fireEvent.click(clear);
+    await waitFor(() => expect(lastListQ(h).get("protocol")).toBeNull());
+    expect(String((globalThis as Record<string, unknown>).__tpLoc)).not.toContain("protocol=");
+    await screen.findAllByTestId("api-row");
+  });
+});

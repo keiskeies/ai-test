@@ -339,4 +339,24 @@ describe("D731 外层接口多标签页", () => {
     expect(within(dd).queryByTestId("api-tab-menu-quick-debug")).toBeNull();
     expect(within(dd).getByTestId("api-tab-menu-close-all")).not.toBeNull();
   });
+
+  // D732：＋ 钮不再被 flex:1 的 tab 列表挤到条尾，DOM 上紧邻最后一个 tab；
+  // 换掉 type=primary ghost，改浅紫底描边的默认钮（样式在 .tp-api-tabs__add）。
+  it("D732：＋ 钮紧跟标签页列表（同在 .tp-api-tabs 下、紧跟其后），是默认钮而非主钮", async () => {
+    mockBackend([def()]);
+    renderPage();
+    await screen.findAllByTestId("api-row");
+    const list = screen.getByRole("tablist", { name: "接口标签页" });
+    const addBtn = screen.getByTestId("api-tab-add");
+    expect(list.nextElementSibling).toBe(addBtn);
+    expect(addBtn.className).toContain("tp-api-tabs__add");
+    expect(addBtn.className).not.toContain("ant-btn-primary");
+    expect(addBtn.getAttribute("aria-label")).toBe("新建标签页");
+    expect(addBtn.querySelector("svg")).not.toBeNull();
+    // 多一枚编辑 tab 后列表仍只包 tab，＋ 还是紧跟列表（不是被推到条尾）
+    await clickAddMenuItem("api-tab-menu-new");
+    await screen.findByTestId("def-name");
+    expect(outerTabs()).toHaveLength(2);
+    expect(list.nextElementSibling).toBe(addBtn);
+  });
 });

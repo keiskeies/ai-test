@@ -645,7 +645,7 @@ describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
     renderTree();
     expect(screen.queryByTestId("module-protocol")).toBeNull();
     expect(screen.getByTestId("module-search")).not.toBeNull();
-    // 更多操作收成图标钮后文字进 aria-label / tooltip，测试仍按可访问名钉它
+    // D732：更多操作重新带文字（MS 里搜索与「更多」是连体的一段）；aria-label 仍是可访问名，兜底钉住
     expect(screen.getByTestId("module-more").getAttribute("aria-label")).toBe("更多操作");
     cleanup();
     // 接口页：传了回调才有协议下拉，且是可切换的 Select（不是静态 HTTP 标识）
@@ -798,6 +798,59 @@ describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
     fireEvent.click(screen.getByTestId("module-remove-支付域"));
     expect(onSelect).not.toHaveBeenCalled();
     Modal.destroyAll();
+  });
+});
+
+// D732：接口定义页左栏顶栏对齐 MeterSphere——协议 / 搜索+更多连体是一行，下面直接回收站；
+// 不再有「接口模块」分区标签；协议选项文案 HTTP 化，未启用协议保留批次。
+describe("D732 顶栏对齐 MS：连体搜索+更多、去分区标签、协议文案", () => {
+  function optionNodes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"));
+  }
+  async function openProtocol(): Promise<HTMLElement> {
+    const sel = screen.getByTestId("module-protocol");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    await waitFor(() => expect(optionNodes().length).toBeGreaterThan(0));
+    return sel;
+  }
+
+  it("更多操作是带文字的文字钮（不再只有图标），且搜索与它包在同一段连体控件里", () => {
+    mockBackend();
+    renderTree();
+    const more = screen.getByTestId("module-more");
+    expect(more.textContent).toContain("更多操作");
+    // 箭头图标真的在钮里（antd 的 .ant-btn-icon）；iconPosition=end 视觉上排右（jsdom 无排版，看 class）
+    expect(more.querySelector(".ant-btn-icon svg")).not.toBeNull();
+    const group = document.querySelector(".tp-modtree-searchgroup") as HTMLElement;
+    expect(group.contains(screen.getByTestId("module-search"))).toBe(true);
+    expect(group.contains(more)).toBe(true);
+  });
+
+  it("「接口模块」分区标签整块退役：顶栏下面直接是回收站，没有任何 module-section 节点", () => {
+    mockBackend();
+    const { container } = renderTree();
+    expect(container.querySelector(".tp-modtree-section")).toBeNull();
+    expect(screen.queryByTestId("module-section")).toBeNull();
+    // 也没有静悄悄改个字复活：树组件里不再出现「接口模块」这一行
+    expect(container.textContent).not.toContain("接口模块");
+  });
+
+  it("协议选项：http 文案显示 HTTP（不是词表全称），未启用协议带批次且 disabled", async () => {
+    mockBackend();
+    renderTree({ onProtocolChange: vi.fn(), protocolOptions: [
+      { value: "http", label: "HTTP/HTTPS", enabled: true, batch: "已支持" },
+      { value: "tcp", label: "TCP", enabled: true, batch: "已支持" },
+      { value: "sql", label: "SQL", enabled: false, batch: "下批" },
+    ] });
+    await openProtocol();
+    const texts = optionNodes().map((n) => n.textContent ?? "");
+    expect(texts).toContain("HTTP");
+    expect(texts).toContain("TCP");
+    // 未启用项：原 label + 「（批次）」逐字可见，且 antd 标了 disabled（点不动）
+    expect(texts).toContain("SQL（下批）");
+    const sql = optionNodes().find((n) => (n.textContent ?? "").includes("SQL"))!;
+    expect(sql.className).toContain("ant-select-item-option-disabled");
   });
 });
 
