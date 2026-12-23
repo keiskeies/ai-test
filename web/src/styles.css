@@ -1499,6 +1499,120 @@ body {
 .tp-editor-tab:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
 .tp-editor-tab--active,
 .tp-editor-tab--active:hover { background: var(--tp-primary-600); color: var(--tp-bg-container); }
+/* D731：接口定义页外层多标签页（接口列表 / 各条编辑 tab / +）。页签条恒在，编辑态只是
+   下方内容让位给整页编辑器；页签超出可横滚，+ 钮固定在条尾。 */
+.tp-api-tabs-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tp-api-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--tp-gap-xs);
+  min-width: 0;
+  border-bottom: 1px solid var(--tp-split);
+}
+.tp-api-tabs__list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.tp-api-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  border: 0;
+  background: none;
+  color: var(--tp-text-2);
+  font: inherit;
+  font-size: var(--tp-fs-md);
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--tp-radius-sm) var(--tp-radius-sm) 0 0;
+}
+.tp-api-tab:hover { color: var(--tp-text-1); background: var(--tp-bg-table-head); }
+.tp-api-tab:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
+.tp-api-tab--active, .tp-api-tab--active:hover { color: var(--tp-primary-600); font-weight: 600; }
+.tp-api-tab--active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tp-primary-600);
+}
+.tp-api-tab__label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-api-tab__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-right: -4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 10px;
+  opacity: 0.7;
+  cursor: pointer;
+  border-radius: var(--tp-radius-sm);
+}
+.tp-api-tab__close:hover, .tp-api-tab__close:focus-visible { opacity: 1; background: var(--tp-bg-table-head); }
+.tp-api-tab__close:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: 0; }
+/* 外壳里的正文要吃掉剩余高度：.tp-fill 的视口算式在这里收回 flex，编辑页与文档 pane 同理。 */
+.tp-api-tabs-shell > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
+.tp-api-tabs-shell > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
+/* D731：D714 的 API/CASE 两视图并入「文档」后成为三格连体分段，尺同 .tp-editor-tabs。 */
+.tp-view-seg {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-self: flex-start;
+  margin-bottom: var(--tp-gap-sm);
+  border: 1px solid var(--tp-border-strong);
+  border-radius: var(--tp-radius-md);
+  overflow: hidden;
+  background: var(--tp-bg-container);
+}
+.tp-view-seg__btn {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--tp-border-strong);
+  background: transparent;
+  color: var(--tp-text-2);
+  font: inherit;
+  font-size: var(--tp-fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 32px;
+  padding: 0 16px;
+  cursor: pointer;
+}
+.tp-view-seg__btn:last-child { border-right: 0; }
+.tp-view-seg__btn:hover { color: var(--tp-text-1); background: var(--tp-bg-table-head); }
+.tp-view-seg__btn:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
+.tp-view-seg__btn--active, .tp-view-seg__btn--active:hover { background: var(--tp-primary-600); color: var(--tp-bg-container); }
+/* D731：文档从抽屉改成列表页里的分段 pane（只读）：吃满剩余高度，内部 ScrollArea 滚动。 */
+.tp-api-doc-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 var(--tp-gap-xs);
+}
 .tp-record-editor__pane--test {
   flex: 1 1 auto;
   min-height: 0;

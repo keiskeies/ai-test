@@ -212,12 +212,30 @@ function BadgeCell({ b, pending }: { b: Badge | undefined; pending: boolean }) {
   );
 }
 
-/** 页内视图 tab 的按钮样式：照 caseReview/ReviewWorkbench.tsx:639-646 的手工 tab 先例
- *  （不用 antd Tabs：ink-bar 动画在 jsdom 量不到，这两条视图也不吃它）。 */
-function apiViewTabStyle(active: boolean) {
-  return { border: 0, background: "none", cursor: "pointer", padding: "6px 12px",
-    fontWeight: active ? 600 : 400,
-    borderBottom: active ? "2px solid var(--tp-primary-600)" : "2px solid transparent" } as const;
+/** D731：外层多标签页（对齐 MeterSphere 的接口定义页）。「接口列表」恒在且不可关；
+ *  每条接口一格编辑 tab，新建 tab 保存成功后才把 defId 回填成 out.id。 */
+type ApiOuterTab =
+  | { key: string; kind: "list"; title: string }
+  | { key: string; kind: "edit"; title: string; defId: string };
+
+/** D731：编辑表单的字段集（与 useState 的初始形状一致，快照要整份存下来）。 */
+type EditorForm = {
+  name: string; path: string; module_id: string | null; project_public: boolean;
+  description: string; tags: string[]; version_id: string | null;
+  status: string; owner_id: string | null;
+};
+
+/** D731：切走的编辑 tab 的整份现场（草稿、调试结果、页签与 dirty 判据都留着）。 */
+interface EditorSnapshot {
+  editing: ApiDef | "new";
+  draft: Draft;
+  newProtocol: string;
+  rawReq: Record<string, unknown>;
+  form: EditorForm;
+  editTab: "api" | "test" | "case" | "mock";
+  result: DebugResult | null;
+  baseline: string | null;
+  dirty: boolean;
 }
 
 /** 左栏字段：标签（必填点红）+ 控件 + 一行提示。三个页签/五张表都没有的第二层信息在这里。 */
@@ -236,7 +254,19 @@ function ApiWorkbench() {
   // 视图只是本页的一个 state，不占 URL（切了 tab 不丢已选的模块/筛选/页码）。
   const navigate = useNavigate();
   const canCaseRead = can(perms, "api:case:read");
-  const [apiView, setApiView] = useState<"api" | "case">("api");
+  const [apiView, setApiView] = useState<"api" | "case" | "doc">("api");
+  // D731：外层多标签页（接口列表 / 各条编辑接口 / + 下拉）。list tab 的 key 恒为 "list"；
+  // 既有接口 "edit-<id>"，新建 "new-<seq>"。关掉/切走的编辑现场进 snapshots，切回来原样恢复。
+  const [apiTabs, setApiTabs] = useState<ApiOuterTab[]>([
+    { key: "list", kind: "list", title: "接口列表" },
+  ]);
+  const [activeKey, setActiveKey] = useState("list");
+  const newTabSeq = useRef(0);
+  const snapshots = useRef<Map<string, EditorSnapshot>>(new Map());
+  // 确认框回调（Modal.confirm 的 onOk）与 setTimeout 拿到的都是旧闭包：要读最新 tab
+  // 栏与活动 key，必须走这两面 ref，不能信 onClose 那一刻捕获的数组。
+  const apiTabsRef = useRef(apiTabs); apiTabsRef.current = apiTabs;
+  const activeKeyRef = useRef(activeKey); activeKeyRef.current = activeKey;
 
   const [tree, setTree] = useState<ModNode[]>([]);
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
@@ -378,7 +408,6 @@ function ApiWorkbench() {
   // （两套「我在第几页」的真相各住各的）；抽屉只认非回收的可见定义（后端 doc-page 已把回收行/
   // 别人私有行挡在谓词外）。模块子树由列表页已选的 moduleId 现算（subtreeIds 同法）带上线，
   // 所以「文档」和列表看到的是同一棵子树，不另造第二份模块筛选真相。
-  const [docOpen, setDocOpen] = useState(false);
   const [docRows, setDocRows] = useState<ApiDef[]>([]);
   const [docTotal, setDocTotal] = useState<number | null>(null);
   const [docCurrent, setDocCurrent] = useState(1);
@@ -737,7 +766,8 @@ function ApiWorkbench() {
     } finally { setDocLoading(false); }
   }, [pid, docSize, docCurrent, moduleId, treeRef]);
 
-  useEffect(() => { if (docOpen) void loadDoc(); }, [docOpen, loadDoc]);
+  // D731：文档不再是抽屉，是列表 tab 里的第三枚分段（API / CASE / 文档）。
+  useEffect(() => { if (apiView === "doc") void loadDoc(); }, [apiView, loadDoc]);
 
   // D47-b 步4b：旧「子树 + 关键词过滤都在本地」的 visible useMemo 已整块删除——
   // 子树（module_ids 重复键）与关键词（keyword=）都下推到 SQL（步4a 落地、步4b 前端接线），
@@ -905,22 +935,81 @@ function ApiWorkbench() {
       !== editorBaselineRef.current;
   })();
 
-  // D730：整页编辑态不再套 DrawerShell，未保存离开的两条路（顶部 × 的确认框、刷新/
-  // 关标签页的 beforeunload）在这里自己接上；口径与 DrawerShell 逐字同款——同一对
-  // shell-leave-confirm-* 锚点、同一组文案。脏不脏不重算：editorDirty 是唯一答案。
+  // D731：外层多标签页的现场存取。切走时把当前编辑器的整份 state 按 tab key 存进
+  // snapshots，切回来原样恢复；活动 tab 的现场就是这份 state 本身，不重复存一份。
+  function editorSnapshot(): EditorSnapshot | null {
+    if (editing === null) return null;
+    return { editing, draft, newProtocol, rawReq, form, editTab, result,
+      baseline: editorBaselineRef.current, dirty: editorDirty };
+  }
+  function rememberEditor(): void {
+    const snap = editorSnapshot();
+    if (snap) snapshots.current.set(activeKeyRef.current, snap);
+  }
+  function restoreEditor(key: string): boolean {
+    const snap = snapshots.current.get(key);
+    if (!snap) return false;
+    snapshots.current.delete(key);
+    setEditing(snap.editing);
+    setDraft(snap.draft);
+    setNewProtocol(snap.newProtocol);
+    setRawReq(snap.rawReq);
+    setForm(snap.form);
+    setEditTab(snap.editTab);
+    setResult(snap.result);
+    editorBaselineRef.current = snap.baseline;
+    return true;
+  }
+
+  // D730/D731：整页编辑态不再套 DrawerShell，未保存离开的两条路（顶部 × / 关 tab 的确认框、
+  // 刷新 / 关标签页的 beforeunload）在这里自己接上；口径与 DrawerShell 逐字同款——同一对
+  // shell-leave-confirm-* 锚点、同一组文案。脏不脏不重算：活动 tab 用 editorDirty，后台
+  // tab 用它存下的 dirty（同一份判据，只是存了一份）。
   const editorConfirmInFlight = useRef(false);
+  const anyEditorDirty = (editing !== null && editorDirty)
+    || Array.from(snapshots.current.values()).some((s) => s.dirty);
   useEffect(() => {
-    if (editing === null || !editorDirty) return;
+    if (!anyEditorDirty) return;
     const block = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", block);
     return () => window.removeEventListener("beforeunload", block);
-  }, [editing, editorDirty]);
+  }, [anyEditorDirty]);
 
-  function requestEditorClose(): void {
-    if (!editorDirty) { setEditing(null); return; } // 不脏：与抽屉时代直接关逐字相同
+  function tabDirty(key: string): boolean {
+    if (key === activeKeyRef.current) return editorDirty;
+    return snapshots.current.get(key)?.dirty === true;
+  }
+
+  /** 切换外层 tab：先把当前编辑现场存回 snapshots，再把目标 tab 的现场拿出来。 */
+  function switchToTab(key: string): void {
+    if (key === activeKeyRef.current) return;
+    rememberEditor();
+    setActiveKey(key);
+    if (key === "list") { setEditing(null); return; }
+    if (!restoreEditor(key)) setEditing(null);
+  }
+
+  /** 真正把一个编辑 tab 关掉（已过确认）。关的是活动 tab 时按关前位置就近落：后一个 → 前一个 → 列表。 */
+  function closeTabNow(key: string): void {
+    const tabs = apiTabsRef.current;
+    const idx = tabs.findIndex((t) => t.key === key);
+    if (idx < 0 || tabs[idx].kind === "list") return;
+    snapshots.current.delete(key);
+    setApiTabs(tabs.filter((t) => t.key !== key));
+    if (activeKeyRef.current !== key) return;
+    const next = tabs[idx + 1] ?? tabs[idx - 1] ?? tabs[0];
+    setActiveKey(next.key);
+    if (next.kind === "list" || !restoreEditor(next.key)) setEditing(null);
+  }
+
+  /** 关 tab（点 × 或编辑态工具条上的关闭钮）。脏 tab 先问一句，口径同旧 DrawerShell。 */
+  function closeTab(key: string): void {
+    const target = apiTabsRef.current.find((t) => t.key === key);
+    if (!target || target.kind === "list") return;
+    if (!tabDirty(key)) { closeTabNow(key); return; }
     if (editorConfirmInFlight.current) return;
     editorConfirmInFlight.current = true;
     Modal.confirm({
@@ -931,33 +1020,47 @@ function ApiWorkbench() {
       cancelText: "继续编辑",
       okButtonProps: { danger: true, "data-testid": "shell-leave-confirm-discard" } as never,
       cancelButtonProps: { "data-testid": "shell-leave-confirm-keep" } as never,
-      onOk: () => {
-        editorConfirmInFlight.current = false;
-        setEditing(null);
-      },
+      onOk: () => { editorConfirmInFlight.current = false; closeTabNow(key); },
       onCancel: () => { editorConfirmInFlight.current = false; },
     });
   }
 
-  /**
-   * 编辑态入场的**唯一**入口：所有编辑 state 在这里初始化，基线指纹也在这一刻当场抓。
-   * `keepResult`（D529）：调试结果下的「更新接口」成功后仍要走这里把基线重压到新库值上，
-   * 但那一份响应不能一起抹掉——用户正是看着它才点的更新。除此之外（点行编辑、新建）照旧清空。
-   */
-  function openEditor(target: ApiDef | "new", keepResult = false) {
-    // D730：编辑是整页态。从详情点「编辑」进来时只读详情抽屉还开着，留着它就会盖在
-    // 整页编辑器上；深链意图也随详情一起作废（与详情 onClose 同一口径）。
-    if (detail !== null) {
-      setDetail(null);
-      setDeepIntent({ defId: "", tab: null, caseId: null });
-    }
-    setEditing(target);
-    if (!keepResult) {
+  function requestEditorClose(): void { closeTab(activeKeyRef.current); }
+
+  /** 关掉全部编辑 tab，回到接口列表。有脏现场先问一句。 */
+  function closeAllTabs(): void {
+    if (!apiTabsRef.current.some((t) => t.kind === "edit")) return;
+    const doClose = () => {
+      snapshots.current.clear();
+      setApiTabs((prev) => prev.filter((t) => t.kind === "list"));
+      setActiveKey("list");
+      setEditing(null);
       setResult(null);
-      // 每次重新进场都从 API（请求定义）开始；D529「更新接口」保留了调试响应，
-      // 那种 keepResult 入场必须留在 TEST 上，不能把人刚点过的结果页闪走。
-      setEditTab("api");
-    }
+    };
+    const dirty = (editing !== null && editorDirty)
+      || Array.from(snapshots.current.values()).some((s) => s.dirty);
+    if (!dirty) { doClose(); return; }
+    if (editorConfirmInFlight.current) return;
+    editorConfirmInFlight.current = true;
+    Modal.confirm({
+      centered: true,
+      title: "关闭全部标签页？",
+      content: "其中还有未保存的修改，关闭后这些修改不会保存。",
+      okText: "关闭全部",
+      cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "api-tabs-close-all-discard" } as never,
+      cancelButtonProps: { "data-testid": "api-tabs-close-all-keep" } as never,
+      onOk: () => { editorConfirmInFlight.current = false; doClose(); },
+      onCancel: () => { editorConfirmInFlight.current = false; },
+    });
+  }
+
+  /** 编辑态入场的初始化：所有编辑 state 在这里灌值，基线指纹也在这一刻当场抓。 */
+  function initEditor(target: ApiDef | "new"): void {
+    setEditing(target);
+    setResult(null);
+    // 每次重新进场都从 API（请求定义）开始。
+    setEditTab("api");
     if (target === "new") {
       setDraft(toDraft(null));
       // 新建默认沿用左侧协议筛选（若选的是已上线协议），否则 HTTP
@@ -1000,6 +1103,36 @@ function ApiWorkbench() {
     }
   }
 
+  /**
+   * 编辑态入场的**唯一**入口：点行 [编辑]、详情 [编辑]、工具栏 / + 菜单「新建接口」都走这里。
+   * D731：既有编辑 tab（同 defId）复用、不重复开；没有就新开一枚。切走前把当前现场存好。
+   */
+  function openEditor(target: ApiDef | "new"): void {
+    // D730：编辑是整页态。从详情点「编辑」进来时只读详情抽屉还开着，留着它就会盖在
+    // 整页编辑器上；深链意图也随详情一起作废（与详情 onClose 同一口径）。
+    if (detail !== null) {
+      setDetail(null);
+      setDeepIntent({ defId: "", tab: null, caseId: null });
+    }
+    rememberEditor();
+    if (target !== "new") {
+      const same = apiTabsRef.current.find((t) => t.kind === "edit" && t.defId === target.id);
+      if (same) {
+        setActiveKey(same.key);
+        // 同 defId 复用：后台已有现场就原样恢复，否则（就是当前这枚）按最新库值重灌。
+        if (!(same.key !== activeKeyRef.current && restoreEditor(same.key))) initEditor(target);
+        return;
+      }
+    }
+    const key = target === "new"
+      ? "new-" + (++newTabSeq.current)
+      : "edit-" + target.id;
+    const title = target === "new" ? "新建接口" : "编辑接口-" + target.name;
+    const tab: ApiOuterTab = { key, kind: "edit", title, defId: target === "new" ? "" : target.id };
+    setApiTabs((prev) => [...prev, tab]);
+    setActiveKey(key);
+    initEditor(target);
+  }
   /** 0127 P0-3：版本历史里「查看」某版本行——切到该定义行（不在当前列表时单独拉）。 */
   function inspectVersion(id: string): void {
     const hit = defs.find((d) => d.id === id);
@@ -1093,9 +1226,36 @@ function ApiWorkbench() {
     } catch { return null; } finally { setSaving(false); }
   }
 
+  /** D731：保存成功后继留在当前编辑 tab，标题/defId 改成库里的新值，基线重压。 */
+  function applySaved(out: ApiDef): void {
+    setEditing(out);
+    setDraft(toDraft(out.request));
+    setNewProtocol(out.protocol ?? "http");
+    setRawReq((out.request ?? {}) as Record<string, unknown>);
+    const base = {
+      name: out.name, path: out.path, module_id: out.module_id,
+      project_public: out.project_public,
+      description: out.description ?? "", tags: out.tags ?? [],
+      version_id: out.version_id ?? null,
+      status: out.status === "recycled" ? "draft" : out.status,
+      owner_id: out.owner_id ?? null,
+    };
+    setForm(base);
+    const proto = out.protocol ?? "http";
+    editorBaselineRef.current = editorFingerprint(
+      proto, base,
+      proto === "http" ? cleanRequest(fromDraft(toDraft(out.request))) : (out.request ?? {}),
+      true);
+    const key = activeKeyRef.current;
+    const title = "编辑接口-" + out.name;
+    setApiTabs((prev) => prev.map((t) => (t.key === key && t.kind === "edit"
+      ? { ...t, title, defId: out.id } : t)));
+    snapshots.current.delete(key);
+  }
+
   async function save(): Promise<void> {
     const out = await persistDefinition();
-    if (out) setEditing(null);
+    if (out) applySaved(out);
   }
 
   /** D529：调试结果下的「更新接口」——把眼前这份定义写回它自己那一行。
@@ -1106,7 +1266,8 @@ function ApiWorkbench() {
   async function updateFromDebug(): Promise<void> {
     if (!canUpdate || !editing || editing === "new") return;
     const saved = await persistDefinition();
-    if (saved) openEditor(saved, true);
+    // D731：不新开 tab、不动页签与调试结果，只把这份 tab 的标题与基线换到新库值上。
+    if (saved) applySaved(saved);
   }
 
   /** D529：调试结果下的「另存为接口」——把眼前这份定义存成**新**接口，不动当前编辑态与基线
@@ -1170,7 +1331,8 @@ function ApiWorkbench() {
       });
       message.success("已保存并同步到目标版本");
       setSaveSyncOpen(false);
-      setEditing(null);
+      // D731：同步成功后关掉这枚 tab（按关前位置就近落），不是回列表把别的 tab 现场丢掉。
+      closeTabNow(activeKeyRef.current);
       await reload();
     } catch { /* client 已 toast */ } finally { setSaveSyncBusy(false); }
   }
@@ -1872,256 +2034,327 @@ function ApiWorkbench() {
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
     <>
-    {/* D730：编辑态是整页工作区，页面级的 API/CASE 页签与模块树+列表整套让位；
-        只有不在编辑时才画原来的列表视图（不靠 CSS 藏，节点直接不挂载）。 */}
-    {editing === null && (<>
-    {/* D714：MS 接口定义页的 API / CASE 两视图（文档仍走既有「文档」抽屉）。手工 tablist，
-        照 caseReview/ReviewWorkbench.tsx:634-646 先例。CASE 需要 api:case:read 才出现；
-        回收站是阅读面的反面，那里两枚都藏（同「文档」按钮 L1898 的口径）。 */}
-    <div role="tablist" data-testid="api-view-tabs" aria-label="接口视图"
-      style={{ display: "flex", gap: 4, borderBottom: "1px solid var(--tp-split)",
-        marginBottom: 10, flex: "0 0 auto" }}>
-      <button type="button" role="tab" aria-selected={apiView === "api"} data-testid="api-view-api"
-        onClick={() => setApiView("api")} style={apiViewTabStyle(apiView === "api")}>API</button>
-      {canCaseRead && !inRecycled && (
-        <button type="button" role="tab" aria-selected={apiView === "case"} data-testid="api-view-case"
-          onClick={() => setApiView("case")} style={apiViewTabStyle(apiView === "case")}>CASE</button>
-      )}
-    </div>
-    {apiView === "case" ? (
-      <div className="tp-fill" data-testid="api-case-view-wrap"><ApiCaseView /></div>
-    ) : (
-    <MasterDetail
-      sideWidth={narrow ? 120 : 288}
-      sideStyle={narrow ? { marginBottom: 8 } : undefined}
-      side={narrow ? (
-        <>
-          <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
-          <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
-            open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
-            {treeNode}
-          </Drawer>
-        </>
-      ) : treeNode}
-    >
-        <ListPanel toolbar={(<>
-        {/* D47-a 三件套（视图 / 高级搜索 / 列设置）。关键词框保留在 extra 里：D47-b 步4b 起
-            它不再是本地子串，而是把已提交关键词以 keyword= 打到后端（name OR path 的
-            SQL LIKE，大小写/声调不敏感由后端负责）；与高级搜索仍是两个入口，各打各的参数，
-            不互相替代——MS 也是「快捷搜索 + 高级搜索」并存。 */}
-        <ListToolbar
-          projectId={pid} viewType="api"
-          filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
-          valueOptions={filterValueOptions}
-          allColumns={API_COL_CHOICES} columnPref={effColPref} onColumnPrefChange={setColPref}
-          canSaveView={can(perms, "search:view:create")}
-          canDeleteView={can(perms, "search:view:delete")}
-          filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
-          /* 关键词是服务端契约（name/path/tags/description 四列 OR），且**必须常驻可见**：
-             放进 filters 槽会被「筛选」按钮收进弹层，初次进页面看不见任何搜索框。
-             打字只动 qText（受控现值），提交才进 load 依赖（kw）。提交口恰好三个：
-             Enter、放大镜钮、allowClear 清空——antd 5.29 的 Input.Search 把三条路径都汇进
-             onSearch（clear 图标点击也以 source:'clear' 触发它）。第一个入参是 antd 给的
-             当前值（clear 路径上是空串），不读闭包里的 qText——onChange 里**绝不**发请求。
-             空/纯空白提交 = 不带 keyword 参数。 */
-          lead={(
-            // 搜的时候说的是列名：接口名称 / 路径 / 标签 / 描述。不写 ID：后端 keyword 只 OR
-            // name/path/tags/description 四列（api_test/services.py:641-648），编号检索那儿没登记。
-            <Input.Search data-testid="api-search" allowClear style={{ width: 240 }}
-              placeholder="搜索接口名称/路径/标签/描述" value={qText}
-              onChange={(e) => setQText(e.target.value)}
-              onSearch={(v) => patchFilters({ kw: v.trim() })} />
-          )}
-          filters={(<>
-          {/* D286：标签精确筛选——与关键词各打各的参数（关键字搜标签是包含，
-              这里「就这一档」精确），两个口都保留 */}
-          <Input.Search data-testid="api-tags-filter" allowClear style={{ width: 160 }}
-            placeholder="标签（精确）" value={tagText}
-            onChange={(e) => setTagText(e.target.value)}
-            onSearch={(v) => patchFilters({ tag: v.trim() })} />
-          {versionOpts.length > 0 && (
-            <Select allowClear data-testid="api-version-filter" style={{ width: 150 }}
-              placeholder="版本" value={versionFilter}
-              options={versionOpts.map((v) => ({
-                value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
-              }))}
-              onChange={(v) => { setGvVersion(v ?? null); setCurrent(1); }} />
-          )}
-          <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
-            canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")} />
-          {/* D333：「我关注的」与关键词/模块并列的视图轴（回收站视图里没有星，按钮也不出现）。 */}
-          {!inRecycled && (
-            <Button data-testid="api-followed-only" type={followedOnly ? "primary" : "default"}
-              onClick={() => patchFilters({ followedOnly: !followedOnly })}>
-              我关注的
-            </Button>
-          )}
-          </>)}
-          extra={(<>
-          {/* 动作在右：刷新/导入/导出是次要动作，主按钮「创建接口」恒在最右。 */}
-          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-            data-testid="api-reload" onClick={() => void reload()} /></Tooltip>
-          {/* D714：MS 头部命令里的「快捷调试」。本仓调试台在 /api-quick-debug（app.tsx:183），
-              这里只是一个入口；那位页面自己用 api:debug:run 整页锁死，所以缺位不渲染这枚钮
-              （同无权限按钮不渲染的口径）。回收站视图不出现（阅读/恢复面，不去发请求）。 */}
-          {canDebug && !inRecycled && (
-            <Tooltip title="快捷调试">
-              <Button icon={<PlayCircleOutlined />} aria-label="快捷调试" data-testid="api-quick-debug"
-                onClick={() => navigate("/api-quick-debug")} />
-            </Tooltip>
-          )}
-          {((canCreate || canRead) && !inRecycled) && (
-            <Dropdown trigger={["click"]} menu={{
-              items: [
-                ...(canCreate ? [{ key: "import", label: <span data-testid="api-import">导入</span> }] : []),
-                ...(canRead ? [{ key: "export", label: <span data-testid="api-export">全量导出</span> }] : []),
-                ...(canRead ? [{ key: "export-jmx", label: <span data-testid="api-export-jmx">全量导出 JMX</span> }] : []),
-              ],
-              onClick: ({ key }) => {
-                if (key === "import") setImportOpen(true);
-                if (key === "export") void exportDefs(null);
-                if (key === "export-jmx") void exportJmx(null);
-              },
-            }}>
-              <Tooltip title="更多操作"><Button icon={<MoreOutlined />} aria-label="更多操作"
-                data-testid="api-more" loading={exporting} /></Tooltip>
-            </Dropdown>
-          )}
-          {/* D341/A18：站内「文档」视图。阅读视角（可折叠定义卡片 + 页码），与列表/导出是
-              三个入口：列表=运营检索、导出=离线 OpenAPI3 文件、文档=站内浏览。打开时回第 1 页，
-              上一抽屉的陈旧 current 不该带着进新一开。 */}
-          {canRead && !inRecycled && (
-            <Button data-testid="api-doc-view" onClick={() => { setDocCurrent(1); setDocOpen(true); }}>
-              文档
-            </Button>
-          )}
-          {canCreate && !inRecycled && (
-            <Button type="primary" icon={<PlusOutlined />} data-testid="api-new"
-              onClick={() => openEditor("new")}>创建接口</Button>
-          )}
-          </>)}
-        />
-        {/* 批量条（1E T5 补完）已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 apiBatchMenu。
-            选中才出现，[导出选中] 把 ids 原样带进 /api-export；全量导出走顶栏独立按钮，
-            两者不共用一个按钮位，杜绝「以为选了其实全量」。 */}
-        {/* 刻意不给 ×：与 scenes/uiCases 同口径——关掉这条会把「接口没取到」擦成
-            「还没有接口，点右上角新建」，还能把上一批旧行说成「共 N 条」。 */}
-        {/* D-4：403 与真失败分两条标题（CaseList.tsx:1048-1051 同型：标题说事实类别，
-            描述给可执行的结论）。403 时标题再说「加载失败」就是把缺权限演成等一会儿
-            就好——那正是本条要修的病。 */}
-        {loadError && (
-          <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="api-def-load-error"
-            message={loadDenied ? "没有接口列表的读取权限" : "接口列表加载失败"} description={loadError} />
+    {/* D731：外层多标签页（对齐 MeterSphere 接口定义页的页签条）。「接口列表」恒在且不可关，
+        每条接口一枚编辑 tab（新建 tab 保存成功后才回填 defId）；+ 下拉给新建、快捷调试、关闭全部。
+        编辑态只是外壳切走：页签条还在，下方让位给整页编辑器。 */}
+    <div className="tp-api-tabs-shell" data-testid="api-tabs-shell">
+      <div className="tp-api-tabs" data-testid="api-outer-tabs">
+        <div className="tp-api-tabs__list" role="tablist" aria-label="接口标签页">
+        {apiTabs.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={activeKey === t.key}
+            className={"tp-api-tab" + (activeKey === t.key ? " tp-api-tab--active" : "")}
+            data-testid={t.kind === "list" ? "api-tab-list" : "api-tab-" + t.key}
+            title={t.title}
+            onClick={() => switchToTab(t.key)}
+          >
+            <span className="tp-api-tab__label" data-testid={"api-tab-label-" + t.key}>{t.title}</span>
+            {t.kind === "edit" && (
+              <span
+                role="button"
+                tabIndex={0}
+                aria-label={"关闭 " + t.title}
+                className="tp-api-tab__close"
+                data-testid={"api-tab-close-" + t.key}
+                onClick={(e) => { e.stopPropagation(); closeTab(t.key); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.stopPropagation(); e.preventDefault(); closeTab(t.key);
+                  }
+                }}
+              ><CloseOutlined /></span>
+            )}
+          </button>
+        ))}
+        </div>
+        <Dropdown trigger={["click"]} menu={{
+          items: [
+            ...(canCreate ? [{ key: "new", label: <span data-testid="api-tab-menu-new">新建接口</span> }] : []),
+            ...(canDebug && !inRecycled ? [{ key: "quick-debug", label: <span data-testid="api-tab-menu-quick-debug">快捷调试</span> }] : []),
+            { key: "close-all", label: <span data-testid="api-tab-menu-close-all">关闭全部标签页</span> },
+          ],
+          onClick: ({ key }) => {
+            if (key === "new") openEditor("new");
+            if (key === "quick-debug") navigate("/api-quick-debug");
+            if (key === "close-all") closeAllTabs();
+          },
+        }}>
+          <Button type="primary" ghost icon={<PlusOutlined />} data-testid="api-tab-add" aria-label="新建标签页" />
+        </Dropdown>
+      </div>
+      {editing === null && (<>
+      {/* D714/D731：MS 接口定义页的 API / CASE / 文档 三视图，连体分段（同 .tp-editor-tabs 的那套尺）。
+          CASE 需要 api:case:read、文档需要 api:def:read 才出现；回收站是阅读面的反面，那里全藏。 */}
+      <div role="tablist" className="tp-view-seg" data-testid="api-view-tabs" aria-label="接口视图">
+        <button type="button" role="tab" aria-selected={apiView === "api"} data-testid="api-view-api"
+          className={"tp-view-seg__btn" + (apiView === "api" ? " tp-view-seg__btn--active" : "")}
+          onClick={() => setApiView("api")}>API</button>
+        {canCaseRead && !inRecycled && (
+          <button type="button" role="tab" aria-selected={apiView === "case"} data-testid="api-view-case"
+            className={"tp-view-seg__btn" + (apiView === "case" ? " tp-view-seg__btn--active" : "")}
+            onClick={() => setApiView("case")}>CASE</button>
         )}
-        </>)}>
-        <AdminTable<ApiDef> rowKey="id" loading={loading} dataSource={defs}
-          dragSort={canUpdate && !inRecycled && defs.length > 1
-            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "api-def" } : undefined}
-          batchMenu={apiBatchMenu}
-          // 列设置在工具条（allColumns/columnPref 三个 props），不走 ProTable 的
-          // options.setting：那会让 ProTable 在卡片顶边多造一条只放一个齿轮的空工具栏。
-          options={false}
-          rowSelection={(!inRecycled && canRead) || (inRecycled && canUpdate) ? {
-            selectedRowKeys: selected,
-            // D398：手动勾/取消 = 退出「所有数据」模式
-            onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
-            preserveSelectedRowKeys: false,
-            columnWidth: SELECT_COL_WIDTH_SCOPE,
-            columnTitle: (
-              <SelectScopeTitle testIdPrefix="api"
-                allSelected={selAll}
-                pageAll={defs.length > 0 && defs.every((r) => selected.includes(r.id))}
-                pageSome={defs.some((r) => selected.includes(r.id))}
-                visibleCount={defs.length} totalCount={total} busy={selAllBusy}
-                onToggle={(on) => pickVisible(on)}
-                onPickVisible={(on) => pickVisible(on)}
-                onSelectAll={() => void selectAllData()} />
+        {canRead && !inRecycled && (
+          <button type="button" role="tab" aria-selected={apiView === "doc"} data-testid="api-view-doc"
+            className={"tp-view-seg__btn" + (apiView === "doc" ? " tp-view-seg__btn--active" : "")}
+            onClick={() => { setDocCurrent(1); setApiView("doc"); }}>文档</button>
+        )}
+      </div>
+      {apiView === "doc" && canRead && !inRecycled ? (
+        /* D341/A18（§137.2 裁定）：站内「文档」视图——只读 pane，页码分页拉 /api-definitions/doc-page，
+           每条定义画成可折叠卡片（方法+路径+描述+请求 JSON），复用 ApiDocBody 的渲染形状。
+           不做服务端 HTML 导出——那是 api_doc 分享链接的活，两个出口＝两个真相源。
+           current/size 独立于列表页（两套「我在第几页」各住各的），失败摊开说（docError + 重试），
+           空数据才画「没有可浏览的接口文档」。D731 起从抽屉改成视图 pane，随 API/CASE 分段切换。 */
+        <div className="tp-api-doc-pane" data-testid="api-doc-drawer">
+        {docError != null ? (
+          <Space size={6} style={{ marginBottom: 12 }} data-testid="api-doc-error" wrap>
+            <Typography.Text className="tp-text-sm" type="secondary">文档没拉到：{docError}</Typography.Text>
+            <Button size="small" type="link" data-testid="api-doc-retry" onClick={() => void loadDoc()}>重试</Button>
+          </Space>
+        ) : null}
+        {!docError && docLoading && docRows.length === 0 && (
+          <Typography.Text className="tp-text-sm" type="secondary">加载中…</Typography.Text>
+        )}
+        {!docError && !docLoading && docRows.length === 0 && (
+          <EmptyState testId="api-doc-empty" title="没有可浏览的接口文档" />
+        )}
+        {/* 局部滚动交给 ScrollArea：高度吃满剩余视口，边缘渐隐 + 滚动阴影，
+            不再把 overflow 写在 antd Collapse 上（那样滚到底看不出到底了）。 */}
+        <ScrollArea fill label="接口文档清单，可滚动">
+        <Collapse
+          data-testid="api-doc-list"
+          items={docRows.map((d) => ({
+            key: d.id,
+            label: (
+              <Space size={6} wrap>
+                <Tag color={METHOD_TAG[d.method] ?? "default"}>{d.method}</Tag>
+                <Typography.Text className="tp-mono">{d.path}</Typography.Text>
+                <Typography.Text type="secondary" className="tp-text-sm">{d.name}</Typography.Text>
+              </Space>
             ),
-          } : undefined}
-          locale={{ emptyText: loadError ? (
-            <EmptyState variant="error" title="接口列表没取到" desc="以上方的加载失败提示为准。" />
-          ) : (
-            <EmptyState
-              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
-              // D134（api 站点，台账「复用 D134」）：表渲染的就是服务端筛后的那一页，
-              // 空表只说明「当前条件下后端没给行」。归因链照真实筛选态走：高级搜索排最前
-              // （打到后端的那一层不摘掉，关键词与模块怎么调都是空）；有关键词怪关键词；
-              // 只剩模块筛选怪模块（未分类行 module_id=null，摘掉模块筛选即在「全部接口」里看见）。
-              // D47-b 续：归因读的全是**已提交**的筛选（kw 不是 qText、模块子树、advFilter）——
-              // 输入框里没敲回车的那半截关键词不许替用户背锅。
-              title={shownRecycled ? "回收站是空的"
-                : hasAdv ? "当前高级搜索条件筛掉了全部接口（点上方条件条可清空）"
-                  : kw.trim() ? "没有匹配的接口，换个关键词试试"
-                    : moduleId ? "这个模块下没有接口（换个模块或看「未分类」）"
-                      // D417（规范 §8）：`first` 空态自带主行动，不再只写「点右上角新建」。
-                      // 无 api:def:create 的人那里那枚钮压根不在 DOM，指路就是假门——所以
-                      // 主钮只在 canCreate 分支画，且复用工具栏那枚的**同一个** openEditor("new")。
-                      // 无权限分支整串逐字保留（诚实权限文案是既有契约）。
-                      : canCreate ? "还没有接口" : "还没有接口（你没有新建权限）"}
-              primary={shownRecycled ? undefined
-                // 摘条件只摘**决定 variant** 的那几维（kw / advFilter / moduleId）——版本、
-                // 环境、「我关注的」不在谓词里，动它们等于替用户改了他没抱怨过的筛选。
-                // patchFilters 自带 setCurrent(1)，不另拼页码。
-                // 「清除筛选」不看新建权限：被自己筛空的人未必有建权，摘条件是读动作。
-                : isFiltered ? (
-                  <Button size="small" data-testid="api-empty-clear"
-                    onClick={() => patchFilters({ kw: "", advFilter: emptyFilter(), moduleId: null })}>
-                    清除筛选
-                  </Button>
-                ) : canCreate ? (
-                  <Button type="primary" icon={<PlusOutlined />} data-testid="api-new-empty"
-                    onClick={() => openEditor("new")}>新建接口</Button>
-                ) : undefined} />
-          ) }}
-          // 表宽由可见列现算（columnsScrollX）：D707 默认视图 876（5 数据列 588 + 选择列 88
-          // + 操作 200），1440 容器实测 884、1680 实测 1124，三档都不横滚（真浏览器量过）。
-          // 以前写死的 1800 是旧列全开的下限，
-          // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
-          // 不缩——多出来的全灌进「接口名称」列（实测撑到 916），所以这里必须是算出来的那个值。
-          // fixed：auto 布局会把超出 table 宽的部分按比例摊给每一列，实测 1680 视口下 8 列各涨
-          // 12.7%（请求类型 80→90、最近结果 104→117、操作 158→178）——盈余落在短列就成了空隙。
-          tableLayout="fixed"
-          scroll={{ x: apiScrollX }}
-          columns={apiColumns}
+            children: <ApiDocCard def={d} />,
+          }))}
         />
-        <ListFooter
-          note={<>
-            {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-            {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
-          </>}
-          current={current}
-          pageSize={pageSize}
-          total={total}
-          onPage={setCurrent}
-          onPageSize={setPageSize}
-        />
-        </ListPanel>
-    </MasterDetail>
-    )}
-    </>)}
-      <ModalShell centered open={saveSyncOpen} destroyOnHidden size="sm"
-        title="保存并同步到版本" okText="保存并同步" cancelText="取消"
-        confirmLoading={saveSyncBusy}
-        okButtonProps={{ "data-testid": "api-save-sync-ok" }}
-        onOk={() => void saveAndSync()} onCancel={() => setSaveSyncOpen(false)}>
-        <Typography.Paragraph type="secondary" className="tp-text-sm">
-          先保存当前接口，再把这条血缘复制到目标版本；该版本已有行则覆盖。可勾选把用例、MOCK、依赖关系一起同步过去。
-        </Typography.Paragraph>
-        <EditorField label="目标版本">
-          <Select data-testid="api-save-sync-version" style={{ width: "100%" }}
-            value={saveSyncVersion ?? undefined} placeholder="选择目标版本"
-            options={versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))}
-            onChange={(v) => setSaveSyncVersion(v ?? null)} />
-        </EditorField>
-        <Space direction="vertical" style={{ width: "100%" }}>
-          <Checkbox data-testid="api-save-sync-case" checked={saveSyncCase}
-            onChange={(e) => setSaveSyncCase(e.target.checked)}>同步用例（CASE）</Checkbox>
-          <Checkbox data-testid="api-save-sync-mock" checked={saveSyncMock}
-            onChange={(e) => setSaveSyncMock(e.target.checked)}>同步 MOCK 规则</Checkbox>
-          <Checkbox data-testid="api-save-sync-relations" checked={saveSyncRelations}
-            onChange={(e) => setSaveSyncRelations(e.target.checked)}>同步依赖关系</Checkbox>
-        </Space>
-      </ModalShell>
+        </ScrollArea>
+        <div style={{ marginTop: 12 }}>
+          <ListPager
+            current={docCurrent}
+            pageSize={docSize}
+            total={docTotal}
+            onPage={setDocCurrent}
+            onPageSize={(s) => { setDocSize(s); setDocCurrent(1); }}
+          />
+        </div>
+
+        </div>
+      ) : apiView === "case" && canCaseRead && !inRecycled ? (
+        <div className="tp-fill" data-testid="api-case-view-wrap"><ApiCaseView /></div>
+      ) : (
+      <MasterDetail
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
+          <>
+            <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
+          <ListPanel toolbar={(<>
+          {/* D47-a 三件套（视图 / 高级搜索 / 列设置）。关键词框保留在 extra 里：D47-b 步4b 起
+              它不再是本地子串，而是把已提交关键词以 keyword= 打到后端（name OR path 的
+              SQL LIKE，大小写/声调不敏感由后端负责）；与高级搜索仍是两个入口，各打各的参数，
+              不互相替代——MS 也是「快捷搜索 + 高级搜索」并存。 */}
+          <ListToolbar
+            projectId={pid} viewType="api"
+            filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
+            valueOptions={filterValueOptions}
+            allColumns={API_COL_CHOICES} columnPref={effColPref} onColumnPrefChange={setColPref}
+            canSaveView={can(perms, "search:view:create")}
+            canDeleteView={can(perms, "search:view:delete")}
+            filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+            /* 关键词是服务端契约（name/path/tags/description 四列 OR），且**必须常驻可见**：
+               放进 filters 槽会被「筛选」按钮收进弹层，初次进页面看不见任何搜索框。
+               打字只动 qText（受控现值），提交才进 load 依赖（kw）。提交口恰好三个：
+               Enter、放大镜钮、allowClear 清空——antd 5.29 的 Input.Search 把三条路径都汇进
+               onSearch（clear 图标点击也以 source:'clear' 触发它）。第一个入参是 antd 给的
+               当前值（clear 路径上是空串），不读闭包里的 qText——onChange 里**绝不**发请求。
+               空/纯空白提交 = 不带 keyword 参数。 */
+            lead={(
+              // 搜的时候说的是列名：接口名称 / 路径 / 标签 / 描述。不写 ID：后端 keyword 只 OR
+              // name/path/tags/description 四列（api_test/services.py:641-648），编号检索那儿没登记。
+              <Input.Search data-testid="api-search" allowClear style={{ width: 240 }}
+                placeholder="搜索接口名称/路径/标签/描述" value={qText}
+                onChange={(e) => setQText(e.target.value)}
+                onSearch={(v) => patchFilters({ kw: v.trim() })} />
+            )}
+            filters={(<>
+            {/* D286：标签精确筛选——与关键词各打各的参数（关键字搜标签是包含，
+                这里「就这一档」精确），两个口都保留 */}
+            <Input.Search data-testid="api-tags-filter" allowClear style={{ width: 160 }}
+              placeholder="标签（精确）" value={tagText}
+              onChange={(e) => setTagText(e.target.value)}
+              onSearch={(v) => patchFilters({ tag: v.trim() })} />
+            {versionOpts.length > 0 && (
+              <Select allowClear data-testid="api-version-filter" style={{ width: 150 }}
+                placeholder="版本" value={versionFilter}
+                options={versionOpts.map((v) => ({
+                  value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                }))}
+                onChange={(v) => { setGvVersion(v ?? null); setCurrent(1); }} />
+            )}
+            <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
+              canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")} />
+            {/* D333：「我关注的」与关键词/模块并列的视图轴（回收站视图里没有星，按钮也不出现）。 */}
+            {!inRecycled && (
+              <Button data-testid="api-followed-only" type={followedOnly ? "primary" : "default"}
+                onClick={() => patchFilters({ followedOnly: !followedOnly })}>
+                我关注的
+              </Button>
+            )}
+            </>)}
+            extra={(<>
+            {/* 动作在右：刷新/导入/导出是次要动作，主按钮「创建接口」恒在最右。 */}
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+              data-testid="api-reload" onClick={() => void reload()} /></Tooltip>
+            {/* D714：MS 头部命令里的「快捷调试」。本仓调试台在 /api-quick-debug（app.tsx:183），
+                这里只是一个入口；那位页面自己用 api:debug:run 整页锁死，所以缺位不渲染这枚钮
+                （同无权限按钮不渲染的口径）。回收站视图不出现（阅读/恢复面，不去发请求）。 */}
+            {canDebug && !inRecycled && (
+              <Tooltip title="快捷调试">
+                <Button icon={<PlayCircleOutlined />} aria-label="快捷调试" data-testid="api-quick-debug"
+                  onClick={() => navigate("/api-quick-debug")} />
+              </Tooltip>
+            )}
+            {((canCreate || canRead) && !inRecycled) && (
+              <Dropdown trigger={["click"]} menu={{
+                items: [
+                  ...(canCreate ? [{ key: "import", label: <span data-testid="api-import">导入</span> }] : []),
+                  ...(canRead ? [{ key: "export", label: <span data-testid="api-export">全量导出</span> }] : []),
+                  ...(canRead ? [{ key: "export-jmx", label: <span data-testid="api-export-jmx">全量导出 JMX</span> }] : []),
+                ],
+                onClick: ({ key }) => {
+                  if (key === "import") setImportOpen(true);
+                  if (key === "export") void exportDefs(null);
+                  if (key === "export-jmx") void exportJmx(null);
+                },
+              }}>
+                <Tooltip title="更多操作"><Button icon={<MoreOutlined />} aria-label="更多操作"
+                  data-testid="api-more" loading={exporting} /></Tooltip>
+              </Dropdown>
+            )}
+            {canCreate && !inRecycled && (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="api-new"
+                onClick={() => openEditor("new")}>创建接口</Button>
+            )}
+            </>)}
+          />
+          {/* 批量条（1E T5 补完）已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 apiBatchMenu。
+              选中才出现，[导出选中] 把 ids 原样带进 /api-export；全量导出走顶栏独立按钮，
+              两者不共用一个按钮位，杜绝「以为选了其实全量」。 */}
+          {/* 刻意不给 ×：与 scenes/uiCases 同口径——关掉这条会把「接口没取到」擦成
+              「还没有接口，点右上角新建」，还能把上一批旧行说成「共 N 条」。 */}
+          {/* D-4：403 与真失败分两条标题（CaseList.tsx:1048-1051 同型：标题说事实类别，
+              描述给可执行的结论）。403 时标题再说「加载失败」就是把缺权限演成等一会儿
+              就好——那正是本条要修的病。 */}
+          {loadError && (
+            <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="api-def-load-error"
+              message={loadDenied ? "没有接口列表的读取权限" : "接口列表加载失败"} description={loadError} />
+          )}
+          </>)}>
+          <AdminTable<ApiDef> rowKey="id" loading={loading} dataSource={defs}
+            dragSort={canUpdate && !inRecycled && defs.length > 1
+              ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "api-def" } : undefined}
+            batchMenu={apiBatchMenu}
+            // 列设置在工具条（allColumns/columnPref 三个 props），不走 ProTable 的
+            // options.setting：那会让 ProTable 在卡片顶边多造一条只放一个齿轮的空工具栏。
+            options={false}
+            rowSelection={(!inRecycled && canRead) || (inRecycled && canUpdate) ? {
+              selectedRowKeys: selected,
+              // D398：手动勾/取消 = 退出「所有数据」模式
+              onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
+              preserveSelectedRowKeys: false,
+              columnWidth: SELECT_COL_WIDTH_SCOPE,
+              columnTitle: (
+                <SelectScopeTitle testIdPrefix="api"
+                  allSelected={selAll}
+                  pageAll={defs.length > 0 && defs.every((r) => selected.includes(r.id))}
+                  pageSome={defs.some((r) => selected.includes(r.id))}
+                  visibleCount={defs.length} totalCount={total} busy={selAllBusy}
+                  onToggle={(on) => pickVisible(on)}
+                  onPickVisible={(on) => pickVisible(on)}
+                  onSelectAll={() => void selectAllData()} />
+              ),
+            } : undefined}
+            locale={{ emptyText: loadError ? (
+              <EmptyState variant="error" title="接口列表没取到" desc="以上方的加载失败提示为准。" />
+            ) : (
+              <EmptyState
+                variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+                // D134（api 站点，台账「复用 D134」）：表渲染的就是服务端筛后的那一页，
+                // 空表只说明「当前条件下后端没给行」。归因链照真实筛选态走：高级搜索排最前
+                // （打到后端的那一层不摘掉，关键词与模块怎么调都是空）；有关键词怪关键词；
+                // 只剩模块筛选怪模块（未分类行 module_id=null，摘掉模块筛选即在「全部接口」里看见）。
+                // D47-b 续：归因读的全是**已提交**的筛选（kw 不是 qText、模块子树、advFilter）——
+                // 输入框里没敲回车的那半截关键词不许替用户背锅。
+                title={shownRecycled ? "回收站是空的"
+                  : hasAdv ? "当前高级搜索条件筛掉了全部接口（点上方条件条可清空）"
+                    : kw.trim() ? "没有匹配的接口，换个关键词试试"
+                      : moduleId ? "这个模块下没有接口（换个模块或看「未分类」）"
+                        // D417（规范 §8）：`first` 空态自带主行动，不再只写「点右上角新建」。
+                        // 无 api:def:create 的人那里那枚钮压根不在 DOM，指路就是假门——所以
+                        // 主钮只在 canCreate 分支画，且复用工具栏那枚的**同一个** openEditor("new")。
+                        // 无权限分支整串逐字保留（诚实权限文案是既有契约）。
+                        : canCreate ? "还没有接口" : "还没有接口（你没有新建权限）"}
+                primary={shownRecycled ? undefined
+                  // 摘条件只摘**决定 variant** 的那几维（kw / advFilter / moduleId）——版本、
+                  // 环境、「我关注的」不在谓词里，动它们等于替用户改了他没抱怨过的筛选。
+                  // patchFilters 自带 setCurrent(1)，不另拼页码。
+                  // 「清除筛选」不看新建权限：被自己筛空的人未必有建权，摘条件是读动作。
+                  : isFiltered ? (
+                    <Button size="small" data-testid="api-empty-clear"
+                      onClick={() => patchFilters({ kw: "", advFilter: emptyFilter(), moduleId: null })}>
+                      清除筛选
+                    </Button>
+                  ) : canCreate ? (
+                    <Button type="primary" icon={<PlusOutlined />} data-testid="api-new-empty"
+                      onClick={() => openEditor("new")}>新建接口</Button>
+                  ) : undefined} />
+            ) }}
+            // 表宽由可见列现算（columnsScrollX）：D707 默认视图 876（5 数据列 588 + 选择列 88
+            // + 操作 200），1440 容器实测 884、1680 实测 1124，三档都不横滚（真浏览器量过）。
+            // 以前写死的 1800 是旧列全开的下限，
+            // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
+            // 不缩——多出来的全灌进「接口名称」列（实测撑到 916），所以这里必须是算出来的那个值。
+            // fixed：auto 布局会把超出 table 宽的部分按比例摊给每一列，实测 1680 视口下 8 列各涨
+            // 12.7%（请求类型 80→90、最近结果 104→117、操作 158→178）——盈余落在短列就成了空隙。
+            tableLayout="fixed"
+            scroll={{ x: apiScrollX }}
+            columns={apiColumns}
+          />
+          <ListFooter
+            note={<>
+              {loadError ? "本次列表加载失败，本行计数不作数" : ""}
+              {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
+            </>}
+            current={current}
+            pageSize={pageSize}
+            total={total}
+            onPage={setCurrent}
+            onPageSize={setPageSize}
+          />
+          </ListPanel>
+      </MasterDetail>
+
+      )}
+      </>)}
 
       {/* D730：编辑是整页态（对齐 MS 的接口编辑页）——不画模块树与页面级 API/CASE 页签，
           也不盖抽屉：顶部一条操作条，下面是左档案 300 窄栏 + 右满宽四页签。 */}
@@ -2393,6 +2626,32 @@ function ApiWorkbench() {
         </div>
       )}
 
+    </div>
+
+      <ModalShell centered open={saveSyncOpen} destroyOnHidden size="sm"
+        title="保存并同步到版本" okText="保存并同步" cancelText="取消"
+        confirmLoading={saveSyncBusy}
+        okButtonProps={{ "data-testid": "api-save-sync-ok" }}
+        onOk={() => void saveAndSync()} onCancel={() => setSaveSyncOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          先保存当前接口，再把这条血缘复制到目标版本；该版本已有行则覆盖。可勾选把用例、MOCK、依赖关系一起同步过去。
+        </Typography.Paragraph>
+        <EditorField label="目标版本">
+          <Select data-testid="api-save-sync-version" style={{ width: "100%" }}
+            value={saveSyncVersion ?? undefined} placeholder="选择目标版本"
+            options={versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))}
+            onChange={(v) => setSaveSyncVersion(v ?? null)} />
+        </EditorField>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Checkbox data-testid="api-save-sync-case" checked={saveSyncCase}
+            onChange={(e) => setSaveSyncCase(e.target.checked)}>同步用例（CASE）</Checkbox>
+          <Checkbox data-testid="api-save-sync-mock" checked={saveSyncMock}
+            onChange={(e) => setSaveSyncMock(e.target.checked)}>同步 MOCK 规则</Checkbox>
+          <Checkbox data-testid="api-save-sync-relations" checked={saveSyncRelations}
+            onChange={(e) => setSaveSyncRelations(e.target.checked)}>同步依赖关系</Checkbox>
+        </Space>
+      </ModalShell>
+
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
       <DrawerShell open={detail !== null} onClose={() => {
         setDetail(null);
@@ -2445,59 +2704,6 @@ function ApiWorkbench() {
             // 抽屉后来开到别的接口上时，那条 id 已经不是这个接口的用例了。
             locateCaseId={deepIntent.defId === detail.id ? deepIntent.caseId : null} />
         )}
-      </DrawerShell>
-
-      {/* D341/A18（§137.2 裁定）：站内「文档」视图。只读抽屉，页码分页拉 /api-definitions/doc-page，
-          每条定义画成可折叠卡片（方法+路径+描述+请求 JSON），复用 ApiDocBody 的渲染形状
-          （shareView.tsx 的单条 request JSON 块）。不做服务端 HTML 导出——那是 api_doc 分享
-          链接的活，两个出口＝两个真相源。抽屉的 current/size 独立于列表页（两套「我在第几页」
-          各住各的），失败摊开说（docError + 重试），空数据才画「没有可浏览的接口文档」。 */}
-      <DrawerShell
-        title="接口文档"
-        open={docOpen}
-        onClose={() => setDocOpen(false)}
-        destroyOnHidden
-        data-testid="api-doc-drawer"
-      >
-        {docError != null ? (
-          <Space size={6} style={{ marginBottom: 12 }} data-testid="api-doc-error" wrap>
-            <Typography.Text className="tp-text-sm" type="secondary">文档没拉到：{docError}</Typography.Text>
-            <Button size="small" type="link" data-testid="api-doc-retry" onClick={() => void loadDoc()}>重试</Button>
-          </Space>
-        ) : null}
-        {!docError && docLoading && docRows.length === 0 && (
-          <Typography.Text className="tp-text-sm" type="secondary">加载中…</Typography.Text>
-        )}
-        {!docError && !docLoading && docRows.length === 0 && (
-          <EmptyState testId="api-doc-empty" title="没有可浏览的接口文档" />
-        )}
-        {/* 局部滚动交给 ScrollArea：高度吃满剩余视口，边缘渐隐 + 滚动阴影，
-            不再把 overflow 写在 antd Collapse 上（那样滚到底看不出到底了）。 */}
-        <ScrollArea height="calc(100dvh - 160px)" label="接口文档清单，可滚动">
-        <Collapse
-          data-testid="api-doc-list"
-          items={docRows.map((d) => ({
-            key: d.id,
-            label: (
-              <Space size={6} wrap>
-                <Tag color={METHOD_TAG[d.method] ?? "default"}>{d.method}</Tag>
-                <Typography.Text className="tp-mono">{d.path}</Typography.Text>
-                <Typography.Text type="secondary" className="tp-text-sm">{d.name}</Typography.Text>
-              </Space>
-            ),
-            children: <ApiDocCard def={d} />,
-          }))}
-        />
-        </ScrollArea>
-        <div style={{ marginTop: 12 }}>
-          <ListPager
-            current={docCurrent}
-            pageSize={docSize}
-            total={docTotal}
-            onPage={setDocCurrent}
-            onPageSize={(s) => { setDocSize(s); setDocCurrent(1); }}
-          />
-        </div>
       </DrawerShell>
 
       {/* D332 批量移动：模块落点只有「正常树 + 未分类」，回收站模块不在候选里。

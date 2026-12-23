@@ -3523,7 +3523,7 @@ describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
   it("点 [文档] → GET /api-definitions/doc-page（带 project_id+current）→ 画可折叠卡片（方法+路径+请求 JSON）", async () => {
     const h = docMock();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    const btn = await screen.findByTestId("api-doc-view");
+    const btn = await screen.findByTestId("api-view-doc");
     expect(screen.queryByTestId("api-doc-drawer")).toBeNull(); // 点之前抽屉没上桌
     fireEvent.click(btn);
     // 打的是 doc-page 端点，且带了项目与页码口径
@@ -3545,14 +3545,14 @@ describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
   it("空数据：doc-page 回空 items → 画「没有可浏览的接口文档」，不冒充有内容", async () => {
     docMock({ rows: [] });
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByTestId("api-doc-view"));
+    fireEvent.click(await screen.findByTestId("api-view-doc"));
     expect(await screen.findByTestId("api-doc-empty")).toBeTruthy();
   });
 
   it("拉挂：doc-page 500 → 摊开说 + 重试，卡片不泄漏", async () => {
     docMock({ fail: true });
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByTestId("api-doc-view"));
+    fireEvent.click(await screen.findByTestId("api-view-doc"));
     expect(await screen.findByTestId("api-doc-error")).toBeTruthy();
     expect(screen.queryByTestId("api-doc-card")).toBeNull();
     // 重试把手在 DOM（点它再打一次 doc-page，本例不真发，只钉「能重试」这件事）
@@ -3567,14 +3567,14 @@ describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
     docMock();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("page-api");
-    expect(screen.queryByTestId("api-doc-view")).toBeNull();
+    expect(screen.queryByTestId("api-view-doc")).toBeNull();
   });
 
   it("回收站视图：[文档] 不出现（文档是阅读面，不是回收站的事）", async () => {
     docMock();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     fireEvent.click(await screen.findByTestId("module-recycled-toggle"));
-    expect(screen.queryByTestId("api-doc-view")).toBeNull();
+    expect(screen.queryByTestId("api-view-doc")).toBeNull();
   });
 });
 
