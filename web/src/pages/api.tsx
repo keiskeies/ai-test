@@ -7,7 +7,7 @@ import EmptyState from "../ui/EmptyState";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { CloseOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import CellMain from "../ui/CellMain";
@@ -905,12 +905,52 @@ function ApiWorkbench() {
       !== editorBaselineRef.current;
   })();
 
+  // D730：整页编辑态不再套 DrawerShell，未保存离开的两条路（顶部 × 的确认框、刷新/
+  // 关标签页的 beforeunload）在这里自己接上；口径与 DrawerShell 逐字同款——同一对
+  // shell-leave-confirm-* 锚点、同一组文案。脏不脏不重算：editorDirty 是唯一答案。
+  const editorConfirmInFlight = useRef(false);
+  useEffect(() => {
+    if (editing === null || !editorDirty) return;
+    const block = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", block);
+    return () => window.removeEventListener("beforeunload", block);
+  }, [editing, editorDirty]);
+
+  function requestEditorClose(): void {
+    if (!editorDirty) { setEditing(null); return; } // 不脏：与抽屉时代直接关逐字相同
+    if (editorConfirmInFlight.current) return;
+    editorConfirmInFlight.current = true;
+    Modal.confirm({
+      centered: true,
+      title: "放弃未保存的修改？",
+      content: "关闭后这次编辑不会保存，重新打开会回到上次保存的内容。",
+      okText: "放弃修改",
+      cancelText: "继续编辑",
+      okButtonProps: { danger: true, "data-testid": "shell-leave-confirm-discard" } as never,
+      cancelButtonProps: { "data-testid": "shell-leave-confirm-keep" } as never,
+      onOk: () => {
+        editorConfirmInFlight.current = false;
+        setEditing(null);
+      },
+      onCancel: () => { editorConfirmInFlight.current = false; },
+    });
+  }
+
   /**
    * 编辑态入场的**唯一**入口：所有编辑 state 在这里初始化，基线指纹也在这一刻当场抓。
    * `keepResult`（D529）：调试结果下的「更新接口」成功后仍要走这里把基线重压到新库值上，
    * 但那一份响应不能一起抹掉——用户正是看着它才点的更新。除此之外（点行编辑、新建）照旧清空。
    */
   function openEditor(target: ApiDef | "new", keepResult = false) {
+    // D730：编辑是整页态。从详情点「编辑」进来时只读详情抽屉还开着，留着它就会盖在
+    // 整页编辑器上；深链意图也随详情一起作废（与详情 onClose 同一口径）。
+    if (detail !== null) {
+      setDetail(null);
+      setDeepIntent({ defId: "", tab: null, caseId: null });
+    }
     setEditing(target);
     if (!keepResult) {
       setResult(null);
@@ -1832,6 +1872,9 @@ function ApiWorkbench() {
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
     <>
+    {/* D730：编辑态是整页工作区，页面级的 API/CASE 页签与模块树+列表整套让位；
+        只有不在编辑时才画原来的列表视图（不靠 CSS 藏，节点直接不挂载）。 */}
+    {editing === null && (<>
     {/* D714：MS 接口定义页的 API / CASE 两视图（文档仍走既有「文档」抽屉）。手工 tablist，
         照 caseReview/ReviewWorkbench.tsx:634-646 先例。CASE 需要 api:case:read 才出现；
         回收站是阅读面的反面，那里两枚都藏（同「文档」按钮 L1898 的口径）。 */}
@@ -2055,7 +2098,7 @@ function ApiWorkbench() {
         </ListPanel>
     </MasterDetail>
     )}
-
+    </>)}
       <ModalShell centered open={saveSyncOpen} destroyOnHidden size="sm"
         title="保存并同步到版本" okText="保存并同步" cancelText="取消"
         confirmLoading={saveSyncBusy}
@@ -2080,272 +2123,275 @@ function ApiWorkbench() {
         </Space>
       </ModalShell>
 
-      {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
-      <DrawerShell
-        open={editing !== null} onClose={() => setEditing(null)} destroyOnHidden
-        dirty={editorDirty}
-        styles={{ body: { padding: 0, overflow: "hidden" } }}
-        title={editing === "new" ? "新建接口" : editing ? "编辑接口 · v" + editing.version : "编辑接口"}
-        extra={(
-          <Space>
-            {/* 环境选择必须在这里可见可改：调试按钮用的就是这一份 envId（debugDraft 的
-                env_id），此前只有列表工具栏有下拉、被全屏编辑抽屉盖住，等于让人盲调。
-                与列表那枚共用同一个 state，切了立即影响下一次「调试」。 */}
-            <Space size={4}>
-              <Typography.Text className="tp-text-sm" type="secondary">环境</Typography.Text>
-              <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
-                canManage={can(perms, "env:config:update")}
-                canCreate={can(perms, "env:config:create")}
-                testId="api-editor-env-select" manageTestId="api-editor-env-manage" />
+      {/* D730：编辑是整页态（对齐 MS 的接口编辑页）——不画模块树与页面级 API/CASE 页签，
+          也不盖抽屉：顶部一条操作条，下面是左档案 300 窄栏 + 右满宽四页签。 */}
+      {editing !== null && (
+        <div className="tp-editor-page" data-testid="api-editor-page">
+          <div className="tp-editor-page__bar">
+            <div className="tp-editor-page__title">
+              {editing === "new" ? "新建接口" : "编辑接口 · v" + editing.version}
+            </div>
+            <Space className="tp-editor-page__actions">
+              {/* 环境选择必须在这里可见可改：调试按钮用的就是这一份 envId（debugDraft 的
+                  env_id），此前只在列表工具栏有下拉，编辑时看不到，等于让人盲调。
+                  与列表那枚共用同一个 state，切了立即影响下一次「调试」。 */}
+              <Space size={4}>
+                <Typography.Text className="tp-text-sm" type="secondary">环境</Typography.Text>
+                <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
+                  canManage={can(perms, "env:config:update")}
+                  canCreate={can(perms, "env:config:create")}
+                  testId="api-editor-env-select" manageTestId="api-editor-env-manage" />
+              </Space>
+              {canDebug && (
+                <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
+              )}
+              {debugging && (
+                <Button danger data-testid="api-debug-stop"
+                  onClick={() => editorDebugAbortRef.current?.abort()}>停止等待</Button>
+              )}
+              {(canCreate || canUpdate) && (
+                <Button data-testid="api-save-sync" disabled={!canCreate && !canUpdate}
+                  onClick={() => {
+                    setSaveSyncVersion(null); setSaveSyncCase(false); setSaveSyncMock(false);
+                    setSaveSyncRelations(false); setSaveSyncOpen(true);
+                  }}>保存并同步</Button>
+              )}
+              {/* 保存是表单控件不是权限入口：进编辑器的两条路（新建/详情编辑）已按 create/update 隐藏，
+                  可达即有写位；藏掉提交钮反而残缺表单（§11.5.1 的「隐藏」管的是入口，不是提交）。 */}
+              <Button type="primary" data-testid="api-save" loading={saving}
+                disabled={!canCreate && !canUpdate} onClick={() => void save()}>保存</Button>
+              {/* D730：整页态没有抽屉自带的那枚 ×，这里补一枚；脏了先弹同一对确认锚点。 */}
+              <Button type="text" aria-label="关闭编辑" title="关闭编辑" data-testid="api-editor-close"
+                icon={<CloseOutlined />} onClick={requestEditorClose} />
             </Space>
-            {canDebug && (
-              <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
-            )}
-            {debugging && (
-              <Button danger data-testid="api-debug-stop"
-                onClick={() => editorDebugAbortRef.current?.abort()}>停止等待</Button>
-            )}
-            {(canCreate || canUpdate) && (
-              <Button data-testid="api-save-sync" disabled={!canCreate && !canUpdate}
-                onClick={() => {
-                  setSaveSyncVersion(null); setSaveSyncCase(false); setSaveSyncMock(false);
-                  setSaveSyncRelations(false); setSaveSyncOpen(true);
-                }}>保存并同步</Button>
-            )}
-            {/* 保存是表单控件不是权限入口：进编辑器的两条路（新建/详情编辑）已按 create/update 隐藏，
-                可达即有写位；藏掉提交钮反而残缺表单（§11.5.1 的「隐藏」管的是入口，不是提交）。 */}
-            <Button type="primary" data-testid="api-save" loading={saving}
-              disabled={!canCreate && !canUpdate} onClick={() => void save()}>保存</Button>
-          </Space>
-        )}
-      >
-        {/* 两栏满高（2026-11-24 版式重做）：左档案独立滚动，右工作区吃满剩余；
-            请求定义是主内容，调试结果钉在底部。旧版 Row/Col 只按内容高，抽屉下半屏整块空着。 */}
-        <div className="tp-record-editor">
-          <aside className="tp-record-editor__side" data-testid="api-editor-side">
-            <div className="tp-record-editor__side-head">
-              <div className="tp-record-editor__pane-title">基本信息</div>
-              <div className="tp-record-editor__pane-sub">接口在列表与详情里展示的档案</div>
-            </div>
-            <div className="tp-record-editor__side-body">
-              <EditorField label="接口名" required>
-                <Input data-testid="def-name" maxLength={200} value={form.name} placeholder="如：查询订单"
-                  onChange={(e) => setForm({ ...form, name: e.target.value })} />
-              </EditorField>
-              <EditorField label="协议" hint={editing !== "new" && !editorIsHttp ? "协议创建后不可修改" : undefined}>
-                <Select data-testid="def-protocol" style={{ width: "100%" }}
-                  disabled={editing !== "new"}
-                  value={editorProtocol}
-                  options={protocolOptions.items.map((x) => ({
-                    value: x.value,
-                    label: x.enabled ? x.label : x.label + "（" + x.batch + "）",
-                    disabled: !x.enabled,
-                  }))}
-                  onChange={(v) => { setNewProtocol(v); setRawReq({}); }} />
-              </EditorField>
-              {editorIsHttp ? (
-                <EditorField label="路径" required hint="展示用；实际执行以右侧请求 URL 为准">
-                  <Input data-testid="def-path" maxLength={500} className="tp-mono" value={form.path}
-                    placeholder="/order/{id}" onChange={(e) => setForm({ ...form, path: e.target.value })} />
-                </EditorField>
-              ) : (
-                <EditorField label="请求标识" hint="由请求配置自动生成（TCP=host:port，SQL=数据源）">
-                  <Input data-testid="def-identity" readOnly className="tp-mono"
-                    value={protocolIdentity(editorProtocol, rawReq)}
-                    placeholder="填写右侧请求后自动生成" />
-                </EditorField>
-              )}
-              <EditorField label="所属模块">
-                <Select allowClear data-testid="def-module" style={{ width: "100%" }}
-                  value={form.module_id ?? undefined} placeholder="未分类"
-                  options={flatten(tree)} onChange={(v) => setForm({ ...form, module_id: v ?? null })} />
-              </EditorField>
-              {versionOpts.length > 0 && (
-                <EditorField label="版本" hint="不选则落到项目最新版本">
-                  <Select allowClear data-testid="def-version" style={{ width: "100%" }}
-                    value={form.version_id ?? undefined} placeholder="最新版本"
-                    options={versionOpts.map((v) => ({
-                      value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
-                    }))}
-                    onChange={(v) => setForm({ ...form, version_id: v ?? null })} />
-                </EditorField>
-              )}
-              {/* D400：责任人 + 状态（MS 基础信息的两项，此前只有读侧）。放版本之后、可见性
-                  开关之前：上面是「这条接口是什么」的身份段，下面是「归谁、到什么程度」。 */}
-              <EditorField label="责任人" hint={ownerOptions.length === 0
-                ? "成员没取到：这枚下拉是空的，不是本项目没人"
-                : "可留空：还没定人时不伪造默认指派"}>
-                <Select allowClear showSearch optionFilterProp="label" data-testid="def-owner"
-                  style={{ width: "100%" }} value={form.owner_id ?? undefined} placeholder="未指派"
-                  options={ownerOptions}
-                  onChange={(v) => setForm({ ...form, owner_id: v ?? null })} />
-              </EditorField>
-              <EditorField label="状态" hint={form.status === "draft"
-                ? "草稿 = 请求还没配好；填了请求 URL 保存后自动算完整"
-                : "「完整」要求真的有请求配置，否则保存会被拒"}>
-                <Select data-testid="def-status" style={{ width: "100%" }} value={form.status}
-                  options={[{ value: "draft", label: "草稿" }, { value: "complete", label: "完整" }]}
-                  onChange={(v) => setForm({ ...form, status: v })} />
-              </EditorField>
-              {/* 可见性紧跟在「身份」字段之后：它决定这条接口对谁出现，比描述/标签更该在首屏 */}
-              {editing === "new" && (
-                <div className="tp-record-editor__switch">
-                  <div>
-                    <div className="tp-field-label">项目内公开</div>
-                    <div className="tp-field-hint">关闭后仅自己与项目管理员可见</div>
-                  </div>
-                  <Switch data-testid="def-public" checked={form.project_public}
-                    onChange={(v) => setForm({ ...form, project_public: v })} />
-                </div>
-              )}
-              <EditorField label="描述">
-                <Input.TextArea data-testid="def-description" rows={3} maxLength={2000}
-                  value={form.description} placeholder="这个接口是做什么的（可留空）"
-                  onChange={(e) => setForm({ ...form, description: e.target.value })} />
-              </EditorField>
-              <EditorField label="标签" hint="回车或逗号分隔，如：回归、核心">
-                <Select mode="tags" data-testid="def-tags" style={{ width: "100%" }}
-                  value={form.tags} placeholder="回车或逗号分隔"
-                  tokenSeparators={[",", "，"]}
-                  onChange={(v: string[]) => setForm({ ...form, tags: v })} />
-              </EditorField>
-              {refs.length > 0 && (
-                <div className="tp-field">
-                  <div className="tp-field-label">用到的变量</div>
-                  <Space size={4} wrap>
-                    {refs.map((v) => (
-                      <Tooltip key={v} title="取值来自所选环境；同名时请求内写死优先">
-                        <Tag data-testid="def-varref">{"$" + "{" + v + "}"}</Tag>
-                      </Tooltip>
-                    ))}
-                  </Space>
-                  <div className="tp-field-hint">取值来自所选环境；同名时请求内写死优先</div>
-                </div>
-              )}
-              <div className="tp-record-editor__side-foot">
-                「调试」只发请求、不保存；保存后可在用例与场景里引用这个接口。
-              </div>
-            </div>
-          </aside>
+          </div>
 
-          <main className="tp-record-editor__main">
-            <div className="tp-editor-tabs" role="tablist" aria-label="接口编辑页签" data-testid="api-editor-tabs">
-              {(["api", "test", "case", "mock"] as const).map((k) => (
-                <button key={k} type="button" role="tab" id={"api-editor-tab-" + k}
-                  aria-controls={"api-editor-panel-" + k}
-                  aria-selected={editTab === k}
-                  data-testid={"api-editor-tab-" + k}
-                  className={"tp-editor-tab" + (editTab === k ? " tp-editor-tab--active" : "")}
-                  onClick={() => setEditTab(k)}>{k.toUpperCase()}</button>
-              ))}
-            </div>
-            {editTab === "api" && (
-            <section className="tp-record-editor__pane tp-record-editor__pane--fill"
-              role="tabpanel" id="api-editor-panel-api" aria-labelledby="api-editor-tab-api">
-              <header className="tp-record-editor__pane-head">
-                <div className="tp-record-editor__pane-title">请求定义</div>
-                <span className="tp-record-editor__pane-sub">
-                  {editorIsHttp
-                    ? "URL 与参数支持 ${var}；超时单位毫秒"
-                    : editorProtocol === "tcp"
-                      ? "TCP 明文往返；主机/端口/内容支持 ${var}"
-                      : editorProtocol === "websocket"
-                        ? "WebSocket 一次往返；地址/发送内容支持 ${var}，证书与建连超时在环境里配"
-                        : editorProtocol === "ssh"
-                          ? "SSH 跑一条命令；连接（主机/口令/私钥）在环境「SSH 连接」里配"
-                          : editorProtocol === "mqtt"
-                            ? "MQTT 发布或订阅收一条；broker 与口令在环境「MQTT 连接」里配"
-                            : editorProtocol === "amqp"
-                              ? "AMQP 发布或取一条；broker、vhost 与口令在环境「AMQP 连接」里配"
-                              : "按环境数据源执行 SQL；参数用 :name 绑定"}
-                </span>
-              </header>
-              <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
+            <div className="tp-record-editor tp-record-editor--page">
+            <aside className="tp-record-editor__side" data-testid="api-editor-side">
+              <div className="tp-record-editor__side-head">
+                <div className="tp-record-editor__pane-title">基本信息</div>
+                <div className="tp-record-editor__pane-sub">接口在列表与详情里展示的档案</div>
+              </div>
+              <div className="tp-record-editor__side-body">
+                <EditorField label="接口名" required>
+                  <Input data-testid="def-name" maxLength={200} value={form.name} placeholder="如：查询订单"
+                    onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                </EditorField>
+                <EditorField label="协议" hint={editing !== "new" && !editorIsHttp ? "协议创建后不可修改" : undefined}>
+                  <Select data-testid="def-protocol" style={{ width: "100%" }}
+                    disabled={editing !== "new"}
+                    value={editorProtocol}
+                    options={protocolOptions.items.map((x) => ({
+                      value: x.value,
+                      label: x.enabled ? x.label : x.label + "（" + x.batch + "）",
+                      disabled: !x.enabled,
+                    }))}
+                    onChange={(v) => { setNewProtocol(v); setRawReq({}); }} />
+                </EditorField>
                 {editorIsHttp ? (
-                  <RequestEditor value={draft} onChange={setDraft} fill showResponse showScripts
-                    projectId={pid} canGenerateSample={canRead}
-                    assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
+                  <EditorField label="路径" required hint="展示用；实际执行以右侧请求 URL 为准">
+                    <Input data-testid="def-path" maxLength={500} className="tp-mono" value={form.path}
+                      placeholder="/order/{id}" onChange={(e) => setForm({ ...form, path: e.target.value })} />
+                  </EditorField>
                 ) : (
-                  <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}
-                    onChange={setRawReq} testIdPrefix="def" />
+                  <EditorField label="请求标识" hint="由请求配置自动生成（TCP=host:port，SQL=数据源）">
+                    <Input data-testid="def-identity" readOnly className="tp-mono"
+                      value={protocolIdentity(editorProtocol, rawReq)}
+                      placeholder="填写右侧请求后自动生成" />
+                  </EditorField>
                 )}
+                <EditorField label="所属模块">
+                  <Select allowClear data-testid="def-module" style={{ width: "100%" }}
+                    value={form.module_id ?? undefined} placeholder="未分类"
+                    options={flatten(tree)} onChange={(v) => setForm({ ...form, module_id: v ?? null })} />
+                </EditorField>
+                {versionOpts.length > 0 && (
+                  <EditorField label="版本" hint="不选则落到项目最新版本">
+                    <Select allowClear data-testid="def-version" style={{ width: "100%" }}
+                      value={form.version_id ?? undefined} placeholder="最新版本"
+                      options={versionOpts.map((v) => ({
+                        value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                      }))}
+                      onChange={(v) => setForm({ ...form, version_id: v ?? null })} />
+                  </EditorField>
+                )}
+                {/* D400：责任人 + 状态（MS 基础信息的两项，此前只有读侧）。放版本之后、可见性
+                    开关之前：上面是「这条接口是什么」的身份段，下面是「归谁、到什么程度」。 */}
+                <EditorField label="责任人" hint={ownerOptions.length === 0
+                  ? "成员没取到：这枚下拉是空的，不是本项目没人"
+                  : "可留空：还没定人时不伪造默认指派"}>
+                  <Select allowClear showSearch optionFilterProp="label" data-testid="def-owner"
+                    style={{ width: "100%" }} value={form.owner_id ?? undefined} placeholder="未指派"
+                    options={ownerOptions}
+                    onChange={(v) => setForm({ ...form, owner_id: v ?? null })} />
+                </EditorField>
+                <EditorField label="状态" hint={form.status === "draft"
+                  ? "草稿 = 请求还没配好；填了请求 URL 保存后自动算完整"
+                  : "「完整」要求真的有请求配置，否则保存会被拒"}>
+                  <Select data-testid="def-status" style={{ width: "100%" }} value={form.status}
+                    options={[{ value: "draft", label: "草稿" }, { value: "complete", label: "完整" }]}
+                    onChange={(v) => setForm({ ...form, status: v })} />
+                </EditorField>
+                {/* 可见性紧跟在「身份」字段之后：它决定这条接口对谁出现，比描述/标签更该在首屏 */}
+                {editing === "new" && (
+                  <div className="tp-record-editor__switch">
+                    <div>
+                      <div className="tp-field-label">项目内公开</div>
+                      <div className="tp-field-hint">关闭后仅自己与项目管理员可见</div>
+                    </div>
+                    <Switch data-testid="def-public" checked={form.project_public}
+                      onChange={(v) => setForm({ ...form, project_public: v })} />
+                  </div>
+                )}
+                <EditorField label="描述">
+                  <Input.TextArea data-testid="def-description" rows={3} maxLength={2000}
+                    value={form.description} placeholder="这个接口是做什么的（可留空）"
+                    onChange={(e) => setForm({ ...form, description: e.target.value })} />
+                </EditorField>
+                <EditorField label="标签" hint="回车或逗号分隔，如：回归、核心">
+                  <Select mode="tags" data-testid="def-tags" style={{ width: "100%" }}
+                    value={form.tags} placeholder="回车或逗号分隔"
+                    tokenSeparators={[",", "，"]}
+                    onChange={(v: string[]) => setForm({ ...form, tags: v })} />
+                </EditorField>
+                {refs.length > 0 && (
+                  <div className="tp-field">
+                    <div className="tp-field-label">用到的变量</div>
+                    <Space size={4} wrap>
+                      {refs.map((v) => (
+                        <Tooltip key={v} title="取值来自所选环境；同名时请求内写死优先">
+                          <Tag data-testid="def-varref">{"$" + "{" + v + "}"}</Tag>
+                        </Tooltip>
+                      ))}
+                    </Space>
+                    <div className="tp-field-hint">取值来自所选环境；同名时请求内写死优先</div>
+                  </div>
+                )}
+                <div className="tp-record-editor__side-foot">
+                  「调试」只发请求、不保存；保存后可在用例与场景里引用这个接口。
+                </div>
               </div>
-            </section>
-            )}
-            {editTab === "test" && (
-              <section className="tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--test"
-                data-testid="api-editor-test" role="tabpanel" id="api-editor-panel-test"
-                aria-labelledby="api-editor-tab-test">
-            {/* 「让 Pilot 分析」的对象名：编辑既有接口用定义名，新建只有用户此刻填的名；
-                两处都为空时 DebugPanel 拿到假值 → 钮不渲染（不给点了没内容的假门）。 */}
-            <DebugPanel result={result}
-              subject={form.name.trim() !== "" ? form.name.trim() : null}
-              requestLine={editorIsHttp
-                ? (draft.url.trim() === "" ? null : draft.method + " " + draft.url.trim())
-                : (protocolIdentity(editorProtocol, rawReq)
-                  ? editorProtocol.toUpperCase() + " " + protocolIdentity(editorProtocol, rawReq)
-                  : null)}
-              // D497：调试通了顺手把这次响应钉成断言（MS 的「推荐JSONPath断言」）。写回的是
-              // 草稿，不是库——保存才落盘，所以点错了不心疼，改完还能逐条调。
-              draftAssertions={editorIsHttp ? draft.assertions : undefined}
-              onApplyAssertions={editorIsHttp
-                ? (rows) => setDraft((d) => ({ ...d, assertions: rows })) : undefined} />
-            {/* D529：调试通了之后的两个落库方向（对位 MS 调试页的「更新接口 / 另存为接口」）。
-                只在真有过响应时出现——没调试过就没有「这份结果」可落，画两枚空钮是假门。
-                无权限的那一枚整项不渲染（§11.5.1）；两枚都画不出时整行不画。 */}
-            {result !== null && ((canUpdate && editing && editing !== "new") || canCreate) && (
-              <div data-testid="debug-act-row"
-                style={{ flex: "0 0 auto", display: "flex", gap: "var(--tp-gap-sm)", marginTop: "var(--tp-gap-sm)" }}>
-                {canUpdate && editing && editing !== "new" && (
-                  <Button size="small" data-testid="debug-act-update"
-                    loading={saving} disabled={saving}
-                    onClick={() => void updateFromDebug()}>更新接口</Button>
-                )}
-                {canCreate && (
-                  <Button size="small" data-testid="debug-act-saveas"
-                    loading={saving} disabled={saving}
-                    onClick={() => void saveAsFromDebug()}>另存为接口</Button>
-                )}
+            </aside>
+
+            <main className="tp-record-editor__main">
+              <div className="tp-editor-tabs" role="tablist" aria-label="接口编辑页签" data-testid="api-editor-tabs">
+                {(["api", "test", "case", "mock"] as const).map((k) => (
+                  <button key={k} type="button" role="tab" id={"api-editor-tab-" + k}
+                    aria-controls={"api-editor-panel-" + k}
+                    aria-selected={editTab === k}
+                    data-testid={"api-editor-tab-" + k}
+                    className={"tp-editor-tab" + (editTab === k ? " tp-editor-tab--active" : "")}
+                    onClick={() => setEditTab(k)}>{k.toUpperCase()}</button>
+                ))}
               </div>
-            )}
+              {editTab === "api" && (
+              <section className="tp-record-editor__pane tp-record-editor__pane--fill"
+                role="tabpanel" id="api-editor-panel-api" aria-labelledby="api-editor-tab-api">
+                <header className="tp-record-editor__pane-head">
+                  <div className="tp-record-editor__pane-title">请求定义</div>
+                  <span className="tp-record-editor__pane-sub">
+                    {editorIsHttp
+                      ? "URL 与参数支持 ${var}；超时单位毫秒"
+                      : editorProtocol === "tcp"
+                        ? "TCP 明文往返；主机/端口/内容支持 ${var}"
+                        : editorProtocol === "websocket"
+                          ? "WebSocket 一次往返；地址/发送内容支持 ${var}，证书与建连超时在环境里配"
+                          : editorProtocol === "ssh"
+                            ? "SSH 跑一条命令；连接（主机/口令/私钥）在环境「SSH 连接」里配"
+                            : editorProtocol === "mqtt"
+                              ? "MQTT 发布或订阅收一条；broker 与口令在环境「MQTT 连接」里配"
+                              : editorProtocol === "amqp"
+                                ? "AMQP 发布或取一条；broker、vhost 与口令在环境「AMQP 连接」里配"
+                                : "按环境数据源执行 SQL；参数用 :name 绑定"}
+                  </span>
+                </header>
+                <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
+                  {editorIsHttp ? (
+                    <RequestEditor value={draft} onChange={setDraft} fill showResponse showScripts
+                      projectId={pid} canGenerateSample={canRead}
+                      assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
+                  ) : (
+                    <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}
+                      onChange={setRawReq} testIdPrefix="def" />
+                  )}
+                </div>
               </section>
-            )}
-            {editTab === "case" && (editingDef ? (
-              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
-                data-testid="api-editor-cases" role="tabpanel" id="api-editor-panel-case"
-                aria-labelledby="api-editor-tab-case">
-                <CaseList def={editingDef} envId={envId} perms={perms}
-                  onChanged={() => { void reload(); }} />
-              </div>
-            ) : (
-              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
-                data-testid="api-editor-cases-empty" role="tabpanel" id="api-editor-panel-case"
-                aria-labelledby="api-editor-tab-case">
-                <EmptyState testId="api-editor-cases-empty-state"
-                  title="保存接口后，就能在这里维护接口用例"
-                  desc="用例是接口下的覆盖层：先保存当前接口，再回来新增用例。"
-                  primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
-              </div>
-            ))}
-            {editTab === "mock" && (editingDef ? (
-              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
-                data-testid="api-editor-mock" role="tabpanel" id="api-editor-panel-mock"
-                aria-labelledby="api-editor-tab-mock">
-                <ApiMockTab def={editingDef} perms={perms} />
-              </div>
-            ) : (
-              <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
-                data-testid="api-editor-mock-empty" role="tabpanel" id="api-editor-panel-mock"
-                aria-labelledby="api-editor-tab-mock">
-                <EmptyState testId="api-editor-mock-empty-state"
-                  title="保存接口后，就能在这里配置 Mock 规则"
-                  desc="Mock 规则绑定已保存的接口：先保存当前接口，再回来添加规则。"
-                  primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
-              </div>
-            ))}
-          </main>
+              )}
+              {editTab === "test" && (
+                <section className="tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--test"
+                  data-testid="api-editor-test" role="tabpanel" id="api-editor-panel-test"
+                  aria-labelledby="api-editor-tab-test">
+              {/* 「让 Pilot 分析」的对象名：编辑既有接口用定义名，新建只有用户此刻填的名；
+                  两处都为空时 DebugPanel 拿到假值 → 钮不渲染（不给点了没内容的假门）。 */}
+              <DebugPanel result={result}
+                subject={form.name.trim() !== "" ? form.name.trim() : null}
+                requestLine={editorIsHttp
+                  ? (draft.url.trim() === "" ? null : draft.method + " " + draft.url.trim())
+                  : (protocolIdentity(editorProtocol, rawReq)
+                    ? editorProtocol.toUpperCase() + " " + protocolIdentity(editorProtocol, rawReq)
+                    : null)}
+                // D497：调试通了顺手把这次响应钉成断言（MS 的「推荐JSONPath断言」）。写回的是
+                // 草稿，不是库——保存才落盘，所以点错了不心疼，改完还能逐条调。
+                draftAssertions={editorIsHttp ? draft.assertions : undefined}
+                onApplyAssertions={editorIsHttp
+                  ? (rows) => setDraft((d) => ({ ...d, assertions: rows })) : undefined} />
+              {/* D529：调试通了之后的两个落库方向（对位 MS 调试页的「更新接口 / 另存为接口」）。
+                  只在真有过响应时出现——没调试过就没有「这份结果」可落，画两枚空钮是假门。
+                  无权限的那一枚整项不渲染（§11.5.1）；两枚都画不出时整行不画。 */}
+              {result !== null && ((canUpdate && editing && editing !== "new") || canCreate) && (
+                <div data-testid="debug-act-row"
+                  style={{ flex: "0 0 auto", display: "flex", gap: "var(--tp-gap-sm)", marginTop: "var(--tp-gap-sm)" }}>
+                  {canUpdate && editing && editing !== "new" && (
+                    <Button size="small" data-testid="debug-act-update"
+                      loading={saving} disabled={saving}
+                      onClick={() => void updateFromDebug()}>更新接口</Button>
+                  )}
+                  {canCreate && (
+                    <Button size="small" data-testid="debug-act-saveas"
+                      loading={saving} disabled={saving}
+                      onClick={() => void saveAsFromDebug()}>另存为接口</Button>
+                  )}
+                </div>
+              )}
+                </section>
+              )}
+              {editTab === "case" && (editingDef ? (
+                <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                  data-testid="api-editor-cases" role="tabpanel" id="api-editor-panel-case"
+                  aria-labelledby="api-editor-tab-case">
+                  <CaseList def={editingDef} envId={envId} perms={perms}
+                    onChanged={() => { void reload(); }} />
+                </div>
+              ) : (
+                <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                  data-testid="api-editor-cases-empty" role="tabpanel" id="api-editor-panel-case"
+                  aria-labelledby="api-editor-tab-case">
+                  <EmptyState testId="api-editor-cases-empty-state"
+                    title="保存接口后，就能在这里维护接口用例"
+                    desc="用例是接口下的覆盖层：先保存当前接口，再回来新增用例。"
+                    primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
+                </div>
+              ))}
+              {editTab === "mock" && (editingDef ? (
+                <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                  data-testid="api-editor-mock" role="tabpanel" id="api-editor-panel-mock"
+                  aria-labelledby="api-editor-tab-mock">
+                  <ApiMockTab def={editingDef} perms={perms} />
+                </div>
+              ) : (
+                <div className="tp-record-editor__pane tp-record-editor__pane--scroll"
+                  data-testid="api-editor-mock-empty" role="tabpanel" id="api-editor-panel-mock"
+                  aria-labelledby="api-editor-tab-mock">
+                  <EmptyState testId="api-editor-mock-empty-state"
+                    title="保存接口后，就能在这里配置 Mock 规则"
+                    desc="Mock 规则绑定已保存的接口：先保存当前接口，再回来添加规则。"
+                    primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
+                </div>
+              ))}
+            </main>
+          </div>
         </div>
-      </DrawerShell>
+      )}
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
       <DrawerShell open={detail !== null} onClose={() => {

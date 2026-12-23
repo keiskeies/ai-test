@@ -85,19 +85,17 @@ async function openEditorFromRow(): Promise<void> {
   await screen.findByTestId("def-name");
 }
 
-/** 编辑器那一只抽屉的根节点。全站同屏挂着**两只**抽屉（详情 + 编辑器），而详情里也画了
- *  一份只读 RequestEditor —— 它的 req-url 是 disabled 的同名节点，全局 getByTestId 会撞
- *  「Found multiple」。def-name 只有编辑器有，从它往上找宿主最稳。 */
+/** D730 起编辑器是整页态（api-editor-page），不再是抽屉；× 也不再是 antd 自带的那枚，
+ *  而是操作条里的 api-editor-close。详情抽屉里那份只读 RequestEditor 的同名节点因此不再同屏，
+ *  editorHost 仍是「从 def-name 往上找宿主」最稳：整页宿主里只放一份编辑器。 */
 function editorHost(): HTMLElement {
   const host = (screen.getByTestId("def-name") as HTMLElement)
-    .closest(".ant-drawer") as HTMLElement | null;
-  if (!host) throw new Error("找不到编辑器抽屉的根节点");
+    .closest('[data-testid="api-editor-page"]') as HTMLElement | null;
+  if (!host) throw new Error("找不到整页编辑器的根节点");
   return host;
 }
 function editorClose(): HTMLElement {
-  const btn = editorHost().querySelector(".ant-drawer-close") as HTMLElement | null;
-  if (!btn) throw new Error("找不到抽屉的 × 关闭钮");
-  return btn;
+  return screen.getByTestId("api-editor-close");
 }
 
 const confirmBox = () => document.querySelector(".ant-modal-confirm");
@@ -211,5 +209,23 @@ describe("P0-6 接口编辑抽屉的离开拦截", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByTestId("def-name")).not.toBeNull();
     expect((screen.getByTestId("def-name") as HTMLInputElement).value).toBe("才起了个名");
+  });
+
+  it("整页态也挂 beforeunload：脏了才挂，放弃修改关掉就摘除", async () => {
+    mockRows([def()]);
+    renderPage();
+    await openEditorFromRow();
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    // 刚打开不脏：不挂拦截（没改也拦人是找打）
+    expect(add.mock.calls.some((k) => k[0] === "beforeunload")).toBe(false);
+    fireEvent.change(screen.getByTestId("def-name"), { target: { value: "脏了" } });
+    await waitFor(() => expect(add.mock.calls.some((k) => k[0] === "beforeunload")).toBe(true));
+    fireEvent.click(editorClose());
+    await clickConfirm("shell-leave-confirm-discard");
+    await waitFor(editorGone);
+    await waitFor(() => expect(remove.mock.calls.some((k) => k[0] === "beforeunload")).toBe(true));
+    add.mockRestore();
+    remove.mockRestore();
   });
 });

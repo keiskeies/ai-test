@@ -1,4 +1,5 @@
-// D729：接口新增/编辑抽屉的一级页签 API / TEST / CASE / MOCK（对齐 MS 的四格连体页签）。
+// D729：接口新增/编辑页的一级页签 API / TEST / CASE / MOCK（对齐 MS 的四格连体页签）。
+// D730：编辑态改整页——列表的模块树与页面级 API/CASE 页签让位，关掉回到列表。
 // 钉六件事：
 // ① 四格同屏、默认 API 激活，API 页里仍是请求定义（不再直接摊着调试面板）；
 // ② TEST 页挂调试面板 + 调试后的落库动作；
@@ -191,5 +192,40 @@ describe("D729 接口编辑页四个一级页签", () => {
     await screen.findByTestId("debug-act-row", {}, { timeout: 3000 });
     expect(tab("test").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("api-editor-test")).not.toBeNull();
+  });
+});
+
+describe("D730 编辑整页态", () => {
+  it("编辑既有接口是整页：模块树与页面级页签都不在，工作区挂在 page-api 里，关掉回列表", async () => {
+    mockBackend([def()]);
+    renderPage();
+    await screen.findByTestId("api-row");
+    expect(screen.queryByTestId("module-tree")).not.toBeNull();
+    await openEditorFromRow();
+    const page = screen.getByTestId("api-editor-page");
+    expect(page.closest('[data-testid="page-api"]')).not.toBeNull();
+    expect(screen.queryByTestId("api-view-tabs")).toBeNull();
+    expect(screen.queryByTestId("module-tree")).toBeNull();
+    expect(screen.queryByTestId("api-case-view-wrap")).toBeNull();
+    expect(screen.queryByTestId("api-row")).toBeNull();
+    expect(screen.getByTestId("api-editor-tabs")).not.toBeNull();
+    // 没改过：× 直接关，回到列表（不弹确认）
+    fireEvent.click(screen.getByTestId("api-editor-close"));
+    await screen.findByTestId("api-view-tabs");
+    await screen.findByTestId("module-tree");
+    expect(screen.queryByTestId("api-editor-page")).toBeNull();
+    expect(document.querySelector(".ant-modal-confirm")).toBeNull();
+  });
+
+  it("新建接口也是整页：四页签与左侧基本信息都在，不画模块树", async () => {
+    mockBackend([def()]);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("api-new"));
+    await screen.findByTestId("api-editor-req");
+    expect(screen.getByTestId("api-editor-page").closest('[data-testid="page-api"]')).not.toBeNull();
+    expect(screen.getByTestId("api-editor-side")).not.toBeNull();
+    expect(screen.getByTestId("api-editor-tabs")).not.toBeNull();
+    expect(screen.queryByTestId("api-view-tabs")).toBeNull();
+    expect(screen.queryByTestId("module-tree")).toBeNull();
   });
 });

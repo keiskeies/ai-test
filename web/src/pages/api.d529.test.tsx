@@ -99,7 +99,7 @@ function renderPage() {
   render(<MemoryRouter><ApiPage /></MemoryRouter>);
 }
 
-/** 行 → 详情抽屉 → [编辑] → 全屏编辑器（p06 同一条真实路径）。 */
+/** 行 → 详情抽屉 → [编辑] → 整页编辑器（p06 同一条真实路径）。 */
 async function openEditorFromRow(): Promise<void> {
   fireEvent.click(await screen.findByTestId("api-row"));
   fireEvent.click(await screen.findByTestId("detail-edit"));
@@ -108,14 +108,12 @@ async function openEditorFromRow(): Promise<void> {
 
 function editorHost(): HTMLElement {
   const host = (screen.getByTestId("def-name") as HTMLElement)
-    .closest(".ant-drawer") as HTMLElement | null;
-  if (!host) throw new Error("找不到编辑器抽屉的根节点");
+    .closest('[data-testid="api-editor-page"]') as HTMLElement | null;
+  if (!host) throw new Error("找不到整页编辑器的根节点");
   return host;
 }
 function editorClose(): HTMLElement {
-  const btn = editorHost().querySelector(".ant-drawer-close") as HTMLElement | null;
-  if (!btn) throw new Error("找不到抽屉的 × 关闭钮");
-  return btn;
+  return screen.getByTestId("api-editor-close");
 }
 
 const confirmBox = () => document.querySelector(".ant-modal-confirm");

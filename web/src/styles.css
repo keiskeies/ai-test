@@ -942,6 +942,9 @@ body {
 }
 .tp-fill-stack > * { flex: 0 0 auto; }
 .tp-fill-stack > .tp-fill { height: auto; flex: 1 1 auto; }
+/* D730：整页编辑态是页内最后一块正文，吃掉页头之后的全部剩余高度（不写 height:100%，
+   .tp-fill-stack 按视口算高，100% 在它里面会溢）。 */
+.tp-fill-stack > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
 
 /* 同排对照的两个列表卡：卡片高度不一致时短的一侧下悬空（workbench 452 vs 101），
    统一窗口高度让两块卡片等高，数据超出时窗口内部滚。 */
@@ -1429,7 +1432,44 @@ body {
   padding: 16px 20px 20px;
   background: var(--tp-bg-layout);
 }
-/* D729：编辑抽屉的一级页签（API / TEST / CASE / MOCK），连体四格，对齐 MS 的页签条。 */
+/* D730：整页编辑态（对齐 MS 的接口编辑页）。顶部一条操作条，下面 .tp-record-editor 两栏
+   吃满剩余高度；宽度不再受抽屉 70% 限制，右侧四页签工作区与列表页同宽。 */
+.tp-editor-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--tp-bg-container);
+  border: 1px solid var(--tp-border-strong);
+  border-radius: var(--tp-radius-lg);
+  overflow: hidden;
+}
+.tp-editor-page__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--tp-gap-sm);
+  padding: 10px var(--tp-gap-md);
+  background: var(--tp-bg-container);
+  border-bottom: 1px solid var(--tp-split);
+}
+.tp-editor-page__title {
+  font-size: var(--tp-fs-lg);
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--tp-text-1);
+  white-space: nowrap;
+}
+.tp-editor-page__actions { margin-left: auto; flex-wrap: nowrap; }
+/* MS MsAsideContainer 默认 300 宽：左基本信息窄栏，右工作区吃满剩余（不再 340-400）。 */
+.tp-record-editor--page .tp-record-editor__side { flex: 0 0 300px; }
+/* D730：1024 下右工作区 488 宽，CaseList 顶部那条 antd Space 默认 nowrap，会把说明压成
+   112 宽、按钮挤成多行。整页态里仍允许这一条换行：说明占第一行（220 基准），按钮组第二行。
+   只作用于整页编辑器，列表里的用例面板与窄抽屉不受影响、也不再依赖这段。 */
+.tp-editor-page [data-testid="case-panel"] > .ant-space { flex-wrap: wrap; }
+.tp-editor-page [data-testid="case-panel"] > .ant-space > .ant-space-item:first-child { flex: 1 1 220px; min-width: 0; }
+.tp-editor-page [data-testid="case-panel"] > .ant-space > .ant-space-item:last-child .ant-space { flex-wrap: wrap; max-width: 100%; }
+/* D729：编辑页的一级页签（API / TEST / CASE / MOCK），连体四格，对齐 MS 的页签条。 */
 .tp-editor-tabs {
   flex: 0 0 auto;
   display: inline-flex;
@@ -1471,13 +1511,6 @@ body {
   overflow-y: auto;
   padding: 12px 16px 16px;
 }
-/* D729：编辑抽屉的 CASE / MOCK 面板比详情抽屉窄（1024 时内容宽 303），复用的 CaseList 工具栏
-   与 ApiMockTab 标题行是 nowrap 的 antd Space，会把说明文字压成一字一列。只在本抽屉
-   的滚动页签里允许换行，并给 CASE 说明 220 的伸缩基准：1024 不再竖排，宽屏仍是说明在左、按钮在右。 */
-.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space { flex-wrap: wrap; }
-.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space > .ant-space-item:first-child { flex: 1 1 220px; min-width: 0; }
-.tp-record-editor__pane--scroll [data-testid="case-panel"] > .ant-space > .ant-space-item:last-child .ant-space { flex-wrap: wrap; max-width: 100%; }
-.tp-record-editor__pane--scroll [data-testid="apimock-tab"] .tp-filterbar-main > .ant-space { flex-wrap: wrap; }
 .tp-record-editor__pane {
   background: var(--tp-bg-container);
   border: 1px solid var(--tp-border-strong);
