@@ -60,7 +60,7 @@ import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, ColumnPref, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
-import MasterDetail from "../ui/MasterDetail";
+import { MasterDetailRow } from "../ui/MasterDetail";
 import ListFooter from "../ui/ListFooter";
 import type { ApiDef, ApiDefCaseSummary, ApiDefChangeRow, MemberRow, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
@@ -2042,16 +2042,12 @@ function ApiWorkbench() {
     );
   }
 
-  /* 满高页：主从两栏统一走 ui/MasterDetail（2026-12-08 收拢，口径见组件头注释）。
-     side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
-  return (
-    <>
-    {/* D731/D732：外层多标签页（对齐 MeterSphere 接口定义页的页签条）。「接口列表」恒在且不可关，
-        每条接口一枚编辑 tab（新建 tab 保存成功后才回填 defId）；+ 下拉给新建、快捷调试、关闭全部。
-        编辑态只是外壳切走：页签条还在，下方让位给整页编辑器。D732：+ 钮改浅紫底描边，
-        并紧跟最后一个标签页（.tp-api-tabs__list 改 flex:0 1 auto，不再把 + 挤到条尾）。 */}
-    <div className="tp-api-tabs-shell" data-testid="api-tabs-shell">
-      <div className="tp-api-tabs" data-testid="api-outer-tabs">
+  /* D731/D732：外层多标签页（对齐 MeterSphere 接口定义页的页签条）。「接口列表」恒在且不可关，
+      每条接口一枚编辑 tab（新建 tab 保存成功后才回填 defId）；+ 下拉给新建、快捷调试、关闭全部。
+      编辑态只是外壳切走：页签条还在，下方让位给整页编辑器。D732：+ 钮改浅紫底描边，
+      并紧跟最后一个标签页（.tp-api-tabs__list 改 flex:0 1 auto，不再把 + 挤到条尾）。 */
+  const apiTabsBar = (
+    <div className="tp-api-tabs" data-testid="api-outer-tabs">
         <div className="tp-api-tabs__list" role="tablist" aria-label="接口标签页">
         {apiTabs.map((t) => (
           <button
@@ -2099,7 +2095,30 @@ function ApiWorkbench() {
             data-testid="api-tab-add" aria-label="新建标签页" />
         </Dropdown>
       </div>
-      {editing === null && (<>
+  );
+
+  /* 满高页：左树整列、右列三视图。 */
+  return (
+    <>
+    <div className="tp-api-tabs-shell" data-testid="api-tabs-shell">
+      {editing === null && (
+      /* D732：左树整列 + 右列（右列自上而下：外层页签条 → API/CASE/文档 分段 → 视图/列表）。
+         页签条与分段都收进右列，左树从顶部起与页签条同排，不再被整宽页签条压到下面。 */
+      <MasterDetailRow
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
+          <>
+            <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
+      <div className="tp-api-right">
+      {apiTabsBar}
       {/* D714/D731：MS 接口定义页的 API / CASE / 文档 三视图，连体分段（同 .tp-editor-tabs 的那套尺）。
           CASE 需要 api:case:read、文档需要 api:def:read 才出现；回收站是阅读面的反面，那里全藏。 */}
       <div role="tablist" className="tp-view-seg" data-testid="api-view-tabs" aria-label="接口视图">
@@ -2168,19 +2187,6 @@ function ApiWorkbench() {
       ) : apiView === "case" && canCaseRead && !inRecycled ? (
         <div className="tp-fill" data-testid="api-case-view-wrap"><ApiCaseView /></div>
       ) : (
-      <MasterDetail
-        sideWidth={narrow ? 120 : 288}
-        sideStyle={narrow ? { marginBottom: 8 } : undefined}
-        side={narrow ? (
-          <>
-            <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
-            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
-              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
-              {treeNode}
-            </Drawer>
-          </>
-        ) : treeNode}
-      >
           <ListPanel toolbar={(<>
           {/* D47-a 三件套（视图 / 高级搜索 / 列设置）。关键词框保留在 extra 里：D47-b 步4b 起
               它不再是本地子串，而是把已提交关键词以 keyword= 打到后端（name OR path 的
@@ -2365,14 +2371,16 @@ function ApiWorkbench() {
             onPageSize={setPageSize}
           />
           </ListPanel>
-      </MasterDetail>
-
       )}
-      </>)}
+      </div>
+      </MasterDetailRow>
+      )}
 
       {/* D730：编辑是整页态（对齐 MS 的接口编辑页）——不画模块树与页面级 API/CASE 页签，
           也不盖抽屉：顶部一条操作条，下面是左档案 300 窄栏 + 右满宽四页签。 */}
       {editing !== null && (
+        <>
+        {apiTabsBar}
         <div className="tp-editor-page" data-testid="api-editor-page">
           <div className="tp-editor-page__bar">
             <div className="tp-editor-page__title">
@@ -2641,6 +2649,7 @@ function ApiWorkbench() {
             </main>
           </div>
         </div>
+        </>
       )}
 
     </div>

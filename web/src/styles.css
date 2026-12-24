@@ -1617,6 +1617,16 @@ body {
 /* 外壳里的正文要吃掉剩余高度：.tp-fill 的视口算式在这里收回 flex，编辑页与文档 pane 同理。 */
 .tp-api-tabs-shell > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
 .tp-api-tabs-shell > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
+/* D732：左树整列（Row 的 side 列）+ 右列。右列自上而下 = 外层页签条 → API/CASE/文档 分段 →
+   当前视图（列表 / CASE / 文档）。右列必须自己也是 flex 列，否则里面的 ListPanel / 文档 pane
+   的 flex:1 拿不到确定高度，会把整页撑出屏（实测右列 1232 > 视口 720）。 */
+.tp-api-right { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+/* CASE 视图根自带 .tp-fill 的视口算式高，在右列里收回 flex；文档 pane 的 flex 已写在自身。 */
+.tp-api-right > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
+/* 分段从右列左边缘内收 12（MS：分段框 x399 距右列 x384 约 15，文字再进 11）；
+   上下留白照 MS 采样：页签条底 → 分段顶 8，分段底 → 列表卡顶 16。 */
+.tp-api-right > .tp-view-seg { margin-left: 12px; margin-top: 8px; margin-bottom: 16px; }
+.tp-api-right > .tp-api-doc-pane { padding-left: 12px; padding-right: 12px; }
 /* D731：D714 的 API/CASE 两视图并入「文档」后成为三格连体分段，尺同 .tp-editor-tabs。 */
 .tp-view-seg {
   flex: 0 0 auto;
