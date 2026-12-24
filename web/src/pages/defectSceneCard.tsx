@@ -351,7 +351,7 @@ export default function DefectSceneCard({ projectId, defectId }: { projectId: st
   }
 
   return (
-    <div className="tp-card" style={{ padding: 16, marginBottom: 12 }} data-testid="defect-scene-card">
+    <div className="tp-card tp-card--pad tp-card--gap" data-testid="defect-scene-card">
       <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="defect-scene-title">
         执行现场
       </Typography.Title>

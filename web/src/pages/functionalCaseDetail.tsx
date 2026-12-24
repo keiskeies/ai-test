@@ -1105,7 +1105,7 @@ function Detail({ id }: { id: string }) {
           <>
             {/* ── 主栏：用例内容 + 各类从属数据（MS 详情的主区域） ── */}
             <div data-testid="fcd-main" style={{ minWidth: 0 }}>
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Space size={8} wrap style={{ marginBottom: 12 }}>
               <Tag color={PRIO_COLOR[row.priority] ?? "default"}>{row.priority}</Tag>
               <Tag data-testid="fcd-status-tag">{caseStatusLabel(caseStatus)}</Tag>
@@ -1179,7 +1179,7 @@ function Detail({ id }: { id: string }) {
             </div>
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Typography.Title level={5} style={{ marginTop: 0 }}>自定义字段</Typography.Title>
             {tpl ? (
               <CustomFieldForm fields={tpl.fields} values={custom} onChange={setCustom}
@@ -1189,27 +1189,27 @@ function Detail({ id }: { id: string }) {
             )}
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Attachments projectId={pid} targetType="functional_case" targetId={row.id}
               canWrite={can(perms, "file:attachment:create")}
               canDelete={can(perms, "file:attachment:delete")} />
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name} />
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <DefectLinksCard projectId={pid} caseId={row.id}
               canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")}
               canCreate={can(perms, "defect:defect:create")} />
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate} />
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <ChangeHistoryCard projectId={pid} caseId={row.id} reloadKey={historyKey} />
           </div>
 
@@ -1217,7 +1217,7 @@ function Detail({ id }: { id: string }) {
               无权限的入口点不进 DOM，不是画一枚按不动的钮）；页面能进来已隐含读权限，
               显式门控只为与其余从属卡同一纪律。 */}
           {canRead && (
-            <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+            <div className="tp-card tp-card--pad tp-card--gap">
               <VersionHistoryCard projectId={pid} caseId={row.id} canRead={canRead}
                 canCreate={canCreate} canUpdate={canUpdate} canDelete={canDelete}
                 reloadKey={versionKey}
@@ -1229,7 +1229,7 @@ function Detail({ id }: { id: string }) {
             </div>
           )}
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />
           </div>
             </div>
@@ -1239,7 +1239,7 @@ function Detail({ id }: { id: string }) {
           <>
             {/* ── 侧栏：属性 + 所属评审 + 元信息（常驻，不随主栏滚走） ── */}
             <aside data-testid="fcd-side" style={{ position: "sticky", top: 0 }}>
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Typography.Title level={5} style={{ marginTop: 0 }}>用例属性</Typography.Title>
             <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
               <EditorField label="用例状态" hint="未开始 / 进行中 / 已完成（与计划执行结论不是一回事）">
@@ -1328,7 +1328,7 @@ function Detail({ id }: { id: string }) {
             </div>
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Typography.Title level={5} style={{ marginTop: 0 }}>所在评审（{reviews.length}）</Typography.Title>
             {reviews.length === 0 ? (
               <Typography.Text type="secondary" className="tp-text-sm">尚未加入任何评审</Typography.Text>
@@ -1355,7 +1355,7 @@ function Detail({ id }: { id: string }) {
             )}
           </div>
 
-          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+          <div className="tp-card tp-card--pad tp-card--gap">
             <Typography.Title level={5} style={{ marginTop: 0 }}>档案</Typography.Title>
             <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
               编号 {row.num}

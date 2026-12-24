@@ -525,7 +525,7 @@ function Detail({ id }: { id: string }) {
       <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
     </>}>
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Space align="center" size={12} wrap>
           <Typography.Title level={4} style={{ margin: 0 }} data-testid="review-detail-title">{review.name}</Typography.Title>
           <Tag color={sm.color}>{sm.label}</Tag>
@@ -556,7 +556,7 @@ function Detail({ id }: { id: string }) {
           所以这里不放「合计行」——用例级合计永远看上方那张卡（同源的那份）。
           D417 账上正当无把手：这是详情页里的只读分布子表，分派评审人住在评审单的编辑
           把手里，在这张表上再挂一枚是把同一个动作画两遍。 */}
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={5} style={{ margin: 0, marginBottom: 10 }}>
           评审人结果分布（{(review.reviewer_results ?? []).length} 人）
         </Typography.Title>
@@ -575,7 +575,7 @@ function Detail({ id }: { id: string }) {
           ]} />
       </div>
 
-      <div className="tp-card" style={{ padding: 16 }}>
+      <div className="tp-card tp-card--pad">
         <Space style={{ marginBottom: 10 }} wrap>
           <Typography.Title level={5} style={{ margin: 0 }}>评审用例（{review.case_count}）</Typography.Title>
           {minderOn && (

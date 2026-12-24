@@ -1,7 +1,7 @@
 // DetailPage 的硬契约（10 处复用详情页壳）：
 //   ① 恒画根容器（data-testid + 默认 .tp-fill-stack）；
 //   ② PageHead 恒渲染（title/desc 透传）；
-//   ③ actions 有才画动作行（Space + 12px 下边距），无 actions 不留空行；
+//   ③ actions 有才画动作行（Space + .mb-16 下边距），无 actions 不留空行；
 //   ④ children 原样渲染。
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";

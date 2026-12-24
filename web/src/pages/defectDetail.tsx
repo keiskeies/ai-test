@@ -397,7 +397,7 @@ function Detail({ id }: { id: string }) {
             + "。恢复或彻底删除请回列表的「回收站」视图操作；工作流状态不受进出回收站影响。"} />
       )}
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="defect-detail-title">
           {row.title}
         </Typography.Title>
@@ -493,7 +493,7 @@ function Detail({ id }: { id: string }) {
         </Space>
       </div>
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="defect-custom-section">
           自定义字段{tpl ? "（模板：" + tpl.name + "）" : ""}
         </Typography.Title>
@@ -512,7 +512,7 @@ function Detail({ id }: { id: string }) {
           run 已删 / 无执行读位）的判法与文案都在组件里；无读位时它自己返回 null 不占位。 */}
       <DefectSceneCard projectId={pid} defectId={row.id} />
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Space style={{ marginBottom: 8 }} wrap>
           <Typography.Title level={5} style={{ margin: 0 }}>附件</Typography.Title>
           {canWriteAttach && (
@@ -527,7 +527,7 @@ function Detail({ id }: { id: string }) {
 
       {/* 0135：第三方平台身份与平台状态流转只读面（local 缺陷不渲染该卡；无平台数据也不画假空）。 */}
       {pt && pt.platform && (
-        <div className="tp-card" style={{ padding: 16, marginBottom: 12 }} data-testid="defect-platform-card">
+        <div className="tp-card tp-card--pad tp-card--gap" data-testid="defect-platform-card">
           <Typography.Title level={5} style={{ marginTop: 0 }}>第三方平台</Typography.Title>
           <Space direction="vertical" size={6} style={{ width: "100%" }}>
             <Space size={8} wrap>
@@ -562,7 +562,7 @@ function Detail({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Space style={{ marginBottom: 8 }} wrap>
           <Typography.Title level={5} style={{ margin: 0 }}>关联用例（{links.length}）</Typography.Title>
           {canLink && (
@@ -603,7 +603,7 @@ function Detail({ id }: { id: string }) {
       {/* D302：档案（谁建的、谁最后改的）。缺陷详情原来只有两个时间戳、没有人——
           出了分歧时「谁改的」正是第一个要问的，而 payload 里 created_by_name /
           updated_by_name 一直都有。 */}
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={5} style={{ marginTop: 0 }}>档案</Typography.Title>
         <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}
           data-testid="defect-detail-created-by">
@@ -623,7 +623,7 @@ function Detail({ id }: { id: string }) {
       {/* D344：变更历史（对象变更时间线）。append-only 流水，按 seq 倒序；actor 只存 id，
           名字在本页成员里解，解不出就报 id 前段——不演成「某个人」。空态：这条缺陷
           还从没被改过（或改动未触发写腿），如实空，不造一条。 */}
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+      <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="defect-history-title">
           变更历史（{history.length}）
         </Typography.Title>
@@ -658,7 +658,7 @@ function Detail({ id }: { id: string }) {
         )}
       </div>
 
-      <div className="tp-card" style={{ padding: 16 }}>
+      <div className="tp-card tp-card--pad">
         <Typography.Title level={5} style={{ marginTop: 0 }}>评论（{row.comment_count}）</Typography.Title>
         {replyTo && (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-reply-to">

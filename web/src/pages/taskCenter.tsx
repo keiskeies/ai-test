@@ -372,7 +372,7 @@ function Center() {
   return (
     <div className="tp-fill tp-fill-body">
       <div style={{ flex: "0 0 auto" }} data-testid="task-summary-strip">
-        <div className="tp-card" style={{ padding: 12, marginBottom: 12 }} data-testid="task-summary">
+        <div className="tp-card tp-card--pad-sm tp-card--gap" data-testid="task-summary">
           <Space size={32} wrap>
             <Statistic title="任务总数" value={fmtCount(summary?.total)} />
             <Statistic title="排队中" value={fmtCount(summary?.queued)} />
@@ -391,7 +391,7 @@ function Center() {
           和只读读数同层混排，看不出它重。现在：读数归读数，动作归动作；区内顺序
           预览 → 设置 → **执行清理放最后**（危险项殿后，与 RowActions/BulkBar 同律）。
           界值提示语由 numfmt 常量生成（retentionRangeHint），不再手抄。 */}
-      <div style={{ flex: "0 0 auto", marginBottom: 12 }}>
+      <div style={{ flex: "0 0 auto" }} className="mb-16">
         <SectionCard testId="task-retention" title="保留期"
           desc={"预览、设置与清理都按输入框当下的天数执行；" + retentionRangeHint()}>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>

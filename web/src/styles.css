@@ -839,6 +839,12 @@ body {
   background: var(--tp-bg-container); border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl); box-shadow: var(--tp-shadow-s1);
 }
+/* 裸卡的正文内边距与主块间距：详情/评审页原先手写 padding:16 / marginBottom:12 共 23 处，
+   取值不一。这里收成两枚修饰类：正文 16（--tp-gap-md），主块之间统一 16 一档；
+   紧凑摘要卡用 --pad-sm 12。不改 .tp-card 本身——列表壳、侧栏卡、flush 卡不一定要内边距。 */
+.tp-card--pad { padding: var(--tp-gap-md); }
+.tp-card--pad-sm { padding: var(--tp-gap-sm); }
+.tp-card--gap { margin-bottom: var(--tp-gap-md); }
 /* 深色：单靠色差不够（#141B21 压 #0B0F13 仍然像一块黑板），补 1px 描边 + 顶部高光。 */
 :root[data-theme="dark"] .tp-card,
 :root[data-theme="dark"] .tp-section {
@@ -2418,6 +2424,7 @@ body {
 .mt-12 { margin-top: 12px; }
 .mt-16 { margin-top: 16px; }
 .mt-24 { margin-top: 24px; }
+.mb-16 { margin-bottom: 16px; }
 
 /* 工作台趋势稀疏态：不足 3 天有效分母时不画坐标系，只给主数字 + 七格柱 */
 .tp-trend-sparse { display: flex; align-items: center; gap: 16px; padding: 8px 0 4px; }
