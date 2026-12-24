@@ -689,9 +689,14 @@ function ReviewsList() {
           ) }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", dataIndex: "num", width: 90 },
-            { title: "评审名称", key: "name", dataIndex: "name", render: (v: string, r) => (
-              <Space size={4}>
-                <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}>
+            // D760：名称列无 width，盈余全给它是靠 table-layout:fixed；但 antd 默认不裁文本，
+            // 长中文名会在 flex 格子里折成 5 行（1440 实测 103px 行高）。用 td 级 ellipsis 会把
+            // 同行关注星一起裁掉（实测星消失），所以改成「链接 flex:1 单行省略 + 星 flexShrink:0」。
+            { title: "评审名称", key: "name", dataIndex: "name", ellipsis: true, render: (v: string, r) => (
+              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}
+                  title={v}
+                  style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   <span data-testid="review-row-name">{v}</span>
                 </Typography.Link>
                 {/* D334：星是「我自己」的开关，幂等，颜色只反映服务端回执。
@@ -701,10 +706,11 @@ function ReviewsList() {
                     data-followed={r.followed ? "1" : "0"}
                     aria-label={r.followed ? "取消关注" : "关注"}
                     onClick={() => void toggleFollow(r)}
+                    style={{ flexShrink: 0 }}
                     icon={<StarOutlined
                       style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
                 )}
-              </Space>) },
+              </div>) },
             { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string) => {
               const m = REVIEW_STATUS_META[v] ?? { label: v, color: "default" };
               return <Tag color={m.color}>{m.label}</Tag>;
@@ -768,8 +774,10 @@ function ReviewsList() {
             { title: "截止时间", key: "due", width: 150, defaultHidden: true,
               render: (_: unknown, r) => fmtTime(r.end_at, { seconds: false }) ?? "—" },
             { title: "用例数", key: "cases", width: 80, defaultHidden: true, render: (_: unknown, r) => r.case_count },
-            // MeterSphere 原版 operator-width="220px"：编辑（primary 圆形）+ 删除（danger 圆形）。
-            { title: "操作", key: "ops", width: 220, fixed: "right", render: (_, r) => {
+            // D760：MS 原版 operator-width 220 是给三个常驻圆形图标留的；这里只有编辑/删除两枚，
+            // 220 会在 1440 下把无宽度的「评审名称」挤到 60px（换行成「评审\n名称」），1024 更会竖排。
+            // 收到 140（仍 ≤ 契约白名单 MS_OPS_WIDTH 220）：两枚 28px 圆形加间距足够，名称列吃回 80px。
+            { title: "操作", key: "ops", width: 140, fixed: "right", render: (_, r) => {
               const ops: RowOperatorItem[] = [
                 ...(canUpdate ? [{
                   key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
