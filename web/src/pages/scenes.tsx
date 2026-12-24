@@ -125,14 +125,16 @@ const SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "id", label: "ID", defaultHidden: true },
   { key: "name", label: "场景名称" },
   { key: "prio", label: "用例等级", defaultHidden: true },
-  { key: "state", label: "状态", defaultHidden: true },
+  // D759：首屏默认多给「状态」「步骤数」两列（此前只有名称/责任人/执行结果/通过率 4 个数据列）。
+  // 这两列是判断「这场景停在哪、有多大」最直接的读数；其余仍收在列设置里可勾。
+  { key: "state", label: "状态" },
   { key: "tags", label: "标签", defaultHidden: true },
   { key: "version", label: "版本", defaultHidden: true },
   { key: "creator", label: "创建人", defaultHidden: true },
   { key: "owner", label: "责任人" },
   { key: "env", label: "运行环境", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
-  { key: "steps", label: "步骤数", defaultHidden: true },
+  { key: "steps", label: "步骤数" },
   { key: "run", label: "执行结果" },
   { key: "pass", label: "通过率" },
   { key: "created", label: "创建时间", defaultHidden: true },
@@ -1669,7 +1671,7 @@ function ScenesWorkbench() {
             // 对齐 MS「状态」列：本仓 Scenario.status 只有两个真值 normal=正常 / recycled=回收站；
             // MS 的 Prepare/Underway/Finished 是它的流程轴，本仓 ScenarioOut 没有该字段——不编中文字，原码兜底。
             // 宽度 96 与「标签」列同档（两字 Tag + 内边距即可放下）。默认收起。
-            { title: "状态", key: "state", width: 96, defaultHidden: true, render: (_, r) => {
+            { title: "状态", key: "state", width: 96, render: (_, r) => {
               const label = r.status === "normal" ? "正常" : r.status === "recycled" ? "回收站" : r.status;
               return <Tag data-testid={"scene-state-" + r.id}>{label}</Tag>;
             } },
@@ -1709,8 +1711,10 @@ function ScenesWorkbench() {
             ...(narrowCols ? [] : [assetUpdatedColumn<Row>({
               get: (r) => r.updated_at, width: 132, testId: "scene-updated",
             })]),
-            { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, defaultHidden: true, render: (v: number) => (
-              <span data-testid="scene-steps">{v}</span>) },
+            // D759：窄屏（≤1439，narrowCols）时不再塞「步骤数」，避免 1280 档被顶出横向滚动；
+            // 它仍是列设置里可勾的选项（SCENARIO_COL_CHOICES 无 defaultHidden）。
+            ...(narrowCols ? [] : [{ title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, render: (v: number) => (
+              <span data-testid="scene-steps">{v}</span>) }]),
             { title: (
               // 这列读的是场景行上的冗余列，它只在终态回写（orchestration.py:268 的 TERMINAL 门），
               // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「执行结果」

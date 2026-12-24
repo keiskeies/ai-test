@@ -2412,8 +2412,11 @@ describe("D214 场景列表高级搜索 / 列设置", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(1);
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    // 2026-12-23 对齐 MS 表头：用例等级默认进「更多列」；默认可见 = 场景名称/责任人/执行结果/通过率 + 操作。
+    // 2026-12-23 对齐 MS 表头：用例等级默认进「更多列」。
+    // D759：默认可见 = 场景名称/状态/责任人/步骤数/执行结果/通过率 + 操作（1440 首屏 ≤8 列）。
     expect(thead()).not.toContain("用例等级");
+    expect(thead()).toContain("状态");
+    expect(thead()).toContain("步骤数");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
