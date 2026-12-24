@@ -926,15 +926,14 @@ body {
 }
 .tp-fill-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 
-/* 场景编辑器顶栏：15+ 控件在窄屏不能折成多行吃掉画布高度。
-   保留一行、超宽横向滚动（滚动条细且不抢高度），所有按钮始终可达。 */
+/* D755：场景编辑器顶栏 18 个控件在 944 宽（1440 屏的右列）下原先是单行横向滚动，
+   保存/调试/执行的面板宽 139+82+64 落在滚动区外（scrollWidth 1769），首屏看不到主操作。
+   改为允许折行：窄屏两行、更窄三行，主操作不再只能靠横滚找；底下画布少 34px 高度可接受。 */
 .tp-scene-toolbar {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-  padding-bottom: 2px;
+  overflow: visible;
+  row-gap: 6px;
 }
 
 /* 页头 + 满高正文的容器：外层按 metrics 算到内容区底，内层 .tp-fill 改 flex 自然高，
