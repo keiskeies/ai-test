@@ -127,8 +127,12 @@ export default function Shell() {
   // 开关读取交给 moduleRoutes 做筛子；「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处。
   const appEnabled = useAppEnabledFn(pid);
   // 侧栏折叠状态按浏览器记（设备偏好，不存服务端）。
+  // D810（2026-12-25）：**默认折叠**成 44px 窄轨（MeterSphere 3.2.9 同构），
+  // 悬停窄轨时用样式层「覆盖展开」出 150px 菜单（见 styles.css「悬停覆盖展开」段），
+  // 主区仍按 44px 占位、不重排；手动点品牌区 / Ctrl+B 才改用户偏好并持久化。
+  // 读不到 localStorage 或从未存过 → collapsed=true（存 "0" 才是显式展开）。
   const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem(SIDER_KEY) === "1"; } catch { return false; }
+    try { return localStorage.getItem(SIDER_KEY) !== "0"; } catch { return true; }
   });
   const toggleCollapsed = useCallback((): void => {
     setCollapsed((c) => {
@@ -256,7 +260,14 @@ export default function Shell() {
         fixSiderbar
         fixedHeader
         collapsed={collapsed}
-        onCollapse={setCollapsed}
+        // D810：不接 onCollapse —— 它不只来自用户的折叠开关：
+        // ① ProLayout SiderMenu 默认 breakpoint='lg'，antd Sider 见到 matchMedia 桌面
+        //    matches=false 且 collapsed=true 就回调 onCollapse(false)，把已持久化的折叠
+        //    偏好当场顶回展开（reload 后 150px 的最真根因）；
+        // ② BaseMenu 点任一菜单项也会调 onCollapse(true)，把手动展开的侧栏顶回收起。
+        // 折叠只由品牌区 / Ctrl+B 的 toggleCollapsed 写，状态受控在 collapsed 上。
+        // breakpoint={false} 一并关掉 antd Sider 的响应式回调（传 false → 不产生 matchMedia）。
+        breakpoint={false}
         // 官方折叠钮默认在侧栏底部（业主明确否掉）；关掉，折叠统一走侧栏顶部的品牌区。
         collapsedButtonRender={false}
         // 一级模块平铺（2026-12-10 业主裁定）：没有 children 就没有可展开的子菜单，

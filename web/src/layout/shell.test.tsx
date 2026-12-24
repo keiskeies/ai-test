@@ -120,6 +120,8 @@ beforeEach(() => {
   cleanup();
   message.destroy();
   setToken("t"); // client 的 refresh 分支要求有 token；本组测试的桩不返回 401，不会触发刷新
+  // D810：侧栏默认折叠按浏览器持久化；上一条用例手动展开过会留下 "0"，清零才测得到默认态。
+  localStorage.removeItem("tp_sider_collapsed");
   // D318：侧栏按项目应用开关筛叶子，而那份缓存是模块级的。跨用例不清就会让每条用例
   // 继承上一条关掉的开关（上面的 nav-mock / nav-plans 用例会红得找不到原因）。
   resetProjectApps();
@@ -586,6 +588,9 @@ describe("侧栏形态：一级模块平铺（2026-12-10 业主裁定「左侧�
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
+    // D810：默认是折叠窄轨；这条钉的是「展开态」的菜单结构，先手动展开。
+    fireEvent.click(screen.getByTestId("sider-toggle"));
+    expect(screen.getByTestId("sider-toggle").getAttribute("aria-expanded")).toBe("true");
     // 品牌区在**侧栏顶部**（业主 2026-12-10「logo 和一级菜单都在左侧」）。
     // 顶栏的 logo 槽 ProLayout 仍会渲染成一个空 div（headerTitleRender=false），由 CSS
     // 的 :empty 收掉——这里钉的是「槽里一个孩子都没有」，不是「节点不存在」。
@@ -603,10 +608,19 @@ describe("侧栏形态：一级模块平铺（2026-12-10 业主裁定「左侧�
     expect(sider.querySelector('[data-testid="nav-home"]')).toBeNull();
   });
 
-  it("点侧栏品牌区折叠：仍是这些模块项，只剩图标", async () => {
+  it("默认折叠；点侧栏品牌区展开再折叠：仍是这些模块项，只剩图标", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
+    // D810：从未存过偏好 → 默认折叠（44px 窄轨，与 MeterSphere 3.2.9 同构）。
+    expect(screen.getByTestId("sider-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".ant-pro-sider.ant-layout-sider-collapsed")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("sider-toggle"));
+    await waitFor(() => {
+      expect(container.querySelector(".ant-pro-sider.ant-layout-sider-collapsed")).toBeNull();
+    });
+    expect(screen.getByTestId("sider-toggle").getAttribute("aria-expanded")).toBe("true");
+    // 再点一次回到折叠：只剩图标。
     fireEvent.click(screen.getByTestId("sider-toggle"));
     await waitFor(() => {
       expect(container.querySelector(".ant-pro-sider.ant-layout-sider-collapsed")).not.toBeNull();
@@ -761,7 +775,11 @@ describe("W3 顶栏可访问性与快捷键", () => {
     renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
     const toggle = screen.getByTestId("sider-toggle");
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    // D810：默认折叠；Ctrl+B 第一次是「展开」（存 "0"，0 = 显式展开）。
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(localStorage.getItem("tp_sider_collapsed")).toBe("0");
     fireEvent.keyDown(window, { key: "b", ctrlKey: true });
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
     expect(localStorage.getItem("tp_sider_collapsed")).toBe("1");

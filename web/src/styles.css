@@ -414,6 +414,61 @@ body {
   min-width: 44px !important;
   max-width: 44px !important;
 }
+/* ── D810 悬停覆盖展开（2026-12-25）────────────────────────────────────────────
+   默认折叠成 44px 窄轨（MeterSphere 3.2.9 同构）。鼠标悬停窄轨时把 aside 本体临时
+   铺到展开宽 --tp-metric-sider-w（150），并把 ProLayout 折叠态藏掉的文字露出来。
+   三条约束都由此成立：
+   ① aside 是 position:fixed（fixSiderbar），主区宽度由旁边那个 44px 占位块撑住
+      → 展开只是一层覆盖，不推挤主区、不产生横向抖动；
+   ② 只改样式，不改 React 的 collapsed 状态与 localStorage：aria-expanded、偏好、
+      手动折叠开关、点菜单后的行为都还是折叠那一套，鼠标移出 :hover 自然收回 44；
+   ③ 覆盖层要压过顶栏（两者原本都是 z-index:100，DOM 上顶栏在后），于是借层级表
+      的 --tp-z-fullscreen（950，页面家具顶格、仍低于 antd 弹层 1000）——不新增变量，
+      也不写裸数（zLayer.contract.test.ts 的 fixed 规则）。
+   ProLayout 折叠态给文字写了 display:none !important 并把 title 改成纵向居中，
+   这里逐条打平回展开态的横排；选择器比原规则多一个 :hover，特异性更高。 */
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover {
+  flex: 0 0 var(--tp-metric-sider-w) !important;
+  width: var(--tp-metric-sider-w) !important;
+  min-width: var(--tp-metric-sider-w) !important;
+  max-width: var(--tp-metric-sider-w) !important;
+  z-index: var(--tp-z-fullscreen);
+  box-shadow: var(--tp-shadow-s2);
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .ant-menu .ant-menu-item {
+  width: auto;
+  margin-inline: 8px;
+  padding-inline: 16px;
+  justify-content: flex-start;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .ant-pro-base-menu-vertical-item-title {
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  height: 44px;
+  min-width: 0;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .ant-pro-base-menu-vertical-item-text-has-icon {
+  display: block !important;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .ant-pro-sider-logo-collapsed .tp-sider-brand {
+  justify-content: flex-start;
+  padding: 0 20px;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .ant-pro-sider-footer-collapsed {
+  padding: var(--tp-gap-xs) var(--tp-gap-sm) var(--tp-gap-sm);
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .tp-user-menu-collapsed {
+  justify-content: flex-start;
+  padding: 2px 4px;
+}
+/* 悬停已经把菜单名露出来了，antd 折叠态给每项挂的右侧小气泡就成了重复噪声，
+   还会压在刚露出的文字上——此时整片隐藏（只影响折叠轨 hover 这一瞬）。 */
+body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
+  display: none !important;
+}
 /* 顶栏真正上底色的是**外层** .ant-layout-header.ant-pro-layout-header
    （源码给 rgba(255,255,255,.4) + backdrop-filter: blur(8px)），它盖出的半透明条带
    会让滚动内容从头栏底下透出来。底色现在由 shell.tsx 的 ProLayout token 给
