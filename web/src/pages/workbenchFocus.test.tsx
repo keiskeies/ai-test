@@ -111,16 +111,17 @@ describe("我的关注整页（D613 七桶）", () => {
     }
     expect(screen.getByTestId("focus-total-all").textContent).toContain("7");
     const tabs = screen.getByTestId("focus-tabs");
-    for (const label of ["计划", "功能用例", "缺陷", "场景", "评审", "接口定义", "接口用例"]) {
+    // D801：页签顺序与文案对齐 MS 关注页；老「计划/缺陷/场景/评审/压测用例」名不再出现。
+    for (const label of ["功能用例", "测试计划", "用例评审", "缺陷管理", "接口定义", "接口用例", "接口自动化", "性能测试"]) {
       expect(tabs.textContent).toContain(label);
     }
   });
 
-  it("切到场景桶：画场景行（名称可点、状态、取消关注钮）", async () => {
+  it("切到接口自动化桶：画场景行（名称可点、状态、取消关注钮）", async () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("focus-total-all");
-    clickTab("场景");
+    clickTab("接口自动化");
     await waitFor(() => expect(screen.getByTestId("focus-open-scenario-sc1")).toBeTruthy());
     expect(screen.getByTestId("focus-open-scenario-sc1").textContent).toContain("下单场景");
     expect(screen.getByTestId("focus-unfollow-scenario-sc1")).toBeTruthy();
@@ -160,7 +161,7 @@ describe("我的关注整页（D613 七桶）", () => {
     mockBackend();
     renderPage();
     await screen.findByTestId("focus-total-all");
-    clickTab("场景");
+    clickTab("接口自动化");
     await waitFor(() => expect(screen.getByTestId("focus-unfollow-scenario-sc1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("focus-unfollow-scenario-sc1"));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/scenarios/sc1/unfollow"))).toBe(true));
@@ -173,9 +174,9 @@ describe("我的关注整页（D613 七桶）", () => {
     useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] } });
     renderPage();
     await screen.findByTestId("focus-total-all");
-    // 默认就是计划桶：行在、打开钮在、取消关注钮不在。
-    await waitFor(() => expect(screen.getByTestId("focus-open-plan-pl1")).toBeTruthy());
-    expect(screen.queryByTestId("focus-unfollow-plan-pl1")).toBeNull();
+    // D801：默认桶改为功能用例：行在、打开钮在、取消关注钮不在。
+    await waitFor(() => expect(screen.getByTestId("focus-open-case-fc1")).toBeTruthy());
+    expect(screen.queryByTestId("focus-unfollow-case-fc1")).toBeNull();
   });
 });
 
@@ -226,12 +227,12 @@ describe("D611 关注页 ?bucket= 深链", () => {
     }
   });
 
-  it("非法桶名回落默认的计划桶，不白屏", async () => {
+  it("非法桶名回落默认的功能用例桶，不白屏", async () => {
     mockBackend();
     renderPageAt("/workbench/focus?bucket=%E4%B8%8D%E5%AD%98%E5%9C%A8");
     await screen.findByTestId("focus-total-all");
-    await waitFor(() => expect(screen.getByTestId("focus-open-plan-pl1")).toBeTruthy());
-    const active = screen.getByRole("tab", { name: /计划/ });
+    await waitFor(() => expect(screen.getByTestId("focus-open-case-fc1")).toBeTruthy());
+    const active = screen.getByRole("tab", { name: /功能用例/ });
     expect(active.getAttribute("aria-selected")).toBe("true");
   });
 

@@ -54,10 +54,11 @@ export default function WorkbenchFocusPage() {
   //       而「点工作台某格进来看到的就是那一桶」正是这个落点存在的唯一理由。
   //   (2) useEffect 跟随 URL 变化——页签在同一 pane 内（TabPanes 按 pathname 认页，
   //       查询串变了不换 pane），所以从工作台再次点同一页的别的格会改 URL 而不重挂载。
-  // 非法桶回落 plan（本页默认桶）：URL 是用户能手改的输入，不能因为一个拼错的桶就白屏。
+  // D801：默认桶改为 case（MS 关注页首屏就是功能用例）；非法桶同样回落 case——
+  // URL 是用户能手改的输入，不能因为一个拼错的桶就白屏。
   const [sp, setSp] = useSearchParams();
   const urlBucket = sp.get("bucket");
-  const [tab, setTab] = useState<Tab>(isBucket(urlBucket) ? urlBucket : "plan");
+  const [tab, setTab] = useState<Tab>(isBucket(urlBucket) ? urlBucket : "case");
   useEffect(() => {
     if (isBucket(urlBucket) && urlBucket !== tab) setTab(urlBucket);
   }, [urlBucket, tab]);
@@ -229,15 +230,18 @@ export default function WorkbenchFocusPage() {
             </div>
             <Tabs data-testid="focus-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
               style={{ padding: "0 16px" }}
+              // D801：页签顺序与文案对齐 MS「我的关注」——功能用例最前，其后按待办页的
+              // 同一套八桶名（测试计划/用例评审/缺陷管理/接口自动化/性能测试）。key 不变，
+              // 旧深链 ?bucket=plan|defect|scenario|perf_case 与下钻落点照旧可用。
               items={[
-                { key: "plan", label: `计划${data ? " " + data.plan_total : ""}` },
                 { key: "case", label: `功能用例${data ? " " + data.case_total : ""}` },
-                { key: "defect", label: `缺陷${data ? " " + data.defect_total : ""}` },
-                { key: "scenario", label: `场景${data ? " " + data.scenario_total : ""}` },
-                { key: "review", label: `评审${data ? " " + data.review_total : ""}` },
+                { key: "plan", label: `测试计划${data ? " " + data.plan_total : ""}` },
+                { key: "review", label: `用例评审${data ? " " + data.review_total : ""}` },
+                { key: "defect", label: `缺陷管理${data ? " " + data.defect_total : ""}` },
                 { key: "api_def", label: `接口定义${data ? " " + data.api_def_total : ""}` },
                 { key: "api_case", label: `接口用例${data ? " " + data.api_case_total : ""}` },
-                { key: "perf_case", label: `压测用例${data ? " " + (data.perf_case_total ?? 0) : ""}` },
+                { key: "scenario", label: `接口自动化${data ? " " + data.scenario_total : ""}` },
+                { key: "perf_case", label: `性能测试${data ? " " + (data.perf_case_total ?? 0) : ""}` },
               ]} />
             {tab === "plan" && (
               <Table data-testid="focus-table" rowKey="plan_id" loading={loading}
