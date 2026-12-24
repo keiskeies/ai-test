@@ -569,10 +569,10 @@ export default function LinksTab({
       {/* 页码与脚注并成一排（卡内脚注格 .tp-cardfoot，口径同列表页）：省下卡体里整整一行。 */}
       <div className="tp-cardfoot">
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
-            「执行结论」按 link_id join 实时状态——join 不上画「—」（跨页时是常态，不是没跑过）；
-            「执行中」来自 executing 布尔，不混进结论词表。
-            「执行人」是指派（executor_id），不是真实执行人（后者见功能结论/报告）；
-            排序要求整页装下全部关联，跨页或按类型看时这一列不出把手。
+            「执行结论」取计划实时状态，未取到时画「—」（跨页时可能不在本页数据里，不代表没跑过）；
+            「执行中」单独显示，不算进执行结论。
+            「执行人」是计划里指派的人，不等于实际执行人（实际执行见功能结论/报告）；
+            排序要求本页装下全部关联，跨页或按类型看时这一列不出拖动把手。
         </Typography.Text>
         <ListPager current={linkCurrent} pageSize={linkPageSize} total={linkTotal}
           // D398：全选模式下翻页保留跨页全量；普通勾选仍按旧口径清空

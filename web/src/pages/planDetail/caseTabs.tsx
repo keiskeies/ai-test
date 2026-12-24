@@ -342,7 +342,7 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
           {isFunc
             ? "「执行结论」读功能用例的精确四值（通过/失败/阻塞/跳过），不是 /status 的两轴折叠。"
-            : "「执行结论」按 link_id join 实时状态——join 不上画「—」（跨页时是常态，不是没跑过）。"}
+            : "「执行结论」取计划实时状态，未取到时画「—」（跨页时可能不在本页数据里，不代表没跑过）。"}
           {" "}改名/排序/批量摘除在「关联用例」页签（排序要求整页覆盖全部关联，类型切片给不出这个答案）；
           ADB 用例可挂进计划但没有对应类型页签，看处在「关联用例」的类型分段器。
         </Typography.Text>

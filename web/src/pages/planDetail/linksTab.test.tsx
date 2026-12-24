@@ -338,7 +338,7 @@ describe("linksTab：空态三态与页脚", () => {
     renderTab();
     await waitFor(() => expect(screen.getByTestId("plan-detail-links")).not.toBeNull());
     const foot = document.querySelector(".tp-cardfoot-note")?.textContent ?? "";
-    expect(foot).toContain("join 不上画「—」（跨页时是常态，不是没跑过）");
-    expect(foot).toContain("「执行人」是指派（executor_id），不是真实执行人");
+    expect(foot).toContain("未取到时画「—」（跨页时可能不在本页数据里，不代表没跑过）");
+    expect(foot).toContain("「执行人」是计划里指派的人，不等于实际执行人");
   });
 });

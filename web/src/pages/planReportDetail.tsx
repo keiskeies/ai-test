@@ -567,8 +567,8 @@ function Detail() {
           ]} />
         </Space>
         <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block", marginTop: 8 }}>
-          报告是生成时刻的定格快照：数字是当时抄下的副本（两率由后端从存量计数读时派生，
-          分母恒为关联总数，空报告是 0% 不是 100%），此后的执行不动这份报告。本页一条除法都不做。
+          报告是生成时刻的定格快照：数字是当时抄下的副本（两个率的算法与计划详情同一套，
+          分母恒为关联总数，空报告是 0% 不是 100%），此后的执行不动这份报告。
         </Typography.Text>
         <Descriptions size="small" column={3} colon={false} style={{ marginTop: 8 }}
           items={[
