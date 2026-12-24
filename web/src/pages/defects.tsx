@@ -277,7 +277,7 @@ function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, membe
       // 复制态要说「复制缺陷：<源标题>」而不是「新建缺陷」：人得知道自己在建新的、
       // 以及内容是从哪一条抄来的。说成「编辑缺陷：…」会让人以为改的是原单。
       title={mode === "edit" ? "编辑缺陷：" + editing!.title
-        : mode === "copy" ? "复制缺陷：" + copyFrom!.title : "新建缺陷"}
+        : mode === "copy" ? "复制缺陷：" + copyFrom!.title : "创建缺陷"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}
       footer={
         <div className="tp-record-editor__footer">
@@ -459,7 +459,7 @@ function DefectsList() {
   }
 
   useEffect(() => registerCommandActions([
-    ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "新建缺陷", run: () => openCreate() }] : []),
+    ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "创建缺陷", run: () => openCreate() }] : []),
     { id: "defect-refresh", label: "刷新缺陷列表", run: () => void reload() },
     { id: "defect-export", label: "导出 CSV", run: () => void exportCsv() },
   ]), [canCreate, inRecycled]);
@@ -1163,7 +1163,7 @@ function DefectsList() {
             {!inRecycled && canCreate && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new"
                 onClick={openCreate}>
-                新建缺陷
+                创建缺陷
               </Button>
             )}
           </>)} />
@@ -1212,7 +1212,7 @@ function DefectsList() {
                   onClick={clearAllFilters}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new-empty"
-                  onClick={openCreate}>新建缺陷</Button>
+                  onClick={openCreate}>创建缺陷</Button>
               ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
