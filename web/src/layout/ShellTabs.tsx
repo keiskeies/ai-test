@@ -127,7 +127,11 @@ export default function ShellTabs() {
   // 点三张卡片，条上就多出三条。当前页的身份由侧栏高亮 + 页面自身标题说。
   const activeShown = items.some((t) => t.key === loc.pathname || t.path === loc.pathname);
   if (!activeShown && fixed.length === 0 && !isTabExcluded(loc.pathname)) {
-    const title = fallbackTitleFor(loc.pathname);
+    // D800：/workbench/todo|focus|creation、/me 这类菜单外页走不到上面那段「历史段标题升级」
+    // （它们不属于任何模块，不会出现在 history 里），只拿 URL 尾段当标题就会显示 todo/focus/me。
+    // 这里先认页面自己用 PageHead 声明、且 path 对得上的真标题；没声明时仍退回 URL 尾段
+    // （shellTabs.test.tsx 的 /me 用例未渲染 PageHead，期望值 "me" 不变）。
+    const title = meta && meta.path === loc.pathname ? meta.title : fallbackTitleFor(loc.pathname);
     items.push({ key: "current:" + loc.pathname, path: loc.pathname, title, closable: false });
   }
 

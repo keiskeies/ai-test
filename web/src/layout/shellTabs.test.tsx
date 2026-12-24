@@ -167,6 +167,15 @@ describe("固定段：当前模块的二级菜单整排进栏", () => {
     expect(screen.queryByTestId("shell-tab-close-0")).toBeNull();
     expect(screen.getByTestId("shell-tab-0").getAttribute("aria-selected")).toBe("true");
   });
+
+  it("菜单外页的当前页项：PageHead 声明了同路径标题就用真标题，不显示 URL 尾段", async () => {
+    // D800：/workbench/todo|focus|creation、/me 这些页面不在菜单里，只走 activeShown 兜底条目；
+    // 兜底条目不进历史段，历史段那条「标题升级」effect 碰不到它 —— 标题必须在这里认 meta。
+    usePageMeta.setState({ meta: { path: "/me", title: "个人中心" } });
+    renderAt("/me");
+    await screen.findByTestId("shell-tabs");
+    expect(tabTitles()).toEqual(["个人中心"]);
+  });
 });
 
 describe("历史段：本窗口打开过的页面（可关）", () => {
