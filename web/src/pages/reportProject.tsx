@@ -9,6 +9,7 @@
 // project_stat_init 的 ctx.require 位），缺位时早返回 locked，一个请求都不发（没权限 ≠ 加载失败）。
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Alert, Card, Select, Spin, Typography, message } from "antd";
+import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import EmptyState from "../ui/EmptyState";
@@ -36,6 +37,35 @@ const CARD_META: Array<{ kind: ReportKind; title: string; desc: string }> = [
   { kind: "count", title: "测试用例统计", desc: "测试用例统计情况" },
   { kind: "trend", title: "测试用例趋势", desc: "测试用例活动情况" },
 ];
+
+// MS「报表统计 → 项目报表」实拍（2026-12-25 1440 截图，perfstat-ms-stat-1440.png）：
+// 两张卡宽约 218，间距约 12，卡高约 202；不是铺满整行的宽卡。
+// 尺寸都按实拍取整，改前先看那张图——别把它们替换成随视口拉伸的 flex:1。
+const REPORT_CARD_W = 218;
+const REPORT_ART_H = 118;
+
+/** 两张卡共用的一张柱 + 折线小插图（MS 用的是同一张 test_case_analysis 图）。
+ *  坐标是照 218 宽卡内的留白比例画的示意图，全部走主题 token（深色也跟随）。 */
+function ReportCardArt() {
+  const bars: Array<[number, number, number]> = [
+    // [x, y, height] —— 四根柱子递增，底部对齐 y=114（viewBox 高 118 的 4 留白）
+    [18, 66, 48], [52, 44, 70], [86, 54, 60], [120, 26, 88],
+  ];
+  return (
+    <svg role="img" aria-hidden="true" viewBox="0 0 158 118" width="100%" height={REPORT_ART_H}
+      style={{ display: "block" }}>
+      {bars.map(([x, y, h]) => (
+        <rect key={x} x={x} y={y} width={22} height={h} rx="var(--tp-radius-xs)"
+          fill={tpv.tag.cyan.fg} />
+      ))}
+      <polyline fill="none" stroke={tpv.tag.cyan.fg} strokeWidth="3" strokeLinecap="round"
+        strokeLinejoin="round" points="29,52 63,26 97,34 131,8" />
+      {[[29, 52], [63, 26], [97, 34], [131, 8]].map(([cx, cy]) => (
+        <circle key={cx} cx={cx} cy={cy} r="5.5" fill={tpv.tag.cyan.fg} />
+      ))}
+    </svg>
+  );
+}
 
 function ReportProjectBody() {
   const { project, user } = useAuth();
@@ -114,19 +144,25 @@ function ReportProjectBody() {
           message="筛选候选项未加载（本次请求失败）：创建人/维护人/优先级下拉为空，不影响已有报表查看。" />
       ) : null}
 
-      <Card size="small" style={{ marginBottom: 12 }}>
-        <Typography.Text strong style={{ marginRight: 8 }}>报表</Typography.Text>
-        <Select data-testid="report-project-type" value="track" style={{ width: 160 }}
+      {/* MS 实拍：一条扁的「报表 [测试跟踪 ▼]」选择条，不是一张占满整行的 Card。 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12,
+        paddingLeft: 10, borderLeft: "2px solid " + tpv.primary[600] }}>
+        <Typography.Text strong>报表</Typography.Text>
+        <Select data-testid="report-project-type" value="track" size="small" style={{ width: 120 }}
           options={[{ value: "track", label: "测试跟踪" }]} onChange={() => undefined} />
-      </Card>
+      </div>
 
-      <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
         {CARD_META.map((c) => (
           <Card key={c.kind} hoverable data-testid={"report-project-card-" + c.kind}
             onClick={() => open(c.kind)}
-            style={{ flex: "1 1 280px", minWidth: 240 }}>
-            <Typography.Text strong>{c.title}</Typography.Text>
-            <div style={{ marginTop: 4 }}>
+            styles={{ body: { padding: 12 } }}
+            style={{ flex: `0 1 ${REPORT_CARD_W}px`, width: REPORT_CARD_W, maxWidth: "100%" }}>
+            <ReportCardArt />
+            <div style={{ marginTop: 8 }}>
+              <Typography.Text strong>{c.title}</Typography.Text>
+            </div>
+            <div style={{ marginTop: 2 }}>
               <Typography.Text type="secondary" className="tp-text-sm">{c.desc}</Typography.Text>
             </div>
           </Card>

@@ -130,8 +130,8 @@ export default function RunCharts({ points, p90Ms, avgMs }:
       <OneChart title="每秒平均响应" unit="ms" points={points} metric="avg_ms"
         refLine={p90Ms} refNote={`P90 ${p90Ms.toFixed(1)} ms（整场值）`}
         color={palette[1]} testId="perf-run-chart-avg" />
-      // 图注必须把「线是整场值」这件事说在图上，而不是只说在代码注释里 ——
-      // 用户只看得见图。台账 :421 要求同时写清这是 TP 自有增强、不是 MS 的逐秒 P90。
+      {/* 图注必须把「线是整场值」这件事说在图上，而不是只说在代码注释里 ——
+          用户只看得见图。台账 :421 要求同时写清这是 TP 自有增强、不是 MS 的逐秒 P90。 */}
       <div data-testid="perf-run-chart-note" style={{ fontSize: 12, color: tp.text[3] }}>
         虚线是整场 P90（
         {p90Ms.toFixed(1)} ms），不是逐秒值；整场均值 {avgMs.toFixed(1)} ms。
