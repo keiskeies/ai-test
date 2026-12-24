@@ -1218,7 +1218,10 @@ function DefectsList() {
         columns={applyColumnPrefs([
           // D712：列序对位 AUDIT-DOM.md:63 的 14 列（缺陷ID → … → 状态 → 操作）；
           // TP 扩展列（优先级 / 平台状态 / 标签 / 自定义字段 / 评论 / 关注 / 更新人）排在其后。
-          { title: "缺陷ID", key: "num", width: 80, render: (_, r) => (
+          // 2026-12-25 实测：title 列带 fixed:"left"、num 不带，AntD 会把固定列提到表首，
+          // 表头真实顺序变成「缺陷标题 → 缺陷ID」，和 D712 对齐 MS 的列序不符。
+          // 两列同 fixed 左（MS IssueList 同样把 ID 与标题钉在左侧），声明序才等于渲染序。
+          { title: "缺陷ID", key: "num", width: 80, fixed: "left", render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-row-id">
               {r.num}
             </Typography.Text>) },
