@@ -117,6 +117,17 @@ describe("我的关注整页（D613 七桶）", () => {
     }
   });
 
+  it("D804 关注统计卡与空态标题用 MS 八桶名（页签同一套词表）", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("focus-total-all");
+    expect(screen.getByTestId("focus-total-plan").textContent).toContain("关注测试计划");
+    expect(screen.getByTestId("focus-total-case").textContent).toContain("关注功能用例");
+    expect(screen.getByTestId("focus-total-defect").textContent).toContain("关注缺陷管理");
+    expect(screen.getByTestId("focus-total-scenario").textContent).toContain("关注接口自动化");
+    expect(screen.getByTestId("focus-total-review").textContent).toContain("关注用例评审");
+    expect(screen.getByTestId("focus-total-perf-case").textContent).toContain("关注性能测试");
+  });
   it("切到接口自动化桶：画场景行（名称可点、状态、取消关注钮）", async () => {
     mockBackend();
     renderPage();

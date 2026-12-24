@@ -170,9 +170,11 @@ export default function WorkbenchFocusPage() {
     api_case: { to: "/api-cases", label: "去看接口用例" },
     perf_case: { to: "/performance-cases", label: "去看性能用例" },
   };
+  // D804：统计卡与空态标题也统一到 MS 八桶词表（与 D801 的页签同一套叫法）。
+  // 只改展示名，桶的 key、计数与深链不变。
   const bucketName: Record<Tab, string> = {
-    plan: "计划", case: "功能用例", defect: "缺陷", scenario: "场景",
-    review: "用例评审", api_def: "接口定义", api_case: "接口用例", perf_case: "压测用例",
+    plan: "测试计划", case: "功能用例", defect: "缺陷管理", scenario: "接口自动化",
+    review: "用例评审", api_def: "接口定义", api_case: "接口用例", perf_case: "性能测试",
   };
 
   const emptyFor = (what: Tab) => (
@@ -193,7 +195,7 @@ export default function WorkbenchFocusPage() {
     <div className="tp-fill-stack" data-testid="page-wb-focus">
       <WorkbenchTabs active="focus" />
       <PageHead title="我的关注"
-  desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义、接口用例与压测用例。计数与工作台「我的关注 · 我创建的」卡同源；回收对象不藏行，只标状态。" />
+  desc="当前项目里我关注的测试计划、功能用例、缺陷管理、接口自动化、用例评审、接口定义、接口用例与性能测试。计数与工作台「我的关注 · 我创建的」卡同源；回收对象不藏行，只标状态。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="focus-error"
@@ -215,15 +217,15 @@ export default function WorkbenchFocusPage() {
               </div>
             )}
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
-              <StatBlock {...statProps("plan", "关注计划", "focus-total-plan")} />
-              <StatBlock {...statProps("case", "关注用例", "focus-total-case")} />
-              <StatBlock {...statProps("defect", "关注缺陷", "focus-total-defect")} />
-              <StatBlock {...statProps("scenario", "关注场景", "focus-total-scenario")} />
-              <StatBlock {...statProps("review", "关注评审", "focus-total-review")} />
+              <StatBlock {...statProps("plan", "关注测试计划", "focus-total-plan")} />
+              <StatBlock {...statProps("case", "关注功能用例", "focus-total-case")} />
+              <StatBlock {...statProps("defect", "关注缺陷管理", "focus-total-defect")} />
+              <StatBlock {...statProps("scenario", "关注接口自动化", "focus-total-scenario")} />
+              <StatBlock {...statProps("review", "关注用例评审", "focus-total-review")} />
               <StatBlock {...statProps("api_def", "关注接口定义", "focus-total-api-def")} />
               <StatBlock {...statProps("api_case", "关注接口用例", "focus-total-api-case")} />
               {/* D601：第八桶（压测用例）。与后端 WorkbenchFocusOut 的 perf_case_total 同源。 */}
-              <StatBlock {...statProps("perf_case", "关注压测用例", "focus-total-perf-case")} />
+              <StatBlock {...statProps("perf_case", "关注性能测试", "focus-total-perf-case")} />
               <StatBlock label="共关注" size="md" testId="focus-total-all"
                 value={data ? data.followed_total : NO_DATA}
                 hint="八桶之和，与分桶同一条查询" />
