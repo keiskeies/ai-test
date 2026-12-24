@@ -74,7 +74,7 @@ export default function PlanStatusCard({
             ]} />
           </Space>
           <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block", marginTop: 8 }}>
-            两个率出自后端唯一算式 _rates（分母恒为关联总数；未执行/执行中拉低通过率，
+            两个率出自后端唯一算式（分母恒为关联总数；未执行/执行中拉低通过率，
             空计划是 0% 不是 100%）。本页一条除法都不做。
           </Typography.Text>
         </>
