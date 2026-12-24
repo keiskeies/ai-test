@@ -1506,15 +1506,18 @@ body {
 .tp-editor-tab--active,
 .tp-editor-tab--active:hover { background: var(--tp-primary-600); color: var(--tp-bg-container); }
 /* D731/D732：接口定义页外层多标签页（接口列表 / 各条编辑 tab / +）。页签条恒在，编辑态只是
-   下方内容让位给整页编辑器；页签超出可横滚，+ 钮紧跟最后一个标签页（MS 的页签条读法）。 */
-.tp-api-tabs-shell {
+   下方内容让位给整页编辑器；页签超出可横滚，+ 钮紧跟最后一个标签页（MS 的页签条读法）。
+   D733：.tp-tree-page 是其它带模块树页面的同款外壳（左树整列 + 右列承载页签/分段/列表），
+   与接口定义页共用这一套尺寸与白底，避免各页再手写一份。 */
+.tp-api-tabs-shell,
+.tp-tree-page {
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   /* D732：页面正文底色改白（同 MS 接口定义页：页签条下面整片纯白，卡片与底色同白靠描边分），
-     全局 --tp-bg-layout 不动，只收这一页。 */
+     全局 --tp-bg-layout 不动，只收带模块树的正文。 */
   background: var(--tp-bg-container);
 }
 .tp-api-tabs {
@@ -1615,18 +1618,46 @@ body {
 .tp-api-tabs__add.ant-btn:not(:disabled):active { background: var(--tp-primary-300); color: var(--tp-primary-600); }
 .tp-api-tabs__add.ant-btn .anticon { font-size: var(--tp-fs-md); color: var(--tp-primary-600); }
 /* 外壳里的正文要吃掉剩余高度：.tp-fill 的视口算式在这里收回 flex，编辑页与文档 pane 同理。 */
-.tp-api-tabs-shell > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
-.tp-api-tabs-shell > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
+.tp-api-tabs-shell > .tp-fill,
+.tp-tree-page > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
+.tp-api-tabs-shell > .tp-editor-page,
+.tp-tree-page > .tp-editor-page { flex: 1 1 auto; min-height: 0; }
 /* D732：左树整列（Row 的 side 列）+ 右列。右列自上而下 = 外层页签条 → API/CASE/文档 分段 →
    当前视图（列表 / CASE / 文档）。右列必须自己也是 flex 列，否则里面的 ListPanel / 文档 pane
    的 flex:1 拿不到确定高度，会把整页撑出屏（实测右列 1232 > 视口 720）。 */
-.tp-api-right { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.tp-api-right,
+.tp-tree-right { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 /* CASE 视图根自带 .tp-fill 的视口算式高，在右列里收回 flex；文档 pane 的 flex 已写在自身。 */
-.tp-api-right > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
+.tp-api-right > .tp-fill,
+.tp-tree-right > .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
 /* 分段从右列左边缘内收 12（MS：分段框 x399 距右列 x384 约 15，文字再进 11）；
    上下留白照 MS 采样：页签条底 → 分段顶 8，分段底 → 列表卡顶 16。 */
-.tp-api-right > .tp-view-seg { margin-left: 12px; margin-top: 8px; margin-bottom: 16px; }
+.tp-api-right > .tp-view-seg,
+.tp-tree-right > .tp-view-seg { margin-left: 12px; margin-top: 8px; margin-bottom: 16px; }
 .tp-api-right > .tp-api-doc-pane { padding-left: 12px; padding-right: 12px; }
+/* D733：功能用例把「视图分段 + 脑图内部档 + 全屏钮」收进一条 viewbar（ViewSeg 不再直挂右列）；
+   外距承接口页分段同尺：左 12、上 8、下 16。wrap 给窄屏留退路，免得全屏钮被挤出可视区。 */
+.tp-tree-viewbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 16px 12px;
+}
+/* 分段自带 margin-bottom: var(--tp-gap-sm) 是给直挂右列时用的；进了 viewbar 由 viewbar 统一给外距。 */
+.tp-tree-viewbar .tp-view-seg { margin-bottom: 0; }
+/* D733：场景编辑页签搬进右列后（宽 784，原整宽 1088），.tp-scene-toolbar 这个 antd Space
+   的子项默认 flex-shrink:1，会把场景标题压成 16px 宽的竖排字。子项不收缩、交给自身的
+   横向滚动（.tp-scene-toolbar 已有 overflow-x:auto）——这是窄列下工具栏能用的前提。 */
+.tp-scene-toolbar > .ant-space-item { flex-shrink: 0; }
+/* D733：编辑页签的容器链。pane → SceneEditor 的外包 div → .tp-fill 画布：包层 div 默认
+   block，画布 .tp-fill 的视口算式高（724）比页签下的 pane（690）还高，底部被裁 34。
+   右列里把它收成 flex 链，画布吃剩余高度。 */
+.tp-tree-right > [data-testid^="scene-pane-"] > div {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
+.tp-tree-right > [data-testid^="scene-pane-"] .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
 /* D731：D714 的 API/CASE 两视图并入「文档」后成为三格连体分段，尺同 .tp-editor-tabs。 */
 .tp-view-seg {
   flex: 0 0 auto;

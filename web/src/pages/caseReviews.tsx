@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Button, Card, Checkbox, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Checkbox, Drawer, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -32,6 +32,8 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModalShell from "../ui/ModalShell";
+import MasterDetailRow from "../ui/MasterDetail";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
@@ -310,6 +312,9 @@ function ReviewsList() {
   const canUpdate = can(perms, "review:review:update");
   const canModuleCreate = can(perms, "review:module:create");
   const canModuleDelete = can(perms, "review:module:delete");
+  // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases / files）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
 
   const [tree, setTree] = useState<ReviewModuleNode[]>([]);
   const [recycled, setRecycled] = useState<ReviewModuleNode[]>([]);
@@ -547,25 +552,39 @@ function ReviewsList() {
     ],
   };
 
+  // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
+  const treeNode = (
+          <Card size="small">
+          <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycled)}
+            inRecycled={inRecycled}
+            onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); }}
+            selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
+            onChanged={() => { void loadTree(); void reload(); }}
+            canManage={canModuleDelete} canCreate={canModuleCreate}
+            apiBase="/case-review-modules" allLabel="全部评审" noun="评审"
+              totalCount={total}
+            loadError={treeError}
+            countTip="徽标是该模块直属的评审数（不含子模块）"
+            deleteHint="模块下还有子模块或评审时会被拒绝（409）；请先移走或回收它们。" />
+          </Card>
+  );
+
   return (
-    <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
-      {/* 左树与接口管理页同款：288 宽的面板卡，与右卡等高（此前是 240 裸 div）。 */}
-      <div style={{ width: 288, flex: "0 0 288px", marginRight: 16 }} className="tp-fill-side">
-        <Card size="small">
-        <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycled)}
-          inRecycled={inRecycled}
-          onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); }}
-          selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
-          onChanged={() => { void loadTree(); void reload(); }}
-          canManage={canModuleDelete} canCreate={canModuleCreate}
-          apiBase="/case-review-modules" allLabel="全部评审" noun="评审"
-            totalCount={total}
-          loadError={treeError}
-          countTip="徽标是该模块直属的评审数（不含子模块）"
-          deleteHint="模块下还有子模块或评审时会被拒绝（409）；请先移走或回收它们。" />
-        </Card>
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }} className="tp-fill tp-fill-body">
+    <div className="tp-fill tp-tree-page">
+      {/* D733：两栏口径同 api.tsx——左树整列 + 右列列表面板，白底外壳与带页签页一致。 */}
+      <MasterDetailRow
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
+          <>
+            <Button data-testid="case-reviews-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
         <ListPanel toolbar={(<>
           {/* D221：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到评审页，与本页
               快捷筛选同一条线（2026-11-26 统一）：筛选在左、动作在右。 */}
@@ -811,7 +830,7 @@ function ReviewsList() {
             onChange={setMoveTarget}
             options={[{ value: "__unfiled__", label: "未分类" }, ...flattenModules(tree)]} />
         </Modal>
-      </div>
+      </MasterDetailRow>
     </div>
   );
 }

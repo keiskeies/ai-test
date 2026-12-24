@@ -9,7 +9,8 @@
 //    回收站入口是它的历史欠账，这里不做「跟孪生一样缺」的辩护——有端点就诚实给入口。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -124,6 +125,9 @@ function CasesList() {
   const [colPref, setColPref] = useColumnPrefs("adb_case", ADB_COL_CHOICES.map((c) => c.key));
   // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
   const narrowCols = useNarrowColumns();
+  // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
@@ -580,146 +584,161 @@ function CasesList() {
   // 拖拽把手列的 32px 故意不记（少算只会给名称列多点呼吸空间；多算才会凭空造滚动条）。
   const adbMinWidth = columnsScrollX(adbColumns, SELECT_COL_WIDTH_SCOPE, ADB_NAME_FLOOR);
 
+  // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
+  const treeNode = (
+    <Card size="small">
+  <ModuleTree
+    projectId={pid} tree={tree} recycled={recycledTree}
+    inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
+    selected={moduleId}
+    onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
+    onChanged={() => void reload()}
+    canManage={canModDelete} canCreate={canModCreate}
+    apiBase="/adb-modules" allLabel="全部用例" noun="用例"
+  totalCount={total}
+    // ADB 树的 count 是**直属**未回收用例数（单一资产，没有元素那半边）——
+    // 与列表的 module_id 等值过滤同一口径，不会出现徽标与行数打架；
+    // 「直属」这个词仍要说出口，否则点父模块只出 3 行会被读成计数坏了。
+    countTip={"这个数字是这个模块下的未回收 ADB 用例数（直属，不含子模块）。"}
+    loadError={loadError}
+    unfiledLabel="未分类"
+    unfiledSelected={unfiled}
+    onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
+  />
+    </Card>
+  );
+
   return (
     <>
     {/* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */}
-    <MasterDetail
-      side={(
-          <Card size="small">
-            <ModuleTree
-              projectId={pid} tree={tree} recycled={recycledTree}
-              inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
-              selected={moduleId}
-              onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
-              onChanged={() => void reload()}
-              canManage={canModDelete} canCreate={canModCreate}
-              apiBase="/adb-modules" allLabel="全部用例" noun="用例"
-            totalCount={total}
-              // ADB 树的 count 是**直属**未回收用例数（单一资产，没有元素那半边）——
-              // 与列表的 module_id 等值过滤同一口径，不会出现徽标与行数打架；
-              // 「直属」这个词仍要说出口，否则点父模块只出 3 行会被读成计数坏了。
-              countTip={"这个数字是这个模块下的未回收 ADB 用例数（直属，不含子模块）。"}
-              loadError={loadError}
-              unfiledLabel="未分类"
-              unfiledSelected={unfiled}
-              onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
-            />
-          </Card>
-      )}
-    >
-          <ListPanel toolbar={(<>
-      {/* D217：D47-a 三件套 + 新建在右；回收站视图开关归左树（只读成员才在此兜底）。 */}
-      <ListToolbar
-        projectId={pid} viewType="adb_case"
-        filter={advFilter} onFilterChange={patchAdv}
-        quickSearch
-        valueOptions={filterValueOptions}
-        allColumns={ADB_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
-        canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")}
-        extra={(
-      <Space wrap>
-        {/* 有模块管理权时左树已有「回收站」行，工具栏不再重复一枚（2026-12-05）；
-            无管理权时左树不画那一行，这里保留唯一入口，只读成员仍能看回收站。 */}
-        {!canModDelete && (
-          <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
-            onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
+<div className="tp-fill tp-tree-page">
+      <MasterDetail
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
+          <>
+            <Button data-testid="adb-cases-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
+            <ListPanel toolbar={(<>
+        {/* D217：D47-a 三件套 + 新建在右；回收站视图开关归左树（只读成员才在此兜底）。 */}
+        <ListToolbar
+          projectId={pid} viewType="adb_case"
+          filter={advFilter} onFilterChange={patchAdv}
+          quickSearch
+          valueOptions={filterValueOptions}
+          allColumns={ADB_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
+          canSaveView={can(perms, "search:view:create")}
+          canDeleteView={can(perms, "search:view:delete")}
+          extra={(
+        <Space wrap>
+          {/* 有模块管理权时左树已有「回收站」行，工具栏不再重复一枚（2026-12-05）；
+              无管理权时左树不画那一行，这里保留唯一入口，只读成员仍能看回收站。 */}
+          {!canModDelete && (
+            <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
+              onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
+          )}
+          {canCreate && !inRecycled && (
+            <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new"
+              // D305：同 uiCases——左树选着模块点新建就落在那
+              onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
+              新建用例
+            </Button>
+          )}
+        </Space>
+          )} />
+        {/* 刻意不给 ×：脚注与空态都读 loadError（:140/:212），关掉这条就把「列表加载失败」
+            擦成「还没有 ADB 用例」+「共 0 条」——能关掉的故障陈述，等于给了个消证据的按钮。
+            要它消失只有刷新成功一条路（同 reportDetail.tsx:346「报告没取到」不 closable）。 */}
+        {loadError && (
+          <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="adb-case-load-error"
+            message="用例列表加载失败" description={loadError} />
         )}
-        {canCreate && !inRecycled && (
-          <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new"
-            // D305：同 uiCases——左树选着模块点新建就落在那
-            onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
-            新建用例
-          </Button>
-        )}
-      </Space>
-        )} />
-      {/* 刻意不给 ×：脚注与空态都读 loadError（:140/:212），关掉这条就把「列表加载失败」
-          擦成「还没有 ADB 用例」+「共 0 条」——能关掉的故障陈述，等于给了个消证据的按钮。
-          要它消失只有刷新成功一条路（同 reportDetail.tsx:346「报告没取到」不 closable）。 */}
-      {loadError && (
-        <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="adb-case-load-error"
-          message="用例列表加载失败" description={loadError} />
-      )}
-      </>)}>
-      <AdminTable<Row>
-        size="middle" rowKey="id" loading={loading} dataSource={rows}
-        // F-14：显式列宽保底（先例：McpTab.tsx:416 / adbDiscover.tsx:262）。
-        // 不传时本站定宽合计最多 784 < 800 ⇒ AdminTable 的自动保底从未生效，
-        // 这正是 w1024 实测名称列 36px 的直接原因（算术见 adbMinWidth 旁）。
-        tableMinWidth={adbMinWidth}
-        dragSort={canUpdate && !inRecycled && rows.length > 1
-          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "adb-case" } : undefined}
-        batchMenu={adbCaseBatchMenu}
-        pagination={false}
-        // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
-        // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
-        // 口径与上面 adbCaseBatchMenu 的 `canDelete || canUpdate || canLinkAdd` 同一把尺子。
-        rowSelection={(!inRecycled && (canDelete || canLinkAdd))
-          || (inRecycled && canUpdate) ? {
-          selectedRowKeys: selected,
-          // D396：手动勾/取消 = 退出「所有数据」模式
-          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
-          preserveSelectedRowKeys: false,
-          columnWidth: SELECT_COL_WIDTH_SCOPE,
-          columnTitle: (
-            <SelectScopeTitle testIdPrefix="adb-case"
-              allSelected={selAll}
-              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
-              pageSome={rows.some((r) => selected.includes(r.id))}
-              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
-              onToggle={(on) => pickVisible(on)}
-              onPickVisible={(on) => pickVisible(on)}
-              onSelectAll={() => void selectAllData()} />
-          ),
-        } : undefined}
-        locale={{ emptyText: loadError ? <EmptyState variant="error" title="用例列表未取到"
-          desc="以上方的加载失败提示为准。" />
-          : (
-          // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。主行动复用
-          // 工具栏那枚的同一个跳转（含左树选中模块带进 ?module=），不另造第二条创建路径。
-          <EmptyState
-            variant={!shownRecycled && isFiltered ? "filtered" : "first"}
-            title={shownRecycled ? "回收站是空的"
-              : isFiltered ? "当前筛选下没有 ADB 用例，换个条件或清掉筛选看看"
-                : canCreate ? "还没有 ADB 用例" : "还没有 ADB 用例（你没有新建权限）"}
-            primary={shownRecycled ? undefined
-              : isFiltered ? (
-                <Button size="small" data-testid="adb-case-empty-clear"
-                  onClick={clearAllFilters}>清除筛选</Button>
-              ) : canCreate ? (
-                <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new-empty"
-                  onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
-                  新建用例
-                </Button>
-              ) : undefined} />
-        ) }}
-        columns={adbColumns}
-        cardFooter={(
-          // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
-          <div className="tp-cardfoot">
-            <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
-            {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
-                永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
-                这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
-                这里只剩一句真话（照 api.tsx:656）。 */}
-            {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-            {shownRecycled ? " · 回收站视图" : ""}
-            {(loadError || shownRecycled) ? " · " : ""}
-            「最近结果」只记正式执行（调试是过程，不回写结论）；「任一空闲」= 执行时锁第一台未被占用（未回收且启用）的设备，心跳离线不剔除它
-            </Typography.Text>
-            <ListPager
-              current={current}
-              pageSize={pageSize}
-              total={total}
-              onPage={setCurrent}
-              onPageSize={setPageSize}
-            />
-          </div>
-        )}
-      />
-          </ListPanel>
-    </MasterDetail>
+        </>)}>
+        <AdminTable<Row>
+          size="middle" rowKey="id" loading={loading} dataSource={rows}
+          // F-14：显式列宽保底（先例：McpTab.tsx:416 / adbDiscover.tsx:262）。
+          // 不传时本站定宽合计最多 784 < 800 ⇒ AdminTable 的自动保底从未生效，
+          // 这正是 w1024 实测名称列 36px 的直接原因（算术见 adbMinWidth 旁）。
+          tableMinWidth={adbMinWidth}
+          dragSort={canUpdate && !inRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "adb-case" } : undefined}
+          batchMenu={adbCaseBatchMenu}
+          pagination={false}
+          // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
+          // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
+          // 口径与上面 adbCaseBatchMenu 的 `canDelete || canUpdate || canLinkAdd` 同一把尺子。
+          rowSelection={(!inRecycled && (canDelete || canLinkAdd))
+            || (inRecycled && canUpdate) ? {
+            selectedRowKeys: selected,
+            // D396：手动勾/取消 = 退出「所有数据」模式
+            onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
+            preserveSelectedRowKeys: false,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="adb-case"
+                allSelected={selAll}
+                pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+                pageSome={rows.some((r) => selected.includes(r.id))}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
+          } : undefined}
+          locale={{ emptyText: loadError ? <EmptyState variant="error" title="用例列表未取到"
+            desc="以上方的加载失败提示为准。" />
+            : (
+            // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。主行动复用
+            // 工具栏那枚的同一个跳转（含左树选中模块带进 ?module=），不另造第二条创建路径。
+            <EmptyState
+              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下没有 ADB 用例，换个条件或清掉筛选看看"
+                  : canCreate ? "还没有 ADB 用例" : "还没有 ADB 用例（你没有新建权限）"}
+              primary={shownRecycled ? undefined
+                : isFiltered ? (
+                  <Button size="small" data-testid="adb-case-empty-clear"
+                    onClick={clearAllFilters}>清除筛选</Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new-empty"
+                    onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
+                    新建用例
+                  </Button>
+                ) : undefined} />
+          ) }}
+          columns={adbColumns}
+          cardFooter={(
+            // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
+            <div className="tp-cardfoot">
+              <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+              {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
+                  永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
+                  这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
+                  这里只剩一句真话（照 api.tsx:656）。 */}
+              {loadError ? "本次列表加载失败，本行计数不作数" : ""}
+              {shownRecycled ? " · 回收站视图" : ""}
+              {(loadError || shownRecycled) ? " · " : ""}
+              「最近结果」只记正式执行（调试是过程，不回写结论）；「任一空闲」= 执行时锁第一台未被占用（未回收且启用）的设备，心跳离线不剔除它
+              </Typography.Text>
+              <ListPager
+                current={current}
+                pageSize={pageSize}
+                total={total}
+                onPage={setCurrent}
+                onPageSize={setPageSize}
+              />
+            </div>
+          )}
+        />
+            </ListPanel>
+      </MasterDetail>
+</div>
 
       {/* D307：批量移动到模块 */}
       <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}

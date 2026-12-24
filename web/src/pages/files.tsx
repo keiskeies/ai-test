@@ -1,10 +1,12 @@
 // 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip, Typography,
+  Alert, Button, Card, Drawer, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography,
   message,
 } from "antd";
 import DrawerShell from "../ui/DrawerShell";
+import MasterDetailRow from "../ui/MasterDetail";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   DeleteOutlined, DownloadOutlined, EditOutlined, FileTextOutlined, PlusOutlined,
   ReloadOutlined, UndoOutlined,
@@ -184,6 +186,9 @@ export function FilesList() {
   const canDelete = can(perms, "file:file:delete");
   const canFolderCreate = can(perms, "file:folder:create");
   const canFolderDelete = can(perms, "file:folder:delete");
+  // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
 
   const [tree, setTree] = useState<FolderNode[]>([]);
   const [recycledFolders, setRecycledFolders] = useState<FolderNode[]>([]);
@@ -726,30 +731,43 @@ export function FilesList() {
     } },
   ];
 
+  // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
+  const treeNode = (
+    <Card size="small">
+      <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledFolders)}
+        inRecycled={inRecycled}
+        onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setCurrent(1); }}
+        selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
+        onChanged={() => { void loadTree(); void load(); }}
+        canManage={canFolderDelete} canCreate={canFolderCreate}
+        apiBase="/file-folders" allLabel="全部文件" noun="文件"
+          totalCount={total}
+        purgeCountKey="purged_folders"
+        loadError={treeError}
+        countTip="徽标是该目录直属的文件数（不含子目录）"
+        deleteHint="目录下还有子目录或文件时会被拒绝（409）；请先移走或回收它们。" />
+    </Card>
+  );
+
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：左 = 目录树卡（288，与右卡等高），
        右 = 一张面板卡（工具栏 + 表 + 卡底页码）。此前左树是裸 div、右栏两条工具栏上下叠，
        同一页里长出三种容器。 */
-    <div className="tp-fill">
-      <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-      <Col flex="288px" className="tp-fill-side">
-      <Card size="small">
-        <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledFolders)}
-          inRecycled={inRecycled}
-          onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setCurrent(1); }}
-          selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
-          onChanged={() => { void loadTree(); void load(); }}
-          canManage={canFolderDelete} canCreate={canFolderCreate}
-          apiBase="/file-folders" allLabel="全部文件" noun="文件"
-            totalCount={total}
-          purgeCountKey="purged_folders"
-          loadError={treeError}
-          countTip="徽标是该目录直属的文件数（不含子目录）"
-          deleteHint="目录下还有子目录或文件时会被拒绝（409）；请先移走或回收它们。" />
-      </Card>
-      </Col>
-      <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+    <div className="tp-fill tp-tree-page">
+      {/* D733：两栏口径同 api.tsx——左树整列 + 右列列表面板，白底外壳与带页签页一致。 */}
+      <MasterDetailRow
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
+          <>
+            <Button data-testid="files-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
+      >
         <ListPanel toolbar={(<>
           {/* D222：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到文件管理页。条件与
               左树目录、快捷搜索、回收站开关并行（后三者是取数/视图轴）。
@@ -843,8 +861,7 @@ export function FilesList() {
           )}
         />
         </ListPanel>
-      </Col>
-      </Row>
+      </MasterDetailRow>
 
         <EditModal open={edit !== null} projectId={pid} row={edit} folders={tree}
           onClose={() => setEdit(null)} onSaved={() => { void load(); void loadTree(); }} />

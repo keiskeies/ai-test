@@ -12,7 +12,8 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   CopyOutlined, DeleteOutlined, FileTextOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
   UndoOutlined,
@@ -228,6 +229,9 @@ function CasesList() {
   const [scheduleMap, setScheduleMap] = useState<Record<string, { total: number; enabled: number; cron: string | null }>>({});
   // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
   const narrowCols = useNarrowColumns();
+  // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // D303：模块树（/ui-modules 五端点早已落地，前端此前零使用——端点存在而界面没入口）。
   // 口径与元素页同一把尺子：列表后端 module_id 是**等值直属**过滤（case_services.py:189-190），
   // 树徽标也是直属数（module_services.py:100 的 count=直属元素+用例）——两边必须一起动，
@@ -1145,290 +1149,305 @@ function CasesList() {
   // 保底少算 32px 只会让名称列多 32px 呼吸空间，方向是安全的（多算才会凭空造滚动条）。
   const uiCaseMinWidth = columnsScrollX(uiCaseColumns, SELECT_COL_WIDTH_SCOPE, UI_CASE_NAME_FLOOR);
 
+  // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
+  const treeNode = (
+    <Card size="small">
+  <ModuleTree
+    projectId={pid} tree={tree} recycled={recycledTree}
+    inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
+    selected={moduleId}
+    onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
+    onChanged={() => void reload()}
+    canManage={canModDelete} canCreate={canModCreate}
+    apiBase="/ui-modules" allLabel="全部用例" noun="用例"
+  // D423：徽标与「全部用例」行统一读 case_count（纯用例数）。此前根行读
+  // totalCount=列表 total（纯用例）、子行读 count（元素+用例合成）——业主实测
+  // 「全部用例 3、KBook 线上站 12」，同一棵树两把尺子；裁定「tooltip 解释不算修」。
+  // 换键后 totalCount 覆盖被 ModuleTree 跳过（树自算 Σcase_count + 未分类），
+  // 这里不再传 total：列表 total 还随模块筛选漂移，当根行数字用会重新制造不同口径。
+  // 树选中的过滤语义不动：module_id 仍是直属等值过滤（ownModuleIds 同口径），
+  // 与徽标「直属、不含子模块」这句话依旧严丝合缝。
+  countKey="case_count"
+    // 徽标读 case_count = 该模块直属的未回收 UI 用例数——与本页列表同一资产、
+    // 同一口径（旧文案解释的是合成数「元素 + UI 用例合计」，换键后那句话就是谎话）。
+    countTip={"这个数字是这个模块下的未回收 UI 用例数（直属，不含子模块）。"
+      + "与树上每一行、「全部用例」行同一个口径。"}
+    // 树与列表同一把 Promise.all：失败时两边一起停，回收站视图才不会在
+    // 「没取到」时画一句「回收站是空的」（元素页同款先例）。
+    loadError={loadError}
+    unfiledLabel="未分类"
+    unfiledSelected={unfiled}
+    onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
+  />
+    </Card>
+  );
+
   return (
     <>
     {/* D303：主从两栏（口径同 api.tsx / uiElements.tsx）——左模块树、右列表，
         两栏各一张吃满列高的面板卡，共用上下两条边。此前是单栏满宽表，
         模块归属只能靠「高级搜索」里的 module_id 字段猜，MS 页面的左树在这里落地。 */}
-    <MasterDetail
-      side={(
-          <Card size="small">
-            <ModuleTree
-              projectId={pid} tree={tree} recycled={recycledTree}
-              inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
-              selected={moduleId}
-              onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
-              onChanged={() => void reload()}
-              canManage={canModDelete} canCreate={canModCreate}
-              apiBase="/ui-modules" allLabel="全部用例" noun="用例"
-            // D423：徽标与「全部用例」行统一读 case_count（纯用例数）。此前根行读
-            // totalCount=列表 total（纯用例）、子行读 count（元素+用例合成）——业主实测
-            // 「全部用例 3、KBook 线上站 12」，同一棵树两把尺子；裁定「tooltip 解释不算修」。
-            // 换键后 totalCount 覆盖被 ModuleTree 跳过（树自算 Σcase_count + 未分类），
-            // 这里不再传 total：列表 total 还随模块筛选漂移，当根行数字用会重新制造不同口径。
-            // 树选中的过滤语义不动：module_id 仍是直属等值过滤（ownModuleIds 同口径），
-            // 与徽标「直属、不含子模块」这句话依旧严丝合缝。
-            countKey="case_count"
-              // 徽标读 case_count = 该模块直属的未回收 UI 用例数——与本页列表同一资产、
-              // 同一口径（旧文案解释的是合成数「元素 + UI 用例合计」，换键后那句话就是谎话）。
-              countTip={"这个数字是这个模块下的未回收 UI 用例数（直属，不含子模块）。"
-                + "与树上每一行、「全部用例」行同一个口径。"}
-              // 树与列表同一把 Promise.all：失败时两边一起停，回收站视图才不会在
-              // 「没取到」时画一句「回收站是空的」（元素页同款先例）。
-              loadError={loadError}
-              unfiledLabel="未分类"
-              unfiledSelected={unfiled}
-              onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
-            />
-          </Card>
-      )}
-    >
-        {/* flex 基准必须是 0（不用 auto）：否则表格 max-content 会撑破行宽、整块折行。 */}
-          <ListPanel toolbar={(<>
-      {/* D213：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到 UI 用例页。
-          条件与回收站是两件事：后者是视图轴，开关已归左树。 */}
-      <ListToolbar
-        projectId={pid} viewType="ui_case"
-        filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
-        quickSearch
-        allColumns={UI_CASE_COL_CHOICES}
-        columnPref={colPref} onColumnPrefChange={setColPref}
-        canSaveView canDeleteView
-        // G04：套件就地筛选（runs.tsx 的平铺 filters 先例，不进折叠弹层）。
-        // 具名套件 + 「未编组」（G04 ①-c 补上：后端 suite_unfiled_only 谓词按契约就位，
-        // 见 SUITE_UNFILED 注释——当年「只有等值谓词所以不摆假选项」的禁令随谓词作废，
-        // 教训本身留着：哨兵只在界面态，下发前必须翻译）。allowClear 回「不按套件筛」。
-        // 回收站视图里整条不渲染：列表根本不读套件轴，留着就是亮着不生效的假筛子。
-        filters={shownRecycled ? undefined : (
-          <Space wrap data-testid="ui-case-filters">
-            <Select allowClear showSearch optionFilterProp="label" placeholder="所属套件"
-              style={{ width: 180 }}
-              value={suiteUnfiled ? SUITE_UNFILED : suiteId ?? undefined}
-              data-testid="ui-case-filter-suite"
-              onChange={(v) => patchFilters({
-                suiteId: v === SUITE_UNFILED ? null : v ?? null,
-                suiteUnfiled: v === SUITE_UNFILED,
-              })}
-              options={suiteFilterOptions}
-              notFoundContent={suites.length === 0 ? "本项目还没有套件" : undefined} />
-          </Space>
-        )}
-        extra={(
+<div className="tp-fill tp-tree-page">
+      <MasterDetail
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
           <>
-            {/* D679 导入 / 全量导出（手法照 api.tsx:1562 的同一枚 Dropdown）：两个都是
-                「不在某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占
-                一枚顶栏按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。
-                权限分开门：导入是写（后端预览/提交两位都是 ui:case:create），导出是读
-                （ui:case:read）——只读成员只看得见「全量导出」，这正是他唯一做得动的事。
-                回收站视图整组不渲染：导出口只认非回收行（UiCaseExportIn 的围栏），
-                导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
-            {(canCreate || canRead) && !inRecycled && (
-              <Dropdown trigger={["click"]} menu={{
-                items: [
-                  ...(canCreate
-                    ? [{ key: "import", label: <span data-testid="ui-case-import">导入</span> }] : []),
-                  ...(canRead
-                    ? [{ key: "export",
-                        label: <span data-testid="ui-case-export">全量导出（不受筛选影响）</span> }] : []),
-                ],
-                onClick: ({ key }) => {
-                  if (key === "import") setImportOpen(true);
-                  // 后端 UiCaseExportIn 只认 project_id + case_ids，**不读**本页的模块/套件/
-                  // 高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
-                  // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
-                  if (key === "export") void exportCasesByIds(null);
-                },
-              }}>
-                <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
-                  data-testid="ui-case-more" loading={exporting} /></Tooltip>
-              </Dropdown>
-            )}
-            {/* 有模块管理权时左树「回收站」行已是唯一视图开关（两者都走 toggleRecycled）；
-                无管理权时左树不画那行，这里保留唯一入口，只读成员仍能切回收站视图。 */}
-            {!canModDelete && (
-              <Button data-testid="ui-case-recycled" type={inRecycled ? "primary" : "default"}
-                onClick={toggleRecycled}>
-                {inRecycled ? "退出回收站" : "♻ 回收站"}
-              </Button>
-            )}
-            {canCreate && !inRecycled && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
-                // D305：左树选着某个模块点新建 → 新用例直接落在那（详情页读 ?module=）
-                onClick={openNewCase}>
-                新建用例
-              </Button>
-            )}
+            <Button data-testid="ui-cases-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
           </>
-        )} />
-      {/* 回收站视图的一句说明：这一屏能做什么（免得用户对着回收站列表找删除入口）。 */}
-      {shownRecycled && (
-        <Typography.Text type="secondary" className="tp-text-sm"
-          style={{ display: "block", marginBottom: 8 }}>
-          回收站里的用例可恢复；彻底删除要逐字输名
-        </Typography.Text>
-      )}
-      {/* D273 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单，不再插一条横条）：正常视图 [批量回收]，
-          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
-          D307：批量项按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
-          所以没有删除位的成员也配看见（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
-      {/* 刻意不给 ×：脚注（:251）与空态都读 loadError，关掉这条会把「用例没取到」
-          擦成「还没有 UI 用例」——一条能消证的错误提示，比没有提示更会骗人。 */}
-      {loadError && (
-        <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-load-error"
-          message="用例列表加载失败" description={loadError} />
-      )}
-      {/* G04 ①-b：?suite=<id> 指向查无此名（不存在/已回收/无 ui:suite:read 可见面之外）的
-          套件时的诚实态。口径同 suiteLabel——查不到真名就截 id，**永不现编一个名字**，
-          也永不静默清空（清空 = 悄悄改掉别人递给 URL 的筛选，表会变脸而人不知道为什么）。
-          筛选保持生效：后端 suite_id 是等值谓词，按 id 过滤本身就是这个 URL 的字面语义，
-          空结果配空态「当前筛选下没有 UI 用例」各说各的真话；这一条补的是「为什么不也
-          名字都没有」的解释加一把清除的手。候选拉挂时不判缺失（判了就是冤枉人，
-          见取数 effect 注释），所以此条只可能出现在候选真到了之后。回收站视图不画
-          （套件轴根本不生效，对着一张不读筛子的脸解释筛子）。 */}
-      {!inRecycled && bootSuiteMissing !== null && suiteId === bootSuiteMissing && (
-        <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-suite-missing"
-          message={"筛选指向的套件在当前项目不可见（" + bootSuiteMissing.slice(0, 8) + "…）"}
-          description="地址里带过来的套件 id 没有对应的可见名字，列表仍按这个 id 过滤；点清除回到不按套件筛的全量。"
-          action={(
-            <Button size="small" data-testid="ui-case-suite-missing-clear"
-              onClick={() => patchFilters({ suiteId: null, suiteUnfiled: false })}>
-              清除筛选
-            </Button>
+        ) : treeNode}
+      >
+          {/* flex 基准必须是 0（不用 auto）：否则表格 max-content 会撑破行宽、整块折行。 */}
+            <ListPanel toolbar={(<>
+        {/* D213：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到 UI 用例页。
+            条件与回收站是两件事：后者是视图轴，开关已归左树。 */}
+        <ListToolbar
+          projectId={pid} viewType="ui_case"
+          filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+          quickSearch
+          allColumns={UI_CASE_COL_CHOICES}
+          columnPref={colPref} onColumnPrefChange={setColPref}
+          canSaveView canDeleteView
+          // G04：套件就地筛选（runs.tsx 的平铺 filters 先例，不进折叠弹层）。
+          // 具名套件 + 「未编组」（G04 ①-c 补上：后端 suite_unfiled_only 谓词按契约就位，
+          // 见 SUITE_UNFILED 注释——当年「只有等值谓词所以不摆假选项」的禁令随谓词作废，
+          // 教训本身留着：哨兵只在界面态，下发前必须翻译）。allowClear 回「不按套件筛」。
+          // 回收站视图里整条不渲染：列表根本不读套件轴，留着就是亮着不生效的假筛子。
+          filters={shownRecycled ? undefined : (
+            <Space wrap data-testid="ui-case-filters">
+              <Select allowClear showSearch optionFilterProp="label" placeholder="所属套件"
+                style={{ width: 180 }}
+                value={suiteUnfiled ? SUITE_UNFILED : suiteId ?? undefined}
+                data-testid="ui-case-filter-suite"
+                onChange={(v) => patchFilters({
+                  suiteId: v === SUITE_UNFILED ? null : v ?? null,
+                  suiteUnfiled: v === SUITE_UNFILED,
+                })}
+                options={suiteFilterOptions}
+                notFoundContent={suites.length === 0 ? "本项目还没有套件" : undefined} />
+            </Space>
+          )}
+          extra={(
+            <>
+              {/* D679 导入 / 全量导出（手法照 api.tsx:1562 的同一枚 Dropdown）：两个都是
+                  「不在某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占
+                  一枚顶栏按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。
+                  权限分开门：导入是写（后端预览/提交两位都是 ui:case:create），导出是读
+                  （ui:case:read）——只读成员只看得见「全量导出」，这正是他唯一做得动的事。
+                  回收站视图整组不渲染：导出口只认非回收行（UiCaseExportIn 的围栏），
+                  导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
+              {(canCreate || canRead) && !inRecycled && (
+                <Dropdown trigger={["click"]} menu={{
+                  items: [
+                    ...(canCreate
+                      ? [{ key: "import", label: <span data-testid="ui-case-import">导入</span> }] : []),
+                    ...(canRead
+                      ? [{ key: "export",
+                          label: <span data-testid="ui-case-export">全量导出（不受筛选影响）</span> }] : []),
+                  ],
+                  onClick: ({ key }) => {
+                    if (key === "import") setImportOpen(true);
+                    // 后端 UiCaseExportIn 只认 project_id + case_ids，**不读**本页的模块/套件/
+                    // 高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
+                    // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
+                    if (key === "export") void exportCasesByIds(null);
+                  },
+                }}>
+                  <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                    data-testid="ui-case-more" loading={exporting} /></Tooltip>
+                </Dropdown>
+              )}
+              {/* 有模块管理权时左树「回收站」行已是唯一视图开关（两者都走 toggleRecycled）；
+                  无管理权时左树不画那行，这里保留唯一入口，只读成员仍能切回收站视图。 */}
+              {!canModDelete && (
+                <Button data-testid="ui-case-recycled" type={inRecycled ? "primary" : "default"}
+                  onClick={toggleRecycled}>
+                  {inRecycled ? "退出回收站" : "♻ 回收站"}
+                </Button>
+              )}
+              {canCreate && !inRecycled && (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
+                  // D305：左树选着某个模块点新建 → 新用例直接落在那（详情页读 ?module=）
+                  onClick={openNewCase}>
+                  新建用例
+                </Button>
+              )}
+            </>
           )} />
-      )}
-      </>)}>
-      <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
-        // F-14：显式列宽保底（口径同 McpTab.tsx:416 / adbDiscover.tsx:262 的既有先例）。
-        // 不传的话 AdminTable 的自动保底要定宽合计 ≥800 才生效，而本站默认视图只有 604
-        // （台账 D15），于是 w1024 实测名称列被压到 38px、文字竖排。
-        tableMinWidth={uiCaseMinWidth}
-        dragSort={canUpdate && !inRecycled && rows.length > 1
-          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-case" } : undefined}
-        pagination={false}
-        batchMenu={selected.length === 0 ? null : {
-          count: selected.length,
-          totalCount: total,
-          scope: selAll ? "all" : "page",
-          onSelectAll: selAll ? undefined : () => void selectAllData(),
-          onClear: clearSel,
-          testId: "ui-case-batch-bar",
-          busy: batchRemoving || batchRestoring || planPickBusy || copying,
-          actions: inRecycled
-            ? (canUpdate ? [{ key: "restore", label: "批量恢复", testId: "ui-case-batch-restore", onClick: batchRestore }] : [])
-            : [
-              // D678：批量复制排在批量动作最前 —— 它是**非破坏**动作（产出新行，源一条不动），
-              // 与下面三项「改源」的批量动作分两类。挂 ui:case:create（后端
-              // ui_case_batch_copy 的 ctx.require 就是它），不是 update。
-              ...(canCreate ? [{
-                key: "copy", label: "批量复制", testId: "ui-case-batch-copy",
-                onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(null); setBatchCopyOpen(true); },
-              }] : []),
-              // D679 导出：勾几条导几条（恒带 case_ids）。顶栏另有「全量导出（不受筛选影响）」，
-              // 两者不共用一个按钮位，杜绝「以为选了其实全量」（api.tsx 同一裁定）。
-              // 挂**读取位**而不是创建位：导出在后端是零写库的读动作（ui_case_export 的
-              // ctx.require 是 ui:case:read），只读成员也导得动 —— 而他能走到这里的唯一
-              // 路径就是顶栏那一枚（无 delete/link 位时本页根本不画勾选列，见下面
-              // rowSelection 的条件），所以两处都得挂着，缺一处就对只读成员少一半。
-              ...(canRead ? [{
-                key: "export", label: "导出选中", testId: "ui-case-batch-export",
-                onClick: () => void exportCasesByIds(selected),
-              }] : []),
-              ...(canUpdate ? [
-                // 缺口 P2「UI 批量编辑」：改优先级/启用状态（列表级字段）。
-                { key: "edit", label: "批量编辑", testId: "ui-case-batch-edit",
-                  onClick: () => { setBePriority("__keep__"); setBeEnabled("__keep__"); setBatchEditOpen(true); } },
-                { key: "move", label: "移动到模块", testId: "ui-case-batch-move",
-                  onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
-                // G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
-                { key: "suite", label: "移入套件", testId: "ui-case-batch-suite",
-                  onClick: () => { setSuiteTarget(undefined); setSuiteModal(true); } },
-                { key: "unassign", label: "移出套件", testId: "ui-case-batch-unassign", onClick: batchUnassignSuite },
-              ] : []),
-              // F-11「添加到测试计划」：主线从对象这一侧发起（勾完直接选计划挂进去），
-              // 不必绕道计划详情。回收站分支**不加**这一项——回收站里的对象不能挂进计划。
-              // 无 testplan:link:create 时整项不渲染（全站口径：无权限的入口点不画，不是置灰）。
-              ...(canLinkAdd ? [{
-                key: "plan", label: "添加到测试计划", testId: "ui-case-batch-plan",
-                onClick: () => setPlanPickOpen(true),
-              }] : []),
-              ...(canDelete ? [{
-                key: "delete", label: "批量回收", danger: true, testId: "ui-case-batch-delete", onClick: batchRemove,
-              }] : []),
-            ],
-        }}
-        // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
-        // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
-        rowSelection={(!inRecycled && (canDelete || canLinkAdd))
-          || (inRecycled && canUpdate) ? {
-          selectedRowKeys: selected,
-          // D396：手动勾/取消 = 退出「所有数据」模式
-          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
-          preserveSelectedRowKeys: false,
-          columnWidth: SELECT_COL_WIDTH_SCOPE,
-          columnTitle: (
-            <SelectScopeTitle testIdPrefix="ui-case"
-              allSelected={selAll}
-              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
-              pageSome={rows.some((r) => selected.includes(r.id))}
-              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
-              onToggle={(on) => pickVisible(on)}
-              onPickVisible={(on) => pickVisible(on)}
-              onSelectAll={() => void selectAllData()} />
-          ),
-        } : undefined}
-        locale={{ emptyText: loadError ? (
-          // 失败不许画成空：kind="error" + 真重试把手，原文案逐字保留
-          <StateView kind="error" title="用例列表没取到，以上方的加载失败提示为准"
-            action={<Button size="small" onClick={() => void reload()}>重试</Button>} />
-        ) : (
-          // D427：空态自己就是入口（裁定 A/E）——首次为空时 CTA 复用工具栏同一个 openNewCase
-          // 与同一权限门，指路句「点『新建用例』进命令编辑器」撤掉；无权限那句逐字保留；
-          // 回收站不是筛选（裁定 B），仍是 first 变体、不塞 CTA；筛选无结果给「清除筛选」
-          // （裁定 C：清的是本页就地状态，不卡新建权限）。
-          <EmptyState
-            variant={!shownRecycled && isFiltered ? "filtered" : "first"}
-            title={shownRecycled ? "回收站是空的"
-              : isFiltered ? "当前筛选下没有 UI 用例"
-              : canCreate ? "还没有 UI 用例"
-                : "还没有 UI 用例（你没有新建权限）"}
-            primary={shownRecycled ? undefined : isFiltered ? (
-              <Button size="small" data-testid="ui-case-empty-clear"
-                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null, suiteUnfiled: false }); }}>
+        {/* 回收站视图的一句说明：这一屏能做什么（免得用户对着回收站列表找删除入口）。 */}
+        {shownRecycled && (
+          <Typography.Text type="secondary" className="tp-text-sm"
+            style={{ display: "block", marginBottom: 8 }}>
+            回收站里的用例可恢复；彻底删除要逐字输名
+          </Typography.Text>
+        )}
+        {/* D273 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单，不再插一条横条）：正常视图 [批量回收]，
+            回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+            D307：批量项按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
+            所以没有删除位的成员也配看见（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
+        {/* 刻意不给 ×：脚注（:251）与空态都读 loadError，关掉这条会把「用例没取到」
+            擦成「还没有 UI 用例」——一条能消证的错误提示，比没有提示更会骗人。 */}
+        {loadError && (
+          <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-load-error"
+            message="用例列表加载失败" description={loadError} />
+        )}
+        {/* G04 ①-b：?suite=<id> 指向查无此名（不存在/已回收/无 ui:suite:read 可见面之外）的
+            套件时的诚实态。口径同 suiteLabel——查不到真名就截 id，**永不现编一个名字**，
+            也永不静默清空（清空 = 悄悄改掉别人递给 URL 的筛选，表会变脸而人不知道为什么）。
+            筛选保持生效：后端 suite_id 是等值谓词，按 id 过滤本身就是这个 URL 的字面语义，
+            空结果配空态「当前筛选下没有 UI 用例」各说各的真话；这一条补的是「为什么不也
+            名字都没有」的解释加一把清除的手。候选拉挂时不判缺失（判了就是冤枉人，
+            见取数 effect 注释），所以此条只可能出现在候选真到了之后。回收站视图不画
+            （套件轴根本不生效，对着一张不读筛子的脸解释筛子）。 */}
+        {!inRecycled && bootSuiteMissing !== null && suiteId === bootSuiteMissing && (
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-suite-missing"
+            message={"筛选指向的套件在当前项目不可见（" + bootSuiteMissing.slice(0, 8) + "…）"}
+            description="地址里带过来的套件 id 没有对应的可见名字，列表仍按这个 id 过滤；点清除回到不按套件筛的全量。"
+            action={(
+              <Button size="small" data-testid="ui-case-suite-missing-clear"
+                onClick={() => patchFilters({ suiteId: null, suiteUnfiled: false })}>
                 清除筛选
               </Button>
-            ) : canCreate ? (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new-empty" onClick={openNewCase}>
-                新建用例
-              </Button>
-            ) : undefined} />
-        ) }}
-        columns={uiCaseColumns}
-        cardFooter={(
-          // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
-          <div className="tp-cardfoot">
-            <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
-            {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
-                永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
-                这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
-                「上次取到 N 条（本次刷新失败，这个数可能已旧）」那条腿也没有意义了——失败就清行，
-                这里只剩一句真话（照 api.tsx:656）。 */}
-            {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-            {shownRecycled ? " · 回收站视图" : ""}
-            {(loadError || shownRecycled) ? " · " : ""}
-            「最近结果」只记正式执行（调试是过程，不回写结论）
-            </Typography.Text>
-            <ListPager
-              current={current}
-              pageSize={pageSize}
-              total={total}
-              onPage={setCurrent}
-              onPageSize={setPageSize}
-            />
-          </div>
+            )} />
         )}
-      />
-          </ListPanel>
-    </MasterDetail>
+        </>)}>
+        <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          // F-14：显式列宽保底（口径同 McpTab.tsx:416 / adbDiscover.tsx:262 的既有先例）。
+          // 不传的话 AdminTable 的自动保底要定宽合计 ≥800 才生效，而本站默认视图只有 604
+          // （台账 D15），于是 w1024 实测名称列被压到 38px、文字竖排。
+          tableMinWidth={uiCaseMinWidth}
+          dragSort={canUpdate && !inRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-case" } : undefined}
+          pagination={false}
+          batchMenu={selected.length === 0 ? null : {
+            count: selected.length,
+            totalCount: total,
+            scope: selAll ? "all" : "page",
+            onSelectAll: selAll ? undefined : () => void selectAllData(),
+            onClear: clearSel,
+            testId: "ui-case-batch-bar",
+            busy: batchRemoving || batchRestoring || planPickBusy || copying,
+            actions: inRecycled
+              ? (canUpdate ? [{ key: "restore", label: "批量恢复", testId: "ui-case-batch-restore", onClick: batchRestore }] : [])
+              : [
+                // D678：批量复制排在批量动作最前 —— 它是**非破坏**动作（产出新行，源一条不动），
+                // 与下面三项「改源」的批量动作分两类。挂 ui:case:create（后端
+                // ui_case_batch_copy 的 ctx.require 就是它），不是 update。
+                ...(canCreate ? [{
+                  key: "copy", label: "批量复制", testId: "ui-case-batch-copy",
+                  onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(null); setBatchCopyOpen(true); },
+                }] : []),
+                // D679 导出：勾几条导几条（恒带 case_ids）。顶栏另有「全量导出（不受筛选影响）」，
+                // 两者不共用一个按钮位，杜绝「以为选了其实全量」（api.tsx 同一裁定）。
+                // 挂**读取位**而不是创建位：导出在后端是零写库的读动作（ui_case_export 的
+                // ctx.require 是 ui:case:read），只读成员也导得动 —— 而他能走到这里的唯一
+                // 路径就是顶栏那一枚（无 delete/link 位时本页根本不画勾选列，见下面
+                // rowSelection 的条件），所以两处都得挂着，缺一处就对只读成员少一半。
+                ...(canRead ? [{
+                  key: "export", label: "导出选中", testId: "ui-case-batch-export",
+                  onClick: () => void exportCasesByIds(selected),
+                }] : []),
+                ...(canUpdate ? [
+                  // 缺口 P2「UI 批量编辑」：改优先级/启用状态（列表级字段）。
+                  { key: "edit", label: "批量编辑", testId: "ui-case-batch-edit",
+                    onClick: () => { setBePriority("__keep__"); setBeEnabled("__keep__"); setBatchEditOpen(true); } },
+                  { key: "move", label: "移动到模块", testId: "ui-case-batch-move",
+                    onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
+                  // G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
+                  { key: "suite", label: "移入套件", testId: "ui-case-batch-suite",
+                    onClick: () => { setSuiteTarget(undefined); setSuiteModal(true); } },
+                  { key: "unassign", label: "移出套件", testId: "ui-case-batch-unassign", onClick: batchUnassignSuite },
+                ] : []),
+                // F-11「添加到测试计划」：主线从对象这一侧发起（勾完直接选计划挂进去），
+                // 不必绕道计划详情。回收站分支**不加**这一项——回收站里的对象不能挂进计划。
+                // 无 testplan:link:create 时整项不渲染（全站口径：无权限的入口点不画，不是置灰）。
+                ...(canLinkAdd ? [{
+                  key: "plan", label: "添加到测试计划", testId: "ui-case-batch-plan",
+                  onClick: () => setPlanPickOpen(true),
+                }] : []),
+                ...(canDelete ? [{
+                  key: "delete", label: "批量回收", danger: true, testId: "ui-case-batch-delete", onClick: batchRemove,
+                }] : []),
+              ],
+          }}
+          // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
+          // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
+          rowSelection={(!inRecycled && (canDelete || canLinkAdd))
+            || (inRecycled && canUpdate) ? {
+            selectedRowKeys: selected,
+            // D396：手动勾/取消 = 退出「所有数据」模式
+            onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
+            preserveSelectedRowKeys: false,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="ui-case"
+                allSelected={selAll}
+                pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+                pageSome={rows.some((r) => selected.includes(r.id))}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
+          } : undefined}
+          locale={{ emptyText: loadError ? (
+            // 失败不许画成空：kind="error" + 真重试把手，原文案逐字保留
+            <StateView kind="error" title="用例列表没取到，以上方的加载失败提示为准"
+              action={<Button size="small" onClick={() => void reload()}>重试</Button>} />
+          ) : (
+            // D427：空态自己就是入口（裁定 A/E）——首次为空时 CTA 复用工具栏同一个 openNewCase
+            // 与同一权限门，指路句「点『新建用例』进命令编辑器」撤掉；无权限那句逐字保留；
+            // 回收站不是筛选（裁定 B），仍是 first 变体、不塞 CTA；筛选无结果给「清除筛选」
+            // （裁定 C：清的是本页就地状态，不卡新建权限）。
+            <EmptyState
+              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下没有 UI 用例"
+                : canCreate ? "还没有 UI 用例"
+                  : "还没有 UI 用例（你没有新建权限）"}
+              primary={shownRecycled ? undefined : isFiltered ? (
+                <Button size="small" data-testid="ui-case-empty-clear"
+                  onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null, suiteUnfiled: false }); }}>
+                  清除筛选
+                </Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new-empty" onClick={openNewCase}>
+                  新建用例
+                </Button>
+              ) : undefined} />
+          ) }}
+          columns={uiCaseColumns}
+          cardFooter={(
+            // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
+            <div className="tp-cardfoot">
+              <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+              {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
+                  永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
+                  这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
+                  「上次取到 N 条（本次刷新失败，这个数可能已旧）」那条腿也没有意义了——失败就清行，
+                  这里只剩一句真话（照 api.tsx:656）。 */}
+              {loadError ? "本次列表加载失败，本行计数不作数" : ""}
+              {shownRecycled ? " · 回收站视图" : ""}
+              {(loadError || shownRecycled) ? " · " : ""}
+              「最近结果」只记正式执行（调试是过程，不回写结论）
+              </Typography.Text>
+              <ListPager
+                current={current}
+                pageSize={pageSize}
+                total={total}
+                onPage={setCurrent}
+                onPageSize={setPageSize}
+              />
+            </div>
+          )}
+        />
+            </ListPanel>
+      </MasterDetail>
+</div>
 
       {/* D307：批量移动到模块（单选一个落点；「未分类」= module_id 不传） */}
       <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}

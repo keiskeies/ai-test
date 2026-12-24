@@ -163,17 +163,6 @@ function toMod(n: components["schemas"]["ScenarioModuleNode"]): ModNode {
   };
 }
 
-/** D299 页签条样式：与站内卡片同一套 token，不引第二套配色。 */
-function tabStyle(active: boolean): React.CSSProperties {
-  return {
-    display: "inline-flex", alignItems: "center", padding: "3px 10px", borderRadius: "var(--tp-radius-lg)",
-    cursor: "pointer", whiteSpace: "nowrap", fontSize: 12, lineHeight: "18px",
-    border: "1px solid " + (active ? "var(--tp-primary-500)" : "var(--tp-border)"),
-    background: active ? "var(--tp-bg-container)" : "transparent",
-    color: active ? "var(--tp-text-1)" : "var(--tp-text-3)",
-  };
-}
-
 function ScenesWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
@@ -1398,30 +1387,8 @@ function ScenesWorkbench() {
     /* 满高页 + 主从（master–detail）两栏：口径同 api.tsx，两栏各一张吃满列高的面板卡，
        共用上下两条边。此前两栏是两套容器语义——左卡按内容长（1 个模块时实测一小截浮在
        视口里），右栏的筛选条/表/页码是列的裸子项，卡比列矮一截，页底再空一大片。 */
-    <div className="tp-fill">
-      {/* D299 页签条：与 MS 同形——「场景列表」固定第一个且不可关，打开的场景各占一格。
-          切走只 display:none，画布实例/undo 栈不重建（所以切换是瞬时的、不丢滚动）。 */}
-      {tabs.length > 0 && (
-        <div data-testid="scene-tabs" style={{ flex: "0 0 auto", display: "flex", alignItems: "center",
-          gap: 6, paddingBottom: 8, overflowX: "auto" }}>
-          <span data-testid="scene-tab-list" role="tab" aria-selected={activeTab === "list"}
-            onClick={() => setActiveTab("list")} style={tabStyle(activeTab === "list")}>场景列表</span>
-          {tabs.map((t) => (
-            <span key={t.id} data-testid={"scene-tab-" + t.id} role="tab"
-              aria-selected={activeTab === t.id} onClick={() => setActiveTab(t.id)}
-              style={tabStyle(activeTab === t.id)}>
-              {t.name}
-              <span data-testid={"scene-tab-close-" + t.id} role="button" aria-label={"关闭-" + t.name}
-                onClick={(e) => { e.stopPropagation(); closeTab(t.id, t.name); }}
-                style={{ display: "inline-flex", marginLeft: 6 }}>
-                <CloseOutlined style={{ fontSize: 11 }} />
-              </span>
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="tp-fill-body" data-testid="scene-list-pane"
-        style={{ display: activeTab === "list" ? undefined : "none" }}>
+    <div className="tp-fill tp-tree-page">
+      {/* D732/D733：两栏口径同 api.tsx——左树整列从顶起，右列自上而下：场景页签条 → 列表卡 / 编辑器。 */}
       <MasterDetailRow
         sideWidth={narrow ? 120 : 288}
         sideStyle={narrow ? { marginBottom: 8 } : undefined}
@@ -1435,6 +1402,41 @@ function ScenesWorkbench() {
           </>
         ) : treeNode}
       >
+      <div className="tp-tree-right">
+      {/* D299 页签条：与 MS 同形——「场景列表」固定第一个且不可关，打开的场景各占一格。
+          切走只 display:none，画布实例/undo 栈不重建（所以切换是瞬时的、不丢滚动）。
+          D733：页签样式改用 .tp-api-tab 体系（与接口定义页同一把尺），原小 pill 退役；
+          页签条住进右列顶部，不再整宽压在两栏上方。 */}
+      {tabs.length > 0 && (
+        <div className="tp-api-tabs" data-testid="scene-tabs">
+          <div className="tp-api-tabs__list" role="tablist" aria-label="场景标签页">
+            <button type="button" role="tab" aria-selected={activeTab === "list"}
+              data-testid="scene-tab-list"
+              className={"tp-api-tab" + (activeTab === "list" ? " tp-api-tab--active" : "")}
+              onClick={() => setActiveTab("list")}>场景列表</button>
+            {tabs.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={activeTab === t.id}
+                data-testid={"scene-tab-" + t.id} title={t.name}
+                className={"tp-api-tab" + (activeTab === t.id ? " tp-api-tab--active" : "")}
+                onClick={() => setActiveTab(t.id)}>
+                <span className="tp-api-tab__label">{t.name}</span>
+                <span data-testid={"scene-tab-close-" + t.id} role="button" aria-label={"关闭-" + t.name}
+                  className="tp-api-tab__close"
+                  onClick={(e) => { e.stopPropagation(); closeTab(t.id, t.name); }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.stopPropagation(); e.preventDefault(); closeTab(t.id, t.name);
+                    }
+                  }}>
+                  <CloseOutlined />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="tp-fill-body tp-fill-side" data-testid="scene-list-pane"
+        style={{ display: activeTab === "list" ? undefined : "none" }}>
         {/* 与左栏同构的一张面板卡：筛选条 / 表 / 页码三段都住进卡体，左右两栏因此共用
             上下两条边。卡体 padding 归零，内部分段自己留白（口径同 api.tsx）。 */}
         <Card size="small" styles={{ body: { padding: 0 } }}>
@@ -1804,7 +1806,7 @@ function ScenesWorkbench() {
           </>}
         />
         </Card>
-    </MasterDetailRow>
+      </div>
       {/* 新建空白场景 */}
       <RowDetailDrawer
         open={preview !== null}
@@ -2204,7 +2206,6 @@ function ScenesWorkbench() {
           ) : null}
         </Space>
       </ModalShell>
-      </div>
       {tabs.map((t) => (
         <div key={t.id} data-testid={"scene-pane-" + t.id}
           style={{ display: activeTab === t.id ? "flex" : "none", flex: "1 1 auto", minHeight: 0,
@@ -2213,6 +2214,8 @@ function ScenesWorkbench() {
             onClose={() => closeTab(t.id, t.name)} />
         </div>
       ))}
+      </div>
+      </MasterDetailRow>
     </div>
   );
 }

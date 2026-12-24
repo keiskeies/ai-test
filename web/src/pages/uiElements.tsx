@@ -18,9 +18,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
+  Alert, Button, Card, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
   Typography, message,
 } from "antd";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
   UndoOutlined,
@@ -188,6 +189,9 @@ function ElementsWorkbench() {
   // 正常视图收「关联用例数」（计数，详情页可读）与「更新时间」（审计信息）；
   // 回收站视图收同为审计信息的「删除人」「删除时间」。
   const narrowCols = useNarrowColumns();
+  // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // 三类筛选（模块/已提交关键词/回收站开关）只有 patchFilters 这一个写入口，「回第 1 页」
   // 钉在唯一入口处——停在第 7 页改筛选，落的是新条件下无关的切片甚至空页
   // （listPagination.tsx 注释③同款 hazard）；各 setState 漏接一个回页没人拦得住。
@@ -978,242 +982,257 @@ function ElementsWorkbench() {
   ];
   const cols = applyColumnPrefs(colsBase, colPref);
 
+  // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
+  const treeNode = (
+    <Card size="small">
+  <ModuleTree
+    projectId={pid} tree={tree} recycled={recycledTree}
+    inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
+    selected={moduleId} onSelect={(id) => patchFilters({ moduleId: id })}
+    onChanged={() => void reload()}
+    canManage={canModDelete} canCreate={canModCreate}
+    apiBase="/ui-modules" allLabel="全部元素" noun="元素"
+    allowMove allowSort
+    // 树与列表在同一把 Promise.all 里（fetchPage），失败时两边一起停：
+    // 不传给树的话，回收站视图会在「没取到」时画一句「回收站是空的」。
+    loadError={loadError}
+    // D423（补刀）：本页列表只有元素，徽标就必须只数元素。旧做法是读合成数
+    // count（元素+用例）再拿 tooltip 解释「徽标比行数大是正常的」——同一个
+    // 业主裁定在 UI 用例页已判过：解释不等于修好，数字自相矛盾的徽标看着就是坏了。
+    countKey="element_count"
+    countTip={"这个数字是这个模块下的未回收元素数（直属，不含子模块）——与下面的列表同一口径。"}
+  />
+    </Card>
+  );
+
   return (
     <>
-    <MasterDetail
-      side={(
-        <Card size="small">
-          <ModuleTree
-            projectId={pid} tree={tree} recycled={recycledTree}
-            inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
-            selected={moduleId} onSelect={(id) => patchFilters({ moduleId: id })}
-            onChanged={() => void reload()}
-            canManage={canModDelete} canCreate={canModCreate}
-            apiBase="/ui-modules" allLabel="全部元素" noun="元素"
-            allowMove allowSort
-            // 树与列表在同一把 Promise.all 里（fetchPage），失败时两边一起停：
-            // 不传给树的话，回收站视图会在「没取到」时画一句「回收站是空的」。
-            loadError={loadError}
-            // D423（补刀）：本页列表只有元素，徽标就必须只数元素。旧做法是读合成数
-            // count（元素+用例）再拿 tooltip 解释「徽标比行数大是正常的」——同一个
-            // 业主裁定在 UI 用例页已判过：解释不等于修好，数字自相矛盾的徽标看着就是坏了。
-            countKey="element_count"
-            countTip={"这个数字是这个模块下的未回收元素数（直属，不含子模块）——与下面的列表同一口径。"}
-          />
-        </Card>
-      )}
-    >
-        {/* 与左栏同构的一张面板卡：工具条 / 表 / 页码三段都住进卡体，两栏共用上下两条边。 */}
-        <ListPanel toolbar={(<>
-        {/* D220：D47-a 三件套 + 关键词**同一条线**（2026-11-26 统一）：筛选在左、动作在右。 */}
-        <ListToolbar
-          projectId={pid} viewType="ui_element"
-          filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
-          allColumns={UI_ELEMENT_COL_CHOICES}
-          columnPref={colPref} onColumnPrefChange={setColPref}
-          canSaveView canDeleteView
-          valueOptions={{ locator_type: LOCATOR_OPTIONS }}
-          /* 关键词放 lead（工具栏最前、不参与折叠）：它是这一页最常用的动作，
-             排在「高级搜索/列设置」之后等于让人先掠过工具再找搜索。 */
-          lead={(
-          /* 关键词是服务端契约（D47-b 步5d）：打字只动 qText（受控现值），提交才进 load
-             依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
-             Input.Search 把三条路径都汇进 onSearch。onChange 里**绝不**发请求；
-             空/纯空白提交 = 不带 keyword 参数（scenes.tsx 步5b 同法）。 */
-          <Input.Search data-testid="ui-element-search" allowClear style={{ width: 240 }}
-            placeholder="搜索元素名" value={qText}
-            onChange={(e) => setQText(e.target.value)}
-            onSearch={(v) => patchFilters({ kw: v.trim() })} />
-          )}
-          extra={(
+<div className="tp-fill tp-tree-page">
+      <MasterDetail
+        sideWidth={narrow ? 120 : 288}
+        sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        side={narrow ? (
           <>
-            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-element-reload"
-              aria-label="刷新" onClick={() => void reload()} /></Tooltip>
-            {/* P0-1 导入 / 全量导出（手法照 uiCases.tsx 的同一枚 Dropdown）：两个都是「不在
-                某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占一枚顶栏
-                按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。权限分开门：导入是写（后端
-                预览/提交两位都是 ui:element:create），导出是读（ui:element:read）——只读成员
-                只看得见「全量导出」。回收站视图整组不渲染：导出口只认非回收行（UiElementExportIn
-                的围栏），导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
-            {(canCreate || canRead) && !inRecycled && (
-              <Dropdown trigger={["click"]} menu={{
-                items: [
-                  ...(canCreate
-                    ? [{ key: "import", label: <span data-testid="ui-element-import">导入 JSON</span> }] : []),
-                  ...(canRead
-                    ? [{ key: "export",
-                        label: <span data-testid="ui-element-export">全量导出 JSON（不受筛选影响）</span> }] : []),
-                  ...(canRead
-                    ? [{ key: "excel-template", label: <span data-testid="ui-element-excel-template">下载 Excel 模板</span> },
-                        { key: "excel-export", label: <span data-testid="ui-element-excel-export">全量导出 Excel（不受筛选影响）</span> }] : []),
-                  ...(canCreate
-                    ? [{ key: "excel-import", label: <span data-testid="ui-element-excel-import">从 Excel 导入（ID 存在则更新）</span> }] : []),
-                ],
-                onClick: ({ key }) => {
-                  if (key === "import") setImportOpen(true);
-                  // 后端 UiElementExportIn 只认 project_id + element_ids，**不读**本页的模块/
-                  // 关键词/高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
-                  // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
-                  if (key === "export") void exportElementsByIds(null);
-                  if (key === "excel-template") void downloadExcelTemplate();
-                  if (key === "excel-export") void exportExcel(null);
-                  if (key === "excel-import") { setExcelOpen(true); setExcelPreview(null); setExcelB64(""); }
-                },
-              }}>
-                <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
-                  data-testid="ui-element-more" loading={exporting} /></Tooltip>
-              </Dropdown>
-            )}
-            {canCreate && !inRecycled && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
-                onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
-                新建元素
-              </Button>
-            )}
+            <Button data-testid="ui-elements-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
           </>
-          )} />
-        {/* 刻意不给 ×：脚注（:311）与空态都读 loadError，关掉这条等于把「元素没取到」
-            擦成「还没有元素，点右上角新建元素」——消掉证据的那一下正好把故障演成实测空。 */}
-        {loadError && (
-          <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-element-load-error"
-            message="元素列表加载失败" description={loadError} />
-        )}
-        {/* 落点横幅（D47-b 步5d 语义改造）。旧版拿 rows.find 一条腿说「存在/不存在」，
-            页码模式后 rows 只是当前页——被筛选/翻页挡住≠不存在，照旧写就是说谎。
-            现在每条分支只说自己那腿证据撑得住的话：
-            ① 行在当前页（hitRow）→「已标出」（行确实画着并高亮）；
-            ② 详情探针 found 而不在本页 → 元素还在，按在场的已提交筛选点名嫌疑人
-              （都不在场就直说「在后面的页里」——指给下方页码，不许赖给不在场的凶手）；
-            ③ 探针 404 → 详情只认未回收元素：正常视图说「不存在或已被放入回收站」，
-              回收站视图说「详情不认已回收的行」，两边都不把「没取到」演成「不存在」；
-            ④ 探针故障 → 存在性不可知，如实说确认不了（刷新是真把手）；
-            ⑤ 探针在途 → 只说「正在确认」，不许抢跑下结论。
-            每条分支的出口（清搜索/切模块/翻页/刷新）都是真在场的把手——§13 纪律 1。 */}
-        {hitId && (
-          <Alert type="info" showIcon closable data-testid="ui-element-hit" style={{ marginBottom: 12 }}
-            message={hitRow
-              ? "快捷搜索定位到「" + hitRow.name + "」——已在下表标出这一行。"
-              : "快捷搜索定位到「" + (hitProbe.status === "found" ? hitProbe.name : hitId) + "」"
-                + (hitProbe.status === "pending" ? "——正在向元素详情确认这条元素…"
-                  : hitProbe.status === "found"
-                    ? (inRecycled
-                      // found = 详情取到了 = 这条还没进回收站（getElement 对回收行 404），
-                      // 所以它在回收站视图里永远等不到——说「翻页找」是指错路。
-                      ? "——这条元素还在，而且它不在回收站里：退出回收站视图就能在正常列表里找到它。"
-                      : kw.trim() && moduleId
-                      ? "——这条元素还在，但不在当前这一页（可能被已提交的搜索关键词或左上的模块筛选挡住——清空搜索框或点「全部元素」就能看到它）。"
-                      : kw.trim()
-                        ? "——这条元素还在，但不在当前这一页（被已提交的搜索关键词挡住了），换个关键词或清空搜索框就能看到它。"
-                        : moduleId
-                          ? "——这条元素还在，但不在当前这一页（可能被左上的模块筛选挡住——点「全部元素」或换个模块看看）。"
-                          : "——这条元素还在，但不在当前这一页：它在列表后面的页里，用下方页码翻过去就能看到。")
-                    : hitProbe.status === "missing"
+        ) : treeNode}
+      >
+          {/* 与左栏同构的一张面板卡：工具条 / 表 / 页码三段都住进卡体，两栏共用上下两条边。 */}
+          <ListPanel toolbar={(<>
+          {/* D220：D47-a 三件套 + 关键词**同一条线**（2026-11-26 统一）：筛选在左、动作在右。 */}
+          <ListToolbar
+            projectId={pid} viewType="ui_element"
+            filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+            allColumns={UI_ELEMENT_COL_CHOICES}
+            columnPref={colPref} onColumnPrefChange={setColPref}
+            canSaveView canDeleteView
+            valueOptions={{ locator_type: LOCATOR_OPTIONS }}
+            /* 关键词放 lead（工具栏最前、不参与折叠）：它是这一页最常用的动作，
+               排在「高级搜索/列设置」之后等于让人先掠过工具再找搜索。 */
+            lead={(
+            /* 关键词是服务端契约（D47-b 步5d）：打字只动 qText（受控现值），提交才进 load
+               依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
+               Input.Search 把三条路径都汇进 onSearch。onChange 里**绝不**发请求；
+               空/纯空白提交 = 不带 keyword 参数（scenes.tsx 步5b 同法）。 */
+            <Input.Search data-testid="ui-element-search" allowClear style={{ width: 240 }}
+              placeholder="搜索元素名" value={qText}
+              onChange={(e) => setQText(e.target.value)}
+              onSearch={(v) => patchFilters({ kw: v.trim() })} />
+            )}
+            extra={(
+            <>
+              <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-element-reload"
+                aria-label="刷新" onClick={() => void reload()} /></Tooltip>
+              {/* P0-1 导入 / 全量导出（手法照 uiCases.tsx 的同一枚 Dropdown）：两个都是「不在
+                  某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占一枚顶栏
+                  按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。权限分开门：导入是写（后端
+                  预览/提交两位都是 ui:element:create），导出是读（ui:element:read）——只读成员
+                  只看得见「全量导出」。回收站视图整组不渲染：导出口只认非回收行（UiElementExportIn
+                  的围栏），导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
+              {(canCreate || canRead) && !inRecycled && (
+                <Dropdown trigger={["click"]} menu={{
+                  items: [
+                    ...(canCreate
+                      ? [{ key: "import", label: <span data-testid="ui-element-import">导入 JSON</span> }] : []),
+                    ...(canRead
+                      ? [{ key: "export",
+                          label: <span data-testid="ui-element-export">全量导出 JSON（不受筛选影响）</span> }] : []),
+                    ...(canRead
+                      ? [{ key: "excel-template", label: <span data-testid="ui-element-excel-template">下载 Excel 模板</span> },
+                          { key: "excel-export", label: <span data-testid="ui-element-excel-export">全量导出 Excel（不受筛选影响）</span> }] : []),
+                    ...(canCreate
+                      ? [{ key: "excel-import", label: <span data-testid="ui-element-excel-import">从 Excel 导入（ID 存在则更新）</span> }] : []),
+                  ],
+                  onClick: ({ key }) => {
+                    if (key === "import") setImportOpen(true);
+                    // 后端 UiElementExportIn 只认 project_id + element_ids，**不读**本页的模块/
+                    // 关键词/高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
+                    // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
+                    if (key === "export") void exportElementsByIds(null);
+                    if (key === "excel-template") void downloadExcelTemplate();
+                    if (key === "excel-export") void exportExcel(null);
+                    if (key === "excel-import") { setExcelOpen(true); setExcelPreview(null); setExcelB64(""); }
+                  },
+                }}>
+                  <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                    data-testid="ui-element-more" loading={exporting} /></Tooltip>
+                </Dropdown>
+              )}
+              {canCreate && !inRecycled && (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
+                  onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
+                  新建元素
+                </Button>
+              )}
+            </>
+            )} />
+          {/* 刻意不给 ×：脚注（:311）与空态都读 loadError，关掉这条等于把「元素没取到」
+              擦成「还没有元素，点右上角新建元素」——消掉证据的那一下正好把故障演成实测空。 */}
+          {loadError && (
+            <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-element-load-error"
+              message="元素列表加载失败" description={loadError} />
+          )}
+          {/* 落点横幅（D47-b 步5d 语义改造）。旧版拿 rows.find 一条腿说「存在/不存在」，
+              页码模式后 rows 只是当前页——被筛选/翻页挡住≠不存在，照旧写就是说谎。
+              现在每条分支只说自己那腿证据撑得住的话：
+              ① 行在当前页（hitRow）→「已标出」（行确实画着并高亮）；
+              ② 详情探针 found 而不在本页 → 元素还在，按在场的已提交筛选点名嫌疑人
+                （都不在场就直说「在后面的页里」——指给下方页码，不许赖给不在场的凶手）；
+              ③ 探针 404 → 详情只认未回收元素：正常视图说「不存在或已被放入回收站」，
+                回收站视图说「详情不认已回收的行」，两边都不把「没取到」演成「不存在」；
+              ④ 探针故障 → 存在性不可知，如实说确认不了（刷新是真把手）；
+              ⑤ 探针在途 → 只说「正在确认」，不许抢跑下结论。
+              每条分支的出口（清搜索/切模块/翻页/刷新）都是真在场的把手——§13 纪律 1。 */}
+          {hitId && (
+            <Alert type="info" showIcon closable data-testid="ui-element-hit" style={{ marginBottom: 12 }}
+              message={hitRow
+                ? "快捷搜索定位到「" + hitRow.name + "」——已在下表标出这一行。"
+                : "快捷搜索定位到「" + (hitProbe.status === "found" ? hitProbe.name : hitId) + "」"
+                  + (hitProbe.status === "pending" ? "——正在向元素详情确认这条元素…"
+                    : hitProbe.status === "found"
                       ? (inRecycled
-                        ? "——但这一条不在当前页里：元素详情接口只认未回收的元素，它不认已回收的行；若这条在回收站里，请翻回收站的页码找它。"
-                        : "——这一条不在当前页里，元素详情也说查不到它：要么不存在，要么已被放入回收站（可切到回收站视图翻找）。")
-                      : "——但它现在确认不了：元素详情没取到，这不代表这条元素不存在，刷新或修好列表后再看。")
-            }
-            description="这条是 Ctrl+K 直达带过来的：URL 里带着元素 id，页面把它认出来；行在当前页时会高亮那一行。"
-            onClose={() => setHitId(null)} />
-        )}
-        </>)}>
-        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量放入回收站 + 导出所选 JSON]，
-            回收站 [批量彻底删除 + 导出所选 JSON]。删除/彻底删除只摆给有删除位的人（没位就
-            不摆点了就 403 的假钮）；「导出所选」走 P0-1 的 JSON 快照（可回灌成新元素），与顶栏
-            「全量导出」同一条后端腿，只是带上勾选的 id——条数只认回执 exported，不拿
-            pickedRows.length 冒充。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
-            逐条把元素名交给同一个 purge 接口（后端仍按 confirm_name 硬校验），不静默硬删。 */}
-        <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
-          dragSort={canUpdate && !shownRecycled && rows.length > 1
-            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
-          batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, [
-            ...(!shownRecycled && canUpdate
-              ? [{ key: "batch-edit", label: "批量编辑", testId: "ui-element-batch-edit",
-                  onClick: () => setBatchEditOpen(true) }]
-              : []),
-            ...(!shownRecycled && canCreate
-              ? [{ key: "batch-copy", label: "批量复制", testId: "ui-element-batch-copy",
-                  onClick: () => { setBcModule(COPY_FOLLOW); setBatchCopyOpen(true); } }]
-              : []),
-            ...(canDelete ? (shownRecycled
-              ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "ui-element-batch-purge", onClick: batchPurge }]
-              : [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }])
-              : []),
-            // 导出所选：读位（ui:element:read）就摆 JSON 快照这一条——它是可回灌的正式格式。
-            // 读位都没有的人（只读都算不得）不摆导出，勾选列照常出现但菜单里只剩删除/取消。
-            ...(canRead
-              ? [{ key: "export-json", label: "导出所选（JSON）", testId: "ui-element-batch-export-json",
-                  onClick: () => void exportElementsByIds(pickedRows.map((r) => r.id)) },
-                 { key: "export-excel", label: "导出所选（Excel）", testId: "ui-element-batch-export-excel",
-                  onClick: () => void exportExcel(pickedRows.map((r) => r.id)) }]
-              : []),
-          ], "ui-element-batch-bar", batchBusy)}
-          rowSelection={sel.rowSelection}
-          rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
-          locale={{ emptyText: loadError ? (
-            // 失败不许画成空（§11.7.5）：error 变体 + 真重试把手，文案逐字保留。
-            <EmptyState variant="error" title="元素列表没取到，以上方的加载失败提示为准"
-              primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
-          ) : (
-            <EmptyState
-              // 归因读真实筛选态（规范 §6.5，口径同 api.tsx:1302）：关键词/模块/高级条件
-              // 任一条在场就是「筛空」，不是「还没有」。
-              // D47-b 步5d：表渲染的就是服务端筛后的当前页，空表只说明「当前条件下后端
-              // 没给行」。归因读的全是**已提交**的筛选（kw 不是 qText）——输入框里没敲
-              // 回车的那半截关键词不许替用户背锅；旧「rows.length 还有行→怪筛选」那条腿
-              // 随本地过滤一起退役（rows 本身就是筛后的）。（scenes.tsx 步5b 同口径）
-              // D417：同一个 isFiltered 同时决定变体与把手——两把尺子早晚分叉。
-              variant={shownRecycled ? "first"
-                : isFiltered ? "filtered" : "first"}
-              title={shownRecycled ? "回收站是空的"
-                : kw.trim() ? "没有匹配的元素，换个关键词试试"
-                  : moduleId ? "该模块下还没有元素"
-                    // D417 改口径（口径见 D417 台账留痕）：原先这句指路右上角，而那枚钮
-                    // 挂在 FilterBar 的 canCreate 之后——无新建权限时空态承诺自己藏掉的把手。
-                    // 现在把手画在空态里、且只在 canCreate 分支画，指路句随之退役。
-                    : canCreate ? "还没有元素" : "还没有元素（你没有新建权限）"}
-              primary={shownRecycled ? undefined
-                : isFiltered ? (
-                  <Button size="small" data-testid="ui-element-empty-clear"
-                    onClick={clearAllFilters}>清除筛选</Button>
-                ) : canCreate ? (
-                  <Button type="primary" icon={<PlusOutlined />}
-                    data-testid="ui-element-new-empty"
-                    onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
-                    新建元素
-                  </Button>
-                ) : undefined} />
-          ) }}
-          columns={cols}
-          // D715：defaultHidden 把首屏压到 4 业务列后，宽合计 <800，AdminTable 的
-          // --tp-table-min 不再写；auto layout 会把 224 的元素定位列按比例摊薄（D423 老病）。
-          // fixed 让 colgroup 的显式 width 真生效（同 adbDiscover.tsx / api.tsx）。
-          tableLayout="fixed"
-        />
-        {/* D47-b 步5d：共享页码分页器。total 缺键（响应没带 total）时 ListPager 整块不渲染；
-            「共 N 条」从此只有服务端这一张嘴——旧脚注拿本地 visible.length / rows.length
-            现攒「共」的日子随本地过滤一起退役了。
-            版式：脚注与页码同排三列 grid（左注 / 中页码 / 右空位），页码仍精确居中，
-            表下方少一整行（口径同 api.tsx 的页码行）。 */}
-        <ListFooter
-          current={current} pageSize={pageSize} total={total}
-          onPage={setCurrent} onPageSize={setPageSize}
-          note={<>
-            {/* D47-b 步5d：hasMore 那句「本页取到 N 条（单页上限 200，后面还有没取的）」随游标
-                世界退役——页码模式下下一页永远点得到，「还有没取的」不再是脚注能说的事；
-                「共」归 ListPager 报服务端 total，脚注不再现攒。失败清行清 total，
-                「上次取到 N 条」那条腿也没有意义了——失败就清行，这里只剩一句真话（照 uiCases.tsx）。
-                「选中模块」不写「含子模块」：按模块筛选只看这个模块自己的行，与树徽标
-                同口径（后端 module_services.py:100）。文案不许比代码多说（R120）。
-                D423 注：三棵 UI/ADB 树里，UI 用例页读 case_count、本页读 element_count
-                （ModuleTree countKey），ADB 页只有一种资产、仍读合成 count。
-                「直属」三页同义；「徽标数什么」各按本页资产说。 */}
-            {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-            {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
-          </>}
-        />
-        </ListPanel>
-    </MasterDetail>
+                        // found = 详情取到了 = 这条还没进回收站（getElement 对回收行 404），
+                        // 所以它在回收站视图里永远等不到——说「翻页找」是指错路。
+                        ? "——这条元素还在，而且它不在回收站里：退出回收站视图就能在正常列表里找到它。"
+                        : kw.trim() && moduleId
+                        ? "——这条元素还在，但不在当前这一页（可能被已提交的搜索关键词或左上的模块筛选挡住——清空搜索框或点「全部元素」就能看到它）。"
+                        : kw.trim()
+                          ? "——这条元素还在，但不在当前这一页（被已提交的搜索关键词挡住了），换个关键词或清空搜索框就能看到它。"
+                          : moduleId
+                            ? "——这条元素还在，但不在当前这一页（可能被左上的模块筛选挡住——点「全部元素」或换个模块看看）。"
+                            : "——这条元素还在，但不在当前这一页：它在列表后面的页里，用下方页码翻过去就能看到。")
+                      : hitProbe.status === "missing"
+                        ? (inRecycled
+                          ? "——但这一条不在当前页里：元素详情接口只认未回收的元素，它不认已回收的行；若这条在回收站里，请翻回收站的页码找它。"
+                          : "——这一条不在当前页里，元素详情也说查不到它：要么不存在，要么已被放入回收站（可切到回收站视图翻找）。")
+                        : "——但它现在确认不了：元素详情没取到，这不代表这条元素不存在，刷新或修好列表后再看。")
+              }
+              description="这条是 Ctrl+K 直达带过来的：URL 里带着元素 id，页面把它认出来；行在当前页时会高亮那一行。"
+              onClose={() => setHitId(null)} />
+          )}
+          </>)}>
+          {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量放入回收站 + 导出所选 JSON]，
+              回收站 [批量彻底删除 + 导出所选 JSON]。删除/彻底删除只摆给有删除位的人（没位就
+              不摆点了就 403 的假钮）；「导出所选」走 P0-1 的 JSON 快照（可回灌成新元素），与顶栏
+              「全量导出」同一条后端腿，只是带上勾选的 id——条数只认回执 exported，不拿
+              pickedRows.length 冒充。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
+              逐条把元素名交给同一个 purge 接口（后端仍按 confirm_name 硬校验），不静默硬删。 */}
+          <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+            dragSort={canUpdate && !shownRecycled && rows.length > 1
+              ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
+            batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, [
+              ...(!shownRecycled && canUpdate
+                ? [{ key: "batch-edit", label: "批量编辑", testId: "ui-element-batch-edit",
+                    onClick: () => setBatchEditOpen(true) }]
+                : []),
+              ...(!shownRecycled && canCreate
+                ? [{ key: "batch-copy", label: "批量复制", testId: "ui-element-batch-copy",
+                    onClick: () => { setBcModule(COPY_FOLLOW); setBatchCopyOpen(true); } }]
+                : []),
+              ...(canDelete ? (shownRecycled
+                ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "ui-element-batch-purge", onClick: batchPurge }]
+                : [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }])
+                : []),
+              // 导出所选：读位（ui:element:read）就摆 JSON 快照这一条——它是可回灌的正式格式。
+              // 读位都没有的人（只读都算不得）不摆导出，勾选列照常出现但菜单里只剩删除/取消。
+              ...(canRead
+                ? [{ key: "export-json", label: "导出所选（JSON）", testId: "ui-element-batch-export-json",
+                    onClick: () => void exportElementsByIds(pickedRows.map((r) => r.id)) },
+                   { key: "export-excel", label: "导出所选（Excel）", testId: "ui-element-batch-export-excel",
+                    onClick: () => void exportExcel(pickedRows.map((r) => r.id)) }]
+                : []),
+            ], "ui-element-batch-bar", batchBusy)}
+            rowSelection={sel.rowSelection}
+            rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
+            locale={{ emptyText: loadError ? (
+              // 失败不许画成空（§11.7.5）：error 变体 + 真重试把手，文案逐字保留。
+              <EmptyState variant="error" title="元素列表没取到，以上方的加载失败提示为准"
+                primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
+            ) : (
+              <EmptyState
+                // 归因读真实筛选态（规范 §6.5，口径同 api.tsx:1302）：关键词/模块/高级条件
+                // 任一条在场就是「筛空」，不是「还没有」。
+                // D47-b 步5d：表渲染的就是服务端筛后的当前页，空表只说明「当前条件下后端
+                // 没给行」。归因读的全是**已提交**的筛选（kw 不是 qText）——输入框里没敲
+                // 回车的那半截关键词不许替用户背锅；旧「rows.length 还有行→怪筛选」那条腿
+                // 随本地过滤一起退役（rows 本身就是筛后的）。（scenes.tsx 步5b 同口径）
+                // D417：同一个 isFiltered 同时决定变体与把手——两把尺子早晚分叉。
+                variant={shownRecycled ? "first"
+                  : isFiltered ? "filtered" : "first"}
+                title={shownRecycled ? "回收站是空的"
+                  : kw.trim() ? "没有匹配的元素，换个关键词试试"
+                    : moduleId ? "该模块下还没有元素"
+                      // D417 改口径（口径见 D417 台账留痕）：原先这句指路右上角，而那枚钮
+                      // 挂在 FilterBar 的 canCreate 之后——无新建权限时空态承诺自己藏掉的把手。
+                      // 现在把手画在空态里、且只在 canCreate 分支画，指路句随之退役。
+                      : canCreate ? "还没有元素" : "还没有元素（你没有新建权限）"}
+                primary={shownRecycled ? undefined
+                  : isFiltered ? (
+                    <Button size="small" data-testid="ui-element-empty-clear"
+                      onClick={clearAllFilters}>清除筛选</Button>
+                  ) : canCreate ? (
+                    <Button type="primary" icon={<PlusOutlined />}
+                      data-testid="ui-element-new-empty"
+                      onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
+                      新建元素
+                    </Button>
+                  ) : undefined} />
+            ) }}
+            columns={cols}
+            // D715：defaultHidden 把首屏压到 4 业务列后，宽合计 <800，AdminTable 的
+            // --tp-table-min 不再写；auto layout 会把 224 的元素定位列按比例摊薄（D423 老病）。
+            // fixed 让 colgroup 的显式 width 真生效（同 adbDiscover.tsx / api.tsx）。
+            tableLayout="fixed"
+          />
+          {/* D47-b 步5d：共享页码分页器。total 缺键（响应没带 total）时 ListPager 整块不渲染；
+              「共 N 条」从此只有服务端这一张嘴——旧脚注拿本地 visible.length / rows.length
+              现攒「共」的日子随本地过滤一起退役了。
+              版式：脚注与页码同排三列 grid（左注 / 中页码 / 右空位），页码仍精确居中，
+              表下方少一整行（口径同 api.tsx 的页码行）。 */}
+          <ListFooter
+            current={current} pageSize={pageSize} total={total}
+            onPage={setCurrent} onPageSize={setPageSize}
+            note={<>
+              {/* D47-b 步5d：hasMore 那句「本页取到 N 条（单页上限 200，后面还有没取的）」随游标
+                  世界退役——页码模式下下一页永远点得到，「还有没取的」不再是脚注能说的事；
+                  「共」归 ListPager 报服务端 total，脚注不再现攒。失败清行清 total，
+                  「上次取到 N 条」那条腿也没有意义了——失败就清行，这里只剩一句真话（照 uiCases.tsx）。
+                  「选中模块」不写「含子模块」：按模块筛选只看这个模块自己的行，与树徽标
+                  同口径（后端 module_services.py:100）。文案不许比代码多说（R120）。
+                  D423 注：三棵 UI/ADB 树里，UI 用例页读 case_count、本页读 element_count
+                  （ModuleTree countKey），ADB 页只有一种资产、仍读合成 count。
+                  「直属」三页同义；「徽标数什么」各按本页资产说。 */}
+              {loadError ? "本次列表加载失败，本行计数不作数" : ""}
+              {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
+            </>}
+          />
+          </ListPanel>
+      </MasterDetail>
+</div>
 
       {/* 新建元素：快速弹窗（§11.4.11） */}
       <Modal centered open={creating} title="新建元素" okText="创建" cancelText="取消"

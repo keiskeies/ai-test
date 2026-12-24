@@ -1647,7 +1647,7 @@ function CasesList() {
   // table-layout: fixed 下它吃掉其余列之外的全部盈余，下限只是保底。
   const fcScrollX = columnsScrollX(fcColumns, SELECT_COL_WIDTH_SCOPE, FC_NAME_FLOOR);
   return (
-    <div className="tp-fill">
+    <div className="tp-fill tp-tree-page">
       <MasterDetailRow
         sideWidth={narrow ? 120 : 288}
         sideStyle={narrow ? { marginBottom: 8 } : undefined}
@@ -1661,20 +1661,23 @@ function CasesList() {
           </>
         ) : treeNode}
       >
+        {/* D733：右列（口径同 api.tsx）——视图分段在右列顶、左树右侧，下面才是列表/脑图。 */}
+        <div className="tp-tree-right">
         {/* 视图切换条：与 MS 的页签同位（右栏顶端、左树右侧），不跟筛选条混在一起——
             切到脑图时筛选条会收起（脑图不吃列表条件），切回来还在。
             D318：minder.enable（默认关）关掉后没有「脑图」这一档。此时整条切换器都不画——
             只剩「列表」一段的 Segmented 是点了没动静的假控件，看着像多出来的标签。
-            脑图开着才需要这个把手。 */}
+            脑图开着才需要这个把手。D733：换成 .tp-view-seg 连体分段（同接口页三视图的尺）。 */}
         {minderOn && (
-        <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 8,
-          marginBottom: 8, flexWrap: "wrap" }}>
-          <Segmented size="small" data-testid="fc-view" value={showMind ? "mind" : "list"}
-            onChange={(v) => { setView(v as "list" | "mind"); if (v === "mind") setMindMounted(true); }}
-            options={[
-              { label: <span data-testid="fc-view-list">列表</span>, value: "list" },
-              { label: <span data-testid="fc-view-mind">脑图</span>, value: "mind" },
-            ]} />
+        <div className="tp-tree-viewbar">
+          <div role="tablist" className="tp-view-seg" data-testid="fc-view" aria-label="用例视图">
+            <button type="button" role="tab" aria-selected={!showMind} data-testid="fc-view-list"
+              className={"tp-view-seg__btn" + (!showMind ? " tp-view-seg__btn--active" : "")}
+              onClick={() => setView("list")}>列表</button>
+            <button type="button" role="tab" aria-selected={showMind} data-testid="fc-view-mind"
+              className={"tp-view-seg__btn" + (showMind ? " tp-view-seg__btn--active" : "")}
+              onClick={() => { setView("mind"); setMindMounted(true); }}>脑图</button>
+          </div>
           {showMind && (
             <>
               {/* G16：脑图内部的两种看法。放在同一行、紧邻视图切换器，是因为它们回答的是
@@ -1683,12 +1686,16 @@ function CasesList() {
                   回收站里不画这一段（mindWbAvailable）：工作视图那档在回收站不可用，
                   留一档点了没动静 = 假控件（与 D318 收掉单档 Segmented 同口径）。 */}
               {mindWbAvailable && (
-                <Segmented size="small" data-testid="fc-mind-mode" value={mindMode}
-                  onChange={(v) => setMindMode(v as "structure" | "workbench")}
-                  options={[
-                    { label: <span data-testid="fc-mind-mode-structure">结构</span>, value: "structure" },
-                    { label: <span data-testid="fc-mind-mode-workbench">工作视图</span>, value: "workbench" },
-                  ]} />
+                <div role="tablist" className="tp-view-seg" data-testid="fc-mind-mode" aria-label="脑图看法">
+                  <button type="button" role="tab" aria-selected={mindMode === "structure"}
+                    data-testid="fc-mind-mode-structure"
+                    className={"tp-view-seg__btn" + (mindMode === "structure" ? " tp-view-seg__btn--active" : "")}
+                    onClick={() => setMindMode("structure")}>结构</button>
+                  <button type="button" role="tab" aria-selected={mindMode === "workbench"}
+                    data-testid="fc-mind-mode-workbench"
+                    className={"tp-view-seg__btn" + (mindMode === "workbench" ? " tp-view-seg__btn--active" : "")}
+                    onClick={() => setMindMode("workbench")}>工作视图</button>
+                </div>
               )}
               {mindMode === "structure" && (
                 <Typography.Text type="secondary" className="tp-text-sm">
@@ -2250,6 +2257,7 @@ function CasesList() {
           objectType="functional_case" objectId={refsRow?.id ?? ""} projectId={pid}
           objectName={refsRow?.name} />
 
+        </div>
       </MasterDetailRow>
     </div>
   );
