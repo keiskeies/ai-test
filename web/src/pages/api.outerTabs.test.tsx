@@ -13,6 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Modal } from "antd";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -358,5 +361,29 @@ describe("D731 外层接口多标签页", () => {
     await screen.findByTestId("def-name");
     expect(outerTabs()).toHaveLength(2);
     expect(list.nextElementSibling).toBe(addBtn);
+  });
+
+  // D732 版式病灶：.tp-api-tabs__list 只写 overflow-x:auto 时 overflow-y 也算 auto；
+  // 活动下划线 ::after 的 bottom:-1px 让 scrollHeight 变 35 > clientHeight 34，
+  // Windows 就在「接口列表」和 ＋ 之间画出一条竖滚动条并裁掉下划线。
+  // jsdom 没有排版引擎，量不到 scrollHeight——按 cardSeparators 的路子抠 styles.css 文本钉死两处。
+  it("D732：标签条列表 overflow-y 显式 hidden，活动下划线贴底（0）不外溢", () => {
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), "..", "styles.css");
+    const css = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = (selector: string): string[] => {
+      const out: string[] = [];
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        for (const sel of m[1].split(",")) if (sel.replace(/\s+/g, " ").trim() === selector) out.push(m[2]);
+      }
+      return out;
+    };
+    const listBodies = bodies(".tp-api-tabs__list");
+    expect(listBodies.length).toBeGreaterThan(0);
+    expect(listBodies.some((b) => /overflow-x:\s*auto/.test(b))).toBe(true);
+    expect(listBodies.some((b) => /overflow-y:\s*hidden/.test(b))).toBe(true);
+    const afterBodies = bodies(".tp-api-tab--active::after");
+    expect(afterBodies.length).toBeGreaterThan(0);
+    expect(afterBodies.some((b) => /bottom:\s*0(?:px)?\s*;/.test(b))).toBe(true);
+    expect(afterBodies.some((b) => /bottom:\s*-/.test(b))).toBe(false);
   });
 });

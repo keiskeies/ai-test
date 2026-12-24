@@ -1524,13 +1524,17 @@ body {
 }
 .tp-api-tabs__list {
   /* D732：不再吃满整行——+ 钮要贴在最后一个标签页右边。有富余时列表按内容宽，
-    标签多到溢出时才缩回来（min-width:0 + overflow-x:auto 负责横滚）。 */
+    标签多到溢出时才缩回来（min-width:0 + overflow-x:auto 负责横滚）。
+    overflow-y 必须显式 hidden：只写 overflow-x:auto 时 overflow-y 也是 auto，
+    Windows 会把活动下划线伸出的 1px（scrollHeight 35 > clientHeight 34）画成一条
+    竖滚动条，夹在「接口列表」和 + 之间，还顺手裁掉下划线。 */
   flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 .tp-api-tab {
@@ -1553,11 +1557,13 @@ body {
 .tp-api-tab:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
 .tp-api-tab--active, .tp-api-tab--active:hover { color: var(--tp-primary-600); font-weight: 600; }
 .tp-api-tab--active::after {
+  /* D732：原为 bottom:-1px——伪元素越出 tab 的 padding-box，被 .tp-api-tabs__list 的
+    overflow 裁掉半截（见上）。贴着 tab 底边画（0），整条下划线都在可视区内。 */
   content: "";
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--tp-primary-600);
