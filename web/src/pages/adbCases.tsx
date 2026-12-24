@@ -1,4 +1,4 @@
-﻿// ADB 用例列表页（§11.5.5，1D T9）。uiCases.tsx 的近亲孪生：同一套六列、同一套
+// ADB 用例列表页（§11.5.5，1D T9）。uiCases.tsx 的近亲孪生：同一套六列、同一套
 // 权限隐藏（不是禁用）、同一套「最近结果只记正式执行」的口径。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-adb-cases` + PageHead「ADB 用例」+ ProjectGate，
 // 标题只登记给页签条（当前选中项的标题），页面正文里不再画标题块。
@@ -484,7 +484,10 @@ function CasesList() {
         {v}
       </Typography.Link>) },
     assetPriorityColumn<Row>({ key: "prio" }),
-    { title: "默认设备", key: "dev", width: 160, render: (_, r) => (
+    // D788：160→150。1280（侧栏展开）实测容器 782、定宽列+勾选 88+名称地板 180 合计 792
+    // → 溢 10；收窄 10 正好 782/782 零溢。150 仍装得下常见 serial：单元格内宽 126，
+    // 「192.168.1.21:5555」在 12px 字体下 99px（canvas 实测），超长 mDNS 串改行不竖排。
+    { title: "默认设备", key: "dev", width: 150, render: (_, r) => (
       r.default_device
         ? <Typography.Text className="tp-text-sm" data-testid="adb-case-row-device">{r.default_device}</Typography.Text>
         : <Tag data-testid="adb-case-row-device" color="blue">任一空闲</Tag>) },
@@ -573,9 +576,9 @@ function CasesList() {
     : adbAllCols;
   const adbColumns = applyColumnPrefs(adbShownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
-  //   定宽列全开 = 优先级80 + 默认设备160 + 启用78 + 最近结果110 + 负责人110 + 更新时间150
-  //              + 操作96 = **784** —— 差 16px 凑不满 800 ⇒ 自动保底**从来没生效过**
-  //   （台账 D15 记本站「524」是默认视图那档：784 − 110 − 150 = 524，同样 < 800）。
+  //   定宽列全开 = 优先级80 + 默认设备150 + 启用78 + 最近结果110 + 负责人110 + 更新时间150
+  //              + 操作96 = **774** —— 差 26px 凑不满 800 ⇒ 自动保底**从来没生效过**
+  //   （台账 D15 记本站「524」是默认视图那档：774 − 110 − 150 = 514，同样 < 800）。
   //   ⇒ 症状与 UI 站同源：w1024 实测名称列被压到 36px、文字竖排、tableOverflow=0。
   // 所以本站显式传保底：可见定宽列 + 勾选列 88（SELECT_COL_WIDTH_SCOPE）+ 名称地板 180。
   // 180 的依据：w1024 档接口页收列后实测名称列 180 可读（web/.tmp/f14-geom.json），
