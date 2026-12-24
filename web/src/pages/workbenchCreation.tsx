@@ -44,8 +44,10 @@ const NO_DATA = "-";
 const CREATED_TABS: readonly Tab[] = ["case", "defect", "scenario", "perf_case"] as const;
 
 /** 桶 → 页签文案。词表而非三元链：四桶再加第五个时，漏一个键 tsc 会红而不是悄悄显示 undefined。 */
+// D802：页签文案对齐 MS「我创建的」与工作台待办/关注页的同一套八桶名；
+// 本页只有真记创建人的四类，所以是这套词表的一个子集。key 与 ?tab= 深链不变。
 const CREATED_TAB_LABEL: Record<Tab, string> = {
-  case: "功能用例", defect: "缺陷", scenario: "场景", perf_case: "压测用例",
+  case: "功能用例", defect: "缺陷管理", scenario: "接口自动化", perf_case: "性能测试",
 };
 
 /** 桶 → 该桶总数。四桶字段名各不同，集中一处免得页面里四处三元。 */

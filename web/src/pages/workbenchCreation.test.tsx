@@ -84,7 +84,7 @@ describe("D612 我创建的四桶", () => {
     // Found multiple elements。页签是唯一带 role 的那一组，用它才问对了问题。
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(
-      ["功能用例", "缺陷", "场景", "压测用例"]);
+      ["功能用例", "缺陷管理", "接口自动化", "性能测试"]);
     // 第一桶的内容在屏上（默认桶 = case）
     expect(screen.getByText("登录用例")).toBeTruthy();
   });
