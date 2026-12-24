@@ -2533,8 +2533,10 @@ describe("D299 场景多标签页（列表固定第一个页签，打开的场�
     mockRows([scene({ id: "s1", name: "登录流" }), scene({ id: "s2", name: "下单流" })]);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2));
-    // 没打开任何场景时没有页签条（不摆一条只有「场景列表」的假页签）
-    expect(screen.queryByTestId("scene-tabs")).toBeNull();
+    // D734：页签条常驻（对齐 MS ApiAutomation.vue）——没打开场景时也有「场景列表」+ ＋ 下拉
+    expect(screen.getByTestId("scene-tabs")).toBeTruthy();
+    expect(screen.getByTestId("scene-tab-list")).toBeTruthy();
+    expect(screen.getByTestId("scene-tab-add")).toBeTruthy();
 
     fireEvent.click(screen.getAllByTestId("scene-open-canvas")[0]);
     await waitFor(() => expect(screen.getByTestId("scene-tabs")).toBeTruthy());
@@ -2558,7 +2560,7 @@ describe("D299 场景多标签页（列表固定第一个页签，打开的场�
     expect(screen.getByTestId("scene-pane-s2").style.display).toBe("flex");
   });
 
-  it("同一场景点两次只切页签不新开；关掉页签回到列表，页签条随之消失", async () => {
+  it("同一场景点两次只切页签不新开；关掉页签回到列表，页签条还在（D734 常驻）", async () => {
     mockRows([scene({ id: "s1", name: "登录流" })]);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
@@ -2574,7 +2576,9 @@ describe("D299 场景多标签页（列表固定第一个页签，打开的场�
     await waitFor(() => expect(screen.queryByTestId("scene-tab-s1")).toBeNull());
     expect(screen.queryByTestId("editor-stub-s1")).toBeNull(); // 实例真被丢掉
     expect(screen.getByTestId("scene-list-pane").style.display).toBe(""); // 关完回列表
-    expect(screen.queryByTestId("scene-tabs")).toBeNull(); // 没有页签就不摆条
+    expect(screen.getByTestId("scene-tabs")).toBeTruthy(); // D734：页签条常驻，只剩「场景列表」
+    expect(screen.getByTestId("scene-tab-list")).toBeTruthy();
+    expect(screen.queryByTestId("scene-tab-s1")).toBeNull();
   });
 });
 
@@ -2843,5 +2847,63 @@ describe("批量回收 8 秒撤销（B7）", () => {
     expect(bar).toBeTruthy();
     expect(screen.queryByTestId("scene-batch-edit")).toBeNull();
     expect(screen.queryByTestId("scene-batch-move")).toBeNull();
+  });
+});
+
+// ── D734：场景外层页签条常驻 + ＋ 下拉（对齐 MS ApiAutomation.vue 的 el-tab-pane name="add"）──
+describe("D734 场景页签条：常驻 + ＋ 下拉（创建场景 / 关闭所有标签）", () => {
+  function openAddMenu(): HTMLElement {
+    fireEvent.click(screen.getByTestId("scene-tab-add"));
+    const menu = document.querySelector(".tp-anchor-menu") as HTMLElement | null;
+    if (!menu) throw new Error("＋ 没弹出菜单");
+    return menu;
+  }
+  function menuItemByLabel(label: string): HTMLElement {
+    const hit = Array.from(document.querySelectorAll(".tp-anchor-menu .ant-menu-item"))
+      .find((el) => (el.textContent ?? "").includes(label));
+    if (!hit) throw new Error("菜单里没有 " + label);
+    return hit as HTMLElement;
+  }
+
+  it("无页签时页签条也在：＋ 菜单两项（创建场景 / 关闭所有标签）；点「创建场景」开空白场景弹窗", async () => {
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    expect(screen.getByTestId("scene-tabs")).toBeTruthy();
+    expect(screen.getByTestId("scene-tab-add")).toBeTruthy();
+    openAddMenu();
+    const labels = Array.from(document.querySelectorAll(".tp-anchor-menu .ant-menu-item"))
+      .map((el) => (el.textContent ?? "").trim());
+    expect(labels).toEqual(["创建场景", "关闭所有标签"]);
+    fireEvent.click(menuItemByLabel("创建场景"));
+    await screen.findByTestId("scene-blank-modal");
+    expect(document.querySelector(".tp-anchor-menu")).toBeNull(); // 选完菜单收起
+  });
+
+  it("开着两个场景页签 → ＋「关闭所有标签」→ 两个页签/画布实例都没了、回列表，页签条仍在（无脏改动不问）", async () => {
+    mockRows([scene({ id: "s1", name: "登录流" }), scene({ id: "s2", name: "下单流" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2));
+    fireEvent.click(screen.getAllByTestId("scene-open-canvas")[0]);
+    await waitFor(() => expect(screen.getByTestId("scene-tab-s1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("scene-tab-list"));
+    fireEvent.click(screen.getAllByTestId("scene-open-canvas")[1]);
+    await waitFor(() => expect(screen.getByTestId("scene-tab-s2")).toBeTruthy());
+    openAddMenu();
+    fireEvent.click(menuItemByLabel("关闭所有标签"));
+    await waitFor(() => expect(screen.queryByTestId("scene-pane-s1")).toBeNull());
+    expect(screen.queryByTestId("scene-pane-s2")).toBeNull();
+    expect(screen.queryByTestId("editor-stub-s1")).toBeNull();
+    expect(screen.queryByTestId("editor-stub-s2")).toBeNull();
+    expect(screen.getByTestId("scene-tabs")).toBeTruthy();
+    expect(screen.getByTestId("scene-tab-list")).toBeTruthy();
+    expect(screen.getByTestId("scene-list-pane").style.display).toBe("");
+  });
+
+  it("READONLY（只 *:read）没有 ＋：MS 的 add 页签受 READ+CREATE 门控，无权限不画", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    expect(screen.getByTestId("scene-tabs")).toBeTruthy();
+    expect(screen.queryByTestId("scene-tab-add")).toBeNull();
   });
 });

@@ -1162,6 +1162,39 @@ function ScenesWorkbench() {
     dropTab(id);
   }
 
+  // D734：＋ 菜单「关闭全部标签页」——与 api.tsx closeAllTabs 同口径：有脏现场先问一句，
+  // 没有就直接全关并回列表。账本（tabStores）与 UI（tabs）要一起清，只清后者等于漏实例。
+  const closeAllInFlight = useRef(false);
+  function closeAllTabs(): void {
+    if (tabs.length === 0) return;
+    const doClose = (): void => {
+      tabStores.current.clear();
+      setTabs([]);
+      setActiveTab("list");
+    };
+    const dirty = Array.from(tabStores.current.values()).some((st) => selectDirty(st.getState()));
+    if (!dirty) { doClose(); return; }
+    if (closeAllInFlight.current) return;
+    closeAllInFlight.current = true;
+    Modal.confirm({
+      centered: true,
+      title: "关闭全部标签页？",
+      content: "其中还有未保存的修改，关闭后这些修改不会保存。",
+      okText: "关闭全部",
+      cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "scene-tabs-close-all-discard" } as never,
+      cancelButtonProps: { "data-testid": "scene-tabs-close-all-keep" } as never,
+      onOk: () => { closeAllInFlight.current = false; doClose(); },
+      onCancel: () => { closeAllInFlight.current = false; },
+    });
+  }
+
+  // D734：页签条末尾的 ＋ 下拉（对齐 MS ApiAutomation.vue 的 el-tab-pane name="add"）。
+  // 用自绘 AnchorMenu 而不是 antd Dropdown：本页「新建场景」菜单有 D290 的同一笔账
+  // （DPR 1.25 下 rc-trigger 会漂）。菜单两项＝ MS 的 ADD / CLOSE_ALL。
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+
   // D291：当前页的全选/半选状态（表头自绘复选框用；全选模式下恒为勾选）
   const pageAllChecked = rows.length > 0 && rows.every((r) => sel.includes(r.id));
   const pageSomeChecked = !pageAllChecked && rows.some((r) => sel.includes(r.id));
@@ -1403,38 +1436,58 @@ function ScenesWorkbench() {
         ) : treeNode}
       >
       <div className="tp-tree-right">
-      {/* D299 页签条：与 MS 同形——「场景列表」固定第一个且不可关，打开的场景各占一格。
-          切走只 display:none，画布实例/undo 栈不重建（所以切换是瞬时的、不丢滚动）。
-          D733：页签样式改用 .tp-api-tab 体系（与接口定义页同一把尺），原小 pill 退役；
+      {/* D299/D733/D734 页签条：与 MS ApiAutomation.vue 的 el-tabs 同形——「场景列表」固定第一个且
+          不可关，打开的场景各占一格，末尾是 ＋ 下拉（MS 里 name="add" 的那一格）。切走只
+          display:none，画布实例/undo 栈不重建（所以切换是瞬时的、不丢滚动）。
+          D734：页签条常驻——此前 tabs 为空时整条不渲染，首屏连 ＋ 都没有，只剩工具条那枚
+          「新建场景」，不是 MS 的形状。页签样式沿用 .tp-api-tab 体系（与接口定义页同一把尺），
           页签条住进右列顶部，不再整宽压在两栏上方。 */}
-      {tabs.length > 0 && (
-        <div className="tp-api-tabs" data-testid="scene-tabs">
-          <div className="tp-api-tabs__list" role="tablist" aria-label="场景标签页">
-            <button type="button" role="tab" aria-selected={activeTab === "list"}
-              data-testid="scene-tab-list"
-              className={"tp-api-tab" + (activeTab === "list" ? " tp-api-tab--active" : "")}
-              onClick={() => setActiveTab("list")}>场景列表</button>
-            {tabs.map((t) => (
-              <button key={t.id} type="button" role="tab" aria-selected={activeTab === t.id}
-                data-testid={"scene-tab-" + t.id} title={t.name}
-                className={"tp-api-tab" + (activeTab === t.id ? " tp-api-tab--active" : "")}
-                onClick={() => setActiveTab(t.id)}>
-                <span className="tp-api-tab__label">{t.name}</span>
-                <span data-testid={"scene-tab-close-" + t.id} role="button" aria-label={"关闭-" + t.name}
-                  className="tp-api-tab__close"
-                  onClick={(e) => { e.stopPropagation(); closeTab(t.id, t.name); }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.stopPropagation(); e.preventDefault(); closeTab(t.id, t.name);
-                    }
-                  }}>
-                  <CloseOutlined />
-                </span>
-              </button>
-            ))}
-          </div>
+      <div className="tp-api-tabs" data-testid="scene-tabs">
+        <div className="tp-api-tabs__list" role="tablist" aria-label="场景标签页">
+          <button type="button" role="tab" aria-selected={activeTab === "list"}
+            data-testid="scene-tab-list"
+            className={"tp-api-tab" + (activeTab === "list" ? " tp-api-tab--active" : "")}
+            onClick={() => setActiveTab("list")}>场景列表</button>
+          {tabs.map((t) => (
+            <button key={t.id} type="button" role="tab" aria-selected={activeTab === t.id}
+              data-testid={"scene-tab-" + t.id} title={t.name}
+              className={"tp-api-tab" + (activeTab === t.id ? " tp-api-tab--active" : "")}
+              onClick={() => setActiveTab(t.id)}>
+              <span className="tp-api-tab__label">{t.name}</span>
+              <span data-testid={"scene-tab-close-" + t.id} role="button" aria-label={"关闭-" + t.name}
+                className="tp-api-tab__close"
+                onClick={(e) => { e.stopPropagation(); closeTab(t.id, t.name); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.stopPropagation(); e.preventDefault(); closeTab(t.id, t.name);
+                  }
+                }}>
+                <CloseOutlined />
+              </span>
+            </button>
+          ))}
         </div>
-      )}
+        {/* MS 的 ＋ 那一格整格受 create 权限门（el-tab-pane name="add" v-if=…READ+CREATE）；
+            回收站里也不摆（那里读的是回收站，不接新建）。回收站/只读用户因此没有 ＋。 */}
+        {canCreate && !inRecycled && (
+          <>
+            <Button ref={addBtnRef} type="default" className="tp-api-tabs__add" icon={<PlusOutlined />}
+              data-testid="scene-tab-add" aria-label="新建标签页" aria-haspopup="menu"
+              aria-expanded={addMenuOpen} onClick={() => setAddMenuOpen((v) => !v)} />
+            <AnchorMenu open={addMenuOpen} anchor={addBtnRef.current}
+              onClose={() => setAddMenuOpen(false)} testId="scene-tab-add-menu">
+              <Menu mode="vertical" selectable={false} items={[
+                { key: "new", label: <span data-testid="scene-tab-menu-new">创建场景</span> },
+                { key: "close-all", label: <span data-testid="scene-tab-menu-close-all">关闭所有标签</span> },
+              ]} onClick={({ key }) => {
+                setAddMenuOpen(false);
+                if (key === "new") onNewMenuPick("blank");
+                if (key === "close-all") closeAllTabs();
+              }} />
+            </AnchorMenu>
+          </>
+        )}
+      </div>
       <div className="tp-fill-body tp-fill-side" data-testid="scene-list-pane"
         style={{ display: activeTab === "list" ? undefined : "none" }}>
         {/* 与左栏同构的一张面板卡：筛选条 / 表 / 页码三段都住进卡体，左右两栏因此共用
