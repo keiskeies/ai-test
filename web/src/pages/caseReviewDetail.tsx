@@ -1,4 +1,4 @@
-﻿// 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
+// 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
 // 状态/通过率只从后端读（读时聚合），页面不重算。
 // 1.6 流程化：开始评审 / 关注 / 评审人结果分布——分布与合计都出自 review_distribution
 // 一个端点（与列表同一份 _summary），页面自己不加总任何一个数。
@@ -528,7 +528,10 @@ function Detail({ id }: { id: string }) {
       <div className="tp-card tp-card--pad tp-card--gap">
         <Space align="center" size={12} wrap>
           <Typography.Title level={4} style={{ margin: 0 }} data-testid="review-detail-title">{review.name}</Typography.Title>
-          <Tag color={sm.color}>{sm.label}</Tag>
+          {/* D761：初始态 status=「未开始」与 stage=「未开始」同词，两枚并排看着像画重了
+              （实测截图头部连出两个「未开始」）。阶段签是 testid 锚点必须留；同词时把
+              从属的 status 签收掉只画一枚，两词不同（评审中/进行中、已归档）时两枚都画。 */}
+          {sm.label !== stageMeta.label && <Tag color={sm.color}>{sm.label}</Tag>}
           <Tag color={stageMeta.color} data-testid="review-detail-stage-tag">{stageMeta.label}</Tag>
           <Tag>{review.pass_rule === "multiple" ? "多人通过" : "单人通过"}</Tag>
           {review.tags?.map((t) => <Tag key={t} data-testid="review-detail-tag">{t}</Tag>)}
