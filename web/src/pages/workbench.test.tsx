@@ -760,6 +760,55 @@ describe("D238 我的关注 · 我创建的", () => {
   });
 });
 
+describe("D803 仪表盘与创建分布的桶名对齐 MS 八桶词表", () => {
+  // 后端 0137 的 dashboard.cards[].label / creation.types[].label 仍是老叫法（计划/缺陷/场景/压测用例）。
+  // 前端只换展示名，不动 key、不动读数、不回写后端；词表外的新 key 原样展示。
+  const STATS: WorkbenchStats = {
+    ...EMPTY_STATS,
+    dashboard: { cards: [
+      { key: "track_plan", label: "计划", bucket: "plan", perm: "testplan:plan:read", allowed: true, total: 2 },
+      { key: "track_issue", label: "缺陷", bucket: "defect", perm: "defect:defect:read", allowed: true, total: 1 },
+      { key: "api_automation", label: "场景", bucket: "scenario", perm: "scenario:read", allowed: true, total: 3 },
+      { key: "unknown_new", label: "新类型", bucket: "unknown", perm: "x:read", allowed: true, total: 4 },
+    ] },
+    creation: {
+      week_start: null, mine_total: 3, mine_week_total: 0, defect_status_counts: {},
+      types: [
+        { key: "defect", label: "缺陷", total: 1, mine: 1, mine_week: 0, unrecorded: 0 },
+        { key: "scenario", label: "场景", total: 1, mine: 1, mine_week: 1, unrecorded: 0 },
+        { key: "perf_case", label: "压测用例", total: 2, mine: 2, mine_week: 0, unrecorded: 0 },
+        { key: "brand_new", label: "新资产", total: 1, mine: 0, mine_week: 0, unrecorded: 1 },
+      ],
+    },
+  };
+
+  it("仪表盘卡用 MS 词表：测试计划/缺陷管理/接口自动化，词表外 key 回落后端 label", async () => {
+    mockFetch(STATS);
+    renderPage();
+    const dash = await screen.findByTestId("wb-dash");
+    const labels = Array.from(dash.querySelectorAll(".tp-stat-label")).map((n) => n.textContent);
+    expect(labels).toContain("测试计划");
+    expect(labels).toContain("缺陷管理");
+    expect(labels).toContain("接口自动化");
+    expect(labels).toContain("新类型");
+    // 老叫法不再作为完整标签出现（子串「计划」仍在「测试计划」里，只能整串比）
+    expect(labels).not.toContain("计划");
+    // 读数与下钻键不变：计数仍取后端 total
+    expect(screen.getByTestId("wb-dash-count-track_plan").textContent).toContain("2");
+  });
+
+  it("我创建的分布同样用 MS 词表，未记创建人标签跟着改，新 key 原样展示", async () => {
+    mockFetch(STATS);
+    renderPage();
+    const box = await screen.findByTestId("wb-creation-types");
+    const labels = Array.from(box.querySelectorAll(".tp-stat-label")).map((n) => n.textContent);
+    expect(labels).toContain("缺陷管理");
+    expect(labels).toContain("接口自动化");
+    expect(labels).toContain("性能测试");
+    expect(labels).toContain("新资产");
+    expect(screen.getByTestId("wb-creation-unrecorded").textContent).toContain("新资产：未记创建人 1 条");
+  });
+});
 describe("D272 卡片设置（本机视图偏好：显隐 + 顺序）", () => {
   it("默认五张卡全显示；取消勾选「快捷入口」后该卡隐藏并落 localStorage", async () => {
     mockFetch(FULL_STATS);

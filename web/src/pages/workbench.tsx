@@ -182,6 +182,19 @@ function dashDrillHref(bucket: string): string {
   return "/workbench/todo";
 }
 
+// D803：0137 两块新区的桶名统一到 MS 八桶词表（与待办/关注/创建页同一套叫法）。
+// 后端 dashboard.cards[].label 与 creation.types[].label 还是 0137 的老叫法
+// （计划 / 缺陷 / 场景 / 压测用例）——这里只改展示层，不回写后端、不重算口径；
+// 词表外的 key 一律回落后端原 label，不吞掉后端新加的类别。
+const WB_DASH_LABEL: Record<string, string> = {
+  case: "功能用例", plan: "测试计划", review: "用例评审", defect: "缺陷管理",
+  api_def: "接口定义", api_case: "接口用例", scenario: "接口自动化", perf_case: "性能测试",
+};
+const WB_CREATION_LABEL: Record<string, string> = {
+  functional_case: "功能用例", defect: "缺陷管理", scenario: "接口自动化",
+  perf_case: "性能测试", api_definition: "接口定义", api_case: "接口用例", ui_case: "UI 用例",
+};
+
 /** 通过率展示：null（无有效分母）→「-」，绝不画 0%。 */
 export function fmtRate(rate: number | null | undefined): string {
   if (rate === null || rate === undefined || Number.isNaN(rate)) return NO_DATA;
@@ -485,7 +498,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
                   data-allowed={allowed ? "true" : "false"}
                   style={{ cursor: allowed ? "pointer" : "not-allowed", opacity: allowed ? 1 : 0.5 }}
                   onClick={() => { if (allowed) nav(dashDrillHref(c.bucket)); }}>
-                  <StatBlock label={c.label} size="sm" testId={"wb-dash-count-" + c.key}
+                  <StatBlock label={WB_DASH_LABEL[c.bucket] ?? c.label} size="sm" testId={"wb-dash-count-" + c.key}
                     value={allowed ? c.total : NO_DATA}
                     hint={allowed ? "查看待办" : "无查看权限"} />
                 </div>
@@ -510,7 +523,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
             </Space>
             <div className="tp-statstrip" data-testid="wb-creation-types">
               {st.creation.types.map((t) => (
-                <StatBlock key={t.key} label={t.label} size="sm" testId={"wb-creation-type-" + t.key}
+                <StatBlock key={t.key} label={WB_CREATION_LABEL[t.key] ?? t.label} size="sm" testId={"wb-creation-type-" + t.key}
                   value={t.mine}
                   hint={`项目共 ${t.total} · 本周 +${t.mine_week}`
                     + (t.unrecorded > 0 ? ` · 未记创建人 ${t.unrecorded}` : "")} />
@@ -520,7 +533,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
               <div data-testid="wb-creation-unrecorded">
                 {st.creation.types.filter((t) => t.unrecorded > 0).map((t) => (
                   <Tag key={t.key} data-testid={"wb-creation-unrecorded-" + t.key}>
-                    {t.label}：未记创建人 {t.unrecorded} 条
+                    {WB_CREATION_LABEL[t.key] ?? t.label}：未记创建人 {t.unrecorded} 条
                   </Tag>
                 ))}
               </div>
