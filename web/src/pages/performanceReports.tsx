@@ -28,6 +28,9 @@ import { fmtTime } from "../shared/timefmt";
 import { NO_DATA } from "../shared/numfmt";
 import ModalShell from "../ui/ModalShell";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+// D735：MS 性能报告列表卡底带「共 N 条 | 条/页 | 前往 N 页」页码条。总数为 null 时 ListPager 自己
+// 不渲染（假「共 0 条」禁令）；本页一次把服务端游标翻完，分页在已取回的全量上切片。
+import { ListPager } from "../shared/listPagination";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey } from "../ui/reportColumns";
@@ -330,6 +333,10 @@ function ReportsWorkbench() {
   const [version, setVersion] = useState(sp.get("version_id") ?? "");
   // D593 改名弹窗：{run, value} | null。value 是输入框当前值。
   const [renaming, setRenaming] = useState<{ run: PerfRun; value: string } | null>(null);
+  // D735：MS 报告列表卡底页码条（共 N 条 / 10条每页 / 前往 N 页）。数据是一次游标翻完全量，
+  // 所以切片只影响「这一屏看哪一页」，不改变筛选/导出/选择的语义（selection 仍按全量 id 管）。
+  const [current, setCurrent] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // 列偏好与窄屏判定：必须挂在 !canRead 提前 return 之前（hooks 次序不能分支）。
   const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);
@@ -403,6 +410,18 @@ function ReportsWorkbench() {
   // filtered 这个名字留着不动：下游二十来处（CSV 导出、表头全选、空态、visibleCount）
   // 都引它，改名会牵一整片，而它现在恒等于 rows。
   const filtered = rows;
+  const pageRows = useMemo(
+    () => filtered.slice((current - 1) * pageSize, current * pageSize),
+    [filtered, current, pageSize],
+  );
+  // 筛选/排序/用例范围变了回到第 1 页：不然换了条件还停在旧页，读到的是「筛空了」的错觉。
+  useEffect(() => { setCurrent(1); }, [query, sort, caseScope]);
+  // 删除/筛选后当前页可能越界：夹回最后一页（空页不是「当前筛选下没有报告」）。
+  useEffect(() => {
+    if (total == null) return;
+    const maxPage = Math.max(1, Math.ceil(total / pageSize));
+    if (current > maxPage) setCurrent(maxPage);
+  }, [total, pageSize, current]);
   // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
   const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until || caseScope || version);
   // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
@@ -688,7 +707,14 @@ function ReportsWorkbench() {
               不够两份就置灰，原因写在项名里（原来挂在 Tooltip 上，菜单里没有悬停语义）。 */}
         </>
       )}>
-        <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={filtered} columns={shownCols}
+        <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={pageRows} columns={shownCols}
+          cardFooter={total === null ? undefined : (
+            <div className="tp-cardfoot--center">
+              <ListPager current={current} pageSize={pageSize} total={total}
+                onPage={setCurrent}
+                onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
+            </div>
+          )}
           // D604：表头排序统一在这一处收（不是每列各挂一个 onClick）。换轴即重拉：
           // 游标是按上一轴编码的，旧游标不能喂给新轴（后端会挡 400 bad_cursor）。
           onChange={(_pag, _filters, sorter) => {
