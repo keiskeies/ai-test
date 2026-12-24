@@ -128,6 +128,28 @@ describe("接口测试报告页 · D-6 权限门三腿", () => {
     expect(screen.queryByTestId("api-reports-no-gate")).toBeNull();
   });
 
+  it("D758：「场景 / 用例」切换在列表工具栏左上角（lead），点「场景」把请求换成 scenario", async () => {
+    seed(PROJECT.my_perms);
+    renderPage();
+    await waitFor(() => expect(reportGets().length).toBeGreaterThan(0));
+    const toggle = await screen.findByTestId("api-reports-subject-toggle");
+    // 位置：不是页首独立一条，而是 ListToolbar 的 lead（.tp-filterbar-main 最前）。
+    expect(toggle.closest(".tp-filterbar-main")).toBeTruthy();
+    expect(toggle.closest("[data-testid=list-toolbar]")).toBeTruthy();
+    // 形状：站内 .tp-view-seg 连体分段（两枚 role=tab 的 button），不是 antd Segmented。
+    expect(toggle.getAttribute("role")).toBe("tablist");
+    expect(toggle.classList.contains("tp-view-seg")).toBe(true);
+    const tabs = toggle.querySelectorAll('button[role="tab"]');
+    expect(tabs.length).toBe(2);
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    // 默认仍是用例（首请求 api_case）。
+    expect(reportGets()[0]).toContain("subject_type=api_case");
+    const before = reportGets().length;
+    fireEvent.click(screen.getByText("场景"));
+    await waitFor(() => expect(reportGets().length).toBeGreaterThan(before));
+    expect(reportGets()[reportGets().length - 1]).toContain("subject_type=scenario");
+  });
+
   it("/reports 500：画 reports-failed + 刷新把手，不许冒充 locked", async () => {
     seed(PROJECT.my_perms);
     reportsStatus = 500;

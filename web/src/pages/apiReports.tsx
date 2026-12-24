@@ -11,12 +11,14 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { Segmented } from "antd";
 import { useState } from "react";
 import { ReportsWorkbench } from "./reports";
 
-// D722：对齐 MeterSphere 2.10 接口测试→测试报告：顶端「场景 / 用例」两段切换，
+// D722：对齐 MeterSphere 2.10 接口测试→测试报告：「场景 / 用例」两段切换，
 // 默认「用例」（既有行为，apiReports.test.tsx:126 钉着首请求 subject_type=api_case）。
+// D758：切换按线上搬到**表格左上角**（ListToolbar 的 lead 槽，排在搜索框之前），
+// 不再是页首独立一条。控件复用站内 .tp-view-seg 连体分段（styles.css:1711-1742）：
+// 外框与选中底都是 --tp-primary-600 紫、白字、32px 高 —— 与 MS 的 Element 按钮组同尺。
 // 切换只改传给工作台的 presetSubject，不另拉数据、不换路由：工作台的 useEffect 会把
 // subjectType 跟进并回第 1 页（reports.tsx:340-344）。
 type ApiReportSubject = "api_case" | "scenario";
@@ -36,24 +38,30 @@ function GatedApiReports() {
     );
   }
   return (
-    <>
-      <div data-testid="api-reports-subject-toggle" style={{ paddingBottom: "var(--tp-gap-sm)" }}>
-        <Segmented value={subject} onChange={(v) => setSubject(v as ApiReportSubject)}
-          options={[{ label: "场景", value: "scenario" }, { label: "用例", value: "api_case" }]} />
+    /* D758：切换塞进 ListToolbar 的 lead 槽（表格左上角、搜索框之前），页首不再独占一行。
+       用站内既有 .tp-view-seg 连体分段（同接口三视图 / 功能用例的 ViewSeg）：选中格底是
+       --tp-primary-600 紫、白字，外框同色，32px 高 —— 与 MS 线上 Element 按钮组同外观。
+       自带 margin-bottom 是给直挂右列时留的，进了工具栏要把这一项外距收掉（inline）。 */
+    <ReportsWorkbench presetSubject={subject} defaultDays={0} toolbarLead={(
+      <div role="tablist" aria-label="报告对象类型" data-testid="api-reports-subject-toggle"
+        className="tp-view-seg" style={{ marginBottom: 0 }}>
+        {([["scenario", "场景"], ["api_case", "用例"]] as const).map(([value, label]) => (
+          <button key={value} type="button" role="tab" aria-selected={subject === value}
+            className={"tp-view-seg__btn" + (subject === value ? " tp-view-seg__btn--active" : "")}
+            onClick={() => setSubject(value)}>{label}</button>
+        ))}
       </div>
-      {/* D756：接口报告默认「不限时间」。MeterSphere 2.10 的接口自动化报告列表不带时间预筛，
-          本地原先固定近 7 天，演示库 5 条 api_case + 15 条 scenario 落在窗口外就被筛空；
-          报告中心 /reports 本体不传 defaultDays，仍是近 7 天。 */}
-      <ReportsWorkbench presetSubject={subject} defaultDays={0} />
-    </>
+    )} />
   );
 }
 
 export default function ApiReportsPage() {
   return (
     <div data-testid="page-api-reports" className="tp-fill-stack">
-      <PageHead title="接口测试报告"
-        desc="接口定义与接口用例执行的报告归档；调试运行默认不入榜，在「高级搜索」里可打开「含调试」。" />
+      {/* D758：线上 MS 的接口报告页头只有一行顶栏（面包屑/页签），没有 h1 大标题 + 描述。
+          本仓的 PageHead 无 extra 时本就不占高（只登记 pageMeta → document.title / 顶栏页签标题），
+          这里去掉 desc 一并停止往 pageMeta 写那句说明；title 保留，页签与文档标题还靠它。 */}
+      <PageHead title="接口测试报告" />
       <ProjectGate>
         <GatedApiReports />
       </ProjectGate>

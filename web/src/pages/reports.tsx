@@ -294,11 +294,14 @@ interface Filters {
 /** prop: 模块内报告入口（API 报告 / ADB 报告 / UI 报告薄壳页）锁定了 subject_type，
  *  不用 URL query 再筛一次。不传 prop 时回落到 /reports?subject_type=xxx 深链（作为备用）。
  *  prop 优先：同一个 /reports pane 里 query 变了不会覆盖 prop 锁定的类型。 */
-export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7 }: {
+export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, toolbarLead }: {
   presetSubject?: string;
   /** D756：模块内报告入口默认「不限时间」——MeterSphere 的报告列表不按时间预筛。
    *  报告中心本体不传，保持近 7 天默认（reports.filters.test.tsx 钉着）。 */
   defaultDays?: number;
+  /** D758：调用方自带的「场景 / 用例」分段，插在 ListToolbar 最前（MeterSphere 的表格
+   *  左上角控件位）。只在传了的薄壳页出现，报告中心 /reports 不传 —— 那一页没有这组切换。 */
+  toolbarLead?: React.ReactNode;
 } = {}) {
   const { project, user } = useAuth();
   const pid = project!.id;
@@ -644,6 +647,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7 }:
         projectId={pid} viewType="report"
         filter={advFilter} onFilterChange={patchAdv}
         quickSearch
+        lead={toolbarLead}
         valueOptions={filterValueOptions}
         allColumns={REPORT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={can(perms, "search:view:create")}
