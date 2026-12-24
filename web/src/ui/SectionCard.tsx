@@ -7,7 +7,7 @@
 // 在这一层最明显：卡标题顶多 16px，且与正文间距随手给。
 //
 // 规矩（与《组件化与局部滚动规范》§3.1 一致）：
-//   · 壳管布局：header 48 / 分隔线 / body 内边距 20（compact 12）；
+//   · 壳管布局：header 48 / 分隔线 / body 内边距 16（compact 12）；
 //   · 页面只管 slot：title / desc / actions / children，不写 padding、不写 margin；
 //   · 不暴露 style 逃逸口（C5）：要间距用 className 上的布局类，要密度用 density。
 //   · title 为空时不画 header，也不留 48px —— 纯容器场景（如包一层附件区）不凭空多一条头。
@@ -20,7 +20,7 @@ export interface SectionCardProps {
   desc?: ReactNode;
   /** 右上角动作：最多 2 个，主按钮仍受「一屏一个 primary」约束。 */
   actions?: ReactNode;
-  /** default = body 20px 内边距；compact = 12px（用于嵌套在抽屉/侧栏里的卡）。 */
+  /** default = body 16px 内边距；compact = 12px（用于嵌套在抽屉/侧栏里的卡）。 */
   density?: "default" | "compact";
   /** body 零内边距：内嵌表格 / 树 / 列表这类自带内边距的内容用。 */
   flush?: boolean;

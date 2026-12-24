@@ -2251,7 +2251,7 @@ body {
 }
 .tp-section-head {
   display: flex; align-items: flex-start; gap: 12px;
-  padding: 12px 20px; min-height: 48px;
+  padding: 12px var(--tp-gap-md); min-height: 48px;
   border-bottom: 1px solid var(--tp-split);
 }
 .tp-section-titlewrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
@@ -2264,7 +2264,7 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tp-section-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-.tp-section-body { padding: 20px; min-width: 0; }
+.tp-section-body { padding: var(--tp-gap-md); min-width: 0; }
 .tp-section--compact .tp-section-head { padding: 10px 12px; min-height: 40px; }
 .tp-section--compact .tp-section-body { padding: 12px; }
 .tp-section--flush .tp-section-body { padding: 0; }

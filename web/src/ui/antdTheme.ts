@@ -248,7 +248,7 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       boxShadowSecondary: t.shadow.s3,
       // 控件圆角走 lg(6)。此前这里是 md(5)，而下面那行注释写的是「控件 6」——文档与
       // 实装差 1px，差值小到没人报，但按钮 5、卡片 8、浮层 10 三档并存时，同一屏里
-      // 圆角的节奏是乱的（W6 收口：控件 6 / 卡片 8 / 浮层 10，正好三档）。
+      // 圆角的节奏是乱的（W6 收口：控件 6 / 卡片 10 / 浮层 12，正好三档）。
       borderRadius: t.radius.lg,
       borderRadiusLG: t.radius.lg,
       borderRadiusSM: t.radius.sm,
@@ -259,7 +259,7 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       lineHeight: 1.5,
       controlHeight: metrics.controlH,
       wireframe: false,
-      // 圆角体系与蓝图 §11.6.6 一致：控件 6 / 卡片 8 / 浮层 10（10 由 Popover 组件 token 给）
+      // 圆角体系与蓝图 §11.6.6 一致：控件 6 / 卡片 10 / 浮层 12（卡片由 Card.borderRadiusLG 给）
     },
     components: {
       Layout: {
@@ -284,7 +284,10 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       Card: {
         // 圆角对齐 .tp-card（radius-xl = 10）：卡片 10 / 控件 6 / 浮层 12 三档。
         borderRadiusLG: t.radius.xl,
-        paddingLG: 20,
+        // 内边距基线：默认卡 body/head 用 gap-md 16，与 SectionCard 默认一致；antd 的
+        // 小号卡（size="small"）仍走组件自带的 bodyPaddingSM/headerPaddingSM 12 档，不在这里改。
+        // 此前是 antd 默认 20，和 SectionCard 的 20 一起成了三档 12/16/20 里的孤立最高档。
+        paddingLG: t.gap.md,
         headerFontSize: t.fontSize.lg,
         headerHeight: 48,
         // 卡头带：antd 的卡头默认是「透明底 + 一条 1.04 的线」，标题等于浮在卡体上；
