@@ -244,12 +244,14 @@ export default function WorkbenchTodoPage() {
   // 这个空态有意不挂把手（D417 棘轮账上的一条，理由写在这）：待办由**别人**指派，
   // 「没有待你的活」不是本页能解决的问题——造一个「去计划里指派自己」的钮是把管理动作
   // 塞进个人待办页。desc 只解释口径、不写「打开 X 点 Y」那种指路话，所以 A′ 不咬。
+  // D805：统计卡与空态标题的桶名统一到 MS 八桶词表（与 D710 的页签同一套叫法）。
+  // 只改展示名，桶的 key、计数与深链不变；exec/review 是页内子视图，不在八桶里。
   const bucketLabel: Record<Tab, string> = {
     exec: "待你执行的用例", review: "待你评审的评审单",
-    case: "待你处理的功能用例", plan: "待你处理的计划",
-    defect: "待你处理的缺陷", api_def: "待你处理的接口",
-    api_case: "待你处理的接口用例", scenario: "待你处理的场景",
-    perf_case: "待你处理的压测用例",
+    case: "待你处理的功能用例", plan: "待你处理的测试计划",
+    defect: "待你处理的缺陷管理", api_def: "待你处理的接口定义",
+    api_case: "待你处理的接口用例", scenario: "待你处理的接口自动化",
+    perf_case: "待你处理的性能测试",
   };
   const bucketDesc: Record<Tab, string> = {
     exec: "计划里把功能用例指派给你、且还没人记录结论时，会出现在这里。",
@@ -357,13 +359,13 @@ export default function WorkbenchTodoPage() {
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("exec", "待我执行", "todos-total-exec", "计划内指派给我、尚无结论的功能用例")} />
               <StatBlock {...statProps("review", "待我评审", "todos-total-review", "我是评审人、名下有未出结论的用例")} />
-              <StatBlock {...statProps("case", "待处理用例", "todos-total-case", "我创建且未完结的功能用例")} />
-              <StatBlock {...statProps("plan", "待处理计划", "todos-total-plan", "我是负责人且未归档")} />
-              <StatBlock {...statProps("defect", "待处理缺陷", "todos-total-defect", "我提的且未关闭")} />
-              <StatBlock {...statProps("api_def", "待处理接口", "todos-total-api-def", "我负责且草稿态")} />
+              <StatBlock {...statProps("case", "待处理功能用例", "todos-total-case", "我创建且未完结的功能用例")} />
+              <StatBlock {...statProps("plan", "待处理测试计划", "todos-total-plan", "我是负责人且未归档")} />
+              <StatBlock {...statProps("defect", "待处理缺陷管理", "todos-total-defect", "我提的且未关闭")} />
+              <StatBlock {...statProps("api_def", "待处理接口定义", "todos-total-api-def", "我负责且草稿态")} />
               <StatBlock {...statProps("api_case", "待处理接口用例", "todos-total-api-case", "我负责且未回收")} />
-              <StatBlock {...statProps("scenario", "待处理场景", "todos-total-scenario", "我负责且未回收")} />
-              <StatBlock {...statProps("perf_case", "待处理压测用例", "todos-total-perf-case", "我创建且状态正常的压测用例")} />
+              <StatBlock {...statProps("scenario", "待处理接口自动化", "todos-total-scenario", "我负责且未回收")} />
+              <StatBlock {...statProps("perf_case", "待处理性能测试", "todos-total-perf-case", "我创建且状态正常的压测用例")} />
             </div>
             <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as TopTab)}
               style={{ padding: "0 16px" }}

@@ -93,6 +93,17 @@ describe("我的待办整页（D614 八桶 → D710 八桶）", () => {
     expect(screen.queryByRole("tab", { name: /^待我执行/ })).toBeNull();
   });
 
+  it("D805 八桶统计卡用 MS 词表名（与页签同一套叫法）", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("todos-total-exec");
+    expect(screen.getByTestId("todos-total-case").textContent).toContain("待处理功能用例");
+    expect(screen.getByTestId("todos-total-plan").textContent).toContain("待处理测试计划");
+    expect(screen.getByTestId("todos-total-defect").textContent).toContain("待处理缺陷管理");
+    expect(screen.getByTestId("todos-total-api-def").textContent).toContain("待处理接口定义");
+    expect(screen.getByTestId("todos-total-scenario").textContent).toContain("待处理接口自动化");
+    expect(screen.getByTestId("todos-total-perf-case").textContent).toContain("待处理性能测试");
+  });
   it("D710 功能用例默认子视图是「待我执行」；点「待我处理」画用例行", async () => {
     mockBackend();
     renderPage();
