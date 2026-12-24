@@ -1142,10 +1142,18 @@ function CasesList() {
     } },
   ];
   // 窄档先收列、再套用户偏好（顺序反了会让窄屏收掉的列被偏好逻辑请回来）。
-  // 收的是 owner/upd/step/tags/schedule —— 与 UI_CASE_COL_CHOICES 里 defaultHidden 集逐字同一套优先级。
+  // 基准五列 owner/upd/step/tags/schedule 与 UI_CASE_COL_CHOICES 的 defaultHidden 集同一套；
+  // D788：窄屏（≤1439）**额外**收两列，这是产品契约 NARROW_PAIRS 新口径允许的（窄屏 ⊇ 桌面
+  // defaultHidden，只可多收不可漏收）。宽度依据（真浏览器 1440 实测列宽）：
+  //   · 环境 110 —— 筛选/详情仍可看，首屏密度让位；
+  //   · 所属套件 130 —— 套件筛选与批量编组仍在，列表里不再占首屏。
+  // 桌面 8 列合计 934。1280 侧栏展开时容器仅 782（溢 152），显示默认折叠侧栏时 888（溢 46）；
+  // 1152 展开 822 / 折叠 928。只收 130 或只收 110 都盖不住 782 的最窄一档，
+  // 两列一起收 −240 ⇒ 694，宽档 1440（1048）不受影响、三档都零溢出。
   const uiCaseShownCols = narrowCols
     ? uiCaseAllCols.filter((c) => c.key !== "owner" && c.key !== "upd"
-      && c.key !== "step" && c.key !== "tags" && c.key !== "schedule")
+      && c.key !== "step" && c.key !== "tags" && c.key !== "schedule"
+      && c.key !== "env" && c.key !== "suite")
     : uiCaseAllCols;
   const uiCaseColumns = applyColumnPrefs(uiCaseShownCols, colPref);
   // 表宽 = 可见定宽列 + 勾选列 88 + 名称地板 180（尺子是 shared/listFilters.columnsScrollX，

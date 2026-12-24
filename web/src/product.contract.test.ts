@@ -1,4 +1,4 @@
-﻿// 产品化改版契约（2026-12-03）：把「列治理 + 行操作合并 + 品牌细节」钉成会红的门。
+// 产品化改版契约（2026-12-03）：把「列治理 + 行操作合并 + 品牌细节」钉成会红的门。
 //
 // jsdom 不排表，所以这里从源码断言（同 api.columns.contract.test.ts 的路子）：
 // 读不到文件就抛错，不 skip。
@@ -87,15 +87,35 @@ describe("列表列治理：P2 字段默认收起（首屏 ≤8 列）", () => {
     if (keys.length === 0) throw new Error("narrowCols 之后没抠到 c.key !== ——抠法脱钩，不许假绿");
     return keys;
   }
+  // D788 / 2026-12-25：口径放宽（业主批准）。旧口径是「窄屏收的列 == 桌面 defaultHidden 集」，
+  // 只对 adbCases / performanceCases 仍成立。uiCases 桌面默认列集 8 列按 MS 首屏对齐、不再收缩；
+  // 但真浏览器实测 1280 容器（侧栏展开）仅 782、1152 仅 822，桌面 8 列定宽合计 934（折叠侧栏
+  // 888/928）——只靠桌面 defaultHidden 五列（本就已收起、不贡献宽度）装不下，窄屏必须**额外**
+  // 收 env(110)+suite(130)=240。所以 uiCases 改为「窄屏收 ⊇ 桌面 defaultHidden」：只许窄屏多收，
+  // 漏收任何一列仍会红（旧门的主要失败面保留）。其余两站不动，仍要求集合相等。
+  const NARROW_SUPERSET = new Set(["pages/uiCases.tsx"]);
   for (const [file, marker] of NARROW_PAIRS) {
-    it(`${file}：窄屏收的列 == 清单的 defaultHidden 集（两套不许各收各的）`, () => {
+    const superset = NARROW_SUPERSET.has(file);
+    it(`${file}：窄屏收的列 ${superset ? "⊇" : "=="} 清单的 defaultHidden 集（两套不许各收各的）`, () => {
       const src = read(file);
       const desktop = choicesHidden(src, marker).slice().sort();
       expect(desktop.length, `${marker} 抠出来是空的——正则失效`).toBeGreaterThan(0);
       // 比的是**集合**，不是书写顺序：清单按表上顺序写、filter 按顺手顺序写，
       // 顺序不同不是口径分裂（真·列顺序另有 ListToolbar 的 order 偏好管，不归这条）。
-      expect(narrowDropped(src).slice().sort(),
-        `${file} 窄屏收的列与桌面 defaultHidden 不一致（简报第 3 项点名禁止的形状）`).toEqual(desktop);
+      const dropped = narrowDropped(src).slice().sort();
+      if (superset) {
+        // ⊇：桌面 defaultHidden 的每一列都必须被窄屏收掉（漏收 = 红）。
+        for (const key of desktop) {
+          expect(dropped, `${file} 窄屏漏收桌面 defaultHidden 列 ${key}（窄屏只能多收，不能漏收）`).toContain(key);
+        }
+        // 额外收的 key 必须真是本页的列 key（拼错 key 的「假收列」要能红）：
+        // 取列对象区（清单之后）里出现过的 key: "…"。
+        const colKeys = new Set([...src.slice(src.indexOf(`const ${marker}`)).matchAll(/key:\s*"([\w-]+)"/g)].map((m) => m[1]));
+        for (const key of dropped) expect(colKeys.has(key), `${file} 窄屏收的列 ${key} 不是本页的列 key（拼错？）`).toBe(true);
+      } else {
+        expect(dropped,
+          `${file} 窄屏收的列与桌面 defaultHidden 不一致（简报第 3 项点名禁止的形状）`).toEqual(desktop);
+      }
     });
   }
 });
