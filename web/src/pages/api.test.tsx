@@ -160,8 +160,9 @@ beforeEach(() => {
   // jsdom 没有 createObjectURL：桩掉并记录 Blob（下载触达的证明点）
   (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
   URL.revokeObjectURL = vi.fn();
-  // 默认视图只给 5 数据列（api.tsx 的 API_DEFAULT_HIDDEN），这里点名的路径/描述/标签/用例执行结果/取消/
-  // 用例通过率/创建更新时间/版本/模块/ID 都在被藏的那 12 列里。本文件绝大多数用例问的是「某一列画什么」，
+  // 默认视图只给 MS 首屏前五列（ID/接口名称/请求类型/责任人/路径，api.tsx 的 API_DEFAULT_HIDDEN），
+  // 这里点名的描述/标签/用例执行结果/取消/用例通过率/创建更新时间/版本/模块/接口状态/最近结果
+  // 都在被藏的那 12 列里。本文件绝大多数用例问的是「某一列画什么」，
   // 不是「默认给哪几列」，所以统一放开全列——否则每处都得先点一遍齿轮。
   // 默认列集由下面 D47-a 的「默认视图」一节与 api.columns.contract.test.ts 单独钉。
   localStorage.setItem("tp.listCols.api", JSON.stringify({ hidden: [] }));
@@ -1534,7 +1535,7 @@ describe("接口列表「负责人 / 更新时间」两列（D79，蓝图 :1376�
     }) as unknown as typeof fetch;
   }
 
-  it("表头两列都在，且排在「接口状态」之后、「最近结果」之前", async () => {
+  it("表头两列都在，且按 MS 列序：责任人紧跟请求类型、路径随后，更新时间在状态之前", async () => {
     mockRows([def()]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
@@ -1543,8 +1544,11 @@ describe("接口列表「负责人 / 更新时间」两列（D79，蓝图 :1376�
     const iUpd = heads.indexOf("更新时间");
     expect(iOwner).toBeGreaterThan(-1);
     expect(iUpd).toBeGreaterThan(-1);
-    expect(heads.indexOf("接口状态")).toBeLessThan(iOwner);
-    expect(iUpd).toBeLessThan(heads.indexOf("最近结果"));
+    // MS 首屏列序：请求类型 → 责任人 → 路径 → … → 更新时间 → … → 接口状态
+    expect(heads.indexOf("请求类型")).toBeLessThan(iOwner);
+    expect(iOwner).toBeLessThan(heads.indexOf("路径"));
+    expect(iUpd).toBeGreaterThan(heads.indexOf("路径"));
+    expect(iUpd).toBeLessThan(heads.indexOf("接口状态"));
   });
 
   it("有负责人 → 画后端回填的名字；owner_id 为 null → 画「—」", async () => {
@@ -2926,27 +2930,28 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     }));
   });
 
-  // 默认视图的列集：7 格 th（5 数据列 + 勾选列 + 操作列）876px 装进 1440 档容器实测 884、
-  // 1680 档 1124（账在 api.columns.contract.test.ts）。≤8 是 D426 立下的硬尺（AGENTS.md §6）——
-  // D707 三档真浏览器实测后：路径与版本这组换轴列都进默认收起集（列设置可勾回），选择列宽按
-  // SELECT_COL_WIDTH_SCOPE=88 记账。
+  // 默认视图的列集（D740 换轴到 MS 首屏前五列）：7 格 th = 选择列 + ID + 接口名称 + 请求类型 +
+  // 责任人 + 路径 + 操作；1440 档账 900 对容器实测 942，1680 档 1124（账在 api.columns.contract.test.ts）。
+  // ≤8 是 D426 立下的硬尺（AGENTS.md §6）；1280 档 owner/path 由 narrowCols 条件列收掉，
+  // 账剩 684 装进实测 782。选择列宽按 SELECT_COL_WIDTH_SCOPE=88 记账。
   // 这条同时把「藏 ≠ 删」钉死：被藏的 12 列全在列设置里，勾一下就回来了。
-  it("默认视图：藏 12 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
+  it("默认视图：MS 首屏五列在屏内、藏 12 列都还在列设置里勾得回来", async () => {
     localStorage.removeItem("tp.listCols.api");   // 演「从没设过」
     mockPage([def({ description: "查询订单详情" })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
+    expect(thead()).toContain("ID");
     expect(thead()).toContain("接口名称");
     expect(thead()).toContain("请求类型");
-    expect(thead()).toContain("接口状态");
     expect(thead()).toContain("责任人");
-    expect(thead()).toContain("最近结果");
-    expect(thead()).not.toContain("路径");
+    expect(thead()).toContain("路径");
+    expect(thead()).not.toContain("接口状态");
+    expect(thead()).not.toContain("最近结果");
     // 操作列 title 是空串（表头不写字），只能按「头条 = 选择列 + 5 数据列 + 操作 = 7 格」认；
     // 「装得下、不用横滚」这半句 jsdom 量不了，由 api.columns.contract.test.ts 的表宽账钉。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(7);
     expect(screen.getByTestId("api-detail")).toBeTruthy();
-    for (const gone of ["路径", "模块", "标签", "描述", "用例数", "用例执行结果", "取消", "用例通过率", "创建时间", "更新时间", "版本"]) {
+    for (const gone of ["接口状态", "最近结果", "模块", "标签", "描述", "用例数", "用例执行结果", "取消", "用例通过率", "创建时间", "更新时间", "版本"]) {
       expect(thead(), `默认视图不该有「${gone}」：全开是 2202，1124 下横滚 1078 才够得着操作`)
         .not.toContain(gone);
     }
@@ -2959,7 +2964,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     // 面板列的是 API_COL_CHOICES 那 17 个可藏列（2026-12-11 补上 MS 的「ID」、
-    // 2026-12-19 补上 MS 的「版本」与「路径」；两者 D707 起都在默认收起集、可勾回）。操作列不进来——
+    // 2026-12-19 补上 MS 的「版本」与「路径」；D740 起 ID/路径 在默认首屏，版本仍在收起集）。操作列不进来——
     // 它带着恢复/彻底删除的入口，被勾掉等于把回收站的出口藏起来。
     expect(boxes).toHaveLength(17);
     expect(within(panel).queryByText("操作")).toBeNull();
@@ -2969,7 +2974,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
     // 勾选态 = 屏上真画的那几列：藏起来的 12 个框必须是未勾
     expect(labels.filter((_, i) => boxes[i].checked))
-      .toEqual(["接口名称", "请求类型", "接口状态", "责任人", "最近结果"]);
+      .toEqual(["ID", "接口名称", "请求类型", "责任人", "路径"]);
 
     // 勾回来：描述立刻出现在表头（藏 ≠ 删）
     fireEvent.click(byLabel("描述"));
@@ -2979,7 +2984,8 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     fireEvent.click(byLabel("请求类型"));
     await waitFor(() => expect(thead()).not.toContain("请求类型"));
     expect(screen.queryByTestId("api-method")).toBeNull();
-    expect(thead()).toContain("接口状态");
+    expect(thead()).toContain("责任人");
+    expect(thead()).toContain("路径");
     // 偏好落工具条这一套的键（useColumnPrefs 写盘）；键在即「设置被记住」接上了
     const saved = JSON.parse(localStorage.getItem("tp.listCols.api") ?? "{}") as { hidden?: string[] };
     expect(saved.hidden).toContain("method");
@@ -2987,26 +2993,26 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(saved.hidden).not.toContain("desc");
   });
 
-  it("MS 对齐：ID 列默认藏，列设置勾出来后画前 8 位、Tooltip 带完整值", async () => {
+  it("MS 对齐：ID 列默认可见，画前 8 位；列设置勾掉后消失、可再勾回", async () => {
     localStorage.removeItem("tp.listCols.api");
     mockPage([def()]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
-    // 默认视图不画 ID（默认列集已经压到 1124 的上限，多一列就把「操作」挤出屏）
-    expect(thead()).not.toContain("ID");
-    expect(screen.queryByTestId("api-id-d1")).toBeNull();
+    // D740 换轴到 MS 首屏前五列：ID 在默认列集（thead 首列），画前 8 位而非整条 UUID
+    expect(thead()).toContain("ID");
+    const cell = await screen.findByTestId("api-id-d1");
+    expect(cell.textContent).toBe("d1".slice(0, 8));
 
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const labels = (within(panel).getAllByRole("checkbox") as HTMLInputElement[])
       .map((b) => (b.closest("label")?.textContent ?? "").trim());
     const idBox = (within(panel).getAllByRole("checkbox") as HTMLInputElement[])[labels.indexOf("ID")];
-    expect(idBox.checked, "ID 默认应是未勾（藏）").toBe(false);
+    expect(idBox.checked, "ID 默认应是已勾（显示）").toBe(true);
     fireEvent.click(idBox);
-    // 勾出来后：表头出现 ID，单元格画前 8 位而非整条 UUID
-    await waitFor(() => expect(thead()).toContain("ID"));
-    const cell = await screen.findByTestId("api-id-d1");
-    expect(cell.textContent).toBe("d1".slice(0, 8));
+    // 勾掉后表头与单元格一起消失（列设置真能收掉它）
+    await waitFor(() => expect(thead()).not.toContain("ID"));
+    expect(screen.queryByTestId("api-id-d1")).toBeNull();
   });
 
   it("D276 用例规模批量：一次请求带回三列；失败画「—」不画 0", async () => {

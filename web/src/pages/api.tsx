@@ -97,18 +97,16 @@ const API_COL_CHOICES: ColumnChoice[] = [
 ];
 
 /** 默认视图不给的 12 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
- *  账：可见 5 数据列 = 接口名称 220 + 请求类型 80 + 接口状态 88 + 责任人 96
- *  + 最近结果 104 + 操作 200（MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚
- *  28px 圆形图标 + ⋯）+ 选择列 88（SELECT_COL_WIDTH_SCOPE：全套范围箭头占的实测宽）
- *  = 876，1440 窗口下容器实测 884 装得下；1680 下容器实测 1124，余量全给接口名称。
+ *  D740 换轴到 MS 首屏前五列：ID 96 + 接口名称下限 220 + 请求类型 80 + 责任人 96 + 路径 120
+ *  + 选择列 88（SELECT_COL_WIDTH_SCOPE：全套范围箭头占的实测宽）+ 操作 200
+ *  （MS 原版 operator-width="200px"：执行/编辑/删除/复制四枚 28px 圆形图标 + ⋯）= 900，
+ *  1440 窗口下容器实测 942 装得下；1680 下容器实测 1124，余量全给接口名称。
  *  ⚠「首屏可见列（含勾选列与操作列）≤ 8」是 D426 立下的硬尺（AGENTS.md §6）。
- *  2026-12-19 对齐 MS 列集是**换轴不是加列**：路径进（独立列，MS 同款排在责任人之后）、
- *  版本出；2026-12-22 三档真浏览器实测 1440 差 56px / 1280 差 16px（账里选择列还按 32
- *  记，实际 88），于是路径也进默认收起集（列设置仍可勾回）、选择列按 88 记账——
- *  默认 th 变 7 格（5 数据列 + 勾选 + 操作）。
+ *  1280 档容器实测 782：owner / path / badge 走 narrowCols 条件列收起（useNarrowColumns），
+ *  剩下选择 88 + ID 96 + 接口名称下限 220 + 请求类型 80 + 操作 200 = 684 装得下。
  *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
  *  api.columns.contract.test.ts 钉着这一条。 */
-const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "passrate", "created", "upd", "id", "version", "path"];
+const API_DEFAULT_HIDDEN = ["version", "tags", "desc", "cases", "result", "cancelled", "passrate", "status", "created", "upd", "mod", "badge"];
 /** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽。用 SELECT_COL_WIDTH_SCOPE
  *  （88）而不是 72：本页 columnWidth={SELECT_COL_WIDTH_SCOPE}，表头「全选范围」箭头多占 16px。 */
 const API_SELECT_WIDTH = 88;
@@ -1778,8 +1776,10 @@ function ApiWorkbench() {
 
   // 收窄单列不是解法：每个宽度都顶到实测下限（120=102+16、158=回收站两钮、104=84+16），
   // 再压就折行截字；能收的只有列集。被藏的 12 列在列设置里都在，勾一下回来。
-  // D707 换轴：默认 5 数据列 588 + 选择列 88 + 操作 200 = 876，1440 容器实测 884 装得下；
-  // 1680 容器实测 1124，余量全给接口名称。全开 18 列（含操作列）2202px，1124 下横滚 1078。
+  // D740 换轴到 MS 首屏前五列：ID 96 + 接口名称 220 + 请求类型 80 + 责任人 96 + 路径 120
+  // + 选择列 88 + 操作 200 = 900；1440 容器实测 942 装得下，1680 容器实测 1124，余量全给
+  // 接口名称。1280 档 owner/path/badge 走 narrowCols 收掉（见 useNarrowColumns），剩 684 装进
+  // 实测 782。全开 18 列（含操作列）2202px，1124 下横滚 1078。
   // colPref 为 null = 用户从没设过 → 用默认集（正是 loadColumnPrefs 注释里「读不到 →
   // 用列的默认显隐」那句话）；用户勾过的偏好原样生效，不再掺默认值。
   const effColPref: ColumnPref = colPref ?? { hidden: API_DEFAULT_HIDDEN };
@@ -1793,11 +1793,6 @@ function ApiWorkbench() {
             <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
               data-testid={"api-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
             </Tooltip>) },
-          // MS 列表「版本」列。version_name 是项目版本名（默认 "v1.0.0"，versioning.py:41），
-          // 后端列表已回填（services.py:415）。空 = 未绑版本，照实画「—」不装知道。
-          { key: "version", title: "版本", width: 88, render: (_: unknown, r: ApiDef) => (
-            <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
-              data-testid={"api-version-" + r.id}>{r.version_name || "—"}</Typography.Text>) },
         // 「接口名称」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
         // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 88 + 220）。
         // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。
@@ -1825,13 +1820,6 @@ function ApiWorkbench() {
         ) },
         { key: "method", title: "请求类型", dataIndex: "method", width: 80, render: (v: string) => (
           <Tag data-testid="api-method" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
-        { title: "模块", key: "mod", width: 100, render: (_, r) => (
-          r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
-            : <Typography.Text type="secondary">—</Typography.Text>) },
-        { key: "status", title: "接口状态", dataIndex: "status", width: 88, render: (v: string) => {
-            const t = STATUS_TAG[v] ?? { tone: "muted" as const, label: v };
-            return <StatusDot testId="api-status" tone={t.tone}>{t.label}</StatusDot>;
-          } },
         // 负责人 / 更新时间（蓝图 :1376，D79 可自决半条）：名字来自后端 join app_user
         // 的 owner_name（前端拉成员表换名字在权限上就是错的——/members 要 ensure_member）。
         // 宽度按实测内容下限：owner_name 最长是「演示项目管理员」7 字 = 94px（含 16 内边距），
@@ -1844,13 +1832,13 @@ function ApiWorkbench() {
         // MS 接口定义列表里「路径」是责任人之后的一等列（原来塞在名称格副行，宽度只由名称格
         // 的 220 下限兜着，省略后只能看 title）。独立成列后按 120px 记账：路径是截断的一行，
         // 完整值进 Tooltip；空路径照实画「—」（由输入校验保证一般不为空，但不装知道）。
-        { key: "path", title: "路径", width: 120, render: (_: unknown, r: ApiDef) => (
+        ...(narrowCols ? [] : [{ key: "path", title: "路径", width: 120, render: (_: unknown, r: ApiDef) => (
           <Tooltip title={r.path}>
             <Typography.Text className="tp-text-sm tp-mono" ellipsis
               data-testid={"api-path-" + r.id}>
               {r.path || "—"}
             </Typography.Text>
-          </Tooltip>) },
+          </Tooltip>) }]),
         // D282：标签 / 描述（MS 蓝图 :1376 两列）。标签最多画两枚，其余进 Tooltip，
         // 不撑行高；空都画「—」（没写 ≠ 没取到，这一列是随行返回的）。
         { title: "标签", key: "tags", width: 150, render: (_, r) => {
@@ -1864,11 +1852,19 @@ function ApiWorkbench() {
               </Space>
             </Tooltip>;
           } },
-        { title: "描述", key: "desc", width: 200, render: (_, r) => (
-          r.description
-            ? <Typography.Text ellipsis={{ tooltip: r.description }} style={{ maxWidth: "100%" }}
-                data-testid={"api-desc-" + r.id}>{r.description}</Typography.Text>
-            : <Typography.Text type="secondary" data-testid={"api-desc-" + r.id}>—</Typography.Text>) },
+          // MS 列表「版本」列。version_name 是项目版本名（默认 "v1.0.0"，versioning.py:41），
+          // 后端列表已回填（services.py:415）。空 = 未绑版本，照实画「—」不装知道。
+          { key: "version", title: "版本", width: 88, render: (_: unknown, r: ApiDef) => (
+            <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
+              data-testid={"api-version-" + r.id}>{r.version_name || "—"}</Typography.Text>) },
+        { title: "更新时间", key: "upd", width: 120, render: (_, r) => (
+          // 换算走 shared/timefmt（§3.4-6：UTC 存 / Asia/Shanghai 展示）；
+          // 截 ISO 字符串是 ledger R68 记过的 UTC 钟点假绿，禁止。
+          // 120 = 实测「2026-11-20 11:11」102px + 16 内边距（128 是凭手感给的，多出的 8px
+          // 在这一列没有任何用处：内容是定长的）。
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-updated">
+            {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+          </Typography.Text>) },
         // D276：以下三列来自一次 /api-def-case-summary-batch（当前页批量，不逐行 N+1）。
         // 取不到时画「—」并说「没取到」——0 条用例与「摘要没取到」是两句话，不许混。
         { title: "用例数", key: "cases", width: 76, render: (_, r) => {
@@ -1883,11 +1879,6 @@ function ApiWorkbench() {
             const t = CASE_RESULT[s.result] ?? { color: "default", label: s.result };
             return <Tag data-testid={"api-result-" + r.id} color={t.color}>{t.label}</Tag>;
           } },
-        { title: "取消", key: "cancelled", width: 56, render: (_, r) => {
-            const s = caseSummary[r.id];
-            if (!s) return <Typography.Text type="secondary" data-testid={"api-cancelled-" + r.id}>—</Typography.Text>;
-            return <span data-testid={"api-cancelled-" + r.id}>{s.cancelled}</span>;
-          } },
         { title: "用例通过率", key: "passrate", width: 104, render: (_, r) => {
             const s = caseSummary[r.id];
             if (!s) return <Typography.Text type="secondary" data-testid={"api-passrate-" + r.id}>—</Typography.Text>;
@@ -1900,18 +1891,28 @@ function ApiWorkbench() {
               </Typography.Text>
             </span>;
           } },
+        { key: "status", title: "接口状态", dataIndex: "status", width: 88, render: (v: string) => {
+            const t = STATUS_TAG[v] ?? { tone: "muted" as const, label: v };
+            return <StatusDot testId="api-status" tone={t.tone}>{t.label}</StatusDot>;
+          } },
         { title: "创建时间", key: "created", width: 120, render: (_, r) => (
           <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-created">
             {fmtTime(r.created_at, { seconds: false }) ?? "—"}
           </Typography.Text>) },
-        { title: "更新时间", key: "upd", width: 120, render: (_, r) => (
-          // 换算走 shared/timefmt（§3.4-6：UTC 存 / Asia/Shanghai 展示）；
-          // 截 ISO 字符串是 ledger R68 记过的 UTC 钟点假绿，禁止。
-          // 120 = 实测「2026-11-20 11:11」102px + 16 内边距（128 是凭手感给的，多出的 8px
-          // 在这一列没有任何用处：内容是定长的）。
-          <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-updated">
-            {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-          </Typography.Text>) },
+        { title: "描述", key: "desc", width: 200, render: (_, r) => (
+          r.description
+            ? <Typography.Text ellipsis={{ tooltip: r.description }} style={{ maxWidth: "100%" }}
+                data-testid={"api-desc-" + r.id}>{r.description}</Typography.Text>
+            : <Typography.Text type="secondary" data-testid={"api-desc-" + r.id}>—</Typography.Text>) },
+        // 以下三列（模块 / 取消 / 最近结果）MS 列表没有，按本地既有口径排在 MS 列之后、操作之前。
+        { title: "模块", key: "mod", width: 100, render: (_, r) => (
+          r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
+            : <Typography.Text type="secondary">—</Typography.Text>) },
+        { title: "取消", key: "cancelled", width: 56, render: (_, r) => {
+            const s = caseSummary[r.id];
+            if (!s) return <Typography.Text type="secondary" data-testid={"api-cancelled-" + r.id}>—</Typography.Text>;
+            return <span data-testid={"api-cancelled-" + r.id}>{s.cancelled}</span>;
+          } },
         // 104 的下限来自 run-badge-unknown 那句「运行记录没取到」（实测 84px + 16）：
         // 它是诚实口径的一部分，折行会把「没取到」说成半句话。
         ...(narrowCols ? [] : [{ title: "最近结果", key: "badge", width: 104,
@@ -2348,8 +2349,9 @@ function ApiWorkbench() {
                       onClick={() => openEditor("new")}>新建接口</Button>
                   ) : undefined} />
             ) }}
-            // 表宽由可见列现算（columnsScrollX）：D707 默认视图 876（5 数据列 588 + 选择列 88
-            // + 操作 200），1440 容器实测 884、1680 实测 1124，三档都不横滚（真浏览器量过）。
+            // 表宽由可见列现算（columnsScrollX）：D740 换轴到 MS 首屏前五列，1440 档账 900
+            // （ID 96 + 接口名称 220 + 请求类型 80 + 责任人 96 + 路径 120 + 选择 88 + 操作 200）
+            // 对容器实测 942；1680 实测 1124，三档都不横滚（真浏览器量过）。
             // 以前写死的 1800 是旧列全开的下限，
             // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
             // 不缩——多出来的全灌进「接口名称」列（实测撑到 916），所以这里必须是算出来的那个值。
