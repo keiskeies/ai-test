@@ -304,7 +304,7 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
 
   return (
     <ModalShell open={open} onCancel={onClose} size="md" centered destroyOnHidden
-      title={editing ? `编辑计划：${editing.name}` : "新建测试计划"}
+      title={editing ? `编辑计划：${editing.name}` : "创建测试计划"}
       okText="保存" okButtonProps={{ loading: busy, "data-testid": "plan-save" }}
       cancelText="取消"
       onOk={() => void submit()}>
@@ -1374,7 +1374,7 @@ function PlansPanel() {
         <Button size="small" block data-testid="plan-module-unassigned"
           type="text" className={"tp-rail-item" + (filter.kind === "unassigned" ? " tp-rail-item--on" : "")}
           onClick={() => pickFilter({ kind: "unassigned" })}>
-          未分组{tree ? "（" + tree.unassigned_count + "）" : ""}
+          未规划模块{tree ? "（" + tree.unassigned_count + "）" : ""}
         </Button>
         {/* 局部滚动交给 ScrollArea（C3/C4）：树是这一栏的唯一滚动区，页头按钮与两条入口
             固定不动。此前是裸 div + overflow:auto —— 深色下没有边缘提示，滚到底看不出来。 */}
@@ -1429,7 +1429,7 @@ function PlansPanel() {
               第 1 页不是「刷新」这个词的意思。 */}
           {canCreate && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="plans-create"
-              onClick={() => setModal({ editing: null })}>新建计划</Button>
+              onClick={() => setModal({ editing: null })}>创建测试计划</Button>
           )}
         </>)} />
       {/* 批量入口收进行首竖排 ⋮ 菜单（2026-12-11）：勾选后菜单顶部是「批量处理（选中 N 项）」，
@@ -1484,7 +1484,7 @@ function PlansPanel() {
             ) : canCreate ? (
               <EmptyState title="还没有计划" desc="计划用来圈定一批用例，跟踪它们的执行结论并挂缺陷与报告。"
                 primary={<Button type="primary" icon={<PlusOutlined />} data-testid="plans-create-empty"
-                  onClick={() => setModal({ editing: null })}>新建计划</Button>} />
+                  onClick={() => setModal({ editing: null })}>创建测试计划</Button>} />
             ) : "还没有计划（你没有新建权限）" }}
           cardFooter={(
             // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
@@ -1537,7 +1537,7 @@ function PlansPanel() {
         okButtonProps={{ "data-testid": "plans-move-ok" }}
         onOk={() => void batchMove()} onCancel={() => { setMoveOpen(false); setMoveTarget(null); }}>
         <Select allowClear data-testid="plans-move-target" style={{ width: "100%" }}
-          value={moveTarget ?? undefined} placeholder="未分组（根）"
+          value={moveTarget ?? undefined} placeholder="未规划模块（根）"
           options={flattenPlanModules(tree?.nodes ?? [])}
           onChange={(v) => setMoveTarget(v ?? null)} />
       </Modal>
