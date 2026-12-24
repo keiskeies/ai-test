@@ -98,7 +98,12 @@ function OneChart({ title, unit, points, metric, refLine, refNote, color, testId
   }, [points, metric, refLine, refNote, color, tp, title, unit]);
 
   return (
-    <div>
+    // minWidth:0 —— 本组件挂在 .perf-run-charts 的 display:grid 里。grid 子项默认
+    // min-width:auto ⇒ 内容（echarts 画布）决定轨道最小宽：窗口放大再缩回时画布保留
+    // 上次像素宽，整条网格被撑回旧宽，1024 下逐秒曲线卡横向溢出（真浏览器量到卡 832 /
+    // scrollWidth 1234，而文档 scrollWidth 仍 1024）。给网格子项 minWidth:0 让轨道可缩，
+    // chart.resize() 读到的 clientWidth 才是当前卡宽。
+    <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: 12, color: tp.text[3], marginBottom: 4 }}>
         {title}（{unit}）
       </div>
@@ -140,4 +145,3 @@ export default function RunCharts({ points, p90Ms, avgMs }:
     </div>
   );
 }
-

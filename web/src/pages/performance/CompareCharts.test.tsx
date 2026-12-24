@@ -130,6 +130,17 @@ describe("D603 对比叠加曲线", () => {
     expect(screen.getByTestId("perf-compare-chart-rps")).toBeTruthy();
     expect(h.setOption).toHaveBeenCalled();
   });
+
+  // 同 RunCharts 的布局回归：外层 display:grid 的默认 min-width:auto 让 1440→1024
+  // 缩回后画布仍是 1248 宽，对比页撑出横向滚动。图项与包两层图的容器都要 minWidth:0。
+  it("图项与内置图表容器有 minWidth:0（窗口缩小时画布跟着缩）", () => {
+    render(<CompareCharts a={A} b={B} />);
+    for (const id of ["perf-compare-chart-rps", "perf-compare-chart-ms"]) {
+      const el = screen.getByTestId(id);
+      const root = el.parentElement as HTMLElement;
+      const inner = root.parentElement as HTMLElement;
+      expect(root.style.minWidth).toBe("0px");
+      expect(inner.style.minWidth).toBe("0px");
+    }
+  });
 });
-
-

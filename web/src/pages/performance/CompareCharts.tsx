@@ -97,7 +97,10 @@ function OneChart({ title, unit, a, b, metric, palette, testId, height }: {
   }, [a, b, metric, palette, tp]);
 
   return (
-    <div>
+    // minWidth:0 —— 同 RunCharts：外层 display:grid 的默认 min-width:auto 会让
+    // echarts 画布把轨道钉在上次窗口宽，1440→1024 缩回来时 1248 宽画布把页面撑出
+    // 横向滚动。给子项 minWidth:0，chart.resize() 后回到容器宽。
+    <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: 12, color: tp.text[3], marginBottom: 4 }}>{title}（{unit}）</div>
       <div ref={ref} data-testid={testId} style={{ height, width: "100%" }} />
     </div>
@@ -156,7 +159,7 @@ export default function CompareCharts({ a, b }: { a: CompareSeries; b: CompareSe
             // 与卡片同色才不像「页面被戳了个洞」。
             background: tp.bg.container, padding: 16, overflow: "auto" },
             "data-testid": "perf-compare-full-mask" }
-        : {})}>
+        : { style: { minWidth: 0 } })}>
         <OneChart title="负载" unit="req/s" a={a} b={b} metric="rps" palette={palette}
           testId="perf-compare-chart-rps" height={chartH} />
         <OneChart title="响应耗时" unit="ms" a={a} b={b} metric="avg_ms" palette={palette}

@@ -108,4 +108,15 @@ describe("D590 逐秒曲线", () => {
     expect(screen.queryByTestId("perf-run-charts")).toBeNull();
     expect(h.setOption).not.toHaveBeenCalled();
   });
+
+  // 真浏览器复现过的布局回归：三条曲线挂在 display:grid 里，grid 子项默认 min-width:auto
+  // → echarts 画布保留上次窗口宽（1440→1024 缩回后卡 832 / scrollWidth 1234）；给子项
+  // minWidth:0 轨道才跟容器缩。jsdom 无量宽，这里只钉住那个让网格能缩的开关。
+  it("每张曲线图的网格子项有 minWidth:0（窗口缩小时画布才跟着缩）", () => {
+    render(<RunCharts points={POINTS} p90Ms={180} avgMs={120} />);
+    for (const id of ["perf-run-chart-requests", "perf-run-chart-error", "perf-run-chart-avg"]) {
+      const el = screen.getByTestId(id);
+      expect((el.parentElement as HTMLElement).style.minWidth).toBe("0px");
+    }
+  });
 });
