@@ -41,7 +41,10 @@ function GatedApiReports() {
         <Segmented value={subject} onChange={(v) => setSubject(v as ApiReportSubject)}
           options={[{ label: "场景", value: "scenario" }, { label: "用例", value: "api_case" }]} />
       </div>
-      <ReportsWorkbench presetSubject={subject} />
+      {/* D756：接口报告默认「不限时间」。MeterSphere 2.10 的接口自动化报告列表不带时间预筛，
+          本地原先固定近 7 天，演示库 5 条 api_case + 15 条 scenario 落在窗口外就被筛空；
+          报告中心 /reports 本体不传 defaultDays，仍是近 7 天。 */}
+      <ReportsWorkbench presetSubject={subject} defaultDays={0} />
     </>
   );
 }

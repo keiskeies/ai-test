@@ -294,7 +294,12 @@ interface Filters {
 /** prop: 模块内报告入口（API 报告 / ADB 报告 / UI 报告薄壳页）锁定了 subject_type，
  *  不用 URL query 再筛一次。不传 prop 时回落到 /reports?subject_type=xxx 深链（作为备用）。
  *  prop 优先：同一个 /reports pane 里 query 变了不会覆盖 prop 锁定的类型。 */
-export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?: string } = {}) {
+export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7 }: {
+  presetSubject?: string;
+  /** D756：模块内报告入口默认「不限时间」——MeterSphere 的报告列表不按时间预筛。
+   *  报告中心本体不传，保持近 7 天默认（reports.filters.test.tsx 钉着）。 */
+  defaultDays?: number;
+} = {}) {
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
@@ -316,7 +321,7 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   const [sceneOpts, setSceneOpts] = useState<Array<{ value: string; label: string }>>([]);
   const [members, setMembers] = useState<Array<{ user_id: string; name: string | null; account: string | null }>>([]);
   const [f, setF] = useState<Filters>(() => ({
-    days: 7, subject: "", includeDebug: false,
+    days: defaultDays, subject: "", includeDebug: false,
     ...(presetSubject ? { subjectType: presetSubject } : {}),
   }));
   // D215：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
@@ -331,10 +336,17 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   // 快捷筛选收进弹层后的三件事：① 生效条数（按钮上直接显示，不用点开才知道筛了什么）；
   // ② 重置；③ 默认值只有 days=7，其余空 —— 与「是否生效」同一份判断，不再抄第二套条件。
   const quickActive = [
-    f.days !== 7, !!f.subject, !!f.subjectType, !!f.trigger,
+    f.days !== defaultDays, !!f.subject, !!f.subjectType, !!f.trigger,
     !!f.status, !!f.envId, !!f.createdBy, f.includeDebug,
   ].filter(Boolean).length;
-  const resetQuick = (): void => { setF({ days: 7, subject: "", includeDebug: false }); setCurrent(1); };
+  // D756：模块内入口的 subjectType 是「锁死」的（prop 传入），清筛选不能把它一起清掉
+  // ——原先 resetQuick 漏了它，清一次筛就把 UI/ADB 报告也混进接口报告页。
+  // 深链 /reports?subject_type= 不是锁死，仍按普通筛选被清掉。
+  const resetQuick = (): void => {
+    setF({ days: defaultDays, subject: "", includeDebug: false,
+      ...(propPreset && SUBJECT_TYPES[propPreset] ? { subjectType: propPreset } : {}) });
+    setCurrent(1);
+  };
   // 同一挂载实例上再点另一个模块的报告入口时查询串会变（/reports 的 pane 复用），
   // 预置类型要跟上并回第 1 页；深链只在带值时生效，用户手动清掉筛选不会被它拉回去。
   useEffect(() => {
