@@ -335,8 +335,11 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7 }:
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
   // 快捷筛选收进弹层后的三件事：① 生效条数（按钮上直接显示，不用点开才知道筛了什么）；
   // ② 重置；③ 默认值只有 days=7，其余空 —— 与「是否生效」同一份判断，不再抄第二套条件。
+  // D756：模块入口 prop 锁定的对象类型是页面口径，不是用户拉的筛选——不计入生效条数，
+  // 否则一进接口报告「高级搜索 · 1」白挂一个角标，空表还会被当成「被筛过」。
+  const lockedSubject = propPreset && SUBJECT_TYPES[propPreset] ? propPreset : "";
   const quickActive = [
-    f.days !== defaultDays, !!f.subject, !!f.subjectType, !!f.trigger,
+    f.days !== defaultDays, !!f.subject, !!f.subjectType && f.subjectType !== lockedSubject, !!f.trigger,
     !!f.status, !!f.envId, !!f.createdBy, f.includeDebug,
   ].filter(Boolean).length;
   // D756：模块内入口的 subjectType 是「锁死」的（prop 传入），清筛选不能把它一起清掉
@@ -344,7 +347,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7 }:
   // 深链 /reports?subject_type= 不是锁死，仍按普通筛选被清掉。
   const resetQuick = (): void => {
     setF({ days: defaultDays, subject: "", includeDebug: false,
-      ...(propPreset && SUBJECT_TYPES[propPreset] ? { subjectType: propPreset } : {}) });
+      ...(lockedSubject ? { subjectType: lockedSubject } : {}) });
     setCurrent(1);
   };
   // 同一挂载实例上再点另一个模块的报告入口时查询串会变（/reports 的 pane 复用），
