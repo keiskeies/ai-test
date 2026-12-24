@@ -2130,7 +2130,7 @@ body {
 .tp-modtree-searchgroup .ant-input-prefix { color: var(--tp-text-4); margin-inline-end: 4px; }
 .tp-modtree-searchgroup .ant-input-affix-wrapper-focused { position: relative; z-index: 1; }
 .tp-modtree-more.ant-btn {
-  /* D732：更多操作是「文字 + 后置下箭头」（MS ApiModuleHeader），不再是一枚 32 方的图标钮。
+  /* D732：更多操作是「文字 + 后置尖角 chevron」（MS ApiModuleHeader），不再是一枚 32 方的图标钮。
      它在连体盒内：无独立边框/圆角，左侧一条分隔线，浅灰紫底与搜索框同高。 */
   flex: 0 0 auto; width: auto; height: calc(var(--tp-metric-control-h) - 2px);
   padding: 0 8px; border: 0; border-left: 1px solid var(--tp-border); border-radius: 0;

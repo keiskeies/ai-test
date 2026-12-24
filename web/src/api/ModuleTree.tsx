@@ -3,7 +3,7 @@
 //
 // 2026-12-02 按 MeterSphere 的模块面板整体复刻：
 //   · 顶栏三件：协议标识（HTTP）/ 搜索 + 更多操作（连体）；D732 起去掉「接口模块」分区标签，
-//     更多操作是「更多操作 + 下箭头」的文字钮（与 MS ApiModuleHeader 同形）；
+//     更多操作是「更多操作 + 尖角 chevron」的文字钮（与 MS ApiModuleHeader 同形）；
 //   · 回收站是树外的第一行（垃圾桶图标 + 计数），不再是标题栏里的一枚图标钮；
 //   · 模块行 = 文件夹图标 + 名称 + 右对齐紫色计数，悬停时右侧长出「重命名 / 新建子模块 /
 //     删除」三枚蓝色动作（MS 就是这样，计数被三枚钮顶到左边）；
@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Dropdown, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
-  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, FolderClosedOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, DownOutlined, EditOutlined, FolderClosedOutlined,
   MoreOutlined, PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
 } from "../ui/icons";
 import { patch, post } from "../api/client";
@@ -467,7 +467,7 @@ export default function ModuleTree(p: Props) {
             <Tooltip title="更多操作：
              展开全部 / 收起全部">
               <Button size="small" className="tp-modtree-more" data-testid="module-more"
-                aria-label="更多操作" icon={<ArrowDownOutlined />} iconPosition="end">更多操作</Button>
+                aria-label="更多操作" icon={<DownOutlined />} iconPosition="end">更多操作</Button>
             </Tooltip>
           </Dropdown>
         </div>

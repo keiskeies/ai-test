@@ -821,7 +821,11 @@ describe("D732 顶栏对齐 MS：连体搜索+更多、去分区标签、协议�
     const more = screen.getByTestId("module-more");
     expect(more.textContent).toContain("更多操作");
     // 箭头图标真的在钮里（antd 的 .ant-btn-icon）；iconPosition=end 视觉上排右（jsdom 无排版，看 class）
-    expect(more.querySelector(".ant-btn-icon svg")).not.toBeNull();
+    // D732 追补：MS 的更多操作是尖角 chevron（不是带竖杆的下箭头）——lucide 的 ChevronDown 会带
+    // lucide-chevron-down 类，换成 ArrowDown 时这个断言会红。
+    const svg = more.querySelector(".ant-btn-icon svg");
+    expect(svg).not.toBeNull();
+    expect(svg!.getAttribute("class") ?? "").toContain("lucide-chevron-down");
     const group = document.querySelector(".tp-modtree-searchgroup") as HTMLElement;
     expect(group.contains(screen.getByTestId("module-search"))).toBe(true);
     expect(group.contains(more)).toBe(true);
