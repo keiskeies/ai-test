@@ -57,6 +57,8 @@ function mockBackend(rows: ApiDef[]) {
     calls.push(method + " " + url);
     if (method === "POST" && /\/api-debug\b/.test(url)) return json(DEBUG_OK);
     if (method === "POST" && /\/api-definitions\?|\/api-definitions$/.test(url)) return json(def({ id: "d9" }));
+    // D741：编辑页顶栏「变更记录」打开的流水读这个端点，给合法空形状，别落进列表分支。
+    if (url.includes("/changes")) return json({ items: [], total: 0 });
     if (method === "PATCH" && /\/api-definitions\/[^/?]/.test(url)) return json(def({ version: 2 }));
     if (url.includes("/api-cases")) return json({ items: [], next_cursor: null });
     if (url.includes("/api-modules")) return json({ tree: [], recycled: [] });
@@ -227,5 +229,37 @@ describe("D730 编辑整页态", () => {
     expect(screen.getByTestId("api-editor-tabs")).not.toBeNull();
     expect(screen.queryByTestId("api-view-tabs")).toBeNull();
     expect(screen.queryByTestId("module-tree")).toBeNull();
+  });
+});
+
+// D741：右列顶行对齐 MS 编辑页——四格页签在左，变更记录 + 保存贴右同一行；左栏只留「基本信息」。
+describe("D741 编辑页右列顶行：页签 + 变更记录 + 保存同一行", () => {
+  it("已保存接口：顶行里同时有页签、变更记录、保存；点变更记录开弹窗并读该接口的流水", async () => {
+    const m = mockBackend([def()]);
+    renderPage();
+    await openEditorFromRow();
+    const bar = screen.getByTestId("api-editor-mainbar");
+    expect(within(bar).getByTestId("api-editor-tabs")).not.toBeNull();
+    expect(within(bar).getByTestId("api-editor-changes")).not.toBeNull();
+    expect(within(bar).getByTestId("api-save")).not.toBeNull();
+    // 旧的大标题与左栏副标题都不在了；基本信息还在左栏里
+    expect(document.querySelector(".tp-editor-page__title")).toBeNull();
+    const side = screen.getByTestId("api-editor-side");
+    expect(within(side).getByText("基本信息")).not.toBeNull();
+    expect(side.textContent).not.toContain("接口在列表与详情里展示的档案");
+
+    fireEvent.click(within(bar).getByTestId("api-editor-changes"));
+    await screen.findByTestId("detail-changes-empty", {}, { timeout: 3000 });
+    expect(m.calls.some((c) => c.includes("/api-definitions/d1/changes"))).toBe(true);
+  });
+
+  it("新建还没入库：没有可读的流水，不渲染变更记录入口；保存仍在顶行", async () => {
+    mockBackend([def()]);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("api-new"));
+    await screen.findByTestId("api-editor-req");
+    const bar = screen.getByTestId("api-editor-mainbar");
+    expect(within(bar).queryByTestId("api-editor-changes")).toBeNull();
+    expect(within(bar).getByTestId("api-save")).not.toBeNull();
   });
 });

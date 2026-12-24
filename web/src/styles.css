@@ -1513,14 +1513,34 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
   background: var(--tp-bg-container);
   border-bottom: 1px solid var(--tp-split);
 }
-.tp-editor-page__title {
-  font-size: var(--tp-fs-lg);
-  font-weight: 600;
-  line-height: 24px;
-  color: var(--tp-text-1);
-  white-space: nowrap;
-}
 .tp-editor-page__actions { margin-left: auto; flex-wrap: nowrap; }
+/* D741：右列顶行（对齐 MS 编辑页）：左四格页签，右「变更记录 + 保存」同一行。
+   页签原先自带 margin-bottom，进了这行改由整行统一给外距，交叉轴居中对齐两枚按钮。 */
+.tp-editor-mainbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tp-gap-sm);
+  margin-bottom: var(--tp-gap-sm);
+}
+.tp-editor-mainbar > .tp-editor-tabs { align-self: center; margin-bottom: 0; }
+.tp-editor-mainbar__right { margin-left: auto; flex: 0 0 auto; flex-wrap: nowrap; }
+/* D741：MS 编辑页左栏「基本信息」的紫色章节竖条（线上截图：标题左贴一根约 3px 宽的紫条）。
+   只作用于整页编辑器的 side-head，抽屉里共用 .tp-record-editor__side-head 的别处不受影响。 */
+.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title {
+  display: flex;
+  align-items: center;
+  gap: var(--tp-gap-xs);
+}
+.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 3px;
+  height: var(--tp-fs-lg);
+  border-radius: 2px;
+  background: var(--tp-primary-600);
+}
 /* MS MsAsideContainer 默认 300 宽：左基本信息窄栏，右工作区吃满剩余（不再 340-400）。 */
 .tp-record-editor--page .tp-record-editor__side { flex: 0 0 300px; }
 /* D730：1024 下右工作区 488 宽，CaseList 顶部那条 antd Space 默认 nowrap，会把说明压成

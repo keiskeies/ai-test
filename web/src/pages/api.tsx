@@ -7,7 +7,7 @@ import EmptyState from "../ui/EmptyState";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import { CloseOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { CloseOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, HistoryOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import CellMain from "../ui/CellMain";
@@ -391,6 +391,9 @@ function ApiWorkbench() {
   const [saveSyncMock, setSaveSyncMock] = useState(false);
   const [saveSyncRelations, setSaveSyncRelations] = useState(false);
   const [saveSyncBusy, setSaveSyncBusy] = useState(false);
+  // D741：编辑页右列顶行的「变更记录」入口（MS 把流水挂在编辑页上，不只在详情里）。
+  // 弹窗开着时切走 tab 就关掉：它读的是当前 editingDef，不能把 A 的流水留在 B 上。
+  const [changesOpen, setChangesOpen] = useState(false);
   const [rowRunning, setRowRunning] = useState<string | null>(null);
   const [detail, setDetail] = useState<ApiDef | null>(null);
   // 彻底删除（§11.4.18）：不可逆，必须手输接口名才放行
@@ -996,6 +999,7 @@ function ApiWorkbench() {
   /** 切换外层 tab：先把当前编辑现场存回 snapshots，再把目标 tab 的现场拿出来。 */
   function switchToTab(key: string): void {
     if (key === activeKeyRef.current) return;
+    setChangesOpen(false);
     rememberEditor();
     setActiveKey(key);
     if (key === "list") { setEditing(null); return; }
@@ -1045,6 +1049,7 @@ function ApiWorkbench() {
       setApiTabs((prev) => prev.filter((t) => t.kind === "list"));
       setActiveKey("list");
       setEditing(null);
+      setChangesOpen(false);
       setResult(null);
     };
     const dirty = (editing !== null && editorDirty)
@@ -1068,6 +1073,7 @@ function ApiWorkbench() {
   /** 编辑态入场的初始化：所有编辑 state 在这里灌值，基线指纹也在这一刻当场抓。 */
   function initEditor(target: ApiDef | "new"): void {
     setEditing(target);
+    setChangesOpen(false);
     setResult(null);
     // 每次重新进场都从 API（请求定义）开始。
     setEditTab("api");
@@ -1118,6 +1124,7 @@ function ApiWorkbench() {
    * D731：既有编辑 tab（同 defId）复用、不重复开；没有就新开一枚。切走前把当前现场存好。
    */
   function openEditor(target: ApiDef | "new"): void {
+    setChangesOpen(false);
     // D730：编辑是整页态。从详情点「编辑」进来时只读详情抽屉还开着，留着它就会盖在
     // 整页编辑器上；深链意图也随详情一起作废（与详情 onClose 同一口径）。
     if (detail !== null) {
@@ -2385,9 +2392,6 @@ function ApiWorkbench() {
         {apiTabsBar}
         <div className="tp-editor-page" data-testid="api-editor-page">
           <div className="tp-editor-page__bar">
-            <div className="tp-editor-page__title">
-              {editing === "new" ? "新建接口" : "编辑接口 · v" + editing.version}
-            </div>
             <Space className="tp-editor-page__actions">
               {/* 环境选择必须在这里可见可改：调试按钮用的就是这一份 envId（debugDraft 的
                   env_id），此前只在列表工具栏有下拉，编辑时看不到，等于让人盲调。
@@ -2413,10 +2417,6 @@ function ApiWorkbench() {
                     setSaveSyncRelations(false); setSaveSyncOpen(true);
                   }}>保存并同步</Button>
               )}
-              {/* 保存是表单控件不是权限入口：进编辑器的两条路（新建/详情编辑）已按 create/update 隐藏，
-                  可达即有写位；藏掉提交钮反而残缺表单（§11.5.1 的「隐藏」管的是入口，不是提交）。 */}
-              <Button type="primary" data-testid="api-save" loading={saving}
-                disabled={!canCreate && !canUpdate} onClick={() => void save()}>保存</Button>
               {/* D730：整页态没有抽屉自带的那枚 ×，这里补一枚；脏了先弹同一对确认锚点。 */}
               <Button type="text" aria-label="关闭编辑" title="关闭编辑" data-testid="api-editor-close"
                 icon={<CloseOutlined />} onClick={requestEditorClose} />
@@ -2427,7 +2427,6 @@ function ApiWorkbench() {
             <aside className="tp-record-editor__side" data-testid="api-editor-side">
               <div className="tp-record-editor__side-head">
                 <div className="tp-record-editor__pane-title">基本信息</div>
-                <div className="tp-record-editor__pane-sub">接口在列表与详情里展示的档案</div>
               </div>
               <div className="tp-record-editor__side-body">
                 <EditorField label="接口名" required>
@@ -2534,15 +2533,28 @@ function ApiWorkbench() {
             </aside>
 
             <main className="tp-record-editor__main">
-              <div className="tp-editor-tabs" role="tablist" aria-label="接口编辑页签" data-testid="api-editor-tabs">
-                {(["api", "test", "case", "mock"] as const).map((k) => (
-                  <button key={k} type="button" role="tab" id={"api-editor-tab-" + k}
-                    aria-controls={"api-editor-panel-" + k}
-                    aria-selected={editTab === k}
-                    data-testid={"api-editor-tab-" + k}
-                    className={"tp-editor-tab" + (editTab === k ? " tp-editor-tab--active" : "")}
-                    onClick={() => setEditTab(k)}>{k.toUpperCase()}</button>
-                ))}
+              {/* D741：对齐 MS 线上编辑页的右列顶行——四格页签在左，变更记录 + 保存贴右同一行。
+                  保存仍是表单控件不是权限入口（新建只给 create 时也不能把它禁用成残缺表单）。 */}
+              <div className="tp-editor-mainbar" data-testid="api-editor-mainbar">
+                <div className="tp-editor-tabs" role="tablist" aria-label="接口编辑页签" data-testid="api-editor-tabs">
+                  {(["api", "test", "case", "mock"] as const).map((k) => (
+                    <button key={k} type="button" role="tab" id={"api-editor-tab-" + k}
+                      aria-controls={"api-editor-panel-" + k}
+                      aria-selected={editTab === k}
+                      data-testid={"api-editor-tab-" + k}
+                      className={"tp-editor-tab" + (editTab === k ? " tp-editor-tab--active" : "")}
+                      onClick={() => setEditTab(k)}>{k.toUpperCase()}</button>
+                  ))}
+                </div>
+                <Space className="tp-editor-mainbar__right" size={8}>
+                  {/* 已入库的接口才有流水可看：新建还没 id，不给一个点开才知道是空的入口。 */}
+                  {editingDef && (
+                    <Button type="text" icon={<HistoryOutlined />} data-testid="api-editor-changes"
+                      onClick={() => setChangesOpen(true)}>变更记录</Button>
+                  )}
+                  <Button type="primary" data-testid="api-save" loading={saving}
+                    disabled={!canCreate && !canUpdate} onClick={() => void save()}>保存</Button>
+                </Space>
               </div>
               {editTab === "api" && (
               <section className="tp-record-editor__pane tp-record-editor__pane--fill"
@@ -2679,6 +2691,15 @@ function ApiWorkbench() {
             onChange={(e) => setSaveSyncRelations(e.target.checked)}>同步依赖关系</Checkbox>
         </Space>
       </ModalShell>
+
+      {/* D741：编辑页右列顶行的「变更记录」。复用详情抽屉同一块 ChangeLogBlock（同一把 testid、
+          同一套空态/错误态文案）；按 editingDef.id 给 key，换一条接口必须重新拉它自己的流水。 */}
+      {editingDef && (
+        <ModalShell centered open={changesOpen} destroyOnHidden size="md" title="变更记录" footer={null}
+          onCancel={() => setChangesOpen(false)}>
+          <ChangeLogBlock key={editingDef.id} def={editingDef} />
+        </ModalShell>
+      )}
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
       <DrawerShell open={detail !== null} onClose={() => {
