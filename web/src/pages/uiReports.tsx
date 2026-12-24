@@ -44,6 +44,7 @@ import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
 import { SELECTABLE_TRIGGERS, STATUSES, STEP_STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
@@ -566,6 +567,7 @@ function UiReportsWorkbench() {
   const [detailId, setDetailId] = useState<string | null>(null);
   // hooks 不能挂在 !canRead 提前 return 之后，所以列偏好无条件挂。
   const [colPref, setColPref] = useColumnPrefs("ui_report", COL_KEYS);
+  const narrowCols = useNarrowColumns();
   // —— L-1：/ui/reports?since=<水位线> 的时间轴（套件回执「去看这批结果」递过来的）——
   // 分工是刻意的，一根轴只许有一个主人：**水位线住 URL、档位住 state**。
   // 为什么水位线不进 state：壳层每个页签渲染一份冻结在自己那份地址上的 pane
@@ -740,7 +742,7 @@ function UiReportsWorkbench() {
     });
   }
 
-  const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
+  const allCols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = [
     // F-7：模板出六列（名称 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），本页留环境 + 执行人。
     // 这一站接线的两条实收益：**结果列从 <Tag> 换成模板的 StatusDot**（与中心站同控件，
     // 消掉「同一个结果两种控件」的分裂），以及**触发列从此带锚点**（旧 Tag 没有 data-testid）。
@@ -806,7 +808,12 @@ function UiReportsWorkbench() {
     { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 104,
       render: (v: string | null) => v ?? "-" },
     FINISH_COLUMN,
-  ], colPref);
+  ];
+  // D788：窄屏（≤1439）再收一列「创建人」104 —— 真浏览器实测（侧栏展开）1280 容器 1086、
+  // 定宽合计 1090 溢 4；1152 容器 958、溢 48（侧栏默认折叠下 1064 不溢，但展开态仍溢）。
+  // 收 creator 后 986：1280 余 100，1152 余 28。宽档 1440（8 列 / 1246）不动，仍是 MS 首屏列。
+  const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs(
+    narrowCols ? allCols.filter((c) => c.key !== "creator") : allCols, colPref);
 
   if (!canRead) {
     return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：ui:report:read", 403,
