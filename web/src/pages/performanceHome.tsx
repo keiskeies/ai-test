@@ -8,7 +8,8 @@
 // 「运行中」恒无数据源（perf_run 落库即终态）：画 note 说明，不画「运行中：0」。
 // 日历：后端只回有执行的日（UTC 日切），28 格窗口在前端按同一 UTC 尺锚定补空格——
 // 空格是无执行的日（真话），不是缺数据（假 0 柱）。零图表库，纯 CSS 网格。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { tpv } from "../theme";
 import { useNavigate } from "react-router-dom";
 import { Button, Card, Spin, Switch, Tag, Typography } from "antd";
 import EmptyState from "../ui/EmptyState";
@@ -46,6 +47,18 @@ function utcWindow(days: number): string[] {
   const now = Date.now();
   for (let i = days - 1; i >= 0; i -= 1) out.push(new Date(now - i * 86400000).toISOString().slice(0, 10));
   return out;
+}
+
+/** 口径说明折叠块：后端每段 note 是人话口径但很长，摊在卡片正文里像开发注释。
+ *  收进默认折叠的 <details>，文案与 data-testid 一字未动（测试仍读得到 textContent）。 */
+function NoteDisclosure({ testId, children }: { testId: string; children: ReactNode }) {
+  return (
+    <details style={{ marginTop: 8 }}>
+      <summary className="tp-text-sm" style={{ cursor: "pointer", color: tpv.text[3] }}>统计口径</summary>
+      <Typography.Text type="secondary" className="tp-text-sm" data-testid={testId}
+        style={{ display: "block", marginTop: 4 }}>{children}</Typography.Text>
+    </details>
+  );
 }
 
 function HomeBody() {
@@ -105,7 +118,12 @@ function HomeBody() {
       )}
       {!data && !failed && <Spin data-testid="perf-home-loading" />}
 
-      <Card size="small" title="测试" data-testid="perf-home-cases" style={{ marginBottom: 16 }}>
+      {/* D735：MS 性能首页首屏是 2×2 网格（测试｜报告 在上，日历｜运行中 在下）。
+          本仓把日历并进了测试/报告卡片里，因此先把「测试」与「报告」并排；
+          网格用 auto-fit+minmax 让 1024 窄档仍然并排但不让内容挤爆。 */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: 16,
+        marginBottom: 16 }}>
+      <Card size="small" title="测试" data-testid="perf-home-cases">
         {casesDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-cases-degrade">{casesDeg}</Typography.Text>
         ) : data && (
@@ -144,15 +162,12 @@ function HomeBody() {
                 </div>
               )
             )}
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-cases-note"
-              style={{ display: "block", marginTop: 8 }}>
-              {data.cases.note}
-            </Typography.Text>
+            <NoteDisclosure testId="perf-home-cases-note">{data.cases.note}</NoteDisclosure>
           </>
         )}
       </Card>
 
-      <Card size="small" title="报告" data-testid="perf-home-reports" style={{ marginBottom: 16 }}>
+      <Card size="small" title="报告" data-testid="perf-home-reports">
         {reportsDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-reports-degrade">{reportsDeg}</Typography.Text>
         ) : data && (
@@ -191,22 +206,18 @@ function HomeBody() {
                 })}
               </div>
             )}
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-reports-note"
-              style={{ display: "block", marginTop: 8 }}>
-              {data.reports.note}
-            </Typography.Text>
+            <NoteDisclosure testId="perf-home-reports-note">{data.reports.note}</NoteDisclosure>
           </>
         )}
       </Card>
+      </div>
 
       <Card size="small" title="运行中的任务" data-testid="perf-home-running-card" style={{ marginBottom: 16 }}>
         {runningDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-running-degrade">{runningDeg}</Typography.Text>
         ) : data && (
           data.running.running === null ? (
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-running-note">
-              {data.running.note}
-            </Typography.Text>
+            <NoteDisclosure testId="perf-home-running-note">{data.running.note}</NoteDisclosure>
           ) : (
             <StatBlock size="md" label="运行中" value={data.running.running} testId="perf-home-running-count" />
           )
@@ -268,9 +279,7 @@ function HomeBody() {
                 ))}
               </div>
             )}
-            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-schedules-note">
-              {data.schedules.note}
-            </Typography.Text>
+            <NoteDisclosure testId="perf-home-schedules-note">{data.schedules.note}</NoteDisclosure>
           </>
         )}
       </Card>
@@ -332,10 +341,7 @@ function HomeBody() {
                     </div>
                   ))}
                 </div>
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-cases-note" style={{ display: "block", marginTop: 8 }}>
-                  {data.recent_cases.note}
-                </Typography.Text>
+                <NoteDisclosure testId="perf-home-recent-cases-note">{data.recent_cases.note}</NoteDisclosure>
                 <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
                   data-testid="perf-home-recent-cases-open" onClick={() => nav("/performance-cases")}>
                   打开用例列表
@@ -398,10 +404,7 @@ function HomeBody() {
                     </div>
                   ))}
                 </div>
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-runs-note" style={{ display: "block", marginTop: 8 }}>
-                  {data.recent_runs.note}
-                </Typography.Text>
+                <NoteDisclosure testId="perf-home-recent-runs-note">{data.recent_runs.note}</NoteDisclosure>
                 <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
                   data-testid="perf-home-recent-runs-open" onClick={() => nav("/performance-reports")}>
                   打开报告列表
