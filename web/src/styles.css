@@ -833,13 +833,13 @@ body {
 
 /* 区块卡：页面里成组的内容统一用它，别再用裸 Card + 内联 margin */
 .tp-block { margin-top: var(--tp-gap-md); }
-/* 卡片：圆角 8（radius-xl）+ s1 阴影。此前只有 1px 描边，白卡压在白底上等于没有边界，
+/* 卡片：圆角 10（radius-xl）+ s1 阴影。此前只有 1px 描边，白卡压在白底上等于没有边界，
    整页读成一张纸——"平面感"是 demo 观感最直接的一条。 */
 .tp-card {
   background: var(--tp-bg-container); border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl); box-shadow: var(--tp-shadow-s1);
 }
-/* 裸卡的正文内边距与主块间距：详情/评审页原先手写 padding:16 / marginBottom:12 共 23 处，
+/* 裸卡的正文内边距与主块间距：详情/评审页原先手写 padding:16 / marginBottom:12 共 25 处，
    取值不一。这里收成两枚修饰类：正文 16（--tp-gap-md），主块之间统一 16 一档；
    紧凑摘要卡用 --pad-sm 12。不改 .tp-card 本身——列表壳、侧栏卡、flush 卡不一定要内边距。 */
 .tp-card--pad { padding: var(--tp-gap-md); }
@@ -2417,7 +2417,7 @@ body {
 }
 
 /* 加关联选择器：外框归样式，滚动归 ScrollArea（C0 落地样例） */
-.tp-picker-list { margin-top: 8px; border: 1px solid var(--tp-border); border-radius: 6px; }
+.tp-picker-list { margin-top: 8px; border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg); }
 
 /* 布局工具类（只给组件外部间距用；组件内部间距一律由组件自己给） */
 .mt-8 { margin-top: 8px; }
@@ -2455,7 +2455,7 @@ body {
 .tp-login-card .ant-card-body { padding: 32px 28px 24px; }
 .tp-login-brand { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 24px; }
 .tp-login-mark {
-  width: 40px; height: 40px; border-radius: 10px; display: inline-flex;
+  width: 40px; height: 40px; border-radius: var(--tp-radius-xl); display: inline-flex;
   align-items: center; justify-content: center; margin-bottom: 8px;
   background: var(--tp-primary-500); color: #fff; font-size: 15px; font-weight: 700;
   letter-spacing: .02em;

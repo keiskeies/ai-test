@@ -92,7 +92,7 @@ function GraphNode(props: NodeProps) {
         border: "1px solid " + (d.node.role === "cur" ? meta.color : "var(--tp-border)"),
         boxShadow: "var(--tp-shadow-s1)", display: "flex", alignItems: "stretch", position: "relative",
       }}>
-      <span style={{ width: 4, background: meta.color, borderRadius: "6px 0 0 6px", flex: "0 0 4px" }} />
+      <span style={{ width: 4, background: meta.color, borderRadius: "var(--tp-radius-lg) 0 0 var(--tp-radius-lg)", flex: "0 0 4px" }} />
       <div style={{ padding: "6px 10px", minWidth: 0, flex: 1 }}>
         <div className="tp-text-xs" style={{ color: meta.color }}>
           {d.node.role === "batch" ? "用例"

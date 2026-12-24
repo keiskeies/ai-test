@@ -126,7 +126,7 @@ function NodeInner(props: NodeProps) {
         display: "flex", alignItems: "stretch", cursor: "grab",
       }}
     >
-      <span style={{ width: 4, background: meta.color, borderRadius: "6px 0 0 6px", flex: "0 0 4px" }} />
+      <span style={{ width: 4, background: meta.color, borderRadius: "var(--tp-radius-lg) 0 0 var(--tp-radius-lg)", flex: "0 0 4px" }} />
       <div style={{ padding: "8px 12px", minWidth: 0, flex: 1 }}>
         <div className="tp-text-sm" style={{ color: "var(--tp-text-2)", display: "flex", gap: 6, alignItems: "center" }}>
           <span>{meta.label}</span>
