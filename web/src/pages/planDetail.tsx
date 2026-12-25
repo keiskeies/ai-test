@@ -389,7 +389,7 @@ function Detail() {
              （与 reportsTab 的 plan-detail-reports-noread 同款分流）。 */
           {
             key: "summary",
-            label: <span data-testid="plan-tab-summary">统计预览</span>,
+            label: <span data-testid="plan-tab-summary">报告统计</span>,
             children: (
               <SummaryTab planId={plan.id} projectId={projectId} perms={perms}
                 refreshToken={refreshToken} />

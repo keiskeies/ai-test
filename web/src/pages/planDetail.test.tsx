@@ -2162,7 +2162,8 @@ describe("G02 类型页签：懒挂与请求形状 / 服务端关键词", () => 
     for (const t of PLAN_TYPE_TABS) {
       expect(screen.getByTestId("plan-tab-case-" + t.type).textContent).toBe(t.label);
     }
-    expect(screen.getByTestId("plan-tab-summary").textContent).toBe("统计预览");
+    // R2 D833：页签文案对齐 MS（「报告统计」）；卡片标题仍叫「报告统计预览」，不动。
+    expect(screen.getByTestId("plan-tab-summary").textContent).toBe("报告统计");
     await openCaseTab("api");
     const cs = gets("/plans/p1/cases");
     expect(cs).toHaveLength(1);

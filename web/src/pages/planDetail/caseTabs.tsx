@@ -37,12 +37,16 @@ import { FunctionalHistoryDrawer } from "./historyDrawer";
 /** 后端 PLAN_CASE_TYPE_TABS（schemas.py）的前端镜像：type = MS 页签词表（URL 参数），
  *  subjectType = 本仓词表（画标签用）；label 是页签文案（UI 文案，不参与对表）。
  *  键序也钉着——页签顺序是产品承诺的排班，后端字典序变了这里要一起看见。 */
+// R2 D833：页签文案对齐线上 MS 计划详情（#/track/plan/...，ms-plan-detail-1440.html 实测
+// 五个页签逐字：功能测试用例 / 接口测试用例 / UI 测试用例 / 性能测试用例 / 报告统计）。
+// 只改显示用的 label；type / subjectType 是后端 PLAN_CASE_TYPE_TABS 的镜像，一个字符不动。
+// 「接口场景」是本站独有的独立类型页签（MS 把场景用例并进接口测试用例里），保留。
 export const PLAN_TYPE_TABS = [
-  { type: "functional", subjectType: "functional_case", label: "功能用例" },
-  { type: "api", subjectType: "api_case", label: "接口用例" },
+  { type: "functional", subjectType: "functional_case", label: "功能测试用例" },
+  { type: "api", subjectType: "api_case", label: "接口测试用例" },
   { type: "api_scenario", subjectType: "scenario", label: "接口场景" },
-  { type: "ui", subjectType: "ui_case", label: "UI 用例" },
-  { type: "performance", subjectType: "perf_case", label: "性能用例" },
+  { type: "ui", subjectType: "ui_case", label: "UI 测试用例" },
+  { type: "performance", subjectType: "perf_case", label: "性能测试用例" },
 ] as const;
 export type PlanCaseTab = (typeof PLAN_TYPE_TABS)[number];
 
