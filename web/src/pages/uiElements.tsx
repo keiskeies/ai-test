@@ -910,7 +910,7 @@ function ElementsWorkbench() {
       // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
       // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
       <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
-    { title: "元素定位", key: "locator", dataIndex: "locator", width: 224, ellipsis: true, render: (v: string) => (
+    { title: "元素定位", key: "locator", dataIndex: "locator", width: narrow ? 208 : 224, ellipsis: true, render: (v: string) => (
       // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
       // antd auto layout 连同定宽列一起压成「i...」——给它显式宽度是对的，
       // 但 D423 那份推导算错了可内容宽：它只减了左树 288，漏掉全局导航那一层。
@@ -920,6 +920,9 @@ function ElementsWorkbench() {
       // 2026-12-11 再算一次：勾选列 72 进表后可用宽只剩 894−72=822，
       // 取值 224 = 822 − 其余五列 598（180+80+96+132+96）− 4 余量，
       // 仍是全表最宽的内容列（缺陷就是被枚举列压死，这条判断不随总数变）。
+      // D836：1024 展开态（侧栏展开）实测表体 cw=694、列宽和 706（勾选 72 + 180 + 80 + 224 + 150）
+      // → 溢 12。≤1200 档（narrow）把定位列 224→208 留 4px 余量，仍是最宽内容列
+      // （208>180）；1280/1152 展开与折叠态实测零溢（cw 782/822/888/928）。
       // 值不进「只在 tooltip」：整条值直接渲染（超长才就地省略 + hover 复制）——
       // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
       <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
