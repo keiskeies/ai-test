@@ -323,6 +323,20 @@ describe("文件管理 F-23(a) 批量移动到目录", () => {
 });
 
 describe("文件管理", () => {
+  it("D924：左树第一行是「我的文件」，点一下带 mine=true 重取，再点取消；树根叫「所有文件」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("module-all").textContent).toBe("所有文件");
+    const mineBtn = screen.getByTestId("file-tree-mine");
+    expect(mineBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("file-mine")).toBeNull();
+    fireEvent.click(mineBtn);
+    await waitFor(() => expect(calls.some((c) => c.url.includes("mine=true"))).toBe(true));
+    expect(screen.getByTestId("file-tree-mine").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByTestId("file-tree-mine"));
+    await waitFor(() => expect(screen.getByTestId("file-tree-mine").getAttribute("aria-pressed")).toBe("false"));
+  });
+
   it("渲染目录树与文件行", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());

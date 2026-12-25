@@ -9,7 +9,7 @@ import MasterDetailRow from "../ui/MasterDetail";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   DeleteOutlined, DownloadOutlined, EditOutlined, FileTextOutlined, PlusOutlined,
-  ReloadOutlined, UndoOutlined,
+  ReloadOutlined, UndoOutlined, UserOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -734,13 +734,22 @@ export function FilesList() {
   // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
   const treeNode = (
     <Card size="small">
+      {/* D924：MS 文件管理左树第一行是「我的文件」（勾上就是只看自己上传的文件）。
+          原来只有工具栏上一枚 Switch，左树里找不到入口；把开关挪到树上与「所有文件」同列，
+          工具栏那枚撤掉（同一状态不留两处把手）。窄屏抽屉里放的还是这棵树，入口不丢。 */}
+      <button type="button" data-testid="file-tree-mine" aria-pressed={mineOnly}
+        className="tp-modtree-recycled tp-filetree-mine"
+        onClick={() => { const v = !mineOnly; setMineOnly(v); if (v) setSelected(null); if (inRecycled) setInRecycled(false); setCurrent(1); }}>
+        <span className="tp-modtree-folder"><UserOutlined /></span>
+        <strong className="tp-modtree-name">我的文件</strong>
+      </button>
       <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledFolders)}
         inRecycled={inRecycled}
-        onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setCurrent(1); }}
-        selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
+        onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setMineOnly(false); setCurrent(1); }}
+        selected={selected} onSelect={(id) => { setMineOnly(false); setSelected(id); setCurrent(1); }}
         onChanged={() => { void loadTree(); void load(); }}
         canManage={canFolderDelete} canCreate={canFolderCreate}
-        apiBase="/file-folders" allLabel="全部文件" noun="文件"
+        apiBase="/file-folders" allLabel="所有文件" noun="文件"
           totalCount={total}
         purgeCountKey="purged_folders"
         loadError={treeError}
@@ -787,11 +796,7 @@ export function FilesList() {
             extra={(<>
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 onClick={() => { void load(); void loadTree(); }} /></Tooltip>
-              <Space size={4}>
-                <Switch size="small" data-testid="file-mine" checked={mineOnly}
-                  onChange={(v) => { setMineOnly(v); setCurrent(1); }} />
-                <Typography.Text className="tp-text-sm">我的文件</Typography.Text>
-              </Space>
+              {/* D924：我的文件开关已挪到左树第一行（file-tree-mine）；此处不再留第二枚。 */}
               {(canFolderCreate || canUpdate) && (
                 <Button data-testid="file-repo-open" onClick={() => void openRepoModal()}>Git 仓库</Button>
               )}
