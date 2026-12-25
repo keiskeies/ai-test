@@ -1558,6 +1558,22 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 }
 /* MS MsAsideContainer 默认 300 宽：左基本信息窄栏，右工作区吃满剩余（不再 340-400）。 */
 .tp-record-editor--page .tp-record-editor__side { flex: 0 0 300px; }
+/* D814：MS 接口编辑页的基本信息是「标签在左、控件在右」的紧凑表单项（线上实测标签列约 80px、
+   每行约 51px 高：名称/责任人/模块/状态/标签/描述六行一屏看完），而 EditorField 默认是栈式
+   「标签在上」。只对整页编辑器的 side-body 覆写排版：80px 标签列 + 控件列，行距从 16 收到 10，
+   提示仍跟在控件下方、字号不变（EditorField 的 DOM 未改，抽屉/其他编辑器不受影响）。 */
+.tp-record-editor--page .tp-record-editor__side-body { gap: 10px; padding: 14px 16px 16px; }
+.tp-record-editor--page .tp-record-editor__side-body .tp-field {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+/* 标签与 32px 高的输入框首行居中对齐（(32-18)/2=7），量出来的 7px 随控件同高而变。 */
+.tp-record-editor--page .tp-record-editor__side-body .tp-field-label { grid-column: 1; padding-top: 7px; }
+.tp-record-editor--page .tp-record-editor__side-body .tp-field > :not(.tp-field-label) { grid-column: 2; min-width: 0; }
+.tp-record-editor--page .tp-record-editor__side-body .tp-field-hint { line-height: 16px; }
 /* D730：1024 下右工作区 488 宽，CaseList 顶部那条 antd Space 默认 nowrap，会把说明压成
    112 宽、按钮挤成多行。整页态里仍允许这一条换行：说明占第一行（220 基准），按钮组第二行。
    只作用于整页编辑器，列表里的用例面板与窄抽屉不受影响、也不再依赖这段。 */
