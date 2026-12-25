@@ -292,9 +292,14 @@ function ScenesWorkbench() {
     setSelAll(false);
     setSel([]);
   }, [setGvVersion]);
+  // D820：顶栏 bind 后自动落的「最新版」不是用户拉的筛选，不能算进「高级搜索 · N」
+  // （真浏览器实测：进入场景列表什么都没筛就挂着「高级搜索 · 1」）。store 的 autoApplied
+  // 只在 applyDefault 那一条路径为 true，用户手动选版本/清空后即 false。
+  const autoVersion = useGlobalVersion((s) => s.autoApplied);
+  const userVersion = !!versionFilter && !autoVersion;
   // 四个快捷筛选（关键词/标签/版本/我关注的）收进「筛选」层：与接口页同一口径，
   // 工具栏恒一行，生效条数写在按钮上。重置走 patchFilters 这一个写入口（含回第 1 页）。
-  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!followedOnly, !!scheduleState].filter(Boolean).length;
+  const quickActive = [!!kw, !!tagKw, userVersion, !!followedOnly, !!scheduleState].filter(Boolean).length;
   const resetQuick = (): void => {
     setQText(""); setTagText("");
     patchFilters({ kw: "", tag: "", versionFilter: undefined, followedOnly: false,
@@ -305,7 +310,7 @@ function ScenesWorkbench() {
    *  以前 variant 只看 kw/模块/高级搜索三轴，标签、版本、「我关注的」筛空时照样走
    *  `first` 分支＝把有筛选说成没筛选，还会递给用户一枚「新建」。 */
   const isFiltered = Boolean(kw.trim()) || Boolean(tagKw.trim()) || Boolean(moduleId)
-    || Boolean(versionFilter) || followedOnly || Boolean(scheduleState) || !isFilterEmpty(advFilter);
+    || userVersion || followedOnly || Boolean(scheduleState) || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘掉 `isFiltered` 看过的一切（含模块与高级搜索），只走 patchFilters
    *  这一个写入口——回第 1 页、退出跨页全选都由它负责。 */
   const clearAllFilters = (): void => {
