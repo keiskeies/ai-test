@@ -22,6 +22,7 @@ import {
 import { useAppEnabled } from "../shared/projectApps";
 import CaseMindmap from "../api/CaseMindmap";
 import { fmtTime } from "../shared/timefmt";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { ListPager } from "../shared/listPagination";
@@ -161,6 +162,10 @@ function Detail({ id }: { id: string }) {
   // D880：列设置偏好（localStorage 键 tp.listCols.case_review_detail）。
   const [colPref, setColPref] = useColumnPrefs("case_review_detail",
     REVIEW_CASE_COL_CHOICES.map((c) => c.key));
+  // D880：真浏览器实测 1024 展开态表体 cw=798，桌面默认列集（含名称地板 180）944 ⇒ 溢 40；
+  // 收「更新时间」150 后 824，仍差 26 ⇒ ≤1200 再收「用例等级」120 ⇒ 704。1152 展开 926 = sum、
+  // 1024 折叠 cw=904、1280 两态均零溢。同性能/UI 用例页的窄档先例。
+  const narrowCaseCols = useNarrowColumns("(max-width: 1200px)");
   // D398：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   const [selAll, setSelAll] = useState(false);
   const [selAllBusy, setSelAllBusy] = useState(false);
@@ -559,14 +564,15 @@ function Detail({ id }: { id: string }) {
         </Space>
       );
     } },
-    { title: "更新时间", key: "upd", width: 120, ellipsis: true,
+    // 150：带秒的「2026-12-25 14:01:09」在 12px 下实测 scrollWidth 141 + 内边距，120 会被省略号截断。
+    { title: "更新时间", key: "upd", width: 150, ellipsis: true,
       render: (_, r) => (
         <Typography.Text type="secondary" className="tp-text-sm">
           {fmtTime(r.updated_at) ?? "—"}
         </Typography.Text>) },
     { title: "责任人", key: "owner", width: 120, ellipsis: true, defaultHidden: true,
       render: (_, r) => r.owner_name ?? "—" },
-    { title: "创建时间", key: "created", width: 120, ellipsis: true, defaultHidden: true,
+    { title: "创建时间", key: "created", width: 150, ellipsis: true, defaultHidden: true,
       render: (_, r) => (
         <Typography.Text type="secondary" className="tp-text-sm">
           {fmtTime(r.created_at) ?? "—"}
@@ -596,7 +602,9 @@ function Detail({ id }: { id: string }) {
       );
     } },
   ];
-  const shownReviewCaseCols = applyColumnPrefs(reviewCaseCols, colPref);
+  const shownReviewCaseCols = applyColumnPrefs(
+    narrowCaseCols ? reviewCaseCols.filter((c) => c.key !== "upd" && c.key !== "priority") : reviewCaseCols,
+    colPref);
   // 表宽现算（scrollX.contract）：可见列声明宽 + 勾选列 88 + 名称列下限 180。
   const reviewCaseScrollX = columnsScrollX(shownReviewCaseCols, SELECT_COL_WIDTH_SCOPE, REVIEW_CASE_NAME_FLOOR);
 
