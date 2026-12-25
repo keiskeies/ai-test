@@ -118,10 +118,21 @@ function HomeBody() {
       )}
       {!data && !failed && <Spin data-testid="perf-home-loading" />}
 
-      {/* D735：MS 性能首页首屏是 2×2 网格（测试｜报告 在上，日历｜运行中 在下）。
-          本仓把日历并进了测试/报告卡片里，因此先把「测试」与「报告」并排；
-          网格用 auto-fit+minmax 让 1024 窄档仍然并排但不让内容挤爆。 */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: 16,
+      {/* D910：MS 性能首页首屏实测（1440×900，2026-12-25，r3-perfstat-ms-perfhome-loaded.png）是
+          2×2 网格四张卡：第一行「测试」686×343 +「报告」686×343，第二行「测试日历」686×337
+          +「运行中的任务」686×332；卡左缘 54 / 745（列宽 686，中缝 ≈5px）。本仓 D735 把执行日历
+          并进了两张卡里、运行中任务又单独占一整行，四块不是 MS 那个 2×2。这里照 MS 拆出来：
+          测试日历独立成第三张卡、运行中的任务落到第四格；「性能定时任务」「最近用例/报告」
+          仍是本仓既有分段（MS 该页没有，属本仓数据段，不收进这 2×2）。
+          网格沿用 D735 的 auto-fit+minmax，但下限从 360 抬到 460：auto-fit 在 4 张卡时
+          按 1354 铺 3 列（(1354+16)/(360+16)=3.64），不是 MS 的 2×2。460 取 1354 铺 3 列所需
+          下限再往上：3 列需 ≥(1354-32)/3=440.7（gap 16×2），460>440.7 所以 1440 只铺 2 列
+          (669)；1280 正文 1194 → 2 列 (589)；1024 正文 938 → 2 列 (461)。
+          但 1024 展开侧栏后正文只剩 832，纯 460 下限会掉成 1 列；所以下限写成
+          min(460px, calc(50% - 8px))（8 = gap 16 的一半）：460 负责 1440 时只铺 2 列，
+          50% - 8 负责窄容器时仍保住 2 列（832 → 408 两列）。gap 16 沿用全站栅格间距，
+          MS 实测中缝 ≈5px 不跟（跟随会把全站间距体系开一条新魔数）。 */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(460px, calc(50% - 8px)), 1fr))", gap: 16,
         marginBottom: 16 }}>
       <Card size="small" title="测试" data-testid="perf-home-cases">
         {casesDeg ? (
@@ -183,36 +194,48 @@ function HomeBody() {
                 ))}
               </div>
             )}
-            {data.reports.calendar.length === 0 ? (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-calendar-empty"
-                style={{ display: "block", marginTop: 12 }}>
-                近 28 天没有执行记录（这是测量结果，不是缺数据）
-              </Typography.Text>
-            ) : (
-              <div data-testid="perf-home-calendar" role="img" aria-label="近 28 天执行日历"
-                style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
-                  gap: 4, marginTop: 12 }}>
-                {utcWindow(CALENDAR_DAYS).map((day) => {
-                  const n = calCounts.get(day);
-                  return (
-                    <div key={day} data-testid={"perf-home-cday-" + day} title={`${day}（UTC 日）：${n ?? "无执行"}`}
-                      style={{ borderRadius: "var(--tp-radius-sm)", padding: "4px 2px", textAlign: "center",
-                        background: n ? "rgba(22,119,255,0.10)" : "transparent",
-                        border: "1px solid var(--tp-split)" }}>
-                      <div className="tp-text-sm">{day.slice(8)}</div>
-                      {n ? <div data-testid={"perf-home-cday-count-" + day}>{n}</div> : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
             <NoteDisclosure testId="perf-home-reports-note">{data.reports.note}</NoteDisclosure>
           </>
         )}
       </Card>
-      </div>
 
-      <Card size="small" title="运行中的任务" data-testid="perf-home-running-card" style={{ marginBottom: 16 }}>
+      {/* D910·测试日历：从「报告」卡里拆出来的独立格（MS 2×2 第三格）。里面仍是同一条
+          reports.calendar 的 28 天 UTC 窗口与同一批 testid（perf-home-calendar/-cday/-empty），
+          只是搬家不换名——测试里那几条断言照旧钉在它上面。缺 reports 权限段（reportsDeg）时
+          也照段内说明，不画 0 格。cards 的 data-testid 用新名 perf-home-test-calendar 便于量具定位。 */}
+      <Card size="small" title="测试日历" data-testid="perf-home-test-calendar">
+        {reportsDeg ? (
+          <Typography.Text type="secondary" className="tp-text-sm"
+            data-testid="perf-home-calendar-degrade">{reportsDeg}</Typography.Text>
+        ) : data && (
+          data.reports.calendar.length === 0 ? (
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-calendar-empty"
+              style={{ display: "block" }}>
+              近 28 天没有执行记录（这是测量结果，不是缺数据）
+            </Typography.Text>
+          ) : (
+            <div data-testid="perf-home-calendar" role="img" aria-label="近 28 天执行日历"
+              style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+                gap: 4 }}>
+              {utcWindow(CALENDAR_DAYS).map((day) => {
+                const n = calCounts.get(day);
+                return (
+                  <div key={day} data-testid={"perf-home-cday-" + day} title={`${day}（UTC 日）：${n ?? "无执行"}`}
+                    style={{ borderRadius: "var(--tp-radius-sm)", padding: "4px 2px", textAlign: "center",
+                      background: n ? "rgba(22,119,255,0.10)" : "transparent",
+                      border: "1px solid var(--tp-split)" }}>
+                    <div className="tp-text-sm">{day.slice(8)}</div>
+                    {n ? <div data-testid={"perf-home-cday-count-" + day}>{n}</div> : null}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+      </Card>
+
+      {/* D910·运行中的任务：MS 2×2 的第四格（实测 686×332，与测试日历同行）。  */}
+      <Card size="small" title="运行中的任务" data-testid="perf-home-running-card">
         {runningDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-running-degrade">{runningDeg}</Typography.Text>
         ) : data && (
@@ -223,6 +246,7 @@ function HomeBody() {
           )
         )}
       </Card>
+      </div>
 
       <Card size="small" title="性能定时任务" data-testid="perf-home-schedules" style={{ marginBottom: 16 }}
         extra={
