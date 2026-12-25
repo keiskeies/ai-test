@@ -61,16 +61,18 @@ describe("clampStatus（补 RequestEditor.test 没覆盖的分支）", () => {
 });
 
 describe("ResponseEditor（默认导出直挂）", () => {
-  it("契约说明与两段标签都在场（文档面的口径句逐字）", () => {
+  it("契约说明与三段页签都在场（文档面的口径句逐字）", () => {
     render(<Harness initial={EMPTY_RESPONSE_DRAFT} />);
     expect(screen.getByText(/响应契约是文档/)).toBeTruthy();
     expect(screen.getByText("响应头")).toBeTruthy();
-    expect(screen.getByText("响应示例")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "响应体" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "状态码" })).toBeTruthy();
   });
 
   it("无示例：空态那句在场；点『添加响应示例』出一条 200 的空白示例", () => {
     let last: ResponseDraft | null = null;
     render(<Harness initial={EMPTY_RESPONSE_DRAFT} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     expect(screen.getByText("还没有示例。按状态码各写一条，正文放一份真实返回的裁剪版。")).toBeTruthy();
     fireEvent.click(screen.getByTestId("resp-add"));
     expect((last as unknown as ResponseDraft).examples).toEqual([ex()]);
@@ -79,6 +81,7 @@ describe("ResponseEditor（默认导出直挂）", () => {
   it("状态码输入经 clampStatus 夹回区间并写进草稿；清空回 200（组件级也钉住）", () => {
     let last: ResponseDraft | null = null;
     render(<Harness initial={{ headers: [], examples: [ex()] }} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     fireEvent.change(numInput("resp-status-0"), { target: { value: "404" } });
     expect((last as unknown as ResponseDraft).examples[0].status).toBe(404);
     fireEvent.change(numInput("resp-status-0"), { target: { value: "" } });
@@ -88,6 +91,7 @@ describe("ResponseEditor（默认导出直挂）", () => {
   it("『常用』预设下拉选 404 写进草稿（Select 无 testid，落在示例条内）", async () => {
     let last: ResponseDraft | null = null;
     render(<Harness initial={{ headers: [], examples: [ex()] }} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     const exBox = screen.getByTestId("resp-example-0");
     const sel = exBox.querySelector(".ant-select") as HTMLElement;
     fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
@@ -96,10 +100,12 @@ describe("ResponseEditor（默认导出直挂）", () => {
     expect((last as unknown as ResponseDraft).examples[0].status).toBe(404);
   });
 
-  it("描述与正文写进草稿", () => {
+  it("描述与正文写进草稿（描述在状态码页签，正文在响应体页签）", () => {
     let last: ResponseDraft | null = null;
     render(<Harness initial={{ headers: [], examples: [ex()] }} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     fireEvent.change(screen.getByTestId("resp-example-desc-0"), { target: { value: "订单不存在" } });
+    fireEvent.click(screen.getByRole("tab", { name: "响应体" }));
     fireEvent.change(screen.getByTestId("resp-example-body-0"), { target: { value: "订单正文示例" } });
     expect((last as unknown as ResponseDraft).examples[0].description).toBe("订单不存在");
     expect((last as unknown as ResponseDraft).examples[0].body).toBe("订单正文示例");
@@ -109,6 +115,7 @@ describe("ResponseEditor（默认导出直挂）", () => {
     let last: ResponseDraft | null = null;
     render(<Harness initial={{ headers: [], examples: [ex(), ex({ status: 404 })] }}
       onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     fireEvent.click(screen.getByRole("button", { name: "删示例0" }));
     expect((last as unknown as ResponseDraft).examples).toHaveLength(1);
     expect((last as unknown as ResponseDraft).examples[0].status).toBe(404);
@@ -116,6 +123,7 @@ describe("ResponseEditor（默认导出直挂）", () => {
 
   it("只读态：『添加响应示例』与删钮都不渲染，状态码输入 disabled", () => {
     render(<Harness initial={{ headers: [], examples: [ex()] }} readOnly />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     expect(screen.queryByTestId("resp-add")).toBeNull();
     expect(screen.queryByRole("button", { name: "删示例0" })).toBeNull();
     expect(numInput("resp-status-0").disabled).toBe(true);
@@ -124,6 +132,7 @@ describe("ResponseEditor（默认导出直挂）", () => {
   it("EXAMPLE_LIMIT=20：满 20 条后『添加响应示例』置灰（上限是常量，不是拍的）", () => {
     const many = Array.from({ length: 20 }, () => ex());
     render(<Harness initial={{ headers: [], examples: many }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     expect((screen.getByTestId("resp-add") as HTMLButtonElement).disabled).toBe(true);
   });
 

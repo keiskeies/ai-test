@@ -7,7 +7,15 @@
 //
 // 只在接口定义编辑器里出现——用例覆盖层没有 response 键（后端 CaseOverlay 没这字段），
 // 在用例里画出来就是「填了、被丢掉、结果照报成功」。
-import { Button, Input, InputNumber, Select, Space, Typography } from "antd";
+//
+// D862：对齐 MS 的「响应内容」三页签——响应头 / 响应体 / 状态码。字段一个没加：
+//   · 响应头：全局响应头表 + 各状态码的额外响应头（原 ex.headers）；
+//   · 响应体：按状态码编辑正文（原 ex.body，仍是一个字符串）；
+//   · 状态码：状态码 / 说明 / 增删示例。
+// MS 的「响应体」还带 form-data/json/xml… 类型单选与 JSON-SCHEMA 结构树，我方后端
+// ResponseExample 只有 body 字符串、没有 schema / content_type 键，画了也存不下，故不画。
+import { useState } from "react";
+import { Button, Input, InputNumber, Select, Space, Tabs, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "../ui/icons";
 import { PairTable } from "./PairTable";
 import { HTTP_STATUS_PRESETS } from "./req";
@@ -37,9 +45,96 @@ export default function ResponseEditor({ value, onChange, readOnly, prefix = "re
   readOnly?: boolean;
   prefix?: string;
 }) {
+  // MS 响应内容默认落在「响应头」（截图为证）；三格切换只影响看哪段，不改数据。
+  const [tab, setTab] = useState<string>("headers");
   const patch = (p: Partial<ResponseDraft>) => onChange?.({ ...value, ...p });
   const setExample = (i: number, p: Partial<ResponseExampleRow>) =>
     patch({ examples: value.examples.map((e, j) => (j === i ? { ...e, ...p } : e)) });
+
+  const headerTab = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <PairTable idPrefix={prefix + "-header"} kPh="头名" vPh="示例值"
+        kHint="如 Content-Type" vHint="如 application/json"
+        emptyText={<span className="tp-text-secondary">没有声明响应头</span>}
+        rows={value.headers} ro={readOnly}
+        onChange={(v: Pair[]) => patch({ headers: v })} />
+      {value.examples.length > 0 && (
+        <div>
+          <div className="tp-field-label">按状态码的额外响应头</div>
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            {value.examples.map((ex, i) => (
+              <div key={i}>
+                <div className="tp-text-sm tp-text-secondary">状态码 {ex.status}</div>
+                <PairTable idPrefix={prefix + "-exheader-" + i} kPh="头名" vPh="示例值"
+                  emptyText={<span className="tp-text-secondary">该状态码没有额外的头</span>}
+                  rows={ex.headers} ro={readOnly}
+                  onChange={(v: Pair[]) => setExample(i, { headers: v })} />
+              </div>
+            ))}
+          </Space>
+        </div>
+      )}
+    </div>
+  );
+
+  const bodyTab = value.examples.length === 0 ? (
+    <Typography.Text type="secondary" className="tp-text-sm">
+      还没有示例。先去「状态码」页签加一条，再回来写这个状态码的响应正文。
+    </Typography.Text>
+  ) : (
+    <Space direction="vertical" style={{ width: "100%" }} size={12}>
+      {value.examples.map((ex, i) => (
+        <div key={i} data-testid={prefix + "-body-block-" + i}>
+          <div className="tp-field-label">状态码 {ex.status} 的响应正文</div>
+          <Input.TextArea data-testid={prefix + "-example-body-" + i} rows={4} value={ex.body}
+            disabled={readOnly} placeholder="响应正文示例（JSON / XML / 纯文本原样粘贴）"
+            onChange={(e) => setExample(i, { body: e.target.value })} />
+        </div>
+      ))}
+    </Space>
+  );
+
+  const statusTab = (
+    <div>
+      {value.examples.length === 0 && (
+        <Typography.Text type="secondary" className="tp-text-sm">
+          还没有示例。按状态码各写一条，正文放一份真实返回的裁剪版。
+        </Typography.Text>
+      )}
+      <Space direction="vertical" style={{ width: "100%" }} size={8}>
+        {value.examples.map((ex, i) => (
+          <div key={i} className="tp-resp-example" data-testid={prefix + "-example-" + i}>
+            <div className="tp-resp-example__bar">
+              <InputNumber data-testid={prefix + "-status-" + i} size="small" style={{ width: 110 }}
+                min={100} max={599} value={ex.status} disabled={readOnly} addonBefore="状态码"
+                onChange={(v) => setExample(i, { status: clampStatus(v) })} />
+              <Select size="small" style={{ width: 96 }} value={undefined} disabled={readOnly}
+                placeholder="常用"
+                options={HTTP_STATUS_PRESETS.map((s) => ({ value: s, label: String(s) }))}
+                onChange={(s) => setExample(i, { status: s })} />
+              <Input data-testid={prefix + "-example-desc-" + i} size="small" style={{ flex: "1 1 160px", minWidth: 120 }}
+                maxLength={500} value={ex.description} disabled={readOnly}
+                placeholder="这个状态码说明什么，如：订单不存在"
+                onChange={(e) => setExample(i, { description: e.target.value })} />
+              {!readOnly && (
+                <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                  aria-label={"删示例" + i}
+                  onClick={() => patch({ examples: value.examples.filter((_, j) => j !== i) })} />
+              )}
+            </div>
+          </div>
+        ))}
+      </Space>
+      {!readOnly && (
+        <Button size="small" type="text" icon={<PlusOutlined />} style={{ paddingInline: 4, marginTop: 8 }}
+          disabled={value.examples.length >= EXAMPLE_LIMIT}
+          data-testid={prefix + "-add"}
+          onClick={() => patch({ examples: [...value.examples, newExample()] })}>
+          添加响应示例
+        </Button>
+      )}
+    </div>
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -47,63 +142,12 @@ export default function ResponseEditor({ value, onChange, readOnly, prefix = "re
         响应契约是文档：调试与执行不读它，断言校验的是服务端的真实返回。写在这里是为了让人
         知道「这个状态码意味着什么」，以及照着它写断言。
       </Typography.Text>
-
-      <div>
-        <div className="tp-field-label">响应头</div>
-        <PairTable idPrefix={prefix + "-header"} kPh="头名" vPh="示例值"
-          kHint="如 Content-Type" vHint="如 application/json"
-          emptyText={<span className="tp-text-secondary">没有声明响应头</span>}
-          rows={value.headers} ro={readOnly}
-          onChange={(v: Pair[]) => patch({ headers: v })} />
-      </div>
-
-      <div>
-        <div className="tp-field-label">响应示例</div>
-        {value.examples.length === 0 && (
-          <Typography.Text type="secondary" className="tp-text-sm">
-            还没有示例。按状态码各写一条，正文放一份真实返回的裁剪版。
-          </Typography.Text>
-        )}
-        <Space direction="vertical" style={{ width: "100%" }} size={8}>
-          {value.examples.map((ex, i) => (
-            <div key={i} className="tp-resp-example" data-testid={prefix + "-example-" + i}>
-              <div className="tp-resp-example__bar">
-                <InputNumber data-testid={prefix + "-status-" + i} size="small" style={{ width: 110 }}
-                  min={100} max={599} value={ex.status} disabled={readOnly} addonBefore="状态码"
-                  onChange={(v) => setExample(i, { status: clampStatus(v) })} />
-                <Select size="small" style={{ width: 96 }} value={undefined} disabled={readOnly}
-                  placeholder="常用"
-                  options={HTTP_STATUS_PRESETS.map((s) => ({ value: s, label: String(s) }))}
-                  onChange={(s) => setExample(i, { status: s })} />
-                <Input data-testid={prefix + "-example-desc-" + i} size="small" style={{ flex: "1 1 160px", minWidth: 120 }}
-                  maxLength={500} value={ex.description} disabled={readOnly}
-                  placeholder="这个状态码说明什么，如：订单不存在"
-                  onChange={(e) => setExample(i, { description: e.target.value })} />
-                {!readOnly && (
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                    aria-label={"删示例" + i}
-                    onClick={() => patch({ examples: value.examples.filter((_, j) => j !== i) })} />
-                )}
-              </div>
-              <PairTable idPrefix={prefix + "-exheader-" + i} kPh="头名" vPh="示例值"
-                emptyText={<span className="tp-text-secondary">该状态码没有额外的头</span>}
-                rows={ex.headers} ro={readOnly}
-                onChange={(v: Pair[]) => setExample(i, { headers: v })} />
-              <Input.TextArea data-testid={prefix + "-example-body-" + i} rows={4} value={ex.body}
-                disabled={readOnly} placeholder="响应正文示例（JSON / XML / 纯文本原样粘贴）"
-                onChange={(e) => setExample(i, { body: e.target.value })} />
-            </div>
-          ))}
-        </Space>
-        {!readOnly && (
-          <Button size="small" type="text" icon={<PlusOutlined />} style={{ paddingInline: 4, marginTop: 8 }}
-            disabled={value.examples.length >= EXAMPLE_LIMIT}
-            data-testid={prefix + "-add"}
-            onClick={() => patch({ examples: [...value.examples, newExample()] })}>
-            添加响应示例
-          </Button>
-        )}
-      </div>
+      <Tabs size="small" className="tp-resp-tabs" activeKey={tab} onChange={setTab}
+        items={[
+          { key: "headers", label: "响应头", children: headerTab },
+          { key: "body", label: "响应体", children: bodyTab },
+          { key: "status", label: "状态码", children: statusTab },
+        ]} />
     </div>
   );
 }

@@ -668,11 +668,13 @@ describe("D400 响应内容页签：只在接口定义里画 + 存得下", () =>
   it("只读态没有「添加示例」钮；可写态点添加出一条 200 的空白示例", () => {
     render(<RequestEditor readOnly value={toDraft(null)} showResponse />);
     fireEvent.click(screen.getByRole("tab", { name: /^响应内容/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     expect(screen.queryByTestId("req-resp-add")).toBeNull();
     cleanup();
     let last: unknown;
     render(<HarnessWithResponse initial={null} onChange={(v) => { last = v; }} />);
     fireEvent.click(screen.getByRole("tab", { name: /^响应内容/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "状态码" }));
     fireEvent.click(screen.getByTestId("req-resp-add"));
     const d = (last as { response: { examples: Record<string, unknown>[] } }).response;
     expect(d.examples).toEqual([{ status: 200, headers: [], body: "", description: "" }]);
