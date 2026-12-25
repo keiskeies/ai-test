@@ -155,6 +155,18 @@ describe("公共用例库列表", () => {
     expect(screen.getByTestId("pc-vis-lib1").textContent).toBe("所有项目可见");
     expect(screen.getByTestId("pc-vis-lib2").textContent).toBe("仅授权项目可见");
     expect(screen.getByTestId("pc-count-lib1").textContent).toBe("1");
+    // D858：创建人 / 更新时间默认收进列设置（首屏只留 4 个真列）；勾回后仍要能看到。
+    expect(screen.queryByText("张三")).toBeNull();
+    expect(screen.queryByText("2026-11-23 10:00")).toBeNull();
+    fireEvent.click(screen.getByTestId("pc-cols"));
+    await waitFor(() => expect(screen.getByTestId("pc-col-panel")).toBeTruthy());
+    const panel = screen.getByTestId("pc-col-panel");
+    for (const label of ["创建人", "更新时间"]) {
+      const cb = within(panel).getByLabelText(label) as HTMLInputElement;
+      expect(cb.checked).toBe(false);
+      fireEvent.click(cb);
+    }
+    await waitFor(() => expect(screen.getByText("张三")).toBeTruthy());
     expect(screen.getByText("张三")).toBeTruthy();
     expect(screen.getByText("2026-11-23 10:00")).toBeTruthy();
     expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");

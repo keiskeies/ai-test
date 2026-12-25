@@ -33,8 +33,11 @@ import {
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { useColumnPrefs } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs } from "../shared/listFilters";
+import { applyColumnPrefs, checkedKeys, hiddenFromChecked, columnsScrollX } from "../shared/listFilters";
 import type { ColumnChoice } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { SELECT_COL_WIDTH } from "../ui/useRowSelect";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 const VIS_COLOR: Record<string, string> = { public: "blue", restricted: "orange" };
@@ -45,8 +48,11 @@ const COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "库名称" },
   { key: "visibility", label: "可见范围" },
   { key: "item_count", label: "条目数" },
-  { key: "created_by", label: "创建人" },
-  { key: "updated_at", label: "更新时间" },
+  // D858：创建人 / 更新时间是 P2 快照字段，默认收进列设置（可勾回）；首屏只留 4 个真列。
+  // defaultHidden 必须同时写在 COL_CHOICES 与下方列定义上：面板按 choices 算勾选，
+  // applyColumnPrefs 按列对象过滤。两处不同步会出现「面板勾着但表里没有」。
+  { key: "created_by", label: "创建人", defaultHidden: true },
+  { key: "updated_at", label: "更新时间", defaultHidden: true },
 ];
 
 type ProjectPick = { id: string; name: string };
@@ -498,6 +504,10 @@ function LibraryList() {
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [colPref, setColPref] = useColumnPrefs("public_case_library",
     COL_CHOICES.map((c) => c.key));
+  // D858 窄档两级收列（同 D854/D855 先例）：≤1439 先让位「条目数」，≤1200 再让位「可见范围」。
+  // 让位只作用于「当前屏画哪些列」，不写偏好；宽屏回来列仍按用户列设置原样显示。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   // 勾选列全站统一（2026-12-11）：关键词是唯一筛选轴（变一个就清空勾选）；页码不是筛选，
   // 所以 resetKey 不含 current——切页不清勾选。
   const sel = useRowSelect<LibraryRow>({
@@ -590,7 +600,9 @@ function LibraryList() {
   }
 
   // 列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
-  const cols: ColumnsType<LibraryRow> = applyColumnPrefs([
+  // AntD 列类型没有 defaultHidden（AdminTableProps 的列类型交集才有）：按 D854 projectVersions
+  // 先例在列类型上并上可选 defaultHidden，标纯 ColumnsType 会 TS2353。
+  const cols: Array<ColumnsType<LibraryRow>[number] & { defaultHidden?: boolean }> = [
     { title: "库名称", dataIndex: "name", key: "name", width: 220,
       render: (v: string, r) => (
         <Typography.Link data-testid={"pc-open-" + r.id} onClick={() => setDetailId(r.id)}>
@@ -604,8 +616,10 @@ function LibraryList() {
     { title: "条目数", dataIndex: "item_count", key: "item_count", width: 90,
       render: (v: number, r) => <span data-testid={"pc-count-" + r.id}>{v}</span> },
     { title: "创建人", dataIndex: "created_by_name", key: "created_by", width: 120,
+      defaultHidden: true,
       render: (v: string | null) => v ?? "—" },
     { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 170,
+      defaultHidden: true,
       render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
     // 对位 MeterSphere 列表操作列形态：详情（primary）与删除（danger，仅库归属方）为圆形图标。
     { title: "操作", key: "ops", width: LIB_OPS_WIDTH, fixed: "right",
@@ -621,8 +635,18 @@ function LibraryList() {
           }] : []),
         ];
         return <RowActions testId="publicCases-row-actions" operators={ops} />;
-      } },
-  ], colPref);
+    } },
+  ];
+  // D858：真浏览器实测（web/.tmp/track/measure-pc.mjs，四档×侧栏两态）改前 1024 展开
+  //   .ant-table-content scrollWidth 890 / clientWidth 830，横向溢 60（1440/1280/1152 六格不溢）。
+  //   默认列 = 勾选 72 + 库名称 220 + 可见范围 140 + 条目数 90 + 操作 150 = 672（创建人 120 / 更新时间 170 默认收）。
+  //   ≤1439 收「条目数」90 ⇒ 582；≤1200 再收「可见范围」140 ⇒ 442，1024 展开 830 才装得下。
+  //   收列发生在 applyColumnPrefs 之前：只是当前屏让位，用户勾选一件不动（同 D854/D855）。
+  const hiddenByWidth = new Set<string>();
+  if (narrowCols) hiddenByWidth.add("item_count");
+  if (narrowLayout) hiddenByWidth.add("visibility");
+  const baseCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  const shownCols = applyColumnPrefs(baseCols, colPref);
 
   return (
     <div data-testid="page-public-cases" className="tp-fill tp-fill-body">
@@ -655,13 +679,10 @@ function LibraryList() {
         <Popover trigger="click" title="列设置" content={(
           <div data-testid="pc-col-panel" style={{ width: 180 }}>
             <Checkbox.Group
-              value={COL_CHOICES.filter((c) => !(colPref?.hidden ?? []).includes(c.key)).map((c) => c.key)}
+              value={checkedKeys(COL_CHOICES, colPref)}
               options={COL_CHOICES.map((c) => ({ value: c.key, label: c.label }))}
               onChange={(keys) => {
-                const shown = keys.map(String);
-                setColPref({
-                  hidden: COL_CHOICES.map((c) => c.key).filter((k) => !shown.includes(k)),
-                });
+                setColPref(hiddenFromChecked(COL_CHOICES, keys.map(String)));
               }}
             />
           </div>
@@ -687,7 +708,7 @@ function LibraryList() {
           ? [{ key: "delete", label: "批量删除", danger: true, testId: "public-case-batch-delete", onClick: batchDelete }]
           : [{
             key: "export", label: "导出所选", testId: "public-case-batch-export",
-            onClick: () => exportRowsCsv(selectedRows, cols, "公共用例库"),
+            onClick: () => exportRowsCsv(selectedRows, shownCols, "公共用例库"),
           }], "public-case-batch-bar", batchBusy)}
         rowSelection={sel.rowSelection}
         locale={{ emptyText: error ? (
@@ -711,7 +732,9 @@ function LibraryList() {
                 onClick={() => { setCreateErr(null); setCreateOpen(true); }}>新建公共库</Button>
             ) : undefined} />
         ) }}
-        columns={cols}
+        columns={shownCols}
+        // D858：scroll.x 现算（勾选列 72 + 可见列声明宽），不许写死数字（scrollX.contract 门）。
+        scroll={{ x: columnsScrollX(shownCols, SELECT_COL_WIDTH, 0) }}
         cardFooter={(
           <div className="tp-cardfoot--center">
             <ListPager current={current} pageSize={size} total={total}
