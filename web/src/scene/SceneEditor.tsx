@@ -51,6 +51,13 @@ function envPlaceholder(failed: ListFailure, count: number): string {
   return count ? "环境" : "还没有环境";
 }
 
+/** D823：三栏默认比例（对齐 MS 线上三栏工作台：资产树 18 / 画布 60 / 属性 22）。
+ *  数组同一份给 usePersistedUiState 初值、拖拽百分比与「双击复位」用，别再手抄第二份。 */
+const SCENE_PANE_DEFAULT: number[] = [18, 60, 22];
+/** D823：键盘调分隔条的一个步长，单位百分点。16px 在 1440 展开时实测 1050 宽的容器里 ≈1.5 点，
+ *  取整 2 点（≈21px）——按一次看得见、又不至于推过头。 */
+const SCENE_PANE_KEY_STEP = 2;
+
 function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => void }) {
   // D299：标签页里同一个编辑器组件可能同时存在多份——id 从 props 来（路由式单画布没有 props
   // 时才回落到 useParams），状态全部走 Provider 注入的那份 store。
@@ -107,7 +114,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
   // W2/W3：三栏尺寸与折叠偏好。尺寸存百分比（视口无关），折叠单独存；
   // 折叠时 size=0，展开回上一次的非零百分比，刷新后同一套布局。
   const [panelSizes, setPanelSizes] = usePersistedUiState<number[]>(
-    "scene.panelSizes", [18, 60, 22], { projectId: pid },
+    "scene.panelSizes", SCENE_PANE_DEFAULT, { projectId: pid },
   );
   const [liveSizes, setLiveSizes] = useState<number[]>(panelSizes);
   const [leftCollapsed, setLeftCollapsed] = usePersistedUiState<boolean>(
@@ -131,6 +138,83 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
     const next = toPercent(px);
     if (next) { setLiveSizes(next); setPanelSizes(next); }
   };
+
+  /** D823：键盘/ARIA 共用的边界值（百分点）——第 i 条分隔条所在分界线在整条 Splitter 里的位置。
+   *  夹取用与 Splitter.Panel 同一组数：左 14%–32%、中 ≥400px、右 ≥280px 且 ≤42%；px 下限按
+   *  当前容器宽折成百分比（向上取整），容器还没量到时只按百分比夹（jsdom 里 clientWidth=0）。 */
+  const boundaryLimits = (i: number, s: number[], w: number): [number, number] => {
+    const midMin = w ? Math.ceil((400 / w) * 100) : 0;
+    if (i === 0) return [14, Math.min(32, s[0] + s[1] - midMin)];
+    const rightMin = w ? Math.ceil((280 / w) * 100) : 0;
+    return [Math.max(100 - 42, s[0] + midMin), 100 - rightMin];
+  };
+  /** D823：把第 i 条分界线挪 ±2 点，只动邻近两栏（总和不破）。上限/下限以当前值为界
+   *  （Math.max(hi0, cur) / Math.min(lo0, cur)）——1440 展开时右栏 22% 实测 207px、本就低于
+   *  280px 地板：这时向右收窄不动，向左放大放行，一旦放大到合法区就按 280px 封底。 */
+  const nudgeBoundary = (i: number, dir: number) => {
+    if (i === 0 && leftCollapsed) return;
+    if (i === 1 && rightCollapsed) return;
+    const cur = i === 0 ? liveSizes[0] : liveSizes[0] + liveSizes[1];
+    // 容器未量到（jsdom）时拿 window.innerWidth 当口径，别把 px 地板按 0 算成「可缩到 0%」。
+    const [lo0, hi0] = boundaryLimits(i, liveSizes, splitRef.current?.clientWidth || window.innerWidth);
+    const lo = Math.min(lo0, cur), hi = Math.max(hi0, cur);
+    const next = Math.min(hi, Math.max(lo, cur + dir * SCENE_PANE_KEY_STEP));
+    if (next === cur) return;
+    const sizes = i === 0
+      ? [next, liveSizes[0] + liveSizes[1] - next, liveSizes[2]]
+      : [liveSizes[0], next - liveSizes[0], 100 - next];
+    setLiveSizes(sizes);
+    setPanelSizes(sizes);
+  };
+  /** D823：antd Splitter 的分隔条（.ant-splitter-bar）自带 role=separator 与 aria-valuenow，
+   *  但不可聚焦、没有键盘/双击处理，且百分比 size 下 aria-valuemin/max 实测为 0。antd 只接受
+   *  Splitter.Panel 作子元素（useItems 只提取 Panel props），没法塞自己的把手；所以挂载后给
+   *  原生两条 bar 补 tabIndex/aria 与事件（拖拽仍走 antd 的 dragger）。liveSizes 变了 React 会
+   *  按它自己的 aria-valuenow 重渲染，effect 依赖它再覆写回来——所以属性每次都要重设。
+   *  折叠态：两条 bar 一并退出 Tab 序、aria-disabled（antd 此时也已 resizable=false），
+   *  展开后恢复；双击复位也只在展开态生效。 */
+  useEffect(() => {
+    const root = splitRef.current;
+    const bars = root ? Array.from(root.querySelectorAll<HTMLElement>(".ant-splitter-bar")) : [];
+    if (bars.length !== 2) return;
+    const panesOpen = !leftCollapsed && !rightCollapsed;
+    const ac = new AbortController();
+    const raw = [leftCollapsed ? 0 : liveSizes[0], liveSizes[1], rightCollapsed ? 0 : liveSizes[2]];
+    const total = raw[0] + raw[1] + raw[2] || 1;
+    const now = [(raw[0] / total) * 100, ((raw[0] + raw[1]) / total) * 100];
+    bars.forEach((bar, i) => {
+      bar.tabIndex = panesOpen ? 0 : -1;
+      bar.setAttribute("aria-orientation", "vertical");
+      bar.setAttribute("aria-label", i === 0 ? "调整资产树与画布宽度" : "调整画布与属性面板宽度");
+      bar.title = (i === 0 ? "调整资产树与画布宽度" : "调整画布与属性面板宽度") + "：← → 每次 2%（双击复位）";
+      if (!panesOpen) {
+        bar.setAttribute("aria-disabled", "true");
+        bar.setAttribute("aria-valuemin", String(now[i]));
+        bar.setAttribute("aria-valuemax", String(now[i]));
+        bar.setAttribute("aria-valuenow", String(now[i]));
+        return;
+      }
+      bar.removeAttribute("aria-disabled");
+      const [lo0, hi0] = boundaryLimits(i, liveSizes, root?.clientWidth || window.innerWidth);
+      const cur = now[i];
+      const r1 = (n: number) => String(Math.round(n * 10) / 10);
+      bar.setAttribute("aria-valuemin", r1(Math.min(lo0, cur)));
+      bar.setAttribute("aria-valuemax", r1(Math.max(hi0, cur)));
+      bar.setAttribute("aria-valuenow", r1(cur));
+      bar.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          nudgeBoundary(i, e.key === "ArrowRight" ? 1 : -1);
+        }
+      }, { signal: ac.signal });
+      bar.addEventListener("dblclick", () => {
+        setLiveSizes([...SCENE_PANE_DEFAULT]);
+        setPanelSizes([...SCENE_PANE_DEFAULT]);
+      }, { signal: ac.signal });
+    });
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSizes, leftCollapsed, rightCollapsed, setPanelSizes]);
 
   // 取消（T21）：run_cancel 在步骤边界生效；409 already_finished（已终态）如实展示。
   const cancelRun = async () => {

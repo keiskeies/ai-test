@@ -525,6 +525,101 @@ describe("W2 三栏可折叠布局", () => {
   });
 });
 
+describe("D823 三栏分隔条键盘/双击", () => {
+  const bars = () => Array.from(document.querySelectorAll<HTMLElement>(".ant-splitter-bar"));
+  const pane = (id: string) => screen.getByTestId(id).closest(".ant-splitter-panel") as HTMLElement;
+  const pref = () => JSON.parse(localStorage.getItem("tp.ui.p1.scene.panelSizes")!).value as number[];
+
+  it("两条 separator 可聚焦并带自报的 aria 值与边界；方向键按 2 点移动相邻两栏并落 tp.ui 偏好", async () => {
+    localStorage.clear();
+    await mount();
+    const [left, right] = bars();
+    expect(bars()).toHaveLength(2);
+    expect([left.tabIndex, right.tabIndex]).toEqual([0, 0]);
+    expect(left.getAttribute("role")).toBe("separator");
+    expect(left.getAttribute("aria-label")).toBe("调整资产树与画布宽度");
+    expect(right.getAttribute("aria-label")).toBe("调整画布与属性面板宽度");
+    expect(left.getAttribute("aria-orientation")).toBe("vertical");
+    // 分界线的位置（%）：左条 18，右条 18+60=78；不是 antd 在 % size 下算出的 0
+    expect(left.getAttribute("aria-valuenow")).toBe("18");
+    expect(right.getAttribute("aria-valuenow")).toBe("78");
+    expect(left.getAttribute("aria-valuemin")).toBe("14");
+    expect(left.getAttribute("aria-valuemax")).toBe("32");
+
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    expect([pane("scene-assets-pane").style.flexBasis, pane("scene-props-pane").style.flexBasis]).toEqual(["20%", "22%"]);
+    expect(pref()).toEqual([20, 58, 22]);
+    expect(left.getAttribute("aria-valuenow")).toBe("20");
+
+    fireEvent.keyDown(right, { key: "ArrowLeft" });
+    expect(pane("scene-props-pane").style.flexBasis).toBe("24%");
+    expect(pref()).toEqual([20, 56, 24]);
+    expect(right.getAttribute("aria-valuenow")).toBe("76");
+
+    // 随光标键的只有边界，别的键不动（也不 preventDefault 吞掉 Tab）
+    fireEvent.keyDown(left, { key: "ArrowUp" });
+    expect(pref()).toEqual([20, 56, 24]);
+  });
+
+  it("左条夹在 14–32%，右条不把右栏缩到 0（px 地板在真浏览器按容器宽折算）", async () => {
+    localStorage.clear();
+    await mount();
+    const [left, right] = bars();
+    for (let i = 0; i < 30; i++) fireEvent.keyDown(left, { key: "ArrowLeft" });
+    expect(pref()).toEqual([14, 64, 22]);
+    for (let i = 0; i < 40; i++) fireEvent.keyDown(left, { key: "ArrowRight" });
+    expect(pref()).toEqual([32, 46, 22]);
+    // jsdom 里容器量不到（clientWidth=0）退 window.innerWidth=1024：280px 地板 ≈28%，
+    // 界线 78 已在它右侧 → 再往右不动；往左放大右栏直到界线 72（右栏 28%）封底。
+    for (let i = 0; i < 40; i++) fireEvent.keyDown(right, { key: "ArrowRight" });
+    expect(pref()).toEqual([32, 46, 22]);
+    expect(right.getAttribute("aria-valuemax")).toBe("78");
+    for (let i = 0; i < 20; i++) fireEvent.keyDown(right, { key: "ArrowLeft" });
+    expect(pref()).toEqual([32, 40, 28]);
+    expect(right.getAttribute("aria-valuemin")).toBe("72");
+  });
+
+  it("双击分隔条把三栏复位到 18/60/22 并写回偏好；重挂载记得上次键盘调出的比例", async () => {
+    localStorage.clear();
+    await mount();
+    const [left] = bars();
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    expect(pref()).toEqual([20, 58, 22]);
+    cleanup();
+    await mount();
+    expect(pane("scene-assets-pane").style.flexBasis).toBe("20%");
+    expect(bars()[0].getAttribute("aria-valuenow")).toBe("20");
+
+    fireEvent.doubleClick(bars()[0]);
+    expect([pane("scene-assets-pane").style.flexBasis, pane("scene-props-pane").style.flexBasis]).toEqual(["18%", "22%"]);
+    expect(pref()).toEqual([18, 60, 22]);
+    localStorage.clear();
+  });
+
+  it("折叠后两条 bar 退出 Tab 序且方向键/双击不生效，展开回来恢复", async () => {
+    localStorage.clear();
+    await mount();
+    fireEvent.click(screen.getByTestId("scene-toggle-assets"));
+    fireEvent.click(screen.getByTestId("scene-toggle-props"));
+    let [left, right] = bars();
+    expect([left.tabIndex, right.tabIndex]).toEqual([-1, -1]);
+    expect([left.getAttribute("aria-disabled"), right.getAttribute("aria-disabled")]).toEqual(["true", "true"]);
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    fireEvent.keyDown(right, { key: "ArrowLeft" });
+    fireEvent.doubleClick(left);
+    expect(localStorage.getItem("tp.ui.p1.scene.panelSizes")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("scene-toggle-assets"));
+    fireEvent.click(screen.getByTestId("scene-toggle-props"));
+    [left, right] = bars();
+    expect([left.tabIndex, right.tabIndex]).toEqual([0, 0]);
+    expect(left.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    expect(pref()).toEqual([20, 58, 22]);
+    localStorage.clear();
+  });
+});
+
 describe("W3 编辑器快捷键", () => {
   it("Ctrl/⌘+J 切运行面板显隐，不发起新 run", async () => {
     seed({ run: run({ open: true, trigger: "manual", runId: "r1", phase: "done" }) });
