@@ -7,7 +7,7 @@ import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { CloseOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, HistoryOutlined, ImportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -66,6 +66,7 @@ import ListFooter from "../ui/ListFooter";
 import type { ApiDef, ApiDefCaseSummary, ApiDefChangeRow, MemberRow, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
+import type { ColumnsType } from "antd/es/table";
 /** 列设置面板要露的列（key 必须与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
  *  表头不动」的假把手——api.test.tsx 的「勾掉请求类型 → 表头真消失」钉这一环）。
  *  标题用 MS 接口定义列表的词（接口名称 / 请求类型 / 接口状态 / 责任人 / 用例执行结果），
@@ -2775,9 +2776,12 @@ function ApiWorkbench() {
       </ModalShell>
 
       {/* D741：编辑页右列顶行的「变更记录」。复用详情抽屉同一块 ChangeLogBlock（同一把 testid、
-          同一套空态/错误态文案）；按 editingDef.id 给 key，换一条接口必须重新拉它自己的流水。 */}
+          同一套空态/错误态文案）；按 editingDef.id 给 key，换一条接口必须重新拉它自己的流水。
+          D817：MS 的「变更记录」是 900px 宽的 el-dialog + 五列 el-table（ChangeHistory.vue）；
+          ModalShell 四档里没有 900，最接近的 xl=960。MS 的 request 列是「详情」链接弹
+          HistoryDetail，本轮不做二级弹窗，仍走表格「变更前」格里的折叠面板。 */}
       {editingDef && (
-        <ModalShell centered open={changesOpen} destroyOnHidden size="md" title="变更记录" footer={null}
+        <ModalShell centered open={changesOpen} destroyOnHidden size="xl" title="变更记录" footer={null}
           onCancel={() => setChangesOpen(false)}>
           <ChangeLogBlock key={editingDef.id} def={editingDef} />
         </ModalShell>
@@ -3328,14 +3332,101 @@ function changeValue(field: string, raw: unknown): string {
   return String(raw);
 }
 
+/** D817：变更记录的五列表格，列名与列序逐字照 MS ChangeHistory.vue 的 el-table：
+ *  操作时间 / 操作人 / 变更字段 / 变更前 / 变更后。一行 = 一条流水；同一条流水的多个字段
+ *  在三段里逐条对齐（MS 每列各 v-for 一遍，没有 rowSpan）。
+ *
+ *  ① 人名**后端已经换好**（缺陷/环境流水没有 id 型字段，所以那边不需要），这里原样画；
+ *     时间走 fmtTime 的 Asia/Shanghai 秒级口径（MS datetimeFormat 也是到秒）。
+ *  ② MS 对 request 等 linkDatas 在「变更前/变更后」两格各画一个「详情」链接，点了弹
+ *     HistoryDetail。本轮不做二级弹窗：request 仍是「变更前」格里的折叠面板（同一把
+ *     detail-change-request testid），前后两份 JSON 并排看——「改了哪个头」得能逐字比。
+ *     「变更后」格画「—」，不画没有点击行为的假链接。
+ *  ③ 空值口径沿用本页既有冻结的「∅」（MS 是「空值」）；空态仍走 EmptyState（MS 空表
+ *     也留着分页条）。
+ *  ④ 列宽合计 142+68+95+180+180 = 665px，是照真浏览器实测定的：960 弹窗的内容宽 872 装得下，
+ *     而 1024 视口下 70% 详情抽屉的内容宽只有 677px（再宽一点就横向滚动了，见
+ *     web/.tmp/api-def2/measure-change-modal.mjs）。tableLayout="fixed" 让合计撑满表宽。 */
+const CHANGE_COLUMNS: ColumnsType<ApiDefChangeRow> = [
+  {
+    title: "操作时间", key: "operTime", width: 142,
+    render: (_: unknown, h: ApiDefChangeRow) => (
+      <span data-testid="detail-change-time" className="tp-text-sm">{fmtTime(h.ts) ?? "—"}</span>
+    ),
+  },
+  {
+    title: "操作人", key: "userName", width: 68,
+    render: (_: unknown, h: ApiDefChangeRow) => (
+      <span data-testid="detail-change-actor" className="tp-text-sm">
+        {(h.actor_name ?? h.actor_id?.slice(0, 8)) || "系统"}
+      </span>
+    ),
+  },
+  {
+    title: "变更字段", key: "columnTitle", width: 95,
+    render: (_: unknown, h: ApiDefChangeRow) => {
+      const cs = h.changes ?? [];
+      return (
+        <>
+          <Typography.Text type="secondary" className="tp-text-xs" data-testid="detail-change-action">
+            改动 {cs.length} 项
+          </Typography.Text>
+          {cs.map((c, i) => (
+            <div key={i} className="tp-text-sm">{CHANGE_FIELD_LABEL[c.field] ?? c.field}</div>
+          ))}
+        </>
+      );
+    },
+  },
+  {
+    title: "变更前", key: "originalValue", width: 180,
+    render: (_: unknown, h: ApiDefChangeRow) => (h.changes ?? []).map((c, i) => (
+      c.field === "request" ? (
+        <Collapse key={i} size="small" data-testid="detail-change-request"
+          items={[{
+            key: "req",
+            label: <Typography.Text className="tp-text-sm">请求配置改了哪些</Typography.Text>,
+            children: (
+              <div className="tp-text-sm">
+                <pre className="tp-mono" data-testid="detail-change-request-from">{
+                  JSON.stringify(c.from ?? null, null, 2)}</pre>
+                <pre className="tp-mono" data-testid="detail-change-request-to">{
+                  JSON.stringify(c.to ?? null, null, 2)}</pre>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  口令与 token 在流水里就是占位「已设置」——存的时候已经脱敏，不是这里藏起来的。
+                </Typography.Text>
+              </div>
+            ),
+          }]} />
+      ) : (
+        <div key={i} className="tp-text-sm" data-testid="detail-change-item">
+          {changeValue(c.field, c.from)}
+        </div>
+      )
+    )),
+  },
+  {
+    title: "变更后", key: "newValue", width: 180,
+    render: (_: unknown, h: ApiDefChangeRow) => (h.changes ?? []).map((c, i) => (
+      c.field === "request" ? (
+        // MS 这一格是「详情」链接；不做二级弹窗，detail-change-request 已在变更前格唯一。
+        <Typography.Text key={i} type="secondary" className="tp-text-sm">—</Typography.Text>
+      ) : (
+        <div key={i} className="tp-text-sm" data-testid="detail-change-item">
+          {changeValue(c.field, c.to)}
+        </div>
+      )
+    )),
+  },
+];
+
 /** 接口定义的变更历史（`object_change` 流水，seq 最新在前）。
  *
- *  渲染口径与 functionalCaseDetail 的 ChangeHistoryCard 同源，两处不同是有原因的：
- *  ① 负责人/模块/版本的人名**后端已经换好**（缺陷/环境流水没有 id 型字段，所以那边不需要）；
- *  ② request 是整个 JSON 结构体，摊成一行 `from → to` 没人读得动，所以它单独走折叠面板，
- *     前后两份并排看——「改了哪个头」得能逐字比，只说「请求配置改过」等于没说。 */
+ *  D817 起按 MS 的五列表格画（见 CHANGE_COLUMNS）：不再是「字段：旧 → 新」单行卡片。
+ *  空态/错误态与本页其余读面同一套 EmptyState；数据口径不变（rows 失败不当空）。 */
 function ChangeLogBlock({ def }: { def: ApiDef }) {
   const [rows, setRows] = useState<ApiDefChangeRow[] | null>(null);
+  const [total, setTotal] = useState(0);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -3345,6 +3436,7 @@ function ChangeLogBlock({ def }: { def: ApiDef }) {
         "/api-definitions/" + encodeURIComponent(def.id) + "/changes"
         + "?project_id=" + encodeURIComponent(def.project_id) + "&current=1&size=100");
       setRows(r.items);
+      setTotal(r.total);
     } catch (e) {
       setRows(null);
       setErr(e instanceof ApiErr ? e.message : "变更记录没取到");
@@ -3373,48 +3465,27 @@ function ChangeLogBlock({ def }: { def: ApiDef }) {
         <EmptyState compact testId="detail-changes-empty" title="暂无变更记录"
           desc="字段级流水从变更记录功能上线后开始积累，更早的改动不会追溯出现。" />
       ) : (
-        <Space direction="vertical" size={10} style={{ width: "100%" }}>
-          {rows.map((h) => (
-            <div key={h.id} data-testid="detail-change-row">
-              <Space size={8} wrap>
-                <Typography.Text strong data-testid="detail-change-action">
-                  改动 {h.changes?.length ?? 0} 项
-                </Typography.Text>
-                <Typography.Text type="secondary" className="tp-text-sm">
-                  {(h.actor_name ?? h.actor_id?.slice(0, 8)) || "系统"} · {fmtTime(h.ts) ?? "—"}
-                </Typography.Text>
-              </Space>
-              {(h.changes ?? []).filter((c) => c.field !== "request").map((c, i) => (
-                <div key={i} className="tp-text-sm" data-testid="detail-change-item">
-                  <Typography.Text type="secondary">
-                    {CHANGE_FIELD_LABEL[c.field] ?? c.field}：
-                  </Typography.Text>
-                  <Typography.Text>{changeValue(c.field, c.from)}</Typography.Text>
-                  <Typography.Text type="secondary"> → </Typography.Text>
-                  <Typography.Text>{changeValue(c.field, c.to)}</Typography.Text>
-                </div>
-              ))}
-              {(h.changes ?? []).filter((c) => c.field === "request").map((c, i) => (
-                <Collapse key={i} size="small" data-testid="detail-change-request"
-                  items={[{
-                    key: "req",
-                    label: <Typography.Text className="tp-text-sm">请求配置改了哪些</Typography.Text>,
-                    children: (
-                      <div className="tp-text-sm">
-                        <pre className="tp-mono" data-testid="detail-change-request-from">{
-                          JSON.stringify(c.from ?? null, null, 2)}</pre>
-                        <pre className="tp-mono" data-testid="detail-change-request-to">{
-                          JSON.stringify(c.to ?? null, null, 2)}</pre>
-                        <Typography.Text type="secondary" className="tp-text-sm">
-                          口令与 token 在流水里就是占位「已设置」——存的时候已经脱敏，不是这里藏起来的。
-                        </Typography.Text>
-                      </div>
-                    ),
-                  }]} />
-              ))}
-            </div>
-          ))}
-        </Space>
+        <Table<ApiDefChangeRow>
+          className="tp-change-log-table"
+          data-testid="detail-change-table"
+          rowKey="id"
+          size="small"
+          tableLayout="fixed"
+          columns={CHANGE_COLUMNS}
+          dataSource={rows}
+          // D817：MS ChangeHistory.vue 的 el-table + ms-table-pagination，pageSize=10。
+          // total 是服务端的 total（本请求 size=100，上限 100 行），不是 rows.length：
+          // 流水超过 100 条时榜单外还有，不能装作「共 100 条」。showTotal 的 t 是 dataSource
+          // 行数，因此 total>t 时补一句「只显示前 t 条」——裁切必须说出口。
+          pagination={{
+            pageSize: 10,
+            showSizeChanger: false,
+            showTotal: (t) => (total > t
+              ? `共 ${total} 条（只显示前 ${t} 条）`
+              : `共 ${total} 条`),
+          }}
+          onRow={(h) => ({ "data-testid": "detail-change-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
+        />
       )}
     </div>
   );

@@ -1578,7 +1578,8 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 }
 .tp-api-side-drag:hover::after,
 .tp-api-side-drag:focus-visible::after { background: var(--tp-primary-600); }
-.tp-api-side-drag:focus-visible { outline: none; }
+/* 键盘聚焦时给 6px 拖拽带自身一个可见描边（motion 契约禁止用 outline:none 砍掉焦点环）。 */
+.tp-api-side-drag:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
 body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 /* D814：MS 接口编辑页的基本信息是「标签在左、控件在右」的紧凑表单项（线上实测标签列约 80px、
    每行约 51px 高：名称/责任人/模块/状态/标签/描述六行一屏看完），而 EditorField 默认是栈式
@@ -3562,4 +3563,14 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
 .tp-wbptree-empty { padding: 8px 18px; font-size: var(--tp-fs-sm); color: var(--tp-text-4); }
 /* MS 的过滤框字号 13px、左右内边距 15px（antd Input 默认 11px）。 */
 .tp-wbptree-search .ant-input { font-size: var(--tp-fs-md); padding-left: 15px; padding-right: 15px; }
+
+/* D817 接口变更记录五列表格（对齐 MS ChangeHistory.vue）：变更前/后两列各占一列，
+   960 宽的弹窗和 70% 宽的详情抽屉在 1024 视口下都要能装下五列——值列允许断词换行，
+   请求配置折叠面板里的 JSON 长行也折行，不能把表格撑出横向滚动。 */
+.tp-change-log-table .ant-table-cell { word-break: break-word; }
+/* 10 行/页（MS pageSize）+ 960 弹窗：900 高视口下弹窗内容区可用 660px，antd small 表默认
+   上下 8px 行内边距会把底部分页器挤到折线以下（实测 scrollHeight 713 > 660）。压到 4px 后
+   分页器在首屏可见；不加横向滚动，列宽仍是上面那条实测值。 */
+.tp-change-log-table .ant-table.ant-table-small .ant-table-tbody > tr > td { padding-top: 4px; padding-bottom: 4px; }
+.tp-change-log-table pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
 

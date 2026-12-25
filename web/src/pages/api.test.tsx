@@ -1263,24 +1263,42 @@ describe("接口详情「变更记录」Tab（D489）", () => {
     expect(changesCalls()[0]).toContain("project_id=p1");
   });
 
-  it("逐项画「字段：旧 → 新」，名字用后端换好的，状态走词表", async () => {
+  it("D817 五列表格：列名照 MS，名字用后端换好的，状态走词表，前后值分格", async () => {
     mockWith(ROWS);
     const panel = await openChanges();
+    const table = await within(panel).findByTestId("detail-change-table");
+    // 列名与列序逐字照 MS ChangeHistory.vue 的 el-table
+    const heads = Array.from(table.querySelectorAll("th")).map((n) => n.textContent);
+    expect(heads).toEqual(["操作时间", "操作人", "变更字段", "变更前", "变更后"]);
+    // 一条流水一行（rowKey=id），不是「字段：旧 → 新」的卡片列表
+    const rows = within(table).getAllByTestId("detail-change-row");
+    expect(rows.length).toBe(2);
     const items = await screen.findAllByTestId("detail-change-item");
-    const text = (t: string) => items.map((n) => n.textContent).join("|").includes(t);
-    expect(text("接口名：查询订单 → 查询订单 v2")).toBeTruthy();
+    // 变更前格 / 变更后格各自只放值（逐条对齐），字段名在「变更字段」列。
+    // 第 1 条流水的 5 个字段里 request 走折叠面板，所以两格各 4 个 item；
+    // 每个字段在「变更前」和「变更后」格各出现一次，顺序与 changes 一致。
+    const cells = rows[0].querySelectorAll('[data-testid="detail-change-item"]');
+    expect(Array.from(cells).map((n) => n.textContent))
+      .toEqual(["查询订单", "草稿", "李四", "项目公开", "查询订单 v2", "完整", "张三", "私有"]);
     // draft/complete 换成列表同一份词表（草稿 / 完整），不是数据库原值
-    expect(text("状态：草稿 → 完整")).toBeTruthy();
+    expect(items.map((n) => n.textContent)).toContain("草稿");
     // 责任人：后端把 id 换成了人名，前端原样画——这里若自己拿 id 去查成员表，画出来就是空
     // （GET /members 要 ensure_member，非管理员成员根本查不动）。
-    expect(text("责任人：李四 → 张三")).toBeTruthy();
-    expect(text("可见性：项目公开 → 私有")).toBeTruthy();
+    expect(items.map((n) => n.textContent)).toContain("李四");
+    expect(items.map((n) => n.textContent)).toContain("项目公开");
     // ∅ 是「从来没设过」的口径，不是空字符串
-    expect(text("描述：∅ → 补了说明")).toBeTruthy();
-    // 操作人也是后端给的人名；缺失时回落成「系统」而不是空白
+    expect(rows[1].textContent).toContain("补了说明");
+    expect(rows[1].querySelector('[data-testid="detail-change-item"]')!.textContent).toBe("∅");
+    // 操作人也是后端给的人名；缺失时回落成「系统」而不是空白；时间走 fmtTime 的东八区口径
     expect(within(panel).getAllByTestId("detail-change-action").length).toBe(2);
     expect(panel.textContent).toContain("张三");
     expect(panel.textContent).toContain("系统");
+    expect(rows[0].textContent).toContain("2026-12-11 10:00:00");
+    // 张三 / 系统 两格分别在操作人列里，不是散在别处
+    expect(within(rows[0]).getByTestId("detail-change-actor").textContent).toBe("张三");
+    expect(within(rows[1]).getByTestId("detail-change-actor").textContent).toBe("系统");
+    // 服务端 total=2 > 当前页 10 条 → 直接说「共 2 条」，这个数字来自服务端 total
+    expect(panel.textContent).toContain("共 2 条");
   });
 
   it("request 不进逐项；折叠面板展开后并排前后两份", async () => {
