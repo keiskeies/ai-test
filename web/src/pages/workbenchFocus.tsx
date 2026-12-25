@@ -15,9 +15,14 @@
 // 缺位不渲染按钮（无权限的按钮不渲染，不是置灰）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import WorkbenchTabs from "../ui/WorkbenchTabs";
+// D920：左列项目树（对齐 MS workstation .ms-aside-node-tree）——与我的待办/我创建的同一份组件，
+// 主从两栏走全站唯一 MasterDetail；此前关注页没有树，是三页里唯一不对齐的。
+import MasterDetail from "../ui/MasterDetail";
+import WorkbenchProjectTree from "../ui/WorkbenchProjectTree";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -25,7 +30,7 @@ import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, post } from "../api/client";
-import { workbenchListApi, type WorkbenchFocusPage } from "../api/workbench";
+import { workbenchListApi, workbenchMetaApi, type WorkbenchFocusPage, type WorkbenchProjectItem } from "../api/workbench";
 
 type Tab = "plan" | "case" | "defect" | "scenario" | "review" | "api_def" | "api_case" | "perf_case";
 
@@ -46,7 +51,7 @@ const NO_DATA = "-";
 const VERSIONED_BUCKETS: Tab[] = ["case", "scenario", "api_def", "api_case", "perf_case"];
 
 export default function WorkbenchFocusPage() {
-  const { project, user } = useAuth();
+  const { project, user, setProject } = useAuth();
   const nav = useNavigate();
   const perms = useMemo(() => patternsForProject(project, user?.is_system_admin), [project, user]);
   // D611：/workbench/focus?bucket=<桶> 的读端。**两件事都要做，缺一件都是坏的**：
@@ -70,6 +75,35 @@ export default function WorkbenchFocusPage() {
   const [err, setErr] = useState<string | null>(null);
   // 0137：版本候选走全站唯一一份（关闭版本管理后回空 = 不画下拉）。
   const versionOpts = useVersionOptionsFetch(project?.id);
+  // D920：左列项目树。桌面 288 列（MasterDetail 默认宽），≤1200px 收成抽屉入口——
+  // 与 workbenchTodo/workbenchCreation 同款（同一份树数据 /workbench-projects、同一个断点）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
+  const [projects, setProjects] = useState<WorkbenchProjectItem[]>([]);
+  useEffect(() => {
+    if (!project?.id) { setProjects([]); return; }
+    let alive = true;
+    workbenchMetaApi.projects(project.id)
+      .then((r) => { if (alive) setProjects(Array.isArray(r?.items) ? r.items : []); })
+      .catch(() => { if (alive) setProjects([]); });
+    return () => { alive = false; };
+  }, [project?.id]);
+  // 点树切项目与待办/创建的语义一致：只带最小 ProjectOut，权限位由后端按新项目重算。
+  const pickFromTree = useCallback((p: WorkbenchProjectItem) => {
+    setTreeDrawerOpen(false);
+    if (p.id !== project?.id) {
+      setProject({
+        id: p.id, name: p.name, description: null,
+        status: p.archived ? "archived" : "normal",
+        my_role: project?.my_role ?? "MEMBER",
+      });
+    }
+  }, [project?.id, project?.my_role, setProject]);
+  const treeNode = (
+    <Card size="small">
+      <WorkbenchProjectTree projects={projects} currentId={project?.id} onPick={pickFromTree} />
+    </Card>
+  );
 
   const query = useMemo(
     () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
@@ -202,7 +236,20 @@ export default function WorkbenchFocusPage() {
             message={err}
             action={<a data-testid="focus-retry" onClick={() => void load()}>重试</a>} />
         )}
-        <div className="tp-fill-body">
+        <div className="tp-fill tp-tree-page">
+          <MasterDetail
+            sideWidth={narrow ? 120 : 288}
+            sideStyle={narrow ? { marginBottom: 8 } : undefined}
+            side={narrow ? (
+              <>
+                <Button data-testid="wb-project-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>项目列表</Button>
+                <Drawer title="项目列表" placement="left" width="min(320px, 90vw)"
+                  open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+                  {treeNode}
+                </Drawer>
+              </>
+            ) : treeNode}
+          >
           <Card size="small" className="tp-listpanel">
             {versionOpts.length > 0 && VERSIONED_BUCKETS.includes(tab) && (
               <div data-testid="focus-version-filter"
@@ -421,6 +468,7 @@ export default function WorkbenchFocusPage() {
                 onPage={setPage} onPageSize={setSize} />
             </div>
           </Card>
+          </MasterDetail>
         </div>
       </ProjectGate>
     </div>
