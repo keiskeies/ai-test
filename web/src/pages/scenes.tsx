@@ -1648,7 +1648,9 @@ function ScenesWorkbench() {
             { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_, r) => (
               <Tooltip title={r.id}><Typography.Text className="tp-text-sm" type="secondary"
                 data-testid={"scene-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text></Tooltip>) },
-            { key: "name", title: "场景名称", dataIndex: "name", width: 300, fixed: "left", render: (v: string, r) => (
+            // 列宽 260：1440 展开侧栏时表格容器实测 942，原 300 宽合计 952 溢出 10px（真浏览器量过）。
+            // 收 40 后合计 912 留 30 余量；仍是本表最宽列，名称 + 关注星有 260 可用。
+            { key: "name", title: "场景名称", dataIndex: "name", width: 260, fixed: "left", render: (v: string, r) => (
               <Space size={4}>
                 <CellMain title={v} sub={`${r.step_count} 步`}
                   main={<span data-testid="scene-row-name">{v}</span>} />
