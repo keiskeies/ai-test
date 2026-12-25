@@ -326,6 +326,16 @@ class ReviewCaseOut(BaseModel):
     re_review: bool = False
     reviewers: list[ReviewerOut] = []
     updated_at: str | None = None
+    # D880：评审详情主表按 MS 线上补齐的只读列（全部带默认值，老回执形状仍可反序列化）。
+    num: int | None = None
+    priority: str | None = None
+    tags: list[str] = []
+    owner_id: str | None = None
+    owner_name: str | None = None
+    module_id: str | None = None
+    module_path: str | None = None
+    project_name: str | None = None
+    created_at: str | None = None
 
 
 class ReviewCaseListOut(BaseModel):
@@ -599,4 +609,3 @@ class ReviewCaseCommentBatchOut(BaseModel):
 
     ok: bool = True
     affected: int = 0
-

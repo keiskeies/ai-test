@@ -64,6 +64,16 @@ export type ReviewCaseRow = {
   re_review: boolean;
   reviewers: Reviewer[];
   updated_at: string | null;
+  // D880：评审详情主表按 MS 线上补齐的只读列。全部可选——旧回执与测试夹具没有这些字段。
+  num?: number | null;
+  priority?: string | null;
+  tags?: string[];
+  owner_id?: string | null;
+  owner_name?: string | null;
+  module_id?: string | null;
+  module_path?: string | null;
+  project_name?: string | null;
+  created_at?: string | null;
 };
 
 export type ReviewCasePage = { items: ReviewCaseRow[]; total: number | null };

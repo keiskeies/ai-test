@@ -1,4 +1,4 @@
-﻿// 评审详情 1.6 流程化（D-B1）：这一页此前没有任何测试。本文件钉的是本刀真正动过的东西：
+// 评审详情 1.6 流程化（D-B1）：这一页此前没有任何测试。本文件钉的是本刀真正动过的东西：
 //   - 详情走 review_distribution 一枪：合计 + 关注态 + 评审人结果分布同源同帧，页面零聚合；
 //   - 「开始评审」只在「未开始」且有写位时出现，点击后按回执刷新（不乐观翻转）；
 //   - 关注星回执覆盖 followed/follower_count；
@@ -119,14 +119,18 @@ async function settle(): Promise<void> {
   await waitFor(() => expect(screen.getByTestId("review-detail-title").textContent).toContain("初评"));
 }
 
-/** 勾选第一条用例行（rowSelection 的复选框在表头之后的第一个 body 复选框）。 */
+// D880：主表改 tableLayout=fixed + scroll.x 后 rc-table 会在 tbody 里多画一行隐藏的
+// measure-row 复刻选择列（同样带 checkbox，排在数据行之前）。只取真正的数据行，
+// 同 functionalCases.test.tsx:678 / api.test.tsx 的既有口径。
+const rowBoxes = (): HTMLInputElement[] => Array.from(
+  document.querySelectorAll(".ant-table-tbody tr.ant-table-row input[type=checkbox]")) as HTMLInputElement[];
+
+/** 勾选第一条用例行（rowSelection 的复选框在表头之后的第一个数据行复选框）。 */
 async function selectFirstRow(): Promise<void> {
   await waitFor(() => {
-    const boxes = document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]");
-    expect(boxes.length).toBeGreaterThan(0);
+    expect(rowBoxes().length).toBeGreaterThan(0);
   });
-  const box = document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]")[0];
-  fireEvent.click(box);
+  fireEvent.click(rowBoxes()[0]);
 }
 
 /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
@@ -254,5 +258,77 @@ describe("1.6 批量通过 / 批量不通过", () => {
     await settle();
     await selectFirstRow();
     await waitFor(() => expect(screen.queryByTestId("review-detail-batch-bar")).toBeNull());
+  });
+});
+
+// ── D880：评审详情主表列（对齐 MS 线上 #/track/review/view/<id>）─────────────────
+const COLS: ReviewCaseRow[] = [
+  { id: "rl1", review_id: "r1", case_id: "c1", case_name: "登录成功", case_exists: true,
+    result: "pending", re_review: false, reviewers: [{ user_id: "u2", name: "李四" }],
+    updated_at: "2026-12-04T00:47:35+00:00",
+    num: 100012, priority: "P1", tags: ["kbook", "前端", "缺陷"],
+    owner_id: "u2", owner_name: "李四", module_id: "m1", module_path: "父/子",
+    project_name: "履约", created_at: "2026-12-02T12:10:47+00:00" },
+];
+
+/** 主表（评审用例表，不是上方评审人分布表）：唯一带「用例名称」表头的 table。 */
+function mainTable(): HTMLTableElement {
+  const t = Array.from(document.querySelectorAll<HTMLTableElement>(".ant-table table"))
+    .find((x) => Array.from(x.querySelectorAll(".ant-table-thead th"))
+      .some((th) => (th.textContent ?? "").trim() === "用例名称"));
+  if (!t) throw new Error("找不到评审用例主表");
+  return t;
+}
+
+/** 表头文案（跳过 rc-table 在 fixed 布局下复刻的 aria-hidden 量尺行）。 */
+function headerLabels(): string[] {
+  return Array.from(mainTable().querySelectorAll(".ant-table-thead th"))
+    .filter((th) => !th.closest("tr")?.getAttribute("aria-hidden"))
+    .map((th) => (th.textContent ?? "").trim());
+}
+
+describe("D880 评审详情主表列", () => {
+  it("首屏 ≤8 列（含勾选与操作）：默认只显 ID/用例名称/用例等级/评审人/评审结果/更新时间/操作", async () => {
+    localStorage.clear();
+    mockBackend({ cases: COLS });
+    renderPage();
+    await settle();
+    const labels = headerLabels();
+    expect(labels).toEqual(["", "ID", "用例名称", "用例等级", "评审人", "评审结果", "更新时间", "操作"]);
+    expect(mainTable().querySelectorAll(".ant-table-thead th").length).toBeLessThanOrEqual(8);
+  });
+
+  it("新字段：等级色字、模块全路径拼法、标签/责任人/创建时间只在勾列后可见", async () => {
+    localStorage.clear();
+    mockBackend({ cases: COLS });
+    renderPage();
+    await settle();
+    expect(screen.getByText("100012")).toBeTruthy();
+    expect(screen.getByText("P1").className).toContain("tp-prio--p1");
+    // 默认收起的五列还没挂上来
+    expect(screen.queryByText("/履约/父/子")).toBeNull();
+    expect(screen.queryByText("李四、") ).toBeNull();
+    fireEvent.click(screen.getByTestId("lt-cols"));
+    for (const k of ["tags", "module", "project", "owner", "created"]) {
+      fireEvent.click(screen.getByTestId("lt-colrow-" + k).querySelector("input")!);
+    }
+    await waitFor(() => expect(screen.getByText("/履约/父/子")).toBeTruthy());
+    expect(document.body.textContent).toContain("kbook");
+    expect(document.body.textContent).toContain("履约");
+    expect(document.body.textContent).toContain("2026-12-04 08:47:35");
+    expect(document.body.textContent).toContain("2026-12-02 20:10:47");
+  });
+
+  it("老字段缺省（回执没有 num/priority/tags 等）一律画「—」不画 undefined", async () => {
+    localStorage.clear();
+    renderPage();
+    await settle();
+    expect(document.body.textContent).not.toContain("undefined");
+    fireEvent.click(screen.getByTestId("lt-cols"));
+    for (const k of ["tags", "module", "project", "owner", "created"]) {
+      fireEvent.click(screen.getByTestId("lt-colrow-" + k).querySelector("input")!);
+    }
+    await waitFor(() => expect(headerLabels()).toContain("创建时间"));
+    expect(document.body.textContent).not.toContain("undefined");
   });
 });

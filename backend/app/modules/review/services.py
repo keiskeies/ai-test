@@ -39,11 +39,14 @@ from app.shared.tags import join_tags, split_tags
 
 FUNCTIONAL_CASE = table("functional_case", column("id"), column("project_id"),
                         column("name"), column("status"), column("module_id"),
-                        column("num"), column("priority"))
+                        column("num"), column("priority"), column("tags"),
+                        column("owner_id"), column("created_at"))
 # D342：评审脑图要画「本评审用到的模块子树」，模块走表名反射（零跨模块 import）。
 FUNCTIONAL_MODULE = table("functional_module", column("id"), column("project_id"),
                           column("parent_id"), column("name"), column("sort"), column("status"))
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
+# D880：评审详情主表要的「所属项目」列——项目名只读反射，不跨模块 import。
+PROJECT = table("project", column("id"), column("name"))
 
 # D221：评审列表的可筛面（D47-a 三件套铺到评审页）。字段全是 case_review 上真实存在的列，
 # 白名单外 400 带本页清单。这些轴刻意不进条件组：
@@ -126,6 +129,53 @@ async def _case_names(db, project_id: str, case_ids: set[str]) -> dict[str, str]
         FUNCTIONAL_CASE.c.project_id == project_id,
         FUNCTIONAL_CASE.c.id.in_(case_ids)))).all()
     return {r.id: r.name for r in rows}
+
+
+async def _case_extras(db, project_id: str, case_ids: set[str]) -> dict[str, dict]:
+    """D880：评审详情主表按 MS 对齐的只读列（等级/标签/所属模块/所属项目/责任人/创建时间）。
+
+    一次批量查，行数 = 本页用例数；module_path 与 MS 一致是「从项目根到叶」的模块全路径，
+    前端在它前面拼 "/{项目名}"（同 caseReviews.tsx 的 modulePathMap 口径）。
+    用例被物理删的行不出现（调用方照 case_exists=False 兜底）。
+    """
+    if not case_ids:
+        return {}
+    rows = (await db.execute(select(
+        FUNCTIONAL_CASE.c.id, FUNCTIONAL_CASE.c.num, FUNCTIONAL_CASE.c.priority,
+        FUNCTIONAL_CASE.c.tags, FUNCTIONAL_CASE.c.owner_id, FUNCTIONAL_CASE.c.created_at,
+        FUNCTIONAL_CASE.c.module_id).where(
+        FUNCTIONAL_CASE.c.project_id == project_id,
+        FUNCTIONAL_CASE.c.id.in_(case_ids)))).all()
+    owners = await _user_names(db, {r.owner_id for r in rows})
+    mod_rows = (await db.execute(select(
+        FUNCTIONAL_MODULE.c.id, FUNCTIONAL_MODULE.c.parent_id,
+        FUNCTIONAL_MODULE.c.name).where(
+        FUNCTIONAL_MODULE.c.project_id == project_id))).all()
+    by_id = {str(m.id): m for m in mod_rows}
+    pname = (await db.execute(select(PROJECT.c.name).where(PROJECT.c.id == project_id))).scalar_one_or_none()
+
+    def _module_path(mid: str | None) -> str | None:
+        if not mid:
+            return None
+        parts: list[str] = []
+        cur = by_id.get(mid)
+        seen: set[str] = set()
+        while cur is not None and str(cur.id) not in seen:
+            seen.add(str(cur.id))
+            parts.append(cur.name)
+            cur = by_id.get(str(cur.parent_id)) if cur.parent_id else None
+        return "/".join(reversed(parts)) or None
+
+    out: dict[str, dict] = {}
+    for r in rows:
+        out[r.id] = {
+            "num": r.num, "priority": r.priority,
+            "tags": split_tags(r.tags), "owner_id": r.owner_id,
+            "owner_name": owners.get(r.owner_id) if r.owner_id else None,
+            "module_id": r.module_id, "module_path": _module_path(r.module_id),
+            "project_name": pname, "created_at": schemas.iso(r.created_at),
+        }
+    return out
 
 
 async def _validate_cases(db, project_id: str, case_ids: list[str]) -> list[str]:
@@ -835,12 +885,21 @@ async def review_batch_move(payload: schemas.ReviewBatchMoveIn,
 
 # ══════════ 评审内的用例 ══════════
 async def _case_out(db, link: CaseReviewCase, names: dict[str, str],
-                    reviewers: list[schemas.ReviewerOut]) -> schemas.ReviewCaseOut:
+                    reviewers: list[schemas.ReviewerOut],
+                    extras: dict[str, dict] | None = None) -> schemas.ReviewCaseOut:
+    # D880：extras 由 _case_extras 批量取好传入（list 一次取整页；submit/re-review 单条取）。
+    # 不传时退回缺省 None——老调用方 / 旧测试不因此 500。
+    ex = (extras or {}).get(link.case_id) or {}
     return schemas.ReviewCaseOut(
         id=link.id, review_id=link.review_id, case_id=link.case_id,
         case_name=names.get(link.case_id), case_exists=link.case_id in names,
         result=link.result, re_review=link.re_review, reviewers=reviewers,
         updated_at=schemas.iso(link.updated_at),
+        num=ex.get("num"), priority=ex.get("priority"),
+        tags=ex.get("tags", []), owner_id=ex.get("owner_id"),
+        owner_name=ex.get("owner_name"), module_id=ex.get("module_id"),
+        module_path=ex.get("module_path"), project_name=ex.get("project_name"),
+        created_at=ex.get("created_at"),
     )
 
 
@@ -918,8 +977,10 @@ async def review_case_list(payload: schemas.ReviewCaseListIn, ctx) -> ServiceRes
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     links = page.items
     names = await _case_names(ctx.db, payload.project_id, {lnk.case_id for lnk in links})
+    extras = await _case_extras(ctx.db, payload.project_id, {lnk.case_id for lnk in links})
     rmap = await _reviewers_map(ctx.db, payload.review_id, [lnk.case_id for lnk in links])
-    items = [await _case_out(ctx.db, lnk, names, rmap.get(lnk.case_id, [])) for lnk in links]
+    items = [await _case_out(ctx.db, lnk, names, rmap.get(lnk.case_id, []), extras)
+             for lnk in links]
     return Page(items=items, next_cursor=None, total=page.total)
 
 
@@ -1198,8 +1259,9 @@ async def review_case_submit(payload: schemas.ReviewSubmitIn, ctx) -> schemas.Re
     await _submit_one(ctx.db, r, link, ctx.user_id, payload.action, payload.comment)
     await ctx.db.commit()
     names = await _case_names(ctx.db, payload.project_id, {link.case_id})
+    extras = await _case_extras(ctx.db, payload.project_id, {link.case_id})
     rmap = await _reviewers_map(ctx.db, r.id, [link.case_id])
-    return await _case_out(ctx.db, link, names, rmap.get(link.case_id, []))
+    return await _case_out(ctx.db, link, names, rmap.get(link.case_id, []), extras)
 
 
 async def _submit_one(db, review: CaseReview, link: CaseReviewCase, user_id: str,
@@ -1266,8 +1328,9 @@ async def review_case_re_review(payload: schemas.ReviewCaseReReviewIn,
     await _re_review_one(ctx.db, r, link)
     await ctx.db.commit()
     names = await _case_names(ctx.db, payload.project_id, {link.case_id})
+    extras = await _case_extras(ctx.db, payload.project_id, {link.case_id})
     rmap = await _reviewers_map(ctx.db, r.id, [link.case_id])
-    return await _case_out(ctx.db, link, names, rmap.get(link.case_id, []))
+    return await _case_out(ctx.db, link, names, rmap.get(link.case_id, []), extras)
 
 
 async def _re_review_one(db, review: CaseReview, link: CaseReviewCase) -> None:
@@ -1824,4 +1887,3 @@ async def review_report(payload: schemas.ReviewGetIn, ctx) -> schemas.ReviewRepo
         reviewer_results=[x.model_dump() for x in dist.reviewer_results],
         cases=cases,
     )
-

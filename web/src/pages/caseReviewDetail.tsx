@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal, Tooltip } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -21,6 +22,8 @@ import {
 import { useAppEnabled } from "../shared/projectApps";
 import CaseMindmap from "../api/CaseMindmap";
 import { fmtTime } from "../shared/timefmt";
+import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { ListPager } from "../shared/listPagination";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
@@ -39,6 +42,32 @@ import { CreateReviewModal } from "./caseReviews";
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 type Action = "suggestion" | "pass" | "fail";
 type SortBy = "sort" | "num" | "name" | "updated_at" | "result";
+// D880：本页主表直接渲染 antd Table（不走 AdminTable），列对象自己带 defaultHidden；
+// applyColumnPrefs 读的就是列对象上的这个标记，所以 choices 与列数组两处都要标。
+type ReviewCaseCol = ColumnsType<ReviewCaseRow>[number] & { defaultHidden?: boolean };
+
+// D880：评审详情主表按 MS 线上（#/track/review/view/<id>）补齐只读列。
+// MS 1440 实测 th 宽：ID 80 / 用例名称 120 / 用例等级 120 / 标签 180 / 所属模块 120 /
+// 所属项目 120 / 评审人 120 / 评审结果 140 / 更新时间 120 / 责任人 120 / 创建时间 120 /
+// 操作 150（本仓 ops 列固定 96，受 product.contract 的 ≤120 门约束）。
+// 首屏 ≤8 列是 AGENTS §6 硬尺：勾选 + 操作已占 2 格，默认只放 6 个数据列（原页的
+// 用例/评审人/结论/更新时间 + ID/用例等级），其余 5 列默认收起、可在「列设置」里勾回。
+const REVIEW_CASE_COL_CHOICES: ColumnChoice[] = [
+  { key: "num", label: "ID" },
+  { key: "name", label: "用例名称" },
+  { key: "priority", label: "用例等级" },
+  { key: "tags", label: "标签", defaultHidden: true },
+  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "project", label: "所属项目", defaultHidden: true },
+  { key: "reviewers", label: "评审人" },
+  { key: "result", label: "评审结果" },
+  { key: "upd", label: "更新时间" },
+  { key: "owner", label: "责任人", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+];
+// 用例名称列没有 width（吃掉盈余），这个下限只用于 columnsScrollX 现算表宽——
+// 同 functionalCases 的 FC_NAME_FLOOR(180)：本仓 13px 字号下长中文名不至于被压到折行。
+const REVIEW_CASE_NAME_FLOOR = 180;
 
 function flattenFunctionalModules(nodes: FunctionalModuleNode[], depth = 0): { value: string; label: string }[] {
   const out: { value: string; label: string }[] = [];
@@ -129,6 +158,9 @@ function Detail({ id }: { id: string }) {
   const [reportErr, setReportErr] = useState<string | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  // D880：列设置偏好（localStorage 键 tp.listCols.case_review_detail）。
+  const [colPref, setColPref] = useColumnPrefs("case_review_detail",
+    REVIEW_CASE_COL_CHOICES.map((c) => c.key));
   // D398：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   const [selAll, setSelAll] = useState(false);
   const [selAllBusy, setSelAllBusy] = useState(false);
@@ -482,6 +514,92 @@ function Detail({ id }: { id: string }) {
       ],
     };
 
+  // D880：主表列（MS 线上顺序：ID → 用例名称 → 用例等级 → 标签 → 所属模块 → 所属项目 →
+  // 评审人 → 评审结果 → 更新时间 → 责任人 → 创建时间 → 操作）。
+  // 只读列的值都来自 review_case_list 的只读回执（_case_extras），缺字段一律画「—」。
+  const reviewCaseCols: ReviewCaseCol[] = [
+    { title: "ID", key: "num", width: 80,
+      render: (_, r) => r.num != null ? r.num : "—" },
+    { title: "用例名称", key: "name", render: (_, r) => (
+      r.case_exists ? (
+        <Typography.Link onClick={() => nav("/functional/cases/" + r.case_id)}>
+          {r.case_name ?? r.case_id}
+        </Typography.Link>
+      ) : <Typography.Text type="secondary">对象已不存在（{r.case_id.slice(0, 8)}）</Typography.Text>
+    ) },
+    { title: "用例等级", key: "priority", width: 120, ellipsis: true,
+      render: (_, r) => r.priority
+        ? <span className={"tp-prio tp-prio--" + String(r.priority).toLowerCase()}>{r.priority}</span>
+        : <Typography.Text type="secondary">—</Typography.Text> },
+    { title: "标签", key: "tags", width: 180, defaultHidden: true,
+      render: (_, r) => (r.tags?.length ? (
+        <Tooltip title={r.tags.join("、")}>
+          <Space size={4}>
+            {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+            {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
+          </Space>
+        </Tooltip>
+      ) : <Typography.Text type="secondary">—</Typography.Text>) },
+    { title: "所属模块", key: "module", width: 120, ellipsis: true, defaultHidden: true,
+      render: (_, r) => r.module_path
+        ? "/" + (r.project_name ?? project?.name ?? "") + "/" + r.module_path
+        : <Typography.Text type="secondary">—</Typography.Text> },
+    { title: "所属项目", key: "project", width: 120, ellipsis: true, defaultHidden: true,
+      render: (_, r) => r.project_name ?? project?.name ?? "—" },
+    { title: "评审人", key: "reviewers", width: 120, ellipsis: true,
+      render: (_, r) => (r.reviewers.length
+        ? r.reviewers.map((x) => x.name ?? x.user_id).join("、")
+        : <Typography.Text type="secondary">未分派</Typography.Text>) },
+    { title: "评审结果", dataIndex: "result", width: 140, render: (v: string, r) => {
+      const m = RESULT_META[v] ?? { label: v, color: "default" };
+      return (
+        <Space size={4}>
+          <Tag color={m.color}>{m.label}</Tag>
+          {r.re_review && <Tag color="warning">重审</Tag>}
+        </Space>
+      );
+    } },
+    { title: "更新时间", key: "upd", width: 120, ellipsis: true,
+      render: (_, r) => (
+        <Typography.Text type="secondary" className="tp-text-sm">
+          {fmtTime(r.updated_at) ?? "—"}
+        </Typography.Text>) },
+    { title: "责任人", key: "owner", width: 120, ellipsis: true, defaultHidden: true,
+      render: (_, r) => r.owner_name ?? "—" },
+    { title: "创建时间", key: "created", width: 120, ellipsis: true, defaultHidden: true,
+      render: (_, r) => (
+        <Typography.Text type="secondary" className="tp-text-sm">
+          {fmtTime(r.created_at) ?? "—"}
+        </Typography.Text>) },
+    { title: "操作", key: "ops", width: 96, fixed: "right", render: (_, r) => {
+      // 行操作合并（规范 §3.1）：评审是这一行的主动作，但只有「分派给我 / 我是管理员 /
+      // 还没分派」才点得动——点不动的入口不摆假门（§11 权限），退回把「历史」这条
+      // 人人都能看的查看动作提为主操作，其余进 ⋯。菜单序：查看 → 修改 → 危险。
+      const canReview = canReviewRow(r);
+      return (
+        <RowActions testId="review-row-actions"
+          primary={canReview
+            // F-6：主操作改开评审工作台（停在这一条）。只换 onClick——testId、
+            // label、列宽 96 与 ⋯ 里那几项一个字没动（product 门认这套形状）。
+            ? { label: "评审", testId: "review-case-submit", onClick: () => openWorkbench(r) }
+            : { label: "历史", testId: "review-case-history", onClick: () => void openHistory(r) }}
+          items={[
+            ...(canReview ? [{ key: "history", label: "历史",
+              testId: "review-case-history", onClick: () => void openHistory(r) }] : []),
+            ...(canComment ? [{ key: "comment", label: "评论",
+              testId: "review-case-comment", onClick: () => setCommentsRow(r) }] : []),
+            ...(canUpdate ? [{ key: "rereview", label: "重审",
+              onClick: () => void reReview(r) }] : []),
+            ...(canUpdate ? [{ key: "remove", label: "移除", danger: true, separatorBefore: true,
+              onClick: () => void removeRow(r) }] : []),
+          ]} />
+      );
+    } },
+  ];
+  const shownReviewCaseCols = applyColumnPrefs(reviewCaseCols, colPref);
+  // 表宽现算（scrollX.contract）：可见列声明宽 + 勾选列 88 + 名称列下限 180。
+  const reviewCaseScrollX = columnsScrollX(shownReviewCaseCols, SELECT_COL_WIDTH_SCOPE, REVIEW_CASE_NAME_FLOOR);
+
   return (
     <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
       {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
@@ -627,10 +745,13 @@ function Detail({ id }: { id: string }) {
             <Select data-testid="review-case-sort-order" style={{ width: 90 }}
               value={sortOrder} onChange={(v) => { setSortOrder(v as "asc" | "desc"); setCurrent(1); }}
               options={[{ value: "asc", label: "升序" }, { value: "desc", label: "降序" }]} />
+            <ColumnSettingsPopover allColumns={REVIEW_CASE_COL_CHOICES}
+              pref={colPref} onChange={setColPref} />
           </>)}
         </Space>
         {!showMind && <BatchMenuProvider value={reviewDetailBatchMenu}>
         <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
+          tableLayout="fixed" scroll={{ x: reviewCaseScrollX }}
           rowSelection={{
             selectedRowKeys: selected,
             // D398：手动勾/取消 = 退出「所有数据」模式
@@ -651,55 +772,7 @@ function Detail({ id }: { id: string }) {
             variant={listFiltered ? "filtered" : "first"}
             title={listFiltered
               ? "当前筛选（结论 / 我的待办）下没有用例" : "评审里还没有用例"} /> }}
-          columns={[
-            { title: "用例", key: "name", render: (_, r) => (
-              r.case_exists ? (
-                <Typography.Link onClick={() => nav("/functional/cases/" + r.case_id)}>
-                  {r.case_name ?? r.case_id}
-                </Typography.Link>
-              ) : <Typography.Text type="secondary">对象已不存在（{r.case_id.slice(0, 8)}）</Typography.Text>
-            ) },
-            { title: "评审人", key: "reviewers", width: 200, render: (_, r) => (
-              r.reviewers.length ? r.reviewers.map((x) => <Tag key={x.user_id}>{x.name ?? x.user_id}</Tag>)
-                : <Typography.Text type="secondary">未分派</Typography.Text>) },
-            { title: "结论", dataIndex: "result", width: 110, render: (v: string, r) => {
-              const m = RESULT_META[v] ?? { label: v, color: "default" };
-              return (
-                <Space size={4}>
-                  <Tag color={m.color}>{m.label}</Tag>
-                  {r.re_review && <Tag color="warning">重审</Tag>}
-                </Space>
-              );
-            } },
-            { title: "更新时间", key: "upd", width: 140, render: (_, r) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => {
-              // 行操作合并（规范 §3.1）：评审是这一行的主动作，但只有「分派给我 / 我是管理员 /
-              // 还没分派」才点得动——点不动的入口不摆假门（§11 权限），退回把「历史」这条
-              // 人人都能看的查看动作提为主操作，其余进 ⋯。菜单序：查看 → 修改 → 危险。
-              const canReview = canReviewRow(r);
-              return (
-                <RowActions testId="review-row-actions"
-                  primary={canReview
-                    // F-6：主操作改开评审工作台（停在这一条）。只换 onClick——testId、
-                    // label、列宽 96 与 ⋯ 里那几项一个字没动（product 门认这套形状）。
-                    ? { label: "评审", testId: "review-case-submit", onClick: () => openWorkbench(r) }
-                    : { label: "历史", testId: "review-case-history", onClick: () => void openHistory(r) }}
-                  items={[
-                    ...(canReview ? [{ key: "history", label: "历史",
-                      testId: "review-case-history", onClick: () => void openHistory(r) }] : []),
-                    ...(canComment ? [{ key: "comment", label: "评论",
-                      testId: "review-case-comment", onClick: () => setCommentsRow(r) }] : []),
-                    ...(canUpdate ? [{ key: "rereview", label: "重审",
-                      onClick: () => void reReview(r) }] : []),
-                    ...(canUpdate ? [{ key: "remove", label: "移除", danger: true, separatorBefore: true,
-                      onClick: () => void removeRow(r) }] : []),
-                  ]} />
-              );
-            } },
-          ]}
+          columns={shownReviewCaseCols}
           footer={() => (
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">

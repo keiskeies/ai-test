@@ -336,12 +336,14 @@ describe("0125 评审详情增强", () => {
     renderReviewDetail();
     await waitFor(() => expect(txt("review-detail-title")).toContain("初评"));
     await waitFor(() => {
-      const boxes = document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]");
+      const boxes = document.querySelectorAll<HTMLInputElement>(".ant-table-tbody tr.ant-table-row input[type=checkbox]");
       expect(boxes.length).toBeGreaterThan(0);
     });
-    fireEvent.click(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]")[0]);
-    await screen.findByTestId("batch-menu-trigger");
-    fireEvent.click(screen.getByTestId("batch-menu-trigger"));
+    fireEvent.click(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody tr.ant-table-row input[type=checkbox]")[0]);
+    // D880：tableLayout=fixed + scroll.x 后 rc-table 的 measure-row 会复刻表头选择列，
+    // 其中也含 batch-menu-trigger。表头那份在 DOM 里排在 measure-row 之前，取第一份同 api.test.tsx:55。
+    await screen.findAllByTestId("batch-menu-trigger");
+    fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0]);
     await screen.findByTestId("review-detail-batch-bar");
     fireEvent.click(screen.getByTestId("review-batch-unlink"));
     const ok = await screen.findByTestId("review-batch-unlink-ok");
