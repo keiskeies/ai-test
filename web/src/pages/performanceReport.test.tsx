@@ -322,7 +322,8 @@ describe("W1 四页签：读 detail 已有列、空维度不编造", () => {
   async function openTab(key: string): Promise<void> {
     // antd Tabs 的页签头是 [role=tab]，按可读文案点（与 notifyInbox 的页签同法）。
     const labels: Record<string, string> = {
-      reqstats: "请求统计", errlog: "错误日志", logdetails: "日志详情", config: "配置",
+      reqstats: "请求统计", errlog: "错误记录", logdetails: "日志详情", config: "测试配置",
+      monitor: "监控详情",
     };
     fireEvent.click(screen.getByRole("tab", { name: labels[key] }));
   }
@@ -332,7 +333,7 @@ describe("W1 四页签：读 detail 已有列、空维度不编造", () => {
     renderPage();
     await screen.findByTestId("perf-report-summary");
     const tabs = screen.getByTestId("perf-report-tabs");
-    for (const name of ["概览", "请求统计", "错误日志", "日志详情", "配置"]) {
+    for (const name of ["测试概览", "测试详情", "请求统计", "错误记录", "日志详情", "监控详情", "测试配置"]) {
       expect(tabs.textContent).toContain(name);
     }
   });
@@ -406,6 +407,32 @@ describe("W1 四页签：读 detail 已有列、空维度不编造", () => {
     await openTab("config");
     expect((await screen.findByTestId("perf-tab-config-empty")).textContent)
       .toContain("没有配置快照");
+  });
+
+  it("监控详情：无监控器说没有配置；有配置只回显名称/指标/PromQL 并标未采集（不画假曲线）", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("monitor");
+    expect((await screen.findByTestId("perf-report-monitors-empty")).textContent)
+      .toContain("没有配置监控器");
+    cleanup();
+
+    mockReport({ monitors: [
+      { name: "压测节点-1", ip: "10.0.0.7", port: 9100, description: "node exporter",
+        state: "not_collected", note: "未采集：本仓压测进程未接入 Prometheus/监控数据源",
+        metrics: [{ label: "CPU 使用率", promql: "rate(node_cpu_seconds_total[1m])" }] },
+    ] });
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    await openTab("monitor");
+    const box = await screen.findByTestId("perf-report-monitors");
+    expect(box.textContent).toContain("压测节点-1");
+    expect(box.textContent).toContain("10.0.0.7:9100");
+    expect(box.textContent).toContain("CPU 使用率");
+    expect(box.textContent).toContain("rate(node_cpu_seconds_total[1m])");
+    expect(screen.getByTestId("perf-monitor-state-0").textContent).toContain("未采集");
+    expect(screen.getByTestId("perf-monitor-note").textContent).toContain("未接入 Prometheus");
   });
 });
 

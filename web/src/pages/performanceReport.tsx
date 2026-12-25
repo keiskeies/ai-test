@@ -20,7 +20,8 @@ import { perfApi } from "../api/performance";
 import type { PerfStopMode } from "../api/performance";
 import { perfReportApi } from "../api/perfReport";
 import type {
-  PerfReportDetail, PerfReportErrorSample, PerfReportLogResource, PerfReportPoint, PerfReportSampleLog,
+  PerfReportDetail, PerfReportErrorSample, PerfReportLogResource, PerfReportMonitor, PerfReportPoint,
+  PerfReportSampleLog,
 } from "../api/perfReport";
 import TestDetailsCharts from "./performance/TestDetailsCharts";
 import { fmtTime } from "../shared/timefmt";
@@ -475,6 +476,61 @@ function ConfigTab({ snapshot }: { snapshot: Record<string, unknown> }) {
   );
 }
 
+/** ⑤ 监控详情（对齐 MS report.test_monitor_details）：监控器配置来自执行时快照（0129）。
+ *  本仓压测进程未接入 Prometheus 等监控数据源 → state 恒 not_collected：只回显配置，
+ *  不画 CPU / Memory / Disk / Network 曲线，也不编聚合表（MS MonitorCard 的图与
+ *  Label/Avg/Min/Max 表要有采集数据才画得出来）。 */
+function MonitorsTab({ monitors }: { monitors: PerfReportMonitor[] }) {
+  if (!monitors.length) {
+    return (
+      <Card size="small" title="监控详情" data-testid="perf-report-monitors-card">
+        <Typography.Text type="secondary" data-testid="perf-report-monitors-empty">
+          本次执行没有配置监控器（配置了也只回显配置：本仓未接入 Prometheus 等监控数据源）
+        </Typography.Text>
+      </Card>
+    );
+  }
+  return (
+    <Card size="small" title="监控详情" data-testid="perf-report-monitors-card">
+      <Alert type="info" showIcon style={{ marginBottom: 8 }} data-testid="perf-monitor-note"
+        message="本仓未接入 Prometheus 等监控数据源：以下只回显执行时的监控器配置，未采集 CPU / Memory / Disk / Network 曲线与聚合表。" />
+      <div data-testid="perf-report-monitors">
+        {monitors.map((m, i) => (
+          <div key={i} data-testid={"perf-report-monitor-" + i} style={{ marginBottom: 8 }}>
+            <Space wrap>
+              <Typography.Text strong>{m.name}</Typography.Text>
+              <Typography.Text type="secondary">{m.ip}:{m.port}</Typography.Text>
+              <Tag color="default" data-testid={"perf-monitor-state-" + i}>未采集</Tag>
+              {m.description && <Typography.Text type="secondary">{m.description}</Typography.Text>}
+            </Space>
+            {m.metrics.length > 0 && (
+              <Table<Record<string, unknown>> size="small" pagination={false} rowKey={(_, j) => String(j)}
+                style={{ marginTop: 4 }}
+                dataSource={m.metrics}
+                columns={[
+                  { title: "指标名", key: "label", width: 220,
+                    render: (_: unknown, mt: Record<string, unknown>) => (
+                      <Tag data-testid={"perf-monitor-metric-" + i + "-" + m.metrics.indexOf(mt)}>
+                        {String(mt.label ?? "")}
+                      </Tag>
+                    ) },
+                  { title: "PromQL", key: "promql",
+                    render: (_: unknown, mt: Record<string, unknown>) => (
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {String(mt.promql ?? "—")}</Typography.Text>
+                    ) },
+                ]} />
+            )}
+            <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+              {m.note}
+            </Typography.Text>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 function Detail() {
   const { runId } = useParams();
   const nav = useNavigate();
@@ -721,11 +777,12 @@ function Detail() {
       </div>
       {loadError && <Alert type="error" showIcon message={loadError} />}
       {loading && !report ? <Spin data-testid="perf-report-loading" /> : report ? (
-        // W1 四页签：概览（原有六卡，testid/口径句一字未动）+ 请求统计 / 错误日志 / 日志详情 / 配置。
-        // 监控详情是 P1 二期，不做。页签内容全部来自同一次 detail 出参，不另发请求。
+        // 七页签对齐 MS PerformanceReportView.vue：测试概览（原有卡，testid/口径句一字未动）/
+        // 测试详情 / 请求统计 / 错误记录 / 日志详情 / 监控详情 / 测试配置。
+        // 监控详情：配置回显 + 如实说未采集（不画假曲线）；页签内容全部来自同一次 detail 出参，不另发请求。
         <Tabs activeKey={activeTab} onChange={setActiveTab} data-testid="perf-report-tabs"
           items={[
-            { key: "overview", label: "概览", children: (
+            { key: "overview", label: "测试概览", children: (
               <>
           <Card size="small" title="汇总指标" data-testid="perf-report-summary">
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
@@ -773,45 +830,6 @@ function Detail() {
             <EnvironmentSection report={report} />
           </Card>
 
-          <Card size="small" title="监控" data-testid="perf-report-monitors-card">
-            {(() => {
-              const monitors = report.monitors ?? [];
-              if (!monitors.length) {
-                return (
-                  <Typography.Text type="secondary" data-testid="perf-report-monitors-empty">
-                    本次执行没有配置监控器（配置了也只回显配置：本仓未接入 Prometheus 等监控数据源）
-                  </Typography.Text>
-                );
-              }
-              return (
-                <div data-testid="perf-report-monitors">
-                  {monitors.map((m, i) => (
-                    <div key={i} data-testid={"perf-report-monitor-" + i} style={{ marginBottom: 8 }}>
-                      <Space wrap>
-                        <Typography.Text strong>{m.name}</Typography.Text>
-                        <Typography.Text type="secondary">{m.ip}:{m.port}</Typography.Text>
-                        <Tag color="default" data-testid={"perf-monitor-state-" + i}>未采集</Tag>
-                        {m.description && <Typography.Text type="secondary">{m.description}</Typography.Text>}
-                      </Space>
-                      {m.metrics.length > 0 && (
-                        <div style={{ marginTop: 4 }}>
-                          {m.metrics.map((mt, j) => (
-                            <Tag key={j} data-testid={"perf-monitor-metric-" + i + "-" + j}>
-                              {String((mt as Record<string, unknown>).label ?? "")}
-                            </Tag>
-                          ))}
-                        </div>
-                      )}
-                      <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
-                        {m.note}
-                      </Typography.Text>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-          </Card>
-
           <Card size="small" title="每秒 RPS" data-testid="perf-report-chart-card">
             <RpsChart samples={report.time_series} />
           </Card>
@@ -838,13 +856,15 @@ function Detail() {
               ) },
             { key: "reqstats", label: "请求统计",
               children: <RequestStatsTab rows={report.request_stats ?? []} /> },
-            { key: "errlog", label: "错误日志",
+            { key: "errlog", label: "错误记录",
               children: <ErrorLogTab log={report.error_log ?? {}}
                 samples={report.error_samples ?? []} /> },
             { key: "logdetails", label: "日志详情",
               children: <LogDetailsTab rows={report.sample_logs ?? []}
                 resources={report.log_resources ?? []} runId={report.id} projectId={pid} /> },
-            { key: "config", label: "配置",
+            { key: "monitor", label: "监控详情",
+              children: <MonitorsTab monitors={report.monitors ?? []} /> },
+            { key: "config", label: "测试配置",
               children: <ConfigTab snapshot={report.config_snapshot ?? {}} /> },
           ]} />
       ) : (
