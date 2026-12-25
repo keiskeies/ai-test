@@ -1651,6 +1651,9 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
   overflow-y: hidden;
   scrollbar-width: thin;
 }
+/* D815：编辑态外层页签行的环境下拉（对齐 MS：页签行右端一枚环境下拉）。
+   把 env 贴右，页签列表的字多时先缩页签条（它本来就能横滚），不挤掉环境。 */
+.tp-api-tabs__env { flex: 0 0 auto; margin-left: auto; display: flex; align-items: center; }
 .tp-api-tab {
   position: relative;
   display: inline-flex;

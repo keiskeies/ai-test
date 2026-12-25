@@ -2102,6 +2102,18 @@ function ApiWorkbench() {
           <Button type="default" className="tp-api-tabs__add" icon={<PlusOutlined />}
             data-testid="api-tab-add" aria-label="新建标签页" />
         </Dropdown>
+        {/* D815：MS 接口编辑页的环境下拉在**外层页签行的最右**（改成 tab 后那一行右端是
+            「KBook-本地开发环境 ▾」），不在编辑页里的操作条上。只在编辑态渲染：列表态工具栏
+            已有一枚同一 state 的 EnvSelect，放两枚会让 data-testid="env-select" 撞双节点。
+            两枚共用同一个 envId，调试请求带的仍是这里选中的环境。 */}
+        {editing !== null && (
+          <div className="tp-api-tabs__env" data-testid="api-tabs-env">
+            <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
+              canManage={can(perms, "env:config:update")}
+              canCreate={can(perms, "env:config:create")}
+              testId="api-editor-env-select" manageTestId="api-editor-env-manage" />
+          </div>
+        )}
       </div>
   );
 
@@ -2393,16 +2405,8 @@ function ApiWorkbench() {
         <div className="tp-editor-page" data-testid="api-editor-page">
           <div className="tp-editor-page__bar">
             <Space className="tp-editor-page__actions">
-              {/* 环境选择必须在这里可见可改：调试按钮用的就是这一份 envId（debugDraft 的
-                  env_id），此前只在列表工具栏有下拉，编辑时看不到，等于让人盲调。
-                  与列表那枚共用同一个 state，切了立即影响下一次「调试」。 */}
-              <Space size={4}>
-                <Typography.Text className="tp-text-sm" type="secondary">环境</Typography.Text>
-                <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
-                  canManage={can(perms, "env:config:update")}
-                  canCreate={can(perms, "env:config:create")}
-                  testId="api-editor-env-select" manageTestId="api-editor-env-manage" />
-              </Space>
+              {/* D815：环境下拉已上移到外层页签行右端（对齐 MS）；这条操作条只留动作。
+                  调试用的还是同一份 envId（debugDraft 的 env_id）。 */}
               {canDebug && (
                 <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
               )}
