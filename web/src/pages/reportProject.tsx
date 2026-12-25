@@ -1,18 +1,19 @@
 // D702：MS 一级模块「报表统计」——项目报表（两张卡：测试用例统计 / 测试用例趋势）。
 //
 // 对位 MS「报表统计 → 项目报表」（#/report/project-statistics）：正文是「报表」+ 报表类型下拉
-// （当前只有「测试跟踪」一档），下面两张卡点开进全屏抽屉，抽屉里复用 /analysis 已有的
-// CaseCountWorkspace（测试用例统计）与 CaseAnalysisWorkspace（测试用例趋势）两个工作台。
+// （当前只有「测试跟踪」一档），下面两张卡点开进页内全幅工作台（D840 之前是右侧抽屉），
+// 里面复用 /analysis 已有的 CaseCountWorkspace（测试用例统计）与
+// CaseAnalysisWorkspace（测试用例趋势）两个工作台。
 //
 // 历史报表：保存/更新走 /analysis/statistics-history（与项目统计同一套存档），本页只持有一份
 //「当前打开的存档」，查询、保存、导出的细节都留在工作台里。权限门取 analysis:read（后端
 // project_stat_init 的 ctx.require 位），缺位时早返回 locked，一个请求都不发（没权限 ≠ 加载失败）。
 import { Suspense, lazy, useEffect, useState } from "react";
-import { Alert, Card, Select, Spin, Typography, message } from "antd";
+import { Alert, Button, Card, Select, Spin, Typography, message } from "antd";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
-import DrawerShell from "../ui/DrawerShell";
 import EmptyState from "../ui/EmptyState";
+import { CloseOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import {
@@ -144,50 +145,66 @@ function ReportProjectBody() {
           message="筛选候选项未加载（本次请求失败）：创建人/维护人/优先级下拉为空，不影响已有报表查看。" />
       ) : null}
 
-      {/* MS 实拍：一条扁的「报表 [测试跟踪 ▼]」选择条，不是一张占满整行的 Card。 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12,
-        paddingLeft: 10, borderLeft: "2px solid " + tpv.primary[600] }}>
-        <Typography.Text strong>报表</Typography.Text>
-        <Select data-testid="report-project-type" value="track" size="small" style={{ width: 120 }}
-          options={[{ value: "track", label: "测试跟踪" }]} onChange={() => undefined} />
-      </div>
+      {/* MS 实拍：一条扁的「报表 [测试跟踪 ▼]」选择条，不是一张占满整行的 Card。
+          点开某类报表后 MS 是独立内页，选择条让位给工作台自己的标题条。 */}
+      {active == null ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12,
+          paddingLeft: 10, borderLeft: "2px solid " + tpv.primary[600] }}>
+          <Typography.Text strong>报表</Typography.Text>
+          <Select data-testid="report-project-type" value="track" size="small" style={{ width: 120 }}
+            options={[{ value: "track", label: "测试跟踪" }]} onChange={() => undefined} />
+        </div>
+      ) : null}
 
-      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
-        {CARD_META.map((c) => (
-          <Card key={c.kind} hoverable data-testid={"report-project-card-" + c.kind}
-            onClick={() => open(c.kind)}
-            styles={{ body: { padding: 12 } }}
-            style={{ flex: `0 1 ${REPORT_CARD_W}px`, width: REPORT_CARD_W, maxWidth: "100%" }}>
-            <ReportCardArt />
-            <div style={{ marginTop: 8 }}>
-              <Typography.Text strong>{c.title}</Typography.Text>
+      {active == null ? (
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+          {CARD_META.map((c) => (
+            <Card key={c.kind} hoverable data-testid={"report-project-card-" + c.kind}
+              onClick={() => open(c.kind)}
+              styles={{ body: { padding: 12 } }}
+              style={{ flex: `0 1 ${REPORT_CARD_W}px`, width: REPORT_CARD_W, maxWidth: "100%" }}>
+              <ReportCardArt />
+              <div style={{ marginTop: 8 }}>
+                <Typography.Text strong>{c.title}</Typography.Text>
+              </div>
+              <div style={{ marginTop: 2 }}>
+                <Typography.Text type="secondary" className="tp-text-sm">{c.desc}</Typography.Text>
+              </div>
+            </Card>
+          ))}
+        </div>
+      ) : (
+        /* D840：MS 实拍里点开项目报表卡片是**整页内页**（顶部「测试用例统计」+ 右上关闭 X，
+           左「全部报表 / 我的报表」，中图表 + 表格，右选项面板），不是右侧抽屉。
+           原 D702 用 DrawerShell 只是当时为了复用工作台的最小实现，这里改成页内全幅工作台。 */
+        <div data-testid="report-project-workspace">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between",
+            gap: 12, padding: "4px 0 8px", borderBottom: "1px solid var(--tp-split)", marginBottom: 12 }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+              <Typography.Text strong style={{ fontSize: 16 }}>{title}</Typography.Text>
+              <Typography.Text type="secondary" className="tp-text-sm">{desc}</Typography.Text>
             </div>
-            <div style={{ marginTop: 2 }}>
-              <Typography.Text type="secondary" className="tp-text-sm">{c.desc}</Typography.Text>
-            </div>
-          </Card>
-        ))}
-      </div>
-
-      <DrawerShell open={active != null} onClose={close} title={title} desc={desc}
-        destroyOnHidden data-testid="report-project-drawer">
-        {active === "count" ? (
-          <Suspense fallback={<Spin />}>
-            <CaseCountWorkspace
-              projectId={pid} init={init} canSave={canSave}
-              loaded={saved && saved.report_type === "TEST_CASE_COUNT" ? saved : null}
-              canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
-          </Suspense>
-        ) : active === "trend" ? (
-          <Suspense fallback={<Spin />}>
-            <CaseAnalysisWorkspace
-              projectId={pid} projectName={project!.name} init={init} canSave={canSave}
-              canRead={canReadCase}
-              loaded={saved && saved.report_type === "TEST_CASE_ANALYSIS" ? saved : null}
-              canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
-          </Suspense>
-        ) : null}
-      </DrawerShell>
+            <Button icon={<CloseOutlined />} data-testid="report-project-close"
+              onClick={close}>关闭</Button>
+          </div>
+          {active === "count" ? (
+            <Suspense fallback={<Spin />}>
+              <CaseCountWorkspace
+                projectId={pid} init={init} canSave={canSave}
+                loaded={saved && saved.report_type === "TEST_CASE_COUNT" ? saved : null}
+                canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
+            </Suspense>
+          ) : active === "trend" ? (
+            <Suspense fallback={<Spin />}>
+              <CaseAnalysisWorkspace
+                projectId={pid} projectName={project!.name} init={init} canSave={canSave}
+                canRead={canReadCase}
+                loaded={saved && saved.report_type === "TEST_CASE_ANALYSIS" ? saved : null}
+                canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
+            </Suspense>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }
