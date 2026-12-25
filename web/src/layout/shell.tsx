@@ -201,6 +201,7 @@ export default function Shell() {
     >
       <button type="button" data-testid="user-menu"
         className={"tp-user-menu" + (collapsed ? " tp-user-menu-collapsed" : "")}
+        data-hover-label={collapsed ? (user?.name ?? "") : undefined}
         title={collapsed ? (user?.name ?? "未登录") : undefined}
         aria-label={"用户菜单：" + (user?.name ?? "未登录")}>
         <span className="tp-avatar" aria-hidden><UserOutlined size={14} /></span>
@@ -223,12 +224,18 @@ export default function Shell() {
         // 所以这里自己渲染并自己接点击：整块品牌区 = 折叠/展开开关。
         menuHeaderRender={() => (
           <button type="button" className="tp-sider-brand" data-testid="sider-toggle"
+            data-hover-label={collapsed ? siteName : undefined}
             title={collapsed ? "展开侧栏" : "收起侧栏"}
             aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
             aria-expanded={!collapsed}
             onClick={toggleCollapsed}>
             <span className="tp-logo-mark"><RobotOutlined size={15} /></span>
             {!collapsed && <span className="tp-sider-brand-title">{siteName}</span>}
+            {/* D852：折叠态 hover 时窄轨临时铺到 150px——菜单名由 ProLayout 自己的
+                折叠标题露出来，但品牌名与用户名在 collapsed 分支里被整个卸载了，于是
+                展开的是一块「只有图标、没有人名」的空壳。这里把名字挂到 data-* 上，
+                由 styles.css 的折叠 hover 段用 ::after 在悬停这一瞬画出来：
+                不往 DOM 里加文本节点，既有「折叠态不画标题」的契约保持原样。 */}
           </button>
         )}
         // 顶栏不再有品牌区（logo 在侧栏），所以这个槽整块关掉——留着会是一条占位的空 div。

@@ -464,6 +464,21 @@ body {
   justify-content: flex-start;
   padding: 2px 4px;
 }
+/* D852：窄轨 hover 展开时把被 React 卸载掉的两个名字补回来——品牌名与用户名在
+   collapsed 分支里是 {!collapsed && ...}，DOM 里根本没有文字，光把栏拉宽只得到
+   一块「只有图标、没有人名」的空壳（MeterSphere 同态能看到 MeterSphere 字与 Administrator）。
+   名字挂 data-hover-label，由这里在悬停这一瞬以 ::after 画出来：不往 DOM 加文本节点，
+   「折叠态不画标题」的既有契约（shell.test.tsx）保持原样；鼠标移出即收回。 */
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .tp-sider-brand[data-hover-label]::after {
+  content: attr(data-hover-label);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--tp-text-1); font-size: var(--tp-fs-md); font-weight: 600;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed:hover .tp-user-menu[data-hover-label]::after {
+  content: attr(data-hover-label);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  color: var(--tp-text-1); font-size: var(--tp-fs-md); font-weight: 600;
+}
 /* 悬停已经把菜单名露出来了，antd 折叠态给每项挂的右侧小气泡就成了重复噪声，
    还会压在刚露出的文字上——此时整片隐藏（只影响折叠轨 hover 这一瞬）。 */
 body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
