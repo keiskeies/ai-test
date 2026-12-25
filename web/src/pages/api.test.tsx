@@ -1005,7 +1005,7 @@ describe("新建接口页版式（D287）", () => {
     expect(panel.querySelector(".ant-empty")).toBeNull();
     // 回到 API 页签找请求编辑器的 Body 页签；type=none：给一块「当前不发送请求体」的空态，不是纯白
     fireEvent.click(screen.getByTestId("api-editor-tab-api"));
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     expect(await screen.findByTestId("req-body-empty")).not.toBeNull();
     expect(screen.getByText("当前不发送请求体")).not.toBeNull();
   });

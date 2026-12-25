@@ -107,7 +107,7 @@ describe("Auth 页签交互", () => {
 
   it("缺省 none：只有类型选择，没有凭据输入框", () => {
     render(<Harness initial={null} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Auth" }));
+    fireEvent.click(screen.getByRole("tab", { name: "认证配置" }));
     expect(screen.getByTestId("req-auth-type")).not.toBeNull();
     expect(screen.queryByTestId("req-auth-username")).toBeNull();
     expect(screen.queryByTestId("req-auth-token")).toBeNull();
@@ -116,7 +116,7 @@ describe("Auth 页签交互", () => {
   it("选 basic：出现用户名 + 密码框；改值经 onChange 落进 value.auth", () => {
     const seen: unknown[] = [];
     render(<Harness initial={null} onChange={(v) => seen.push(v)} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Auth" }));
+    fireEvent.click(screen.getByRole("tab", { name: "认证配置" }));
     openAuthSelect();
     fireEvent.click(screen.getByText("basic", { selector: ".ant-select-item-option-content" }));
     fireEvent.change(screen.getByTestId("req-auth-username"), { target: { value: "u" } });
@@ -128,7 +128,7 @@ describe("Auth 页签交互", () => {
   it("bearer token 是密码框：DOM 里不以明文 type=text 渲染", () => {
     render(<Harness initial={{ method: "GET", url: "/x",
       auth: { type: "bearer", config: { token: "tk" } } }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Auth(bearer)" }));
+    fireEvent.click(screen.getByRole("tab", { name: "认证配置(bearer)" }));
     const el = screen.getByTestId("req-auth-token") as HTMLInputElement;
     // antd Input.Password 默认密文（type=password），且当前值确实进了受控输入
     expect(el.type).toBe("password");
@@ -141,7 +141,7 @@ describe("Auth 页签交互", () => {
       <Harness initial={null} prefix="case" />
     </div>);
     // antd Tabs 懒渲染面板：各自点开 Auth 页签再断言
-    for (const t of screen.getAllByRole("tab", { name: "Auth" })) fireEvent.click(t);
+    for (const t of screen.getAllByRole("tab", { name: "认证配置" })) fireEvent.click(t);
     expect(screen.getByTestId("def-auth-type")).not.toBeNull();
     expect(screen.getByTestId("case-auth-type")).not.toBeNull();
   });
@@ -229,7 +229,7 @@ describe("Body 页签（R49/D174：正文输入 = CodeEditor）", () => {
 
   it("type=none 不给出正文编辑器；切 JSON 后出现 CodeEditor 且初值原样渲染", async () => {
     render(<Harness initial={null} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect(screen.queryByTestId("req-body-content")).toBeNull();
     const sel = screen.getByTestId("req-body-type").closest(".ant-select")!
       .querySelector(".ant-select-selector")!;
@@ -246,7 +246,7 @@ describe("Body 页签（R49/D174：正文输入 = CodeEditor）", () => {
     const seen: unknown[] = [];
     render(<Harness initial={{ method: "POST", url: "/x",
       body: { type: "json", content: "{\"a\": 1}" } }} onChange={(v) => seen.push(v)} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     const ed = await editorIn("req-body-content") as HTMLTextAreaElement;
     expect(ed.value).toBe("{\"a\": 1}");
     fireEvent.change(ed, { target: { value: "{\"a\": 2}" } });
@@ -257,7 +257,7 @@ describe("Body 页签（R49/D174：正文输入 = CodeEditor）", () => {
   it("readOnly：正文只读渲染进 CodeEditor（disabled 透传），不是空输入框", async () => {
     render(<RequestEditor readOnly value={toDraft({ method: "POST", url: "/x",
       body: { type: "text", content: "k=v&x=1" } })} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     const ed = await editorIn("req-body-content") as HTMLTextAreaElement;
     expect(ed.value).toBe("k=v&x=1");
     expect(ed.disabled).toBe(true);
@@ -378,7 +378,7 @@ describe("D489 Body 页签的 form-data 字段表", () => {
 
   it("切到「表单 multipart」：出现字段表，正文编辑器不再画", () => {
     render(<Harness initial={{ method: "POST", url: "/x", body: { type: "form-data", content: "" } }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     pickBodyType("表单 multipart");
     expect(screen.getByTestId("req-body-formdata")).not.toBeNull();
     // 字段表和 CodeEditor 互斥：同时画会有两个"正文"，用户不知道哪一份会被发出去
@@ -388,7 +388,7 @@ describe("D489 Body 页签的 form-data 字段表", () => {
   it("紧凑 JSON 字段表回显成行；值里的 & 原样在（form 档栽在这里，这一档不受影响）", () => {
     render(<Harness initial={{ method: "POST", url: "/x",
       body: { type: "form-data", content: '[["note","a&b"],["kind","invoice"]]' } }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).value).toBe("note");
     expect((screen.getByTestId("req-body-fd-val-0") as HTMLInputElement).value).toBe("a&b");
     expect((screen.getByTestId("req-body-fd-key-1") as HTMLInputElement).value).toBe("kind");
@@ -398,7 +398,7 @@ describe("D489 Body 页签的 form-data 字段表", () => {
     const seen: unknown[] = [];
     render(<Harness initial={{ method: "POST", url: "/x", body: { type: "form-data", content: "" } }}
       onChange={(v) => seen.push(v)} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     fireEvent.click(screen.getByTestId("req-body-fd-add"));
     // 「添加一行」之后那行必须还在：内容按口径丢掉未命名的行，若表格直接画内容的清洗结果，
     // 用户点完添加立刻看到空表 = 根本没法填。
@@ -413,12 +413,12 @@ describe("D489 Body 页签的 form-data 字段表", () => {
   it("同名多值留得住两行；导入的 JSON 对象形状也认", () => {
     const pairs = render(<Harness initial={{ method: "POST", url: "/x",
       body: { type: "form-data", content: '[["tag","a"],["tag","b"]]' } }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect(pairs.container.querySelectorAll("[data-testid^='req-body-fd-key-']")).toHaveLength(2);
     cleanup();
     render(<Harness initial={{ method: "POST", url: "/x",
       body: { type: "form-data", content: '{"tag":"a"}' } }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).value).toBe("tag");
   });
 
@@ -426,7 +426,7 @@ describe("D489 Body 页签的 form-data 字段表", () => {
     const r: RequestObject = { method: "POST", url: "/x",
       body: { type: "form-data", content: "not-json-at-all" } };
     render(<Harness initial={r} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect(screen.getByTestId("req-body-formdata")).not.toBeNull();
     expect(screen.queryByTestId("req-body-fd-key-0")).toBeNull();
     // 口径的另一半：content 本身没被清洗掉，切回 text 仍读得到那串原话
@@ -436,7 +436,7 @@ describe("D489 Body 页签的 form-data 字段表", () => {
   it("readOnly：字段表只读渲染，没有添加/删行入口", () => {
     render(<RequestEditor readOnly value={toDraft({ method: "POST", url: "/x",
       body: { type: "form-data", content: '[["note","x"]]' } })} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByTestId("req-body-fd-add")).toBeNull();
   });
@@ -549,8 +549,8 @@ describe("D491 参数/请求头/字段表的启用开关", () => {
   it("页签计数只算将发出的行：停用一条报「参数(1 · 停用 1)」，不谎称 2 条", () => {
     render(<Harness initial={{ method: "GET", url: "/x",
       params: [["a", "1"], ["b", "2", "0", "", "0"]] as Pair[] }} />);
-    const tab = screen.getByRole("tab", { name: "参数(1 · 停用 1)" });
-    expect(tab.textContent).not.toContain("参数(2)");
+    const tab = screen.getByRole("tab", { name: "QUERY参数(1 · 停用 1)" });
+    expect(tab.textContent).not.toContain("QUERY参数(2)");
   });
 
   it("form-data 字段关掉：紧凑 JSON 里那一行长到五元（执行核按第五位决定发不发）", () => {
@@ -558,7 +558,7 @@ describe("D491 参数/请求头/字段表的启用开关", () => {
     render(<Harness initial={{ method: "POST", url: "/x",
       body: { type: "form-data", content: '[["note","a"]]' } }}
       onChange={(v) => { last = v as { body: { content: string } }; }} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     fireEvent.click(screen.getByTestId("req-body-fd-enabled-0"));
     expect(JSON.parse(last!.body.content)).toEqual([["note", "a", "0", "", "0"]]);
   });
@@ -578,7 +578,7 @@ describe("D400 REST 参数页签", () => {
 
   it("URL 里的 {名称} 没在表里赋值 → 当场点名；填上就消失", () => {
     render(<Harness initial={{ method: "DELETE", url: "/api/scene/{scene}" }} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^REST 参数/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^REST参数/ }));
     expect(screen.getByTestId("req-rest-missing").textContent).toContain("{scene}");
     fireEvent.click(screen.getByTestId("req-rest-add"));
     fireEvent.change(screen.getByTestId("req-rest-key-0"), { target: { value: "scene" } });

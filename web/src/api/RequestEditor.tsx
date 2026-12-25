@@ -1,4 +1,5 @@
-// 请求编辑器（§11.4.4 子集）：参数/请求头/REST 参数/Body/认证/其他设置/断言/响应内容。
+// 请求编辑器（§11.4.4 子集）：QUERY参数/请求头/REST参数/请求体/认证配置/其他设置/断言/响应内容。
+// 页签措辞对齐 MS 线上「请求参数」区：QUERY参数 / REST参数 / 请求体 / 认证配置（D860）。
 // 键值表本体在 api/PairTable（环境、协议、场景面板共用），这里只组织页签与草稿口径。
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -366,7 +367,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         </Tooltip>
       </div>
       <Tabs size={fill ? "middle" : "small"} items={[
-        { key: "params", label: `参数(${usedLabel(value.params)})`, children: (
+        { key: "params", label: `QUERY参数(${usedLabel(value.params)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
             kHint="如 page" vHint="如 1" withMeta withEnable allowBatch
             emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
@@ -376,11 +377,11 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
           <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值"
             kHint="如 Authorization" vHint="如 Bearer ${token}" descHint="如：租户标识，灰度环境必带"
             withMeta withEnable allowBatch
-            emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；Auth 页签的凭据不写进这张表" />}
+            emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；认证配置页签的凭据不写进这张表" />}
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
         ) },
         // REST 参数排在 QUERY 参数与请求头之后、Body 之前：它参与的是 URL，越靠近 URL 越先看到。
-        { key: "rest", label: `REST 参数(${usedLabel(value.path_params)})`, children: (
+        { key: "rest", label: `REST参数(${usedLabel(value.path_params)})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <Typography.Text type="secondary" className="tp-text-sm">
               URL 里的 <code>{"{名称}"}</code> 会换成这里填的值；表里没列的名字原样发出去。
@@ -397,7 +398,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
               rows={value.path_params} ro={readOnly} onChange={(v) => patch({ path_params: v })} />
           </div>
         ) },
-        { key: "body", label: "Body", children: (
+        { key: "body", label: "请求体", children: (
           <div className={"tp-body-editor" + (fill ? " tp-body-editor--fill" : "")}>
             <div className="tp-body-editor__bar">
               <Select data-testid={testIdPrefix + "-body-type"} style={{ width: 140 }} value={value.body.type} disabled={readOnly}
@@ -428,7 +429,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             )}
           </div>
         ) },
-        { key: "auth", label: value.auth.type === "none" ? "Auth" : `Auth(${value.auth.type})`, children: (
+        { key: "auth", label: value.auth.type === "none" ? "认证配置" : `认证配置(${value.auth.type})`, children: (
           <Space direction="vertical" style={{ width: "100%" }}>
             <Select data-testid={testIdPrefix + "-auth-type"} style={{ width: 140 }} value={value.auth.type} disabled={readOnly}
               options={["none", "basic", "bearer"].map((t) => ({ value: t, label: t }))}
@@ -450,7 +451,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             )}
             {value.auth.type !== "none" && (
               <Typography.Text type="secondary" className="tp-text-sm">
-                Auth 配置发出的 Authorization 头会覆盖「请求头」页签里手写的同名头。
+                认证配置发出的 Authorization 头会覆盖「请求头」页签里手写的同名头。
               </Typography.Text>
             )}
           </Space>

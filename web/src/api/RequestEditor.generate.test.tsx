@@ -60,7 +60,7 @@ describe("P1⑦ 生成示例数据（RequestEditor Body 区）", () => {
     mockGen();
     const { rerender } = renderEditor();
     // 先切到 Body 页签
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     expect(await screen.findByTestId("req-generate-sample")).not.toBeNull();
     // 切到 none → 按钮消失
     rerender(
@@ -69,21 +69,21 @@ describe("P1⑦ 生成示例数据（RequestEditor Body 区）", () => {
           testIdPrefix="req" projectId="p1" canGenerateSample />
       </ConfigProvider>,
     );
-    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "请求体" }));
     expect(screen.queryByTestId("req-generate-sample")).toBeNull();
   });
 
   it("canGenerateSample=false 时按钮不渲染（无权限不给假门）", async () => {
     mockGen();
     renderEditor({ canGenerateSample: false });
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     expect(screen.queryByTestId("req-generate-sample")).toBeNull();
   });
 
   it("点按钮 → Modal 打开 → 贴 schema → 生成 → 结果 + notes 如实展示", async () => {
     const calls = mockGen();
     renderEditor();
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     fireEvent.click(screen.getByTestId("req-generate-sample"));
     // Modal 打开
     const modal = await screen.findByTestId("req-generate-sample-modal");
@@ -109,7 +109,7 @@ describe("P1⑦ 生成示例数据（RequestEditor Body 区）", () => {
   it("点「填入请求体」→ content 被写进 draft", async () => {
     mockGen();
     const { onChange } = renderEditor();
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     fireEvent.click(screen.getByTestId("req-generate-sample"));
     fireEvent.change(screen.getByTestId("req-generate-sample-schema"), { target: { value: '{"type":"object"}' } });
     fireEvent.click(screen.getByTestId("req-generate-sample-run"));
@@ -125,7 +125,7 @@ describe("P1⑦ 生成示例数据（RequestEditor Body 区）", () => {
   it("非法 schema → 422 → 错误原话上屏（不吞）", async () => {
     mockGen(null, [], 422);
     renderEditor();
-    fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "请求体" }));
     fireEvent.click(screen.getByTestId("req-generate-sample"));
     fireEvent.change(screen.getByTestId("req-generate-sample-schema"), { target: { value: "{not json" } });
     fireEvent.click(screen.getByTestId("req-generate-sample-run"));
