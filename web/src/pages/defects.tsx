@@ -70,10 +70,17 @@ const DEFAULT_STATUS_OPTIONS = DEFECT_STATUSES.map((v) => ({ value: v, label: st
 // 严重程度 / 处理人 / 状态 / 操作，外加全选列）。MS 14 列之外的 TP 扩展列（优先级 / 平台状态 /
 // 标签 / 自定义字段 / 评论 / 关注 / 更新人）保留能力、排清单尾部并默认收起。
 const DEFECT_COL_CHOICES: ColumnChoice[] = [
+  // R2 D832：线上 MS 缺陷列表默认 13 数据列（缺陷ID / 缺陷标题 / 缺陷平台 / 创建人 /
+  // 缺陷来源 / 缺陷描述 / 用例数 / 创建时间 / 更新时间 / 严重程度 / 处理人 / 状态 / 操作），
+  // 加勾选 = 14 格，与本站「首屏可见列（含勾选列与操作列）≤ 8」硬门（AGENTS.md §6）冲突。
+  // 取 MS 的列集与相对列序，按本站硬门：首屏 = 缺陷ID / 缺陷标题 / 创建人 / 严重程度 /
+  // 处理人 / 状态 6 数据列 + 勾选 + 操作 = 8 格（1440 实测）。相对 D712 的默认集只换了两格：
+  // 「创建人」进默认（MS 默认可见）、「优先级」（TP 扩展、MS 没有）退回默认收起；
+  // 其余收起列（缺陷平台/缺陷来源/缺陷描述/用例数/创建时间/更新时间等）仍在列设置里可勾回。
   { key: "num", label: "缺陷ID" },
   { key: "title", label: "缺陷标题" },
   { key: "platform", label: "缺陷平台", defaultHidden: true },
-  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "creator", label: "创建人" },
   { key: "source", label: "缺陷来源", defaultHidden: true },
   { key: "desc", label: "缺陷描述", defaultHidden: true },
   { key: "links", label: "用例数", defaultHidden: true },
@@ -83,7 +90,7 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "handle", label: "处理人" },
   { key: "status", label: "状态" },
   // 以下为 MS IssueList 之外 TP 已有的扩展列（D712：保留能力，排后 + 默认收起）。
-  { key: "priority", label: "优先级" },
+  { key: "priority", label: "优先级", defaultHidden: true },
   { key: "platform_status", label: "平台状态", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
   { key: "custom", label: "自定义字段", defaultHidden: true },
@@ -1241,7 +1248,8 @@ function DefectsList() {
             (v: string | null | undefined) => (
               <span data-testid="defect-row-platform">{v ?? "—"}</span>
             )) },
-          { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
+          // R2 D832：MS 默认可见的「创建人」进首屏（守 ≤8 硬门六根数据列之一）。
+          { title: "创建人", key: "creator", width: 100, render: (_: unknown, r: DefectRow) => (
             <span data-testid="defect-row-creator">{r.created_by_name ?? "—"}</span>) },
           { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, defaultHidden: true, ellipsis: true,
             render: (v: string | null) => (
@@ -1281,7 +1289,7 @@ function DefectsList() {
             // 状态用点：缺陷流程是自定义图，"这一条到了哪一步"要一眼看出，不该先认色块
             return <StatusDot testId="defect-row-status" tone={toneOfTagColor(m.color)}>{flowLabel(flow, v)}</StatusDot>;
           } },
-          { title: "优先级", dataIndex: "priority", key: "priority", width: 72, render: (v: string) => (
+          { title: "优先级", dataIndex: "priority", key: "priority", width: 72, defaultHidden: true, render: (v: string) => (
             <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
           // 以下为 MS IssueList 之外 TP 已有的扩展列（D712 保留能力，排后 + 默认收起）。
           { title: "平台状态", dataIndex: "platform_status", key: "platform_status", width: 110, defaultHidden: true,
