@@ -124,10 +124,30 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
     "scene.rightCollapsed", false, { projectId: pid },
   );
   const splitRef = useRef<HTMLDivElement>(null);
+  // D823：容器宽度变了（视口缩放/折叠）antd 会按新宽度重渲染 bar，用它自己算的 aria 值
+  // 覆写我们补的 valuemin/valuemax（实测 1024 视口下变回 65 这类旧口径）。这里量宽进 state，
+  // 让补属性的 effect 在宽度变化后重跑一次，边界仍按新容器的 400px/280px 地板折算。
+  const [splitWidth, setSplitWidth] = useState(0);
+  useEffect(() => {
+    const root = splitRef.current;
+    if (!root) return;
+    setSplitWidth(root.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? root.clientWidth;
+      setSplitWidth(Math.round(w));
+    });
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, [loading, scenario]);
   /** antd onResize 给 px；转成百分比存，避免换屏后比例失真。容器未量到时保留原值。 */
   const toPercent = (px: number[]): number[] | null => {
     const w = splitRef.current?.clientWidth ?? 0;
-    if (!w || px.length !== 3 || px.some((n) => n <= 0)) return null;
+    // antd 5.29 的 useResize.getLimitSize 只认「数字 px」或「% 字符串」，遇到 "400px" 这类
+    // 字符串会拿 getPtg 当百分比读成 NaN（useSizes 的 postPercentMinSizes 也一样）。所以
+    // 下面 Panel 的 px 地板必须是数字；这里再把拖拽回传的 px 挡一道非有限值/非正数，
+    // 绝不让 NaN/Infinity 进 liveSizes（否则 flexBasis 变空、aria-valuenow 写 NaN）。
+    if (!w || px.length !== 3 || px.some((n) => !Number.isFinite(n) || n <= 0)) return null;
     return px.map((n) => Math.round((n / w) * 1000) / 10);
   };
   const onPanelResize = (px: number[]) => {
@@ -213,8 +233,11 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
       }, { signal: ac.signal });
     });
     return () => ac.abort();
+    // loading/scenario 必须进依赖：首屏 loading 或 scenario 未到时上面 early return 的是 Spin，
+    // Splitter 还没挂（splitRef.current===null、bars=[]）；只在 liveSizes 变化时重跑的话，
+    // 真浏览器里这一跑发生在挂载前，之后再也不会重跑，bar 就留着 antd 的原生属性。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveSizes, leftCollapsed, rightCollapsed, setPanelSizes]);
+  }, [liveSizes, leftCollapsed, rightCollapsed, setPanelSizes, loading, scenario, splitWidth]);
 
   // 取消（T21）：run_cancel 在步骤边界生效；409 already_finished（已终态）如实展示。
   const cancelRun = async () => {
@@ -454,7 +477,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
               <AssetTree />
             </div>
           </Splitter.Panel>
-          <Splitter.Panel size={`${liveSizes[1]}%`} min="400px">
+          <Splitter.Panel size={`${liveSizes[1]}%`} min={400}>
             <div style={{ height: "100%", display: "flex", flexDirection: "column", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
               <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
                 {mode === "canvas" ? <Canvas /> : <ListMode />}
@@ -463,7 +486,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
             </div>
           </Splitter.Panel>
           <Splitter.Panel size={rightCollapsed ? 0 : `${liveSizes[2]}%`}
-            min="280px" max="42%" resizable={!rightCollapsed}
+            min={280} max="42%" resizable={!rightCollapsed}
             collapsible={{ showCollapsibleIcon: false }}>
             <div data-testid="scene-props-pane" style={{ height: "100%", background: "var(--tp-bg-container)", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
               <PropsPanel />
