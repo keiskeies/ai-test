@@ -93,6 +93,9 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   // 模块」只能靠新建前点左树猜。null = 未分类（后端同一语义，不是「不改」）。
   const [moduleId, setModuleId] = useState<string | null>(null);
   const [moduleOpts, setModuleOpts] = useState<{ value: string; label: string }[]>([]);
+  // D900：场景变量条数（MS 场景编辑页顶部统计条「场景变量: N」）。由 ScenePanel 的草稿
+  // 上抛——不是读库里的 variables 的长度，改了草稿要立刻变。未配置与配置过为空都算 0。
+  const [varCount, setVarCount] = useState(0);
 
   // 场景引用（详情面板的只读事实；拉不到不装「没有引用」，显示重试入口）。
   // 复用 adbCaseDetail 的引用区形状：ui_case 上画布（§11.4.12）后「这条用例被谁用了」
@@ -398,16 +401,20 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
 
-      {/* D838：MS 场景编辑页顶部有「步骤总数: N」统计条；本页此前只能自上而下数步骤行。
-          数的是当前草稿（= 屏幕上的步骤），不是库里 step_count——不然改一步后数字是假的。 */}
-      <div data-testid="ui-case-step-count" style={{ marginTop: 8 }}>
-        <Typography.Text type="secondary" className="tp-text-sm">步骤总数：{steps.length}</Typography.Text>
+      {/* D838/D900：MS 场景编辑页顶部统计条「步骤总数: N | 场景变量: N」。数的是当前
+          草稿（屏幕上的步骤/未保存的变量行），不是库里的 step_count——不然改一步后数字是假的。
+          两个计数各自一枚 testid：D838 的 ui-case-step-count 文案逐字冻结（只含步骤数）。 */}
+      <div data-testid="ui-case-stat-bar" style={{ marginTop: 8, display: "flex",
+        gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-step-count">{"步骤总数：" + steps.length}</Typography.Text>
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-vars-count">{"场景变量：" + varCount}</Typography.Text>
       </div>
 
       {/* G04 执行场景面板（浏览器/性能模式/变量/套件编组）：独立组件、独立保存通道
           （diffScenePatch 最小 PATCH），新建态没有 case 行可 PATCH，不渲染。 */}
       {!isNew && meta && (
-        <ScenePanel projectId={pid} caseId={caseId} initial={meta} canUpdate={canUpdate} />
+        <ScenePanel projectId={pid} caseId={caseId} initial={meta} canUpdate={canUpdate}
+          onVariablesCount={setVarCount} />
       )}
 
       {/* 场景引用（只读事实；ui_case 上画布后「这条用例被谁用了」必须看得见）——

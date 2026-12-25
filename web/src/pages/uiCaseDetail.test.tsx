@@ -910,3 +910,48 @@ describe("D838 详情页头与步骤总数（对齐 MS 场景编辑页统计条�
       .toBe("步骤总数：2"));
   });
 });
+
+describe("D900 场景变量计数条（对齐 MS 场景编辑页顶部「步骤总数 | 场景变量」）", () => {
+  it("库里未配置变量（null）→ 场景变量：0；与步骤总数同在一条统计条", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count")).not.toBeNull());
+    expect(screen.getByTestId("ui-case-vars-count").textContent).toBe("场景变量：0");
+    const bar = screen.getByTestId("ui-case-stat-bar");
+    expect(bar.contains(screen.getByTestId("ui-case-step-count"))).toBe(true);
+    expect(bar.contains(screen.getByTestId("ui-case-vars-count"))).toBe(true);
+  });
+
+  it("库里 variables 有 N 个键 → 条数 N（含密钥不影响计数，只报数量）", async () => {
+    mockBackend({ caseOver: { variables: { token: "abc", env: "prod" } } });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：2"));
+  });
+
+  it("改草稿即时变：配置→加一行→2、删一行→1、清回从未配置→0（不用先保存）", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("scene-vars-configure")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("scene-vars-configure"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：1"));
+    fireEvent.click(screen.getByTestId("scene-var-add"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：2"));
+    fireEvent.click(screen.getByTestId("scene-var-remove-0"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：1"));
+    fireEvent.click(screen.getByTestId("scene-vars-clear-all"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：0"));
+  });
+
+  it("配置过但为空（{}）也报 0：两种写法都数 0 个变量", async () => {
+    mockBackend({ caseOver: { variables: {} } });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-vars-count").textContent)
+      .toBe("场景变量：0"));
+    expect(screen.queryByTestId("scene-vars-never")).toBeNull();
+  });
+});

@@ -69,9 +69,13 @@ interface ScenePanelProps {
   initial: UiCaseSceneFields;
   /** ui:case:update：无权限时保存入口整个不在 DOM（隐藏不是禁用，settings.spec 手感）。 */
   canUpdate: boolean;
+  /** D900：把「当前草稿里的场景变量条数」上抛给宿主（MS 场景编辑页顶部统计条
+   *  「场景变量: N」）。只报个数、不带键值——值可能含密钥，宿主没理由看见。
+   *  未配置（null）= 0 条、配置过但为空（{}）= 0 条：两种写法都是「0 个变量」。 */
+  onVariablesCount?: (count: number) => void;
 }
 
-export default function ScenePanel({ projectId, caseId, initial, canUpdate }: ScenePanelProps) {
+export default function ScenePanel({ projectId, caseId, initial, canUpdate, onVariablesCount }: ScenePanelProps) {
   const [base, setBase] = useState<CaseSceneState>(() => sceneFromInitial(initial));
   const [draft, setDraft] = useState<CaseSceneState>(base);
   // variables 的草稿拆成「配置态 + 行」两份：直接改 Record 没法表达「加一行空的」，
@@ -98,6 +102,11 @@ export default function ScenePanel({ projectId, caseId, initial, canUpdate }: Sc
     })();
     return () => { dead = true; };
   }, [projectId]);
+
+  // D900：条数跟着草稿走（行增删立刻反映到统计条），不是只报库里已保存的。
+  useEffect(() => {
+    onVariablesCount?.(varConfigured ? varRows.length : 0);
+  }, [onVariablesCount, varConfigured, varRows]);
 
   const nextVars = (): Record<string, string> | null =>
     varConfigured ? Object.fromEntries(varRows.map((r) => [r.key, r.value])) : null;
