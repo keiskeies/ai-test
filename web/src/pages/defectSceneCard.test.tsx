@@ -372,8 +372,11 @@ describe("D682 现场卡：UI/ADB 用例汇总节点的形状（真走查量到�
       artifacts: [{ step_key: "s4", kind: "SCREENSHOT", ref: "r1/gone.png", bytes: 1, reason: "命令失败自动截图" }] });
     renderCard();
     await settle();
+    // 截图取字节是 SceneShot 自己的 effect：settle() 只等「现场加载中…」消失，
+    // 那一刻 404 的 Promise 可能还没落地。全量并行时这里曾抢跑（serially 必过），
+    // 所以等失败文案出现后再断言（断言本身一字未改）。
+    await waitFor(() => expect(screen.getByText(/gone.png/)).toBeTruthy());
     expect(screen.queryByTestId("defect-scene-shot")).toBeNull();
-    expect(screen.getByText(/gone.png/)).toBeTruthy();
     expect(screen.getAllByTestId("defect-scene-assert-row")).toHaveLength(2);
   });
 
