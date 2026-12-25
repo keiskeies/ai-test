@@ -1,4 +1,4 @@
-// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
+﻿// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
 // 重置密码是「管理员设新密码」而不是「看回旧密码」：后端只存哈希，所以这里必须写清楚
 // 明文不会留在平台上，靠线下转交——不写这句话，管理员会以为系统里有地方能查。
 // D171：编辑弹窗带 name/email/password 三项（user_update 本就收 UserUpdateIn 三字段）；
@@ -29,6 +29,7 @@ import UserBatchAddModal, {
 import StateView from "../ui/StateView";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
@@ -86,6 +87,11 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
   // D244：高级搜索条件组 + 列设置偏好（视图按当前项目存；用户表本身是平台级）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("user", USER_COL_CHOICES.map((c) => c.key));
+  // D954：D931 左栏 ≤1200 固定后，1024 展开平台用户实测容器 562、可见列宽合计 562，但
+  // 「名称/姓名/邮箱」三列只剩 36/37/37px（一字一行）。≤1200 收起「创建时间」150 与
+  // 「类型」110 ⇒ 可见定宽降到 351，三列各 ~107；1024 收起态 668→408、1152 展开 690→430。
+  // 宽档（>1200）列集与宽度一个像素不动。导出仍用完整 cols；编辑弹窗里补这两项。
+  const narrowLayout = useNarrowLayout();
   // 勾选列全站统一（2026-12-11）：筛选一变就清空勾选；游标翻页不算筛选，切页不清。
   const sel = useRowSelect<UserRowOut>({
     rows: items, getId: (u) => u.id, testIdPrefix: "user",
@@ -489,6 +495,10 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
       )) },
   ];
 
+  const visibleCols = narrowLayout
+    ? cols.filter((c) => c.key !== "created" && c.key !== "admin")
+    : cols;
+
   return (
     <div data-testid="tab-users" className="tp-fill-tab">
       {/* D244：高级搜索三件套。条件是 WHERE（后端 USER_LIST_FILTER），平台用户表本身
@@ -544,7 +554,7 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
               key: "export", label: "导出所选", testId: "user-batch-export",
               onClick: () => exportRowsCsv(items.filter((u) => sel.selected.includes(u.id)), cols, "平台用户"),
             }])], "user-batch-bar", batchBusy)}
-        columns={applyColumnPrefs(cols, colPref)} dataSource={items}
+        columns={applyColumnPrefs(visibleCols, colPref)} dataSource={items}
         locale={{ emptyText: failed
           // 第 9 处「取失败摊成空列表」（datasets/reports/runs/scenes/api/adbCases/CaseList…）：
           // catch 里 setItems([])，500 与「平台真没用户」在这一格长得一模一样。
@@ -606,6 +616,12 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
             <Typography.Text type="secondary">用户 ID：</Typography.Text>
             <Typography.Text className="tp-mono" data-testid="pw-id">{pwFor?.id ?? ""}</Typography.Text>
           </div>
+          {narrowLayout && (
+            <Typography.Paragraph type="secondary" className="tp-text-sm" data-testid="pw-narrow-meta"
+              style={{ marginBottom: 12 }}>
+              类型：{pwFor?.is_system_admin ? "平台管理员" : "普通用户"} · 创建时间：{fmtTime(pwFor?.created_at) ?? "—"}
+            </Typography.Paragraph>
+          )}
           <Form.Item name="name" label="姓名" rules={[{ required: true, message: "请输入姓名" }]}>
             <Input data-testid="pw-field-name" />
           </Form.Item>

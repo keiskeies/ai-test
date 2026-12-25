@@ -459,9 +459,14 @@ export default function ProjectQuotaTab() {
   ];
 
   // D856：收列在渲染前，宽屏回来列还在原处。用户没有列设置面板，所以只是当前屏让位。
+  // D954：D931 把左栏 ≤1200 固定后，1024 展开配额实测容器 536、列宽合计 678（含 128 地板），
+  // 仍差 142。≤1200 再收「并发 / 时长 / VUM」190 ⇒ 240+120+128=488≤536（1152 展开 664、
+  // 1200 展开 712 同过）。这三项在「查看 / 设置」的配额抽屉里本来就有，不丢数据；
+  // 宽档（>1200）的 hiddenByWidth 不含任何新 key，列集原样。
   const hiddenByWidth = new Set<string>();
   if (narrowCols) hiddenByWidth.add("ws");
   if (narrowLayout) hiddenByWidth.add("exceeded");
+  if (narrowLayout) hiddenByWidth.add("extra");
   const shownCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
   // 保底宽按当前列集现算：宽档的列宽合计 810 恰好触发 AdminTable 的自动保底（≥800）；
   // 窄档 660/550 已不足 800，不显式给保底就会退回 auto layout。给项目名称留 128 的地板：

@@ -135,6 +135,13 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   const narrowCols = useNarrowColumns("(max-width: 1639px)");
   const narrowLayout = useNarrowLayout();
   const tightCols = useNarrowColumns("(max-width: 1319px)");
+  // D954：D931 把 ≤1200 的左栏固定后，1024 展开再量：系统审计 562 对 726、工作空间日志
+  // 530 对 726（差 196）。≤1200（与 useNarrowLayout 同一条查询）再收「操作人」110 与
+  // 「结果」78，并把「时间」150→110（150 下时间本来就是两行 78+53，110 的内容宽 86 仍
+  // >78，还是两行不更多折）⇒ 定宽 72+110+220+96=498：1024 展开 530/562 过，1152 展开
+  // 690/658 过。>1200 三档与改前逐列同宽（1201 展开 739 本来就是刚好装下的临界点，
+  // 不能动）。操作人/结果不丢：细节卡里补字段，打开行即可见。
+  const compactCols = useNarrowColumns("(max-width: 1200px)");
 
   // 请求代次（同 uiElements D180 loadGen / bench stGen 的惯法）：挂载时的无筛选 load 与
   // 筛选提交后的 load 会**同时**在途；冷后端下旧的（无筛选）可能后落，把新筛出的表盖掉
@@ -276,7 +283,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   const allCols: ColumnsType<AuditLogRow> = [
     // 宽 150 与 UsersTab 创建时间列同尺：「2026-11-15 11:24:05」19 字符在 12/13 号
     // 数字字距下渲染约 123px + 单元格左右 8+8，150 装得下，168 是过度预留。
-    { title: "时间", key: "time", dataIndex: "ts", width: 150, render: (v: string | null) => (
+    { title: "时间", key: "time", dataIndex: "ts", width: compactCols ? 110 : 150, render: (v: string | null) => (
       // 换算走 shared/timefmt（§3.4-6：UTC 存储 / Asia/Shanghai 展示）。
       // 原先是 slice(0,19)：形状对、钟点比真实时间早 8 小时，而形状正则的测试抓不到。
       <Typography.Text data-testid="audit-time" className="tp-text-sm"
@@ -330,7 +337,9 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   ];
   const shownCols = narrowCols
     ? allCols.filter((c) => c.key !== "workspace" && c.key !== "project" && c.key !== "module"
-      && c.key !== "object" && (!(narrowLayout || tightCols) || c.key !== "entry"))
+      && c.key !== "object" && (!(narrowLayout || tightCols) || c.key !== "entry")
+      // D954：≤1200 再收「操作人」「结果」（细节卡里能看回）。
+      && (!compactCols || (c.key !== "user" && c.key !== "ok")))
     : allCols;
   const cols: ColumnsType<AuditLogRow> = applyColumnPrefs(shownCols, colPref);
 
@@ -470,6 +479,9 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
             onClick={() => setOpenRow(null)}>收起</Button>}>
           <Typography.Paragraph className="tp-text-sm" style={{ marginBottom: 6 }}>
             目标：{openRow.target || "—"} · 用户 id：{openRow.user_id ?? "—"}
+            {compactCols && (
+              <> · 操作人：{openRow.user_name ?? "未知"} · 结果：{openRow.ok ? "成功" : "失败"}</>
+            )}
             {openRow.workspace_name ? " · 工作空间：" + openRow.workspace_name : ""}
             {openRow.project_name ? " · 项目：" + openRow.project_name : ""}
             {openRow.module ? " · 模块：" + openRow.module : ""}
