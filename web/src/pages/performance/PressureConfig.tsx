@@ -196,12 +196,13 @@ export default function PressureConfigEditor(props: {
         <Space size={6}>
           <Switch data-testid={`${testId}-serialize`} checked={value.serialize_threadgroups}
             onChange={(v) => set({ serialize_threadgroups: v })} />
-          <Typography.Text>线程组顺序执行</Typography.Text>
+          <Typography.Text>顺序执行场景</Typography.Text>
         </Space>
         <Space size={6}>
           <Switch data-testid={`${testId}-autostop`} checked={value.autostop_threadgroups}
             onChange={(v) => set({ autostop_threadgroups: v })} />
-          <Typography.Text>满足条件自动停止</Typography.Text>
+          <Typography.Text>自动停止</Typography.Text>
+          <Typography.Text type="secondary">延迟时间</Typography.Text>
           <InputNumber data-testid={`${testId}-autostop-delay`} min={1}
             max={PERF_CONFIG_LIMITS.autostopDelayMax} style={{ width: 100 }}
             disabled={!value.autostop_threadgroups}
