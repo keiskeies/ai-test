@@ -2,6 +2,7 @@
 // 行「最近结果」来自 GET /runs?subject_id=&size=1（后端保证最新在前）；页码分页、关键词、
 // 模块子树在 D47-b 步4b 全部下推到后端 SQL——本页不再「拉一页 200 条再本地过滤」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import { useSearchParams, useNavigate } from "react-router-dom";
@@ -114,6 +115,24 @@ const API_SELECT_WIDTH = 88;
  *  但再窄连「接口名称 + 关注星」都要折行——220 沿用 2026-12-02 实测的底（当年含 path 副行；
  *  如今路径独立成列仍按这笔底记账），也是表宽的组成部分。 */
 const API_NAME_FLOOR = 220;
+/** D816：接口编辑页「基本信息」左栏可拖拽宽（MS 线上编辑页 aside 与右列之间有一条 1px 的
+ *  .drag-bar，默认 300 宽）。拖出的宽度按 px 记进 localStorage，跨刷新保留；上限 480 = 1440
+ *  档下给 1052 宽的右列留 570，100% 展宽的参数表仍放得下；下限 240 保标签列 80 + 控件 152。 */
+const API_SIDE_W_KEY = "tp.api.sideWidth";
+const API_SIDE_W_DEFAULT = 300;
+const API_SIDE_W_MIN = 240;
+const API_SIDE_W_MAX = 480;
+function clampApiSideW(n: number): number {
+  return Math.max(API_SIDE_W_MIN, Math.min(API_SIDE_W_MAX, Math.round(n)));
+}
+function loadApiSideW(): number {
+  try {
+    const raw = localStorage.getItem(API_SIDE_W_KEY);
+    if (!raw) return API_SIDE_W_DEFAULT;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clampApiSideW(n) : API_SIDE_W_DEFAULT;
+  } catch { return API_SIDE_W_DEFAULT; }
+}
 
 // D276：接口下落【非回收用例】的聚合执行结果。unknown 值渲染原文（不回落成友好标签）。
 // fake_error（D325）：跑到终态但没一条通过（全被误报规则吃掉），或全跑完且其余是误报。
@@ -394,6 +413,38 @@ function ApiWorkbench() {
   // D741：编辑页右列顶行的「变更记录」入口（MS 把流水挂在编辑页上，不只在详情里）。
   // 弹窗开着时切走 tab 就关掉：它读的是当前 editingDef，不能把 A 的流水留在 B 上。
   const [changesOpen, setChangesOpen] = useState(false);
+  // D816：左栏宽度。初始值读上次拖到的位置；没拖过就是 MS 的 300 默认值。
+  const [apiSideW, setApiSideW] = useState<number>(() => loadApiSideW());
+  const apiSideWDragRef = useRef<{ x: number; w: number } | null>(null);
+  const onApiSideDragStart = (down: ReactPointerEvent<HTMLDivElement>) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    apiSideWDragRef.current = { x: down.clientX, w: apiSideW };
+    document.body.classList.add("tp-api-side-dragging");
+    const move = (ev: PointerEvent) => {
+      const start = apiSideWDragRef.current;
+      if (!start) return;
+      const w = clampApiSideW(start.w + ev.clientX - start.x);
+      setApiSideW(w);
+      try { localStorage.setItem(API_SIDE_W_KEY, String(w)); } catch { /* 配额/隐私模式：只丢偏好 */ }
+    };
+    const up = () => {
+      apiSideWDragRef.current = null;
+      document.body.classList.remove("tp-api-side-dragging");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  // 双击把左栏拖回默认 300，并删掉偏好键（「没设过」与「设成默认值」同口径）。
+  const onApiSideReset = () => {
+    setApiSideW(API_SIDE_W_DEFAULT);
+    try { localStorage.removeItem(API_SIDE_W_KEY); } catch { /* 同上 */ }
+  };
+  useEffect(() => () => { document.body.classList.remove("tp-api-side-dragging"); }, []);
   const [rowRunning, setRowRunning] = useState<string | null>(null);
   const [detail, setDetail] = useState<ApiDef | null>(null);
   // 彻底删除（§11.4.18）：不可逆，必须手输接口名才放行
@@ -2428,7 +2479,11 @@ function ApiWorkbench() {
           </div>
 
             <div className="tp-record-editor tp-record-editor--page">
-            <aside className="tp-record-editor__side" data-testid="api-editor-side">
+            <aside className="tp-record-editor__side" data-testid="api-editor-side"
+              // maxWidth 的 500 = 实测 mainbar 最小内容 451 + main 左右 padding 40 + 9 余量：
+              // 1024 展开侧栏(页面 830)时拖到 480 会把页签/保存挤出 mainbar（scrollWidth 951>936），
+              // 所以允许拖到上限也由容器让位——拖宽不该制造页面横滚。
+              style={{ flexBasis: apiSideW, width: apiSideW, maxWidth: "calc(100% - 500px)" }}>
               <div className="tp-record-editor__side-head">
                 <div className="tp-record-editor__pane-title">基本信息</div>
               </div>
@@ -2535,6 +2590,29 @@ function ApiWorkbench() {
                 </div>
               </div>
             </aside>
+            {/* D816：MS 线上编辑页左栏右缘有一条 drag-bar；这里放一条 6px 的抓取带（键盘
+                可左右箭头调、双击回默认），宽度写进 inline flex-basis 覆盖 CSS 的 300 默认。 */}
+            <div
+              className="tp-api-side-drag"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整基本信息栏宽度"
+              aria-valuemin={API_SIDE_W_MIN}
+              aria-valuemax={API_SIDE_W_MAX}
+              aria-valuenow={apiSideW}
+              tabIndex={0}
+              data-testid="api-editor-side-drag"
+              onPointerDown={onApiSideDragStart}
+              onDoubleClick={onApiSideReset}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                  e.preventDefault();
+                  const w = clampApiSideW(apiSideW + (e.key === "ArrowLeft" ? -16 : 16));
+                  setApiSideW(w);
+                  try { localStorage.setItem(API_SIDE_W_KEY, String(w)); } catch { /* 同上 */ }
+                }
+              }}
+            />
 
             <main className="tp-record-editor__main">
               {/* D741：对齐 MS 线上编辑页的右列顶行——四格页签在左，变更记录 + 保存贴右同一行。

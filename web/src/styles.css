@@ -1558,6 +1558,28 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 }
 /* MS MsAsideContainer 默认 300 宽：左基本信息窄栏，右工作区吃满剩余（不再 340-400）。 */
 .tp-record-editor--page .tp-record-editor__side { flex: 0 0 300px; }
+/* D816：左栏右缘的拖拽带（MS 线上编辑页 aside 与右列之间的 .drag-bar）。透明 6px 抓取区
+   贴上右栏左边缘，hover/focus 才显一条主色细线——和边框 1px 区分开，不占空白。 */
+.tp-api-side-drag {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  margin-left: -6px;
+  z-index: 2;
+}
+.tp-api-side-drag::after {
+  content: "";
+  position: absolute;
+  left: 2px; top: 0; bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+}
+.tp-api-side-drag:hover::after,
+.tp-api-side-drag:focus-visible::after { background: var(--tp-primary-600); }
+.tp-api-side-drag:focus-visible { outline: none; }
+body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 /* D814：MS 接口编辑页的基本信息是「标签在左、控件在右」的紧凑表单项（线上实测标签列约 80px、
    每行约 51px 高：名称/责任人/模块/状态/标签/描述六行一屏看完），而 EditorField 默认是栈式
    「标签在上」。只对整页编辑器的 side-body 覆写排版：80px 标签列 + 控件列，行距从 16 收到 10，
