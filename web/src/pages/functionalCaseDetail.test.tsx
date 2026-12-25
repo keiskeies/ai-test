@@ -762,6 +762,30 @@ describe("D684 功能用例版本历史与对比", () => {
     expect(screen.getByText("重试本卡片")).toBeTruthy();
   });
 
+  it("D825 主栏按 MS 拆成六枚页签：顺序 / 默认页 / 切页不丢内容", async () => {
+    mockBackend();
+    renderPage();
+    await settle();
+    // 页签顺序＝MS 编辑页：用例详情 / 关联测试用例 / 关联缺陷 / 依赖关系 / 评论 / 变更记录。
+    const labels = screen.getAllByRole("tab").map((t) => t.textContent?.trim());
+    expect(labels).toEqual(["用例详情", "关联测试用例", "关联缺陷", "依赖关系", "评论", "变更记录"]);
+    // 默认落在「用例详情」：用例表单的六项输入仍在该页签里。
+    expect(screen.getByTestId("fcd-tab-detail").closest('[role="tab"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("fcd-main").textContent).toContain("用例内容");
+    // 切到「关联缺陷」：页签变激活，且缺陷卡仍完整在 DOM（forceRender，不因换容器丢旧内容）。
+    fireEvent.click(screen.getByTestId("fcd-tab-defects"));
+    await waitFor(() => expect(screen.getByTestId("fcd-tab-defects").closest('[role="tab"]')?.getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getByTestId("fcd-defects").textContent).toContain("关联缺陷（0）");
+    expect(screen.getByTestId("fcd-defects-empty").textContent).toContain("当前没有关联缺陷");
+    // 六枚页签各自的锚点都在：没有任何一页是编出来的假数据。
+    for (const k of ["detail", "automation", "defects", "relations", "comments", "history"]) {
+      expect(screen.getByTestId("fcd-tab-" + k)).toBeTruthy();
+    }
+    expect(screen.getByTestId("case-comments")).toBeTruthy();
+    expect(screen.getByTestId("automation-links")).toBeTruthy();
+    expect(screen.getByTestId("fcd-history-title").textContent).toContain("变更历史（0）");
+  });
+
   it("缺 functional:case:read 时版本历史卡整块不进 DOM", async () => {
     mockBackend({ versions: VERSIONS });
     useAuth.setState({

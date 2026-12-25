@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Typography, message,
+  Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tabs, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -1103,135 +1103,198 @@ function Detail({ id }: { id: string }) {
         style={{ paddingRight: 4 }}
         left={(
           <>
-            {/* ── 主栏：用例内容 + 各类从属数据（MS 详情的主区域） ── */}
+            {/* ── 主栏：MS 功能用例详情把主区拆成六枚页签（用例详情 / 关联测试用例 / 关联缺陷 / 依赖关系 / 评论 / 变更记录）。
+                这里只换容器：原先纵向堆叠的卡片整块搬进对应页签，内部字段、testid 与数据口径一字不动。
+                forceRender 让未激活页签也照样渲染——原先进页就取的数据不因换容器变成按需请求。 */}
             <div data-testid="fcd-main" style={{ minWidth: 0 }}>
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <Space size={8} wrap style={{ marginBottom: 12 }}>
-              <Tag color={PRIO_COLOR[row.priority] ?? "default"}>{row.priority}</Tag>
-              <Tag data-testid="fcd-status-tag">{caseStatusLabel(caseStatus)}</Tag>
-              <Tag>{tpl?.name ?? "模板未取到"}</Tag>
-              {row.recycled && <Tag color="red">回收站</Tag>}
-            </Space>
-            <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="fc-detail-title">{row.name}</Typography.Title>
-            {/* D726：MS 的用例详情把主表单从从属卡片里分出来（用例详情 / 关联用例 / 关联缺陷 / 评论 …）；
-                本仓主卡此前只有标题+表单，没有分区名。只补一行小节标题，字段与 testid 一字不动。 */}
-            <Typography.Title level={5} style={{ marginTop: 4, marginBottom: 8 }} data-testid="fcd-section-content">
-              用例内容
-            </Typography.Title>
-            <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
-              <EditorField label="用例名称" required>
-                <Input data-testid="fcd-field-name" maxLength={255} value={name} disabled={!canUpdate}
-                  placeholder="一句话说清要验证什么" onChange={(e) => setName(e.target.value)} />
-              </EditorField>
-              <EditorField label="前置条件" hint="执行这条用例之前，环境 / 数据 / 账号需要处于什么状态">
-                <Input.TextArea data-testid="fcd-field-precondition" rows={3} maxLength={20000}
-                  value={precondition} disabled={!canUpdate}
-                  placeholder="例如：已登录管理员账号；项目内已有默认模板"
-                  onChange={(e) => setPrecondition(e.target.value)} />
-              </EditorField>
-              <EditorField label="步骤模型" hint="文本模式用整段描述 + 预期结果；步骤模式逐行填写">
-                <Select data-testid="fcd-field-step-model" style={{ width: "100%" }}
-                  value={stepModel} disabled={!canUpdate}
-                  onChange={setStepModel} options={STEP_MODEL_OPTIONS} />
-              </EditorField>
-              {stepModel === "TEXT" ? (
-                <>
-                  <EditorField label="步骤描述" hint="文本模式下整段描述执行步骤">
-                    <Input.TextArea data-testid="fcd-field-step-description" rows={4}
-                      maxLength={20000} value={stepDescription} disabled={!canUpdate}
-                      placeholder="例如：打开登录页，输入正确凭据并提交"
-                      onChange={(e) => setStepDescription(e.target.value)} />
-                  </EditorField>
-                  <EditorField label="预期结果" hint="文本模式下整段描述预期结果">
-                    <Input.TextArea data-testid="fcd-field-expected-result" rows={4}
-                      maxLength={20000} value={expectedResult} disabled={!canUpdate}
-                      placeholder="例如：跳转到首页并显示当前账号"
-                      onChange={(e) => setExpectedResult(e.target.value)} />
-                  </EditorField>
-                </>
-              ) : (
-              <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
-                <Table<StepRow> size="small" pagination={false} rowKey="key"
-                  className="tp-step-table" data-testid="fcd-steps"
-                  dataSource={steps} columns={stepColumns}
-                  locale={{ emptyText: canUpdate
-                    ? "还没有步骤；点下方「添加步骤」逐行补"
-                    : "这条用例没有步骤" }} />
-                {canUpdate && (
-                  <Button type="dashed" block data-testid="fcd-step-add" style={{ marginTop: 8 }}
-                    onClick={() => setSteps((xs) => [...xs, { key: nextStepKey(), desc: "", expected: "" }])}>
-                    添加步骤
-                  </Button>
-                )}
-              </EditorField>
-              )}
-              <EditorField label="备注" hint="只给组内看，不影响执行判定">
-                <Input.TextArea data-testid="fcd-field-remark" rows={3} maxLength={20000}
-                  value={remark} disabled={!canUpdate}
-                  placeholder="可选：执行注意事项、数据来源等"
-                  onChange={(e) => setRemark(e.target.value)} />
-              </EditorField>
-              <EditorField label="描述" hint="这条用例的背景与范围">
-                <Input.TextArea data-testid="fcd-field-description" rows={3}
-                  value={description} disabled={!canUpdate}
-                  onChange={(e) => setDescription(e.target.value)} />
-              </EditorField>
-            </div>
-          </div>
+              <Tabs
+                data-testid="fcd-tabs"
+                items={[
+                  {
+                    key: "detail",
+                    label: <span data-testid="fcd-tab-detail">用例详情</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <Space size={8} wrap style={{ marginBottom: 12 }}>
+                                  <Tag color={PRIO_COLOR[row.priority] ?? "default"}>{row.priority}</Tag>
+                                  <Tag data-testid="fcd-status-tag">{caseStatusLabel(caseStatus)}</Tag>
+                                  <Tag>{tpl?.name ?? "模板未取到"}</Tag>
+                                  {row.recycled && <Tag color="red">回收站</Tag>}
+                                </Space>
+                                <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="fc-detail-title">{row.name}</Typography.Title>
+                                {/* D726：MS 的用例详情把主表单从从属卡片里分出来（用例详情 / 关联用例 / 关联缺陷 / 评论 …）；
+                                    本仓主卡此前只有标题+表单，没有分区名。只补一行小节标题，字段与 testid 一字不动。 */}
+                                <Typography.Title level={5} style={{ marginTop: 4, marginBottom: 8 }} data-testid="fcd-section-content">
+                                  用例内容
+                                </Typography.Title>
+                                <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
+                                  <EditorField label="用例名称" required>
+                                    <Input data-testid="fcd-field-name" maxLength={255} value={name} disabled={!canUpdate}
+                                      placeholder="一句话说清要验证什么" onChange={(e) => setName(e.target.value)} />
+                                  </EditorField>
+                                  <EditorField label="前置条件" hint="执行这条用例之前，环境 / 数据 / 账号需要处于什么状态">
+                                    <Input.TextArea data-testid="fcd-field-precondition" rows={3} maxLength={20000}
+                                      value={precondition} disabled={!canUpdate}
+                                      placeholder="例如：已登录管理员账号；项目内已有默认模板"
+                                      onChange={(e) => setPrecondition(e.target.value)} />
+                                  </EditorField>
+                                  <EditorField label="步骤模型" hint="文本模式用整段描述 + 预期结果；步骤模式逐行填写">
+                                    <Select data-testid="fcd-field-step-model" style={{ width: "100%" }}
+                                      value={stepModel} disabled={!canUpdate}
+                                      onChange={setStepModel} options={STEP_MODEL_OPTIONS} />
+                                  </EditorField>
+                                  {stepModel === "TEXT" ? (
+                                    <>
+                                      <EditorField label="步骤描述" hint="文本模式下整段描述执行步骤">
+                                        <Input.TextArea data-testid="fcd-field-step-description" rows={4}
+                                          maxLength={20000} value={stepDescription} disabled={!canUpdate}
+                                          placeholder="例如：打开登录页，输入正确凭据并提交"
+                                          onChange={(e) => setStepDescription(e.target.value)} />
+                                      </EditorField>
+                                      <EditorField label="预期结果" hint="文本模式下整段描述预期结果">
+                                        <Input.TextArea data-testid="fcd-field-expected-result" rows={4}
+                                          maxLength={20000} value={expectedResult} disabled={!canUpdate}
+                                          placeholder="例如：跳转到首页并显示当前账号"
+                                          onChange={(e) => setExpectedResult(e.target.value)} />
+                                      </EditorField>
+                                    </>
+                                  ) : (
+                                  <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
+                                    <Table<StepRow> size="small" pagination={false} rowKey="key"
+                                      className="tp-step-table" data-testid="fcd-steps"
+                                      dataSource={steps} columns={stepColumns}
+                                      locale={{ emptyText: canUpdate
+                                        ? "还没有步骤；点下方「添加步骤」逐行补"
+                                        : "这条用例没有步骤" }} />
+                                    {canUpdate && (
+                                      <Button type="dashed" block data-testid="fcd-step-add" style={{ marginTop: 8 }}
+                                        onClick={() => setSteps((xs) => [...xs, { key: nextStepKey(), desc: "", expected: "" }])}>
+                                        添加步骤
+                                      </Button>
+                                    )}
+                                  </EditorField>
+                                  )}
+                                  <EditorField label="备注" hint="只给组内看，不影响执行判定">
+                                    <Input.TextArea data-testid="fcd-field-remark" rows={3} maxLength={20000}
+                                      value={remark} disabled={!canUpdate}
+                                      placeholder="可选：执行注意事项、数据来源等"
+                                      onChange={(e) => setRemark(e.target.value)} />
+                                  </EditorField>
+                                  <EditorField label="描述" hint="这条用例的背景与范围">
+                                    <Input.TextArea data-testid="fcd-field-description" rows={3}
+                                      value={description} disabled={!canUpdate}
+                                      onChange={(e) => setDescription(e.target.value)} />
+                                  </EditorField>
+                                </div>
+                              </div>
 
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <Typography.Title level={5} style={{ marginTop: 0 }}>自定义字段</Typography.Title>
-            {tpl ? (
-              <CustomFieldForm fields={tpl.fields} values={custom} onChange={setCustom}
-                members={members} disabled={!canUpdate} />
-            ) : (
-              <Typography.Text type="secondary" className="tp-text-sm">模板字段没取到；保存时不会提交自定义字段</Typography.Text>
-            )}
-          </div>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <Typography.Title level={5} style={{ marginTop: 0 }}>自定义字段</Typography.Title>
+                                {tpl ? (
+                                  <CustomFieldForm fields={tpl.fields} values={custom} onChange={setCustom}
+                                    members={members} disabled={!canUpdate} />
+                                ) : (
+                                  <Typography.Text type="secondary" className="tp-text-sm">模板字段没取到；保存时不会提交自定义字段</Typography.Text>
+                                )}
+                              </div>
 
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <Attachments projectId={pid} targetType="functional_case" targetId={row.id}
-              canWrite={can(perms, "file:attachment:create")}
-              canDelete={can(perms, "file:attachment:delete")} />
-          </div>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <Attachments projectId={pid} targetType="functional_case" targetId={row.id}
+                                  canWrite={can(perms, "file:attachment:create")}
+                                  canDelete={can(perms, "file:attachment:delete")} />
+                              </div>
+                      </>
+                    ),
+                  },
+                  {
+                    key: "automation",
+                    label: <span data-testid="fcd-tab-automation">关联测试用例</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate} />
+                              </div>
+                      </>
+                    ),
+                  },
+                  {
+                    key: "defects",
+                    label: <span data-testid="fcd-tab-defects">关联缺陷</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <DefectLinksCard projectId={pid} caseId={row.id}
+                                  canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")}
+                                  canCreate={can(perms, "defect:defect:create")} />
+                              </div>
+                      </>
+                    ),
+                  },
+                  {
+                    key: "relations",
+                    label: <span data-testid="fcd-tab-relations">依赖关系</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name} />
+                              </div>
+                      </>
+                    ),
+                  },
+                  {
+                    key: "comments",
+                    label: <span data-testid="fcd-tab-comments">评论</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />
+                              </div>
+                      </>
+                    ),
+                  },
+                  {
+                    key: "history",
+                    label: <span data-testid="fcd-tab-history">变更记录</span>,
+                    // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
+                    forceRender: true,
+                    children: (
+                      <>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                <ChangeHistoryCard projectId={pid} caseId={row.id} reloadKey={historyKey} />
+                              </div>
+                    
+                              {/* D684：版本历史卡。缺 functional:case:read 时整块不进 DOM（本仓口径：
+                                  无权限的入口点不进 DOM，不是画一枚按不动的钮）；页面能进来已隐含读权限，
+                                  显式门控只为与其余从属卡同一纪律。 */}
+                              {canRead && (
 
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name} />
-          </div>
-
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <DefectLinksCard projectId={pid} caseId={row.id}
-              canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")}
-              canCreate={can(perms, "defect:defect:create")} />
-          </div>
-
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate} />
-          </div>
-
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <ChangeHistoryCard projectId={pid} caseId={row.id} reloadKey={historyKey} />
-          </div>
-
-          {/* D684：版本历史卡。缺 functional:case:read 时整块不进 DOM（本仓口径：
-              无权限的入口点不进 DOM，不是画一枚按不动的钮）；页面能进来已隐含读权限，
-              显式门控只为与其余从属卡同一纪律。 */}
-          {canRead && (
-            <div className="tp-card tp-card--pad tp-card--gap">
-              <VersionHistoryCard projectId={pid} caseId={row.id} canRead={canRead}
-                canCreate={canCreate} canUpdate={canUpdate} canDelete={canDelete}
-                reloadKey={versionKey}
-                onChanged={(openCaseId) => {
-                  if (openCaseId && openCaseId !== row.id) { nav("/functional/cases/" + openCaseId); return; }
-                  void load();
-                  setVersionKey((k) => k + 1);
-                }} />
-            </div>
-          )}
-
-          <div className="tp-card tp-card--pad tp-card--gap">
-            <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />
-          </div>
+                    <div className="tp-card tp-card--pad tp-card--gap">
+                                  <VersionHistoryCard projectId={pid} caseId={row.id} canRead={canRead}
+                                    canCreate={canCreate} canUpdate={canUpdate} canDelete={canDelete}
+                                    reloadKey={versionKey}
+                                    onChanged={(openCaseId) => {
+                                      if (openCaseId && openCaseId !== row.id) { nav("/functional/cases/" + openCaseId); return; }
+                                      void load();
+                                      setVersionKey((k) => k + 1);
+                                    }} />
+                                </div>
+                              )}
+                      </>
+                    ),
+                  },
+                ]}
+              />
             </div>
           </>
         )}
