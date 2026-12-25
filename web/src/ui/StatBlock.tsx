@@ -39,7 +39,7 @@ function StatBlockCore(props: StatBlockProps) {
   const max = spark && spark.length ? Math.max(...spark, 1) : 1;
   const body = (
     <>
-      <div className="tp-stat-label">{props.label}</div>
+      <div className="tp-stat-label" title={typeof props.label === "string" ? props.label : undefined}>{props.label}</div>
       <div className="tp-stat-valuerow">
         <span className="tp-stat-value">{value}</span>
         {unit ? <span className="tp-stat-unit">{unit}</span> : null}

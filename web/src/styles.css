@@ -945,6 +945,11 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 .tp-statstrip > *:first-child { padding-inline-start: 0; }
 .tp-statstrip > *:last-child { padding-inline-end: 0; }
 .tp-statstrip > * + * { border-inline-start: 1px solid var(--tp-split); }
+/* D921：指标条里 9 格并排时，长标签（待处理接口自动化 / 关注接口自动化 / 待处理功能用例）
+   在 1440 实测 110px 列里折成两行，同行其它格仍单行 → 数字基线错位 18px（1440 量：72 高格中
+   第 4 格 label 36px，其余 18px）。标签一行省略 + title 悬停看全名：九格等高、数字同行对齐。
+   只封指标条内部；独立 StatBlock 的标签仍可换行（如创建分布卡）。 */
+.tp-statstrip .tp-stat-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 */
 @media (max-width: 900px) {
   .tp-statstrip { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--tp-gap-md); }
