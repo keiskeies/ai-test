@@ -1023,11 +1023,11 @@ function Workbench() {
           <Tooltip title="性能报告"><Button icon={<ChartOutlined />} aria-label="性能报告"
             data-testid="perf-open-reports" onClick={() => nav("/performance-reports")} /></Tooltip>
           {!recycled && canCreate && <Button type="primary" icon={<PlusOutlined />} data-testid="perf-new"
-            onClick={() => setCreateOpen(true)}>新建用例</Button>}
+            onClick={() => setCreateOpen(true)}>创建测试</Button>}
         </>
       )}>
         <Input.Search data-testid="perf-search" allowClear style={{ width: 220 }}
-          placeholder="搜索名称 / 请求地址 / 标签" value={kwDraft}
+          placeholder="根据名称搜索" value={kwDraft}
           onChange={(e) => {
             setKwDraft(e.target.value);
             // 清空即撤条件（不要求再按一次 Enter）：框空了列表还在筛，是最典型的假控件

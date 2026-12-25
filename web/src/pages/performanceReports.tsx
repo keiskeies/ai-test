@@ -666,7 +666,7 @@ function ReportsWorkbench() {
                   ?? caseScope.slice(0, 8)}
               </Tag>
             )}
-            <Input.Search allowClear placeholder="用例名称" value={keyword} style={{ width: 220 }}
+            <Input.Search allowClear placeholder="根据名称搜索" value={keyword} style={{ width: 220 }}
               onChange={(e) => setKeyword(e.target.value)} />
             <Select allowClear placeholder="结果" value={status} style={{ width: 120 }}
               onChange={(v) => setStatus(v)} options={Object.entries(STATUS).map(([value, m]) => ({ value, label: m.label }))} />
