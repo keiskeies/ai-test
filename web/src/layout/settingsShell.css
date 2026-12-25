@@ -1,6 +1,11 @@
 /* D850 系统设置左栏壳（layout/SettingsShell.tsx）：把 D719 原先横铺在仪表盘页顶的
    分组导航改成与 MeterSphere 对齐的竖向左栏，16 个系统设置路由共用一份。
-   宽度 208 + 16 间距；D931：支持档最窄 1024 也恒用竖栏，不再按 ≤1200 折回横铺 chip
+   宽度 208 + 16 间距；D1030：≥1440 改为 300（MeterSphere /setting/* 实测左栏
+   .el-aside.ms-aside-container 在 1440/1280/1152/1024 四档都是 300，.ms-main-view
+   宽 1396/1236/1108/980）；1440 两态 300 后 24 个带竖栏路由仍 sw==cw（真浏览器
+   r4-measure-d1030-after.json），而 <1440 行宽不够（rail300 探针实测 1360 起
+   project-quota / 操作日志等 6 个路由溢），故 1440 以下保持 208 不动。
+   D931：支持档最窄 1024 也恒用竖栏，不再按 ≤1200 折回横铺 chip
    （与 MeterSphere 设置页的左栏一致；窄档表格列预算按页收，见 AuditTab / UsersTab 等）。
    .tp-settings-shell--strip / .tp-settings-nav--strip 保留为 D719 旧形态的显式样式，
    SettingsShell 已不再切换过去；下方规则留作回退/测试夹具用，别当现网路径读。
@@ -13,6 +18,11 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+/* D1030：桌面板（≥1440，与 useNarrowColumns 的 1439 档同界）左栏用 MS 实测的 300。
+   这是 1440 两态 24 个带竖栏路由真浏览器实测过的值；<1440 照旧 208。 */
+@media (min-width: 1440px) {
+  .tp-settings-shell { grid-template-columns: 300px minmax(0, 1fr); }
 }
 .tp-settings-shell-main {
   display: flex; flex-direction: column;
