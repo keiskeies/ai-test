@@ -66,6 +66,9 @@ import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/Lis
 import { applyColumnPrefs, columnsScrollX } from "../shared/listFilters";
 import type { ColumnChoice } from "../shared/listFilters";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+// D812：≤1200 的主从降级档（左树进抽屉）——与 uiCases/adbCases 同一个 hook。本页在 ≤1200
+// 还要再收「并发」列，见下方 shownCols 的算术注释。
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 // F-14：「更新时间」列（D8）与操作列三个数（D9）收进 ui/assetColumns 一份。
 import { assetUpdatedColumn } from "../ui/assetColumns";
 import EnvSelect from "../api/EnvPanel";
@@ -491,6 +494,10 @@ function Workbench() {
   // jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是宽档列集。
   const [colPref, setColPref] = useColumnPrefs("perf_case", PERF_COL_CHOICES.map((c) => c.key));
   const narrowCols = useNarrowColumns();
+  // D812：1160/1152/1024 两态实测（web/.tmp/lead-perf-threshold.mjs）：侧栏展开时容器 1016→
+  // 830，折叠时 1152 的 1064 已装得下 1018、但 1024 的 936 不够。≤1439 收 defaultHidden 五列
+  // 后 858；1024 展开态 830 仍差 28 ⇒ ≤1200 再收「并发」80 ⇒ 778 全部两态零溢出。
+  const narrowLayout = useNarrowLayout();
   const sel = useRowSelect<PerfCase>({
     rows: items, getId: (r) => r.id, testIdPrefix: "perf-case",
     // D600：三个新筛选轴也进 resetKey——勾选是「看到什么」的函数，换了轴不清勾选，
@@ -953,15 +960,23 @@ function Workbench() {
       },
     },
   ];
-  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那五条**（持续时间、创建人、
-  // 报告、版本、启用状态）——简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置
-  // 收起、窄屏靠代码收起、两套各收各的」。本站原先窄屏一列不收（9 列硬塞）。
-  // `c.key !== "runs"` 是 F-16 那一半：product.contract.test.ts 的 NARROW_PAIRS 把这个 filter
-  // 与 PERF_COL_CHOICES 的 defaultHidden 集做**集合相等**断言（读源文件文本，不是组件行为；
-  // jsdom 的 matchMedia 桩恒 false ⇒ 窄档在任何渲染断言里都看不见），只改清单不改这里必红。
+  // 窄档收列（F-14 第 3 项）。先收清单里 defaultHidden 那五条（持续时间、创建人、报告、版本、
+  // 启用状态）；D812 起按 uiCases 的 ⊇ 先例（product.contract.test.ts 的 NARROW_SUPERSET）
+  // 再额外收创建时间（≤1439）与并发（≤1200）。product.contract.test.ts 的 NARROW_PAIRS 读源
+  // 文件文本对账「窄屏收 ⊇ 桌面 defaultHidden」（jsdom 的 matchMedia 桩恒 false ⇒ 窄档在任何
+  // 渲染断言里都看不见），漏收或收错 key 必红。本站原先窄屏一列不收（9 列硬塞）。
   const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs" && c.key !== "version" && c.key !== "status")
+    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs" && c.key !== "version" && c.key !== "status"
+      && c.key !== "created_at" && (!narrowLayout || c.key !== "concurrency"))
     : allCols;
+  // D812：≤1439 再收「创建时间」160（D788 uiCases 先例：窄屏只许比桌面 defaultHidden 多收，
+  // 不可漏收）；≤1200 再收「并发」80。真浏览器两态实测（web/.tmp/lead-perf-threshold.mjs）：
+  //   桌面全列 = 1018（ID96+创建时间160+并发80+更新时间160+状态120+操作150+勾选72+名称地板180）。
+  //   1152 折叠 1064 ✓ / 1152 展开 958 差 60 ⇒ 收掉创建时间后 858 ✓；
+  //   1024 折叠 936 差 82 / 1024 展开 830 差 188 ⇒ 收掉创建时间后 858（折叠）✓、展开仍差 28 ⇒
+  //   ≤1200 再收并发 80 后 778 ⇒ 两态都零溢出（1024 折叠 936、展开 830）。
+  // 无偏好（首次访问）时 applyColumnPrefs 只看列对象 defaultHidden：这里把「并发」仅在
+  // ≤1200 从列集里删掉，不会影响用户的显式列偏好（键不在 shown 里就自然不画）。
   const columns = applyColumnPrefs(shownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
   // D717：列集加了 ID(96) + 创建时间(160)，并把「状态」(96) 改成默认收起的启用状态。

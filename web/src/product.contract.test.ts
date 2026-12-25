@@ -88,12 +88,17 @@ describe("列表列治理：P2 字段默认收起（首屏 ≤8 列）", () => {
     return keys;
   }
   // D788 / 2026-12-25：口径放宽（业主批准）。旧口径是「窄屏收的列 == 桌面 defaultHidden 集」，
-  // 只对 adbCases / performanceCases 仍成立。uiCases 桌面默认列集 8 列按 MS 首屏对齐、不再收缩；
+  // 只对 adbCases 仍成立。uiCases 桌面默认列集 8 列按 MS 首屏对齐、不再收缩；
   // 但真浏览器实测 1280 容器（侧栏展开）仅 782、1152 仅 822，桌面 8 列定宽合计 934（折叠侧栏
   // 888/928）——只靠桌面 defaultHidden 五列（本就已收起、不贡献宽度）装不下，窄屏必须**额外**
   // 收 env(110)+suite(130)=240。所以 uiCases 改为「窄屏收 ⊇ 桌面 defaultHidden」：只许窄屏多收，
-  // 漏收任何一列仍会红（旧门的主要失败面保留）。其余两站不动，仍要求集合相等。
-  const NARROW_SUPERSET = new Set(["pages/uiCases.tsx"]);
+  // 漏收任何一列仍会红（旧门的主要失败面保留）。
+  // D812 / 2026-12-25：performanceCases 同理放宽为 ⊇。真浏览器实测（web/.tmp/lead-perf-
+  // threshold.mjs）桌面默认 1018：1152 展开态容器 958 差 60、1024 折叠 936 差 82、1024 展开
+  // 830 差 188；只收 defaultHidden 五列（本就在桌面已收）一像素也减不下来 ⇒ ≤1439 额外收
+  // 「创建时间」160 ⇒ 858（1152 两态与 1024 折叠都过），≤1200 再收「并发」80 ⇒ 778（1024 展开
+  // 也过）。旧「==」门在这三档零溢出上无解，故随 uiCases 先例一起放宽，漏收 defaultHidden 仍红。
+  const NARROW_SUPERSET = new Set(["pages/uiCases.tsx", "pages/performanceCases.tsx"]);
   for (const [file, marker] of NARROW_PAIRS) {
     const superset = NARROW_SUPERSET.has(file);
     it(`${file}：窄屏收的列 ${superset ? "⊇" : "=="} 清单的 defaultHidden 集（两套不许各收各的）`, () => {
