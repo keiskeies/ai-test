@@ -1314,7 +1314,7 @@ function PlansPanel() {
       render: (_: unknown, row: PlanRow) => {
         const ops: RowOperatorItem[] = [
           ...(canExecute ? [{
-            key: "run", label: "执行", icon: <PlayCircleOutlined />, tone: "info" as const,
+            key: "run", label: "运行", icon: <PlayCircleOutlined />, tone: "info" as const,
             testId: "plans-run-" + row.id, disabled: row.archived || busyId === row.id,
             onClick: () => void runOne(row),
           }] : []),
