@@ -110,6 +110,25 @@ function PairIssues({ testId, issues }: { testId: string; issues: PairIssue[] })
 }
 const sortEnvs = (xs: EnvRow[]) => [...xs].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
+/** D923：环境列表的「环境域名」（对齐 MS 的列表列）。口径与「域名」页签 / 保存时一致：
+ * config.domains 是 [[模块, url]] 二元组，模块为空的那行是默认域名；没有默认域名就取第一条
+ * 非空 url；再没有就退回环境变量 base_url（老环境的唯一地址来源）；都没有画「—」，
+ * 不拿空串冒充域名。 */
+function envDomainText(e: EnvRow): string {
+  const cfg = e.config && typeof e.config === "object" ? (e.config as Record<string, unknown>) : {};
+  const ds = Array.isArray(cfg.domains) ? (cfg.domains as unknown[]) : [];
+  const rows = ds.filter((d): d is unknown[] => Array.isArray(d));
+  const url = (d: unknown[]) => (typeof d[1] === "string" ? d[1].trim() : "");
+  const dflt = rows.find((d) => (d[0] === "" || d[0] == null) && url(d) !== "");
+  if (dflt) return url(dflt);
+  const any = rows.find((d) => url(d) !== "");
+  if (any) return url(any);
+  const vars = Array.isArray(cfg.vars) ? (cfg.vars as unknown[]) : [];
+  const base = vars.find((v): v is unknown[] => Array.isArray(v) && v[0] === "base_url" && typeof v[1] === "string" && v[1].trim() !== "");
+  if (base) return String(base[1]).trim();
+  return "—";
+}
+
 interface ModNodeLite { id: string; name: string; children?: ModNodeLite[] }
 /** 模块树 → 扁平选项（label 是完整路径，重名模块分得清）。 */
 function flattenMods(ns: ModNodeLite[], prefix = ""): { value: string; label: string }[] {
@@ -808,6 +827,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 }) {
   const [tab, setTab] = useState("env");
   const [importOpen, setImportOpen] = useState(false);
+  // D923：按环境名称搜索（对齐 MS 环境页工具栏的「根据名称搜索」）。只过滤左列显示，
+  // 不影响 envs 顺序、默认选中与保存口径；清空即回到完整列表。
+  const [envKeyword, setEnvKeyword] = useState("");
 
   // D139：被引用的环境删不掉（409 in_use），这里要把「谁在引用」摊开点名。
   const [inUse, setInUse] = useState<{ name: string; details: EnvInUseDetails } | null>(null);
@@ -997,6 +1019,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
     }, null, 2)], { type: "application/json" }), "environments.json");
   }
 
+  // D923：左列只显示名称命中的环境；不改 envs 本身（默认选中/保存/导出仍按完整列表）。
+  const envKeywordTrim = envKeyword.trim().toLowerCase();
+  const shownEnvs = envKeywordTrim ? envs.filter((e) => e.name.toLowerCase().includes(envKeywordTrim)) : envs;
   const tabs = (
     <Tabs activeKey={tab} onChange={setTab} items={[
         { key: "env", label: "环境", children: (
@@ -1015,13 +1040,17 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     每项一条分隔线 + 整块又住在 .tp-card 里，三层框套在一起。
                     左列是「选哪个环境」的导航，按分隔规矩属于卡内的一组：去掉外框，
                     只保留行间细线；选中态用底色（下方 List.Item 的 bg-selected）而不是再描边。 */}
+                <Input.Search data-testid="env-search" allowClear size="small"
+                  placeholder="根据名称搜索" value={envKeyword}
+                  onChange={(ev) => setEnvKeyword(ev.target.value)} />
                 <List size="small"
-                  dataSource={envs}
+                  dataSource={shownEnvs}
                   locale={{ emptyText: failed ? (
                     <Typography.Text type="danger" data-testid="env-manager-failed">
                       环境列表没取到，这里不能当「没有环境」——新建或保存环境会重新拉。
                     </Typography.Text>
-                  ) : <EmptyState compact title="还没有环境" /> }}
+                  ) : envKeyword.trim() ? <EmptyState compact variant="filtered" title="当前筛选下没有环境" />
+                    : <EmptyState compact title="还没有环境" /> }}
                   renderItem={(e) => (
                     <List.Item
                       data-testid="env-item"
@@ -1048,9 +1077,14 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                         ] : []),
                       ]}
                     >
-                      <Space>
-                        <Typography.Text>{e.name}</Typography.Text>
-                        {e.id === selected && <Tag color="blue">当前</Tag>}
+                      <Space direction="vertical" size={0} style={{ minWidth: 0 }}>
+                        <Space size={6}>
+                          <Typography.Text ellipsis style={{ maxWidth: 110 }}>{e.name}</Typography.Text>
+                          {e.id === selected && <Tag color="blue">当前</Tag>}
+                        </Space>
+                        <Typography.Text type="secondary" className="tp-text-sm" ellipsis
+                          style={{ maxWidth: 150 }} data-testid="env-item-domain"
+                          title={envDomainText(e)}>{envDomainText(e)}</Typography.Text>
                       </Space>
                     </List.Item>
                   )}

@@ -8,7 +8,7 @@
 //
 // fetch 全 mock：/envs（列表）、/api-modules（管理器的域名模块树）、/projects（页内选择框）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -41,6 +41,8 @@ const ENVS: EnvRow[] = [
 
 const calls: { url: string; method: string }[] = [];
 let envsFail = false;
+/** D923：环境域名列的数据源（默认沿用 ENVS；单条用例可换带 config 的列表）。 */
+let envsPayload: EnvRow[] = ENVS;
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -55,6 +57,7 @@ beforeEach(() => {
   localStorage.clear();
   calls.length = 0;
   envsFail = false;
+  envsPayload = ENVS;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -64,7 +67,7 @@ beforeEach(() => {
     }
     if (url.startsWith("/api/v1/envs?") && method === "GET") {
       if (envsFail) return resp(503, { code: "x", message: "环境服务不可用", details: {} });
-      return resp(200, { items: ENVS, next_cursor: null });
+      return resp(200, { items: envsPayload, next_cursor: null });
     }
     // 环境管理器挂载即取模块树（域名设置用）；空树是合法结果，不是失败。
     if (url.startsWith("/api/v1/api-modules?") && method === "GET") return resp(200, { tree: [] });
@@ -124,5 +127,35 @@ describe("环境管理独立页", () => {
     // 失败态下列表是空的：没有 env-item，也没有「还没有环境」那句假空话。
     expect(screen.queryAllByTestId("env-item")).toHaveLength(0);
     expect(screen.queryByText("还没有环境")).toBeNull();
+  });
+
+  it("D923：左列环境域名取 config.domains 默认项（模块留空），没有默认就取首条非空 URL，全空画 —", async () => {
+    envsPayload = [
+      { id: "d1", project_id: "p1", name: "默认域名", position: 1,
+        config: { domains: [["m1", "http://mod.test"], ["", "http://api.test"], ["", "  "] ] } },
+      { id: "d2", project_id: "p1", name: "只有模块域名", position: 2,
+        config: { domains: [["m1", "http://only.test"]] } },
+      { id: "d3", project_id: "p1", name: "空配置", position: 3, config: null },
+    ];
+    signIn(PROJECT);
+    render(<MemoryRouter><EnvironmentsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText("默认域名")).toBeTruthy());
+    const domains = screen.getAllByTestId("env-item-domain").map((n) => n.textContent);
+    expect(domains).toEqual(["http://api.test", "http://only.test", "—"]);
+  });
+
+  it("D923：按名称搜索只过滤左列显示，清空回完整列表", async () => {
+    signIn(PROJECT);
+    render(<MemoryRouter><EnvironmentsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("env-item")).toHaveLength(3));
+    const box = screen.getByPlaceholderText("根据名称搜索") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "预" } });
+    expect(screen.getAllByTestId("env-item")).toHaveLength(1);
+    expect(screen.getAllByTestId("env-item")[0].textContent).toContain("预发");
+    fireEvent.change(box, { target: { value: "不存在" } });
+    expect(screen.queryAllByTestId("env-item")).toHaveLength(0);
+    expect(screen.getByText("当前筛选下没有环境")).toBeTruthy();
+    fireEvent.change(box, { target: { value: "" } });
+    expect(screen.getAllByTestId("env-item")).toHaveLength(3);
   });
 });
