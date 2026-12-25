@@ -1896,6 +1896,10 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 .tp-record-editor__pane--api > .tp-record-editor__fill { flex: 1 0 auto; min-height: calc(100% - 50px); }
 .tp-record-editor__pane--api > .tp-record-editor__other { flex: 0 0 auto; padding: 12px 16px 16px; }
 .tp-record-editor__pane--api .tp-record-editor__pane-head--other { border-top: 1px solid var(--tp-split); }
+/* D960：MS 编辑页右列三节纵向排——「请求参数 / 响应内容 / 其他信息」。响应内容从
+   RequestEditor 的 Tab 里提出来变成独立章节，头部与「其他信息」同款分隔线。 */
+.tp-record-editor__response { flex: 0 0 auto; padding: 12px 16px 16px; }
+.tp-record-editor__pane--api .tp-record-editor__pane-head--response { border-top: 1px solid var(--tp-split); }
 
 /* 左栏字段：标签 12/500（不再是与输入框同色的 secondary），必填点红，提示退一档 */
 .tp-field { display: flex; flex-direction: column; gap: 6px; }

@@ -982,7 +982,8 @@ describe("新建接口页版式（D287）", () => {
     expect(within(side).queryByText(/断言为空时/)).toBeNull();
 
     const req = await screen.findByTestId("api-editor-req");
-    expect(screen.getByText("请求定义")).not.toBeNull();
+    // D960：右列章节标题对齐 MS「请求参数 / 响应内容 / 其他信息」，旧名「请求定义」改名。
+    expect(screen.getByText("请求参数")).not.toBeNull();
     // 参数页签空态：说清这张表是什么、下一步点哪里（旧版只有「暂无」）
     expect(within(req).getByText("还没有参数")).not.toBeNull();
     // 切到断言页签 → 同一句说明在这里出现

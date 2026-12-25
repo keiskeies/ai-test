@@ -43,6 +43,7 @@ import { ListPager } from "../shared/listPagination";
 import { STATUSES, TRIGGERS } from "../shared/runVocab";
 import RequestEditor, { fromDraft, toDraft } from "../api/RequestEditor";
 import type { Draft } from "../api/RequestEditor";
+import ResponseEditor from "../api/ResponseEditor";
 import ProtocolRequestEditor from "../api/ProtocolRequestEditor";
 import { protocolIdentity, useProtocols } from "../api/protocols";
 import DebugPanel from "../api/DebugPanel";
@@ -2640,10 +2641,13 @@ function ApiWorkbench() {
                 </Space>
               </div>
               {editTab === "api" && (
-              <section className="tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--api"
+              <section className={"tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--api"
+                + (editorIsHttp ? " tp-record-editor__pane--api-split" : "")}
                 role="tabpanel" id="api-editor-panel-api" aria-labelledby="api-editor-tab-api">
                 <header className="tp-record-editor__pane-head">
-                  <div className="tp-record-editor__pane-title">请求定义</div>
+                  {/* D960：MS 编辑页右列分「请求参数 / 响应内容 / 其他信息」三节纵向排，
+                      章节标题逐字对齐；「请求定义」是旧叫法。 */}
+                  <div className="tp-record-editor__pane-title">请求参数</div>
                   <span className="tp-record-editor__pane-sub">
                     {editorIsHttp
                       ? "URL 与参数支持 ${var}；超时单位毫秒"
@@ -2662,7 +2666,7 @@ function ApiWorkbench() {
                 </header>
                 <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
                   {editorIsHttp ? (
-                    <RequestEditor value={draft} onChange={setDraft} fill showResponse showScripts
+                    <RequestEditor value={draft} onChange={setDraft} fill showScripts
                       projectId={pid} canGenerateSample={canRead}
                       assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
                   ) : (
@@ -2670,6 +2674,21 @@ function ApiWorkbench() {
                       onChange={setRawReq} testIdPrefix="def" />
                   )}
                 </div>
+                {/* D960：MS 的「响应内容」是独立章节，不是请求参数里的最后一个页签。
+                    从 RequestEditor 的 Tabs 里提出来，直接挂 ResponseEditor（同一个
+                    req-resp 前缀，响应头/响应体/状态码三页签原样）。仍只给已同步到
+                    draft 的 HTTP 协议画；用例覆盖层不挂它（存不下 response）。 */}
+                {editorIsHttp && (
+                  <>
+                    <header className="tp-record-editor__pane-head tp-record-editor__pane-head--response">
+                      <div className="tp-record-editor__pane-title">响应内容</div>
+                    </header>
+                    <div className="tp-record-editor__response" data-testid="api-editor-response">
+                      <ResponseEditor prefix="req-resp" value={draft.response}
+                        onChange={(v) => setDraft({ ...draft, response: v })} />
+                    </div>
+                  </>
+                )}
                 {/* D863：MS 编辑页右列在「请求参数」下面还有「其他信息」章节；本地此前只有详情
                     抽屉的「依赖关系」页签（D505 的注释说先放那里）。这里把同一个 ApiRelationsTab
                     搬到编辑页里，省掉「看一眼依赖得先退出编辑」这一跳。不新增后端字段：MS 这一块
