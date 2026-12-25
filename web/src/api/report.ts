@@ -35,6 +35,10 @@ export interface ReportRow {
   pass_rate: number | null;
   elapsed_ms: number | null;
   started_at: string | null;
+  // D813：MS 接口报告列头有「创建时间 / 结束时间」；后端 report_list 直接透传 run_record 的
+  // created_at / finished_at（未结束的运行 finished_at 为 null，页面画「—」不编时刻）。
+  created_at?: string | null;
+  finished_at?: string | null;
 }
 
 /** 步骤摘要（ReportStepSummary）：数据集步折成 1 节点，pass_rows/total_rows 供「3/10」展示。 */

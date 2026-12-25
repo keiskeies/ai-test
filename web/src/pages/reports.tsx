@@ -41,6 +41,9 @@ import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "..
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
+import { fmtTime } from "../shared/timefmt";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES } from "../shared/runVocab";
 import { pctAttr, ratePctNum } from "../shared/passRate";
@@ -231,6 +234,11 @@ const REPORT_COL_CHOICES: ColumnChoice[] = [
   { key: "env", label: "环境" },
   { key: "creator", label: "执行人" },
   { key: "time", label: "开始时间" },
+  // D813：MS 接口报告列表有「创建时间 / 结束时间」两个列头；后端 report_list 本轮已把
+  // run_record 的 created_at / finished_at 透传出来。两列默认收起（首屏 ≤8 列的门不变），
+  // 列设置里能勾回 —— 与下面列对象的 defaultHidden 必须同一批。
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "finish", label: "结束时间", defaultHidden: true },
 ];
 
 /** 模板返回的那几列里本页默认收起的（与上面 REPORT_COL_CHOICES 的 defaultHidden 同一批）。
@@ -248,8 +256,9 @@ const REPORT_ROW_TEST_ID: Partial<Record<ReportColumnKey, string>> = {
 };
 
 /** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
- *  这一站的列表**没有** created_at / finished_at，时间格装的是 started_at，
- *  列头因此是「开始时间」（模板的 `TIME_TITLE.center`，就是这个道理）。 */
+ *  模板的时间格装的是 started_at，列头因此是「开始时间」（模板的 `TIME_TITLE.center`）。
+ *  D813 起列表另外收到 created_at / finished_at，由本页自己补的两列走（见下方
+ *  「创建时间 / 结束时间」列），模板的 time 槽仍喂 started_at —— 两格不许互相顶替。 */
 function reportSlot(r: ReportRow): ReportColumnRow {
   return {
     id: r.id,
@@ -330,6 +339,10 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
   // D215：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("report", REPORT_COL_CHOICES.map((c) => c.key));
+  // D813：窄屏收列。jsdom 的 matchMedia 桩恒 false ⇒ 测试里始终走宽屏列集；真浏览器的
+  // ≤1439 / ≤1200 两档才会少列（见下面 shownCols 的账）。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   // 任一筛选变化必回第 1 页：停在第 7 页改筛选，落的是新条件下无关的切片甚至空页，
   // 和换档位是同一个 hazard（listPagination.tsx 注释③）。七个筛选只有 patch 这一个写入口，
   // 回页就钉在这唯一入口处，测试从第 3 页改筛选钉它。
@@ -570,7 +583,8 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
     created_by: creatorOpts,
   }), [envs, creatorOpts]);
 
-  const cols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
+  // D813：先拼全集（模板列 + 本站三列），再按窄屏档收列，最后过列设置偏好（见下面 shownCols）。
+  const allCols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = [
     // F-7：模板出七列（名称 / 报告类型 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），
     // 本页只留三样本机事实：「步骤」（`stats.total`，报告中心独有的规模读数）、
     // 「环境」与「执行人」（后端这两列只有这一站发得出，`execution/report_services.py:109-110`）。
@@ -627,6 +641,19 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
       // 与 REPORT_COL_CHOICES 的 defaultHidden 一一对上，两处漏一处就是假把手。
       ...(TEMPLATE_HIDDEN.includes(String(c.key) as ReportColumnKey) ? { defaultHidden: true } : {}),
     })),
+    // D813：MS 接口报告列表的「创建时间 / 结束时间」。两格读本轮后端补出的
+    // run_record.created_at / finished_at（iso_dt 原样透传 None：未结束的运行画「—」，
+    // 不拿 started_at + elapsed_ms 现算一个「后端没给的数」）。两个默认收起，列设置可勾回。
+    { title: "创建时间", key: "created", dataIndex: "created_at", width: 168, defaultHidden: true,
+      render: (v: string | null) => (
+        <Typography.Text className="tp-text-sm" data-testid="report-created">
+          {fmtTime(v) ?? NO_DATA}
+        </Typography.Text>) },
+    { title: "结束时间", key: "finish", dataIndex: "finished_at", width: 168, defaultHidden: true,
+      render: (v: string | null) => (
+        <Typography.Text className="tp-text-sm" data-testid="report-finish">
+          {fmtTime(v) ?? NO_DATA}
+        </Typography.Text>) },
     { title: "步骤", key: "steps", width: 72, align: "right", defaultHidden: true, render: (_, r) => (
       // stats.total = 顶层步骤数（§11.4.15 的「步骤」列口径：看规模，不是叶子计数）
       <Typography.Text data-testid="report-steps" className="tp-mono">
@@ -634,7 +661,23 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
       </Typography.Text>) },
     { title: "环境", dataIndex: "env_name", key: "env", width: 104, render: (v: string | null) => v ?? NO_DATA },
     { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? NO_DATA },
-  ], colPref);
+  ];
+
+  // 窄屏收列（D813）。真浏览器改前实测（web/.tmp/lead-report-cols-states.mjs，两态×四档，
+  // 1440/1280/1152/1024）：默认可见的定宽列合计 818，+ 勾选 72 + 名称地板 200 = 1090 ⇒
+  // 1280 展开（1086）差 4、1152 展开（958）差 132、1024 展开（830）差 188，其余档也溢。
+  //   ≤1439（narrowCols）先收「开始时间」168 ⇒ 922：1280 两态、1152 两态、1024 折叠（936）都过。
+  //   ≤1200（narrowLayout）再收「环境」104 ⇒ 818：1024 展开（830）是最后一档，也过。
+  // 只多收桌面 defaultHidden 之外的两列（时间/环境）；那五根 defaultHidden 列（报告类型 /
+  // 步骤 / 耗时 / 创建时间 / 结束时间）在没有偏好时仍由 applyColumnPrefs 按列上的 defaultHidden
+  // 收掉。与 performanceCases 的 ⊇ 先例同形：窄屏在 applyColumnPrefs **之前**过滤列集，
+  // 因此窄屏下即使用户勾回过这两列也不画（窄屏是布局判决，不是用户偏好）；
+  // 本页没进 product.contract 的 NARROW_PAIRS，故不需要静态对账清单。
+  const shownCols = narrowCols
+    ? allCols.filter((c) => c.key !== "time" && (!narrowLayout || c.key !== "env"))
+    : allCols;
+  const cols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> =
+    applyColumnPrefs(shownCols, colPref);
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="reports-body">
@@ -717,7 +760,9 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
           // SELECT_COL_WIDTH——勾选列也是真占位的列，不算进去就等于给它 0 宽。
           // 接线后的账（默认可见的定宽列）：触发 96 + 结果 104 + 通过率 92 + 环境 104
           // + 执行人 104 + 开始时间 168 + 操作 150 = 818，+ 勾选 72 + 地板 200 = 1090。
-          // 收起的三根（报告类型 96 / 步骤 72 / 耗时 92）不计入，勾回时由这个函数自己加回去。
+          // 收起的五根（报告类型 96 / 步骤 72 / 耗时 92 / 创建时间 168 / 结束时间 168）
+          // 不计入，勾回时由这个函数自己加回去；D813 起窄屏还会先收开始时间 168（≤1439）
+          // 与环境 104（≤1200），所以空表时 scroll.x 也跟着缩（实测见 shownCols 的账）。
           pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 200) }}
           onRow={(r) => ({
             "data-testid": "reports-row", "data-trigger": r.trigger,

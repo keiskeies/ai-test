@@ -581,6 +581,41 @@ async def test_report_list_subject_type_illegal_422(client, make_user) -> None:
     assert r.json()["code"] == "validation_failed"
 
 
+async def test_report_list_returns_created_at_and_finished_at(client, session, make_user) -> None:
+    """D813：MS 接口报告列头有「创建时间 / 结束时间」，列表出参必须真给这两格。
+
+    此前只有 started_at，前端拿它顶「创建时间」= 给开始时间贴错标签。created_at 走
+    TimestampMixin（UtcDateTime 读回带 +00:00），finished_at 是裸 DateTime（读回无偏移）——
+    这里按解析后的时刻断言，不把两种 emitter 的形状混为一谈；未结束的运行 finished_at
+    必须原样 null（前端画「—」而不是编一个时刻）。"""
+    from datetime import datetime as _dt
+    u, h = await make_user("rpttimes")
+    pid = await _proj(client, h, "报告时间列")
+    started = datetime(2026, 12, 1, 3, 0, 0, tzinfo=UTC)
+    rec = RunRecord(project_id=pid, subject_type="api_case", subject_id="s-time",
+                    subject_name="时间列", trigger="manual", status="passed",
+                    created_by=u.id, started_at=started, finished_at=started,
+                    created_at=started - timedelta(minutes=2))
+    never = RunRecord(project_id=pid, subject_type="api_case", subject_id="s-notime",
+                      subject_name="未结束", trigger="manual", status="running",
+                      created_by=u.id, started_at=started, finished_at=None,
+                      created_at=started - timedelta(minutes=1))
+    session.add_all([rec, never])
+    await session.commit()
+
+    body = (await client.get("/api/v1/reports",
+                             params={"project_id": pid, "size": 50}, headers=h)).json()
+    by_id = {x["id"]: x for x in body["items"]}
+    got = by_id[rec.id]
+    assert _dt.fromisoformat(got["created_at"]) == started - timedelta(minutes=2), got["created_at"]
+    assert _dt.fromisoformat(got["finished_at"]) == started, got["finished_at"]
+    assert _dt.fromisoformat(got["started_at"]) == started
+    # 两根时间不是同一格：created_at 比 started_at 早 2 分钟，拿 started_at 顶会误报成同一刻
+    assert _dt.fromisoformat(got["created_at"]) != _dt.fromisoformat(got["started_at"])
+    assert by_id[never.id]["finished_at"] is None, "未结束的运行不许编结束时间"
+    assert by_id[never.id]["created_at"] is not None, "创建时间与是否结束无关"
+
+
 async def test_step_detail_description_honest_about_offload(client) -> None:
     """第二十六轮文案兑现：description 是审计页/工具清单读的面包，「全量」是坏话——
     落库前 response.body/logs 超阈值会被 offload_detail 换成 head + 制品 ref 替身

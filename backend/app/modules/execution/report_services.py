@@ -124,6 +124,12 @@ class ReportListItemOut(BaseModel):
     pass_rate: float | None = None  # pass/(total-skip)；分母为 0 时 None（前端画「-」）
     elapsed_ms: int | None = None
     started_at: str | None = None
+    # D813：MS 接口报告列表列头有「创建人 / 创建时间 / 结束时间」。列表此前只发 started_at，
+    # 前端拿它顶「创建时间」是给开始时间贴错标签。这两根字段 run_record 本来就有
+    # （TimestampMixin.created_at、RunRecord.finished_at），这里只是把出参补上，无迁移。
+    # iso_dt 原样透传 None（未结束的运行没有 finished_at，前端画「—」不编时刻）。
+    created_at: str | None = None
+    finished_at: str | None = None
 
 
 class ReportGetIn(BaseModel):
@@ -520,6 +526,7 @@ async def report_list(payload: ReportListIn, ctx) -> ServiceResult:
             trigger=r.trigger, env_name=r.env_name, created_by_name=n, status=r.status,
             stats=r.stats, pass_rate=_pass_rate(r.stats),
             elapsed_ms=r.elapsed_ms, started_at=iso_dt(r.started_at),
+            created_at=iso_dt(r.created_at), finished_at=iso_dt(r.finished_at),
         ))
     # total 透传（D47-b）：键集路径 page.total 恒 None → _dump 不写这个键，响应逐字节不变；
     # 页码路径把 count_of 的筛选后总数带出去给页脚。

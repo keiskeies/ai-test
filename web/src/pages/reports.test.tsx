@@ -439,7 +439,7 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间"]);
+    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间", "创建时间", "结束时间"]);
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).not.toContain("环境"));
     expect(thead()).toContain("通过率");
@@ -449,7 +449,8 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
   // 但首屏表头不画它们。少了「面板列得出、表头不动」的假把手：两处必须同时成立。
   // F-7 接线后模板多给的「报告类型」也在同一批 defaultHidden 里（reports.tsx:221），
   // 所以下面这根全等尺量到的是三根收起列 —— 列设置面板列的、与表头不画的，必须是同一批。
-  it("默认收起报告类型/步骤/耗时三列，列设置面板里仍能勾回", async () => {
+  // D813：又补了两根「创建时间 / 结束时间」（默认收起，列设置可勾回）。
+  it("默认收起报告类型/步骤/耗时/创建时间/结束时间五列，列设置面板里仍能勾回", async () => {
     localStorage.clear();
     mockD215();
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
@@ -462,12 +463,61 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间"]);
+    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间", "创建时间", "结束时间"]);
     const unchecked = boxes.filter((b) => !b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(unchecked).toEqual(["报告类型", "步骤", "耗时"]);
+    expect(unchecked).toEqual(["报告类型", "步骤", "耗时", "创建时间", "结束时间"]);
     fireEvent.click(boxes[labels.indexOf("步骤")]);
     await waitFor(() => expect(thead()).toContain("步骤"));
     expect(thead()).toContain("通过率"); // 只放开被点的那一列
+  });
+
+  // D813：后端 report_list 补出的 created_at / finished_at 必须真上屏：画 fmtTime 的东八区
+  // 时刻（started_at 那格 18:00:00 是既有锚点，创建 17:58 结束 18:01:40 与前两格不同源），
+  // 且未结束的运行 finished_at=null 画「—」——不拿 started_at + elapsed 现算。
+  it("勾回创建时间/结束时间：画东八区 created_at / finished_at，null 画「—」", async () => {
+    localStorage.clear();
+    const resp = (json: unknown) =>
+      ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    const done: ReportRow = {
+      ...row("r-done", "manual"),
+      created_at: "2026-11-16T09:58:00",
+      finished_at: "2026-11-16T10:01:40",
+    };
+    const running: ReportRow = {
+      ...row("r-run", "manual"),
+      created_at: "2026-11-16T09:59:00",
+      finished_at: null,
+    };
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/filter-meta")) return resp(REPORT_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+      if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/members")) return resp({ items: [], next_cursor: null });
+      if (/\/reports\?/.test(url)) return resp({ items: [done, running], next_cursor: null, total: 2 });
+      throw new Error("未 mock 的请求: GET " + url);
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead()).not.toContain("创建时间");
+    expect(thead()).not.toContain("结束时间");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes[labels.indexOf("创建时间")]);
+    await waitFor(() => expect(thead()).toContain("创建时间"));
+    const boxes2 = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels2 = boxes2.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes2[labels2.indexOf("结束时间")]);
+    await waitFor(() => expect(thead()).toContain("结束时间"));
+    const rows = screen.getAllByTestId("reports-row");
+    expect(within(rows[0]).getByTestId("report-created").textContent).toBe("2026-11-16 17:58:00");
+    expect(within(rows[0]).getByTestId("report-finish").textContent).toBe("2026-11-16 18:01:40");
+    expect(within(rows[1]).getByTestId("report-finish").textContent).toBe(NO_DATA);
   });
 });
 
