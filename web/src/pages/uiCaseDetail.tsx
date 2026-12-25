@@ -25,8 +25,9 @@ import { uiApi, type UiCaseReferencesOut } from "../api/ui";
 import CommandParams from "../ui/CommandParams";
 import UiDebugPanel from "../ui/UiDebugPanel";
 import StepListEditor, { type StepDescriptor, type StepIssue } from "../shared/StepListEditor";
+import CommandPalette from "../ui/CommandPalette";
 import {
-  COMMAND_CATEGORIES, COMMAND_HINTS, LABELS, INSERTABLE_UI, newCommand, summary,
+  COMMAND_CATEGORIES, COMMAND_HINTS, LABELS, INSERTABLE_UI, newCommand, nextId, summary,
   validateCommands, type UiCommand,
 } from "../ui/commands";
 import type { UiDebugResult } from "../ui/debugRows";
@@ -398,8 +399,23 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         </Space>
       )}
 
-      <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
-        canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
+      {/* D902：右栏常驻 7 类指令面板（对齐 MS 场景编辑页右侧指令库）。与步骤编辑器并排；
+          窄屏（<1200）折行到下面，不把步骤行压成竖排。只读成员无 update 权 → 面板不渲染
+          （隐藏不是禁用：没有编辑权就不给「点了能加」的假入口）。点一条 → 末尾追加新命令，
+          id 仍走 nextId 的 max+1 口径（不复用已删 id）。 */}
+      <div data-testid="ui-case-step-area" style={{ display: "flex", gap: 12,
+        alignItems: "flex-start", flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 420px", minWidth: 0 }}>
+          <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
+            canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
+        </div>
+        {canUpdate && (
+          <CommandPalette categories={COMMAND_CATEGORIES} labels={LABELS}
+            descriptions={COMMAND_HINTS} insertable={INSERTABLE_UI}
+            onPick={(t) => setSteps((prev) => [...prev,
+              { ...newCommand(t), id: nextId(prev) }])} />
+        )}
+      </div>
 
       {/* D838/D900：MS 场景编辑页顶部统计条「步骤总数: N | 场景变量: N」。数的是当前
           草稿（屏幕上的步骤/未保存的变量行），不是库里的 step_count——不然改一步后数字是假的。

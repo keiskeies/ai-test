@@ -955,3 +955,54 @@ describe("D900 场景变量计数条（对齐 MS 场景编辑页顶部「步骤�
     expect(screen.queryByTestId("scene-vars-never")).toBeNull();
   });
 });
+
+describe("D902 右侧 7 类指令面板（对齐 MS 场景编辑页指令库）", () => {
+  it("canUpdate：面板在右栏，7 个分类头按 COMMAND_CATEGORIES 顺序与条数，空分类照实「暂无命令」", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("cmd-panel")).not.toBeNull());
+    const panel = screen.getByTestId("cmd-panel");
+    expect(panel.getAttribute("aria-label")).toBe("指令面板");
+    expect(panel.textContent).toContain("点击一条命令，追加到步骤末尾");
+    expect(panel.querySelectorAll("[data-testid^='cmd-panel-cat-']").length).toBe(7);
+    expect(screen.getByTestId("cmd-panel-cat-browser").textContent).toContain("浏览器操作（8）");
+    expect(screen.getByTestId("cmd-panel-cat-element").textContent).toContain("元素操作（19）");
+    expect(screen.getByTestId("cmd-panel-cat-list_import").textContent).toContain("UI 列表导入（0）");
+    expect(screen.getByTestId("cmd-panel-cat-list_import").textContent).toContain("暂无命令");
+    expect(screen.getByTestId("ui-case-step-area").contains(panel)).toBe(true);
+  });
+
+  it("点面板里的类型 → 步骤末尾追加一条该类型新命令，id 走 nextId（u2），计数一起变", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("cmd-panel-cmd-click")).not.toBeNull());
+    expect(screen.getAllByTestId("cmd-row").length).toBe(1);
+    fireEvent.click(screen.getByTestId("cmd-panel-cmd-click"));
+    await waitFor(() => expect(screen.getAllByTestId("cmd-row").length).toBe(2));
+    const rows = screen.getAllByTestId("cmd-row");
+    expect(rows[1].getAttribute("data-type")).toBe("click");
+    expect(rows[1].getAttribute("data-id")).toBe("u2");
+    expect(screen.getByTestId("ui-case-step-count").textContent).toBe("步骤总数：2");
+    expect(screen.getByTestId("ui-case-vars-count").textContent).toBe("场景变量：0");
+  });
+
+  it("面板复用同一张 COMMAND_CATEGORIES/LABELS 真值：每条 label 与 prompt 都来自同一份词表", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("cmd-panel")).not.toBeNull());
+    // 抽查两类：input 的「输入」、flow 的「如果」；中文名不在面板里自己写死。
+    expect(screen.getByTestId("cmd-panel-cmd-input").textContent).toContain("输入");
+    expect(screen.getByTestId("cmd-panel-cmd-if").textContent).toContain("如果");
+    expect(screen.getByTestId("cmd-panel-cmd-click").getAttribute("title")).toContain("单击元素");
+  });
+
+  it("READONLY（无 ui:case:update）：指令面板不渲染（隐藏不是禁用），步骤区仍在", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    expect(screen.queryByTestId("cmd-panel")).toBeNull();
+    expect(screen.getByTestId("ui-case-step-area")).not.toBeNull();
+    expect(screen.getAllByTestId("cmd-row").length).toBe(1);
+  });
+});
