@@ -14,8 +14,10 @@ import { can, patternsForProject } from "../auth/perms";
 import { useState } from "react";
 import { ReportsWorkbench } from "./reports";
 
-// D722：对齐 MeterSphere 2.10 接口测试→测试报告：「场景 / 用例」两段切换，
-// 默认「用例」（既有行为，apiReports.test.tsx:126 钉着首请求 subject_type=api_case）。
+// D722：对齐 MeterSphere 2.10 接口测试→测试报告：「场景 / 用例」两段切换。
+// D822：默认页签按 MS 线上实测改为「场景」（web/.tmp/r2-api-ms-report-1440-fresh.png：
+// 1440×900 首屏紫色选中格在「场景」上，下面表格行是「独立 场景 / 定时任务 / Error」）。
+// 旧默认「用例」是既有行为，apiReports.test.tsx 的默认断言同 commit 跟着改。
 // D758：切换按线上搬到**表格左上角**（ListToolbar 的 lead 槽，排在搜索框之前），
 // 不再是页首独立一条。控件复用站内 .tp-view-seg 连体分段（styles.css:1711-1742）：
 // 外框与选中底都是 --tp-primary-600 紫、白字、32px 高 —— 与 MS 的 Element 按钮组同尺。
@@ -27,7 +29,8 @@ function GatedApiReports() {
   const { project, user } = useAuth();
   const perms = patternsForProject(project, user?.is_system_admin);
   // hooks 必须无条件调用：useState 放在权限门提前 return 之前；缺位时这一段不渲染。
-  const [subject, setSubject] = useState<ApiReportSubject>("api_case");
+  // D822：默认「场景」——MS 线上接口测试→测试报告 1440 实测的选中态（同上注释）。
+  const [subject, setSubject] = useState<ApiReportSubject>("scenario");
   if (!can(perms, "api:run:read")) {
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }} data-testid="api-reports-no-gate">

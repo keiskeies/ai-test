@@ -439,7 +439,8 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间", "创建时间", "结束时间"]);
+    // D822：面板列序与表头同一份（MS 列序），词表同步改「状态 / 创建人」。
+    expect(labels).toEqual(["名称", "报告类型", "创建人", "创建时间", "结束时间", "触发方式", "状态", "通过率", "步骤", "耗时", "环境", "开始时间"]);
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).not.toContain("环境"));
     expect(thead()).toContain("通过率");
@@ -450,7 +451,10 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
   // F-7 接线后模板多给的「报告类型」也在同一批 defaultHidden 里（reports.tsx:221），
   // 所以下面这根全等尺量到的是三根收起列 —— 列设置面板列的、与表头不画的，必须是同一批。
   // D813：又补了两根「创建时间 / 结束时间」（默认收起，列设置可勾回）。
-  it("默认收起报告类型/步骤/耗时/创建时间/结束时间五列，列设置面板里仍能勾回", async () => {
+  // D822：列集对齐 MS 列序后，12 个数据列只留 6 个默认可见（名称/创建人/触发方式/状态/
+  // 通过率/环境），其余六列收起：报告类型 / 创建时间 / 结束时间 / 步骤 / 耗时 / **开始时间**
+  //（「开始时间」新进 defaultHidden，六根收起 ⇒ 勾选 + 6 + 操作 = 8 格，守 ≤8 硬门）。
+  it("默认收起报告类型/创建时间/结束时间/步骤/耗时/开始时间六列，列设置面板里仍能勾回", async () => {
     localStorage.clear();
     mockD215();
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
@@ -459,13 +463,19 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     expect(thead()).toContain("通过率"); // 正对照：不是整张表没列
     expect(thead()).not.toContain("步骤");
     expect(thead()).not.toContain("耗时");
+    expect(thead()).not.toContain("开始时间");
+    expect(thead()).not.toContain("报告类型");
+    expect(thead()).not.toContain("创建时间");
+    expect(thead()).not.toContain("结束时间");
+    expect(thead()).toContain("创建人");
+    expect(thead()).toContain("状态");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间", "创建时间", "结束时间"]);
+    expect(labels).toEqual(["名称", "报告类型", "创建人", "创建时间", "结束时间", "触发方式", "状态", "通过率", "步骤", "耗时", "环境", "开始时间"]);
     const unchecked = boxes.filter((b) => !b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(unchecked).toEqual(["报告类型", "步骤", "耗时", "创建时间", "结束时间"]);
+    expect(unchecked).toEqual(["报告类型", "创建时间", "结束时间", "步骤", "耗时", "开始时间"]);
     fireEvent.click(boxes[labels.indexOf("步骤")]);
     await waitFor(() => expect(thead()).toContain("步骤"));
     expect(thead()).toContain("通过率"); // 只放开被点的那一列

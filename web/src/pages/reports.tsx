@@ -42,7 +42,6 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
 import { fmtTime } from "../shared/timefmt";
-import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES } from "../shared/runVocab";
@@ -214,37 +213,50 @@ function daysAgoIso(days: number): string {
 
 // D215：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
 // 表头不动」的假把手——reports.test.tsx 的列设置用例钉这一环）。
-// 2026-12-03 交互规范 §7：首屏含操作列 ≤8 → 「步骤 / 耗时」默认收起（通过率环已经
-// 把「这次跑得怎么样」说完了，规模与毫秒数是钻细节时才要看的第二眼）。两处都要写
-// defaultHidden，只写列不写这里 = 列设置勾不到，只写这里不写列 = 面板与表头各说一套。
 //
-// F-7 接线：模板多给一根「报告类型」列（这一站是唯一发得出 report_type 的站，
-// `execution/report_services.py:106`）。它必须**同时**出现在这张表和下面列定义的 defaultHidden
-// 上并排在前四列之后 —— 不藏它就是 8 根数据列 + 勾选 + 操作 = 10 根，破 §7 的 ≤8；
-// 藏而不列它就是「表头不动、面板也勾不到」的死列（`performanceReports.tsx:207-209` 那条注释
-// 记的正是漏一处的事故）。列名照模板的措辞（裁定 3：列头以模板为唯一真相）。
+// D822：列序对齐 MeterSphere 接口报告列表（web/.tmp/r2-api-ms-report-1440-fresh.png，
+// 2026-12-25 线上 1440 实测）：勾选 / 名称 / 报告类型 / 创建人 / 创建时间 / 结束时间 /
+// 触发方式 / 状态 / 操作。MS 没有的本站列（通过率 / 步骤 / 耗时 / 环境 / 开始时间）接在
+// 状态之后、操作之前，模板列之间的相对次序（name→reportType→trigger→status→pass→
+// elapsed→time→ops）原样保留。MS 自己是 9 格（含勾选与操作共 8 个具名列 + 勾选），
+// 本站硬门更紧（§7：首屏含勾选 + 操作 ≤8）⇒ 12 个数据列里只留 6 个默认可见：
+// **名称 / 创建人 / 触发方式 / 状态 / 通过率 / 环境**，其余六列默认收起（勾选 + 6 + 操作 = 8）：
+//   报告类型（MS 有；但本站 #8 栏位被通过率 / 环境占了，优先留能反映「跑得怎么样」的列）
+//   创建时间 / 结束时间（MS 有；MS 首屏同样有，本站为守 ≤8 收掉）
+//   步骤 / 耗时（钻细节的第二眼）
+//   开始时间（本站 started_at 槽；MS 用 创建时间 / 结束时间 两个列头，已由上面两列接住）
+// 两处都要写 defaultHidden，只写列不写这里 = 列设置勾不到，只写这里不写列 = 面板与表头各说一套。
+// 列设置的 label 与表头逐字一致（D822 起 status 读「状态」、creator 读「创建人」，同 MS）。
 const REPORT_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
-  { key: "trigger", label: "触发方式" },
-  { key: "status", label: "结果" },
-  { key: "pass", label: "通过率" },
   { key: "reportType", label: "报告类型", defaultHidden: true },
-  { key: "steps", label: "步骤", defaultHidden: true },
-  { key: "elapsed", label: "耗时", defaultHidden: true },
-  { key: "env", label: "环境" },
-  { key: "creator", label: "执行人" },
-  { key: "time", label: "开始时间" },
-  // D813：MS 接口报告列表有「创建时间 / 结束时间」两个列头；后端 report_list 本轮已把
+  { key: "creator", label: "创建人" },
+  // D813：MS 接口报告列表有「创建时间 / 结束时间」两个列头；后端 report_list 已把
   // run_record 的 created_at / finished_at 透传出来。两列默认收起（首屏 ≤8 列的门不变），
   // 列设置里能勾回 —— 与下面列对象的 defaultHidden 必须同一批。
   { key: "created", label: "创建时间", defaultHidden: true },
   { key: "finish", label: "结束时间", defaultHidden: true },
+  { key: "trigger", label: "触发方式" },
+  { key: "status", label: "状态" },
+  { key: "pass", label: "通过率" },
+  { key: "steps", label: "步骤", defaultHidden: true },
+  { key: "elapsed", label: "耗时", defaultHidden: true },
+  { key: "env", label: "环境" },
+  { key: "time", label: "开始时间", defaultHidden: true },
 ];
 
 /** 模板返回的那几列里本页默认收起的（与上面 REPORT_COL_CHOICES 的 defaultHidden 同一批）。
  *  写成一份名单而不是逐列 if：模板**返回全列**（`ui/reportColumns.tsx:15-17`：它自己藏列会和
  *  列设置面板打架），所以收谁是本页的事，一处写清比散在三个三元里好核对。 */
-const TEMPLATE_HIDDEN: ReportColumnKey[] = ["reportType", "elapsed"];
+const TEMPLATE_HIDDEN: ReportColumnKey[] = ["reportType", "elapsed", "time"];
+
+/** D822：整表列序（含本站自备列与 ops）——对齐 MS 线上表头顺序，见 REPORT_COL_CHOICES 上注释。
+ *  bindReportColumns 产出的模板列相对次序仍是模板那份 ORDER，只是在本页被插进了本站列；
+ *  `sort` 只按这张名单重排，不改任何列的 render / title / width。 */
+const REPORT_COL_ORDER: string[] = [
+  "name", "reportType", "creator", "created", "finish", "trigger", "status", "pass",
+  "steps", "elapsed", "env", "time", "ops",
+];
 
 /** 模板列 → 本页旧锚点。这四个名字被既有测试逐字钉死（用例见下面 `rowTestId` 的注释），
  *  不在表里的列（reportType / elapsed / ops）落模板缺省的 `report-col-<key>`。 */
@@ -342,9 +354,8 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
   // D215：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("report", REPORT_COL_CHOICES.map((c) => c.key));
-  // D813：窄屏收列。jsdom 的 matchMedia 桩恒 false ⇒ 测试里始终走宽屏列集；真浏览器的
-  // ≤1439 / ≤1200 两档才会少列（见下面 shownCols 的账）。
-  const narrowCols = useNarrowColumns();
+  // D822：窄屏收列只留 ≤1200 一档（收「环境」）。jsdom 的 matchMedia 桩恒 false ⇒ 测试里
+  // 始终走宽屏列集；真浏览器 ≤1200 才少这一列（见下面 shownCols 的账）。
   const narrowLayout = useNarrowLayout();
   // 任一筛选变化必回第 1 页：停在第 7 页改筛选，落的是新条件下无关的切片甚至空页，
   // 和换档位是同一个 hazard（listPagination.tsx 注释③）。七个筛选只有 patch 这一个写入口，
@@ -587,7 +598,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
   }), [envs, creatorOpts]);
 
   // D813：先拼全集（模板列 + 本站三列），再按窄屏档收列，最后过列设置偏好（见下面 shownCols）。
-  const allCols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = [
+  const colsUnordered: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = [
     // F-7：模板出七列（名称 / 报告类型 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），
     // 本页只留三样本机事实：「步骤」（`stats.total`，报告中心独有的规模读数）、
     // 「环境」与「执行人」（后端这两列只有这一站发得出，`execution/report_services.py:109-110`）。
@@ -643,6 +654,8 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
       // 报告类型（模板返回**全列**、不替页面藏列，`ui/reportColumns.tsx:15-17`）。藏哪几根必须
       // 与 REPORT_COL_CHOICES 的 defaultHidden 一一对上，两处漏一处就是假把手。
       ...(TEMPLATE_HIDDEN.includes(String(c.key) as ReportColumnKey) ? { defaultHidden: true } : {}),
+      // D822：表头与列设置同一套词（MS 线上叫「状态」不叫「结果」）；只改本页标题，模板不动。
+      ...(String(c.key) === "status" ? { title: "状态" } : {}),
     })),
     // D813：MS 接口报告列表的「创建时间 / 结束时间」。两格读本轮后端补出的
     // run_record.created_at / finished_at（iso_dt 原样透传 None：未结束的运行画「—」，
@@ -663,22 +676,30 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
         {typeof r.stats?.total === "number" ? r.stats.total : NO_DATA}
       </Typography.Text>) },
     { title: "环境", dataIndex: "env_name", key: "env", width: 104, render: (v: string | null) => v ?? NO_DATA },
-    { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? NO_DATA },
+    // D822：列名对齐 MS 线上「创建人」。
+    { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? NO_DATA },
   ];
+  // D822：按 MS 表头序重排（上面 REPORT_COL_ORDER 的名单）。先落到带类型的局部数组再 sort：
+  // 直接对字面量 .sort 会让 align:"right" 这类属性失去字面量收窄，TS 报 string 不能赋给 AlignType。
+  const allCols = colsUnordered.sort(
+    (a, b) => REPORT_COL_ORDER.indexOf(String(a.key)) - REPORT_COL_ORDER.indexOf(String(b.key)));
 
-  // 窄屏收列（D813）。真浏览器改前实测（web/.tmp/lead-report-cols-states.mjs，两态×四档，
-  // 1440/1280/1152/1024）：默认可见的定宽列合计 818，+ 勾选 72 + 名称地板 200 = 1090 ⇒
-  // 1280 展开（1086）差 4、1152 展开（958）差 132、1024 展开（830）差 188，其余档也溢。
-  //   ≤1439（narrowCols）先收「开始时间」168 ⇒ 922：1280 两态、1152 两态、1024 折叠（936）都过。
-  //   ≤1200（narrowLayout）再收「环境」104 ⇒ 818：1024 展开（830）是最后一档，也过。
-  // 只多收桌面 defaultHidden 之外的两列（时间/环境）；那五根 defaultHidden 列（报告类型 /
-  // 步骤 / 耗时 / 创建时间 / 结束时间）在没有偏好时仍由 applyColumnPrefs 按列上的 defaultHidden
-  // 收掉。与 performanceCases 的 ⊇ 先例同形：窄屏在 applyColumnPrefs **之前**过滤列集，
-  // 因此窄屏下即使用户勾回过这两列也不画（窄屏是布局判决，不是用户偏好）；
-  // 本页没进 product.contract 的 NARROW_PAIRS，故不需要静态对账清单。
-  const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "time" && (!narrowLayout || c.key !== "env"))
-    : allCols;
+  // D822 窄屏收列。默认可见的 6 根数据列（名称 / 创建人 / 触发方式 / 状态 / 通过率 / 环境）
+  // + 勾选 + 操作 = 8 格。定宽账（真浏览器实测，web/.tmp/lead-report-cols-states.mjs 两态×四档）：
+  //   创建人 104 + 触发 96 + 状态 104 + 通过率 92 + 环境 104 = 500；+ 操作 150 = 650；
+  //   + 勾选（SELECT_COL_WIDTH 72，实测 th 88）+ 名称地板 200 ⇒ scroll.x = 922。
+  // 实测容器 cw：1440 折叠 1352 / 展开 1246、1280 折叠 1192 / 展开 1086、1152 折叠 1064 /
+  // 展开 958、1024 折叠 936 / 展开 830。前七档 ≥922 都过；1024 展开（830）差 92。
+  //   ≤1200（narrowLayout）收「环境」104 ⇒ scroll.x 818；松手到名称 196 + 实测勾选 88 = 830，
+  //   1024 展开正好是最后一档（与 D813 前的读数同形）。
+  // 只收这一根桌面 defaultHidden 之外的列；六根 defaultHidden 列（报告类型 / 创建时间 / 结束时间 /
+  // 步骤 / 耗时 / 开始时间）在没有偏好时仍由 applyColumnPrefs 按列上的 defaultHidden 收掉。
+  // 与 performanceCases 的 ⊇ 先例同形：窄屏在 applyColumnPrefs **之前**过滤列集，因此窄屏下
+  // 即使用户勾回过「环境」也不画（窄屏是布局判决，不是用户偏好）。本页没进
+  // product.contract 的 NARROW_PAIRS，故不需要静态对账清单。
+  // 旧 D813 的 ≤1439 收「开始时间」这条已随 D822 撤掉：开始时间本身改为默认收起，
+  // 不再需要一档仅它生效的窄屏判决（1280 的 cw 在同一列集下已经够用）。
+  const shownCols = narrowLayout ? allCols.filter((c) => c.key !== "env") : allCols;
   const cols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> =
     applyColumnPrefs(shownCols, colPref);
 
@@ -720,7 +741,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
           // reserved（如 webhook，写入方是 §12.4 一期 run-hook，待业主裁 D82）不进筛选：
           // 点了必是空表 = 假门（§13 纪律 1）。裁的是承诺面不是数据契约，见 runVocab.ts。
           options={Object.entries(SELECTABLE_TRIGGERS).map(([k, v]) => ({ value: k, label: v.icon + " " + v.label }))} />
-        <Select data-testid="reports-filter-status" style={{ width: 128 }} allowClear placeholder="结果"
+        <Select data-testid="reports-filter-status" style={{ width: 128 }} allowClear placeholder="状态"
           value={f.status} onChange={(v) => patch({ status: v })}
           options={Object.entries(STATUSES).map(([k, v]) => ({ value: k, label: v.label }))} />
         <Select data-testid="reports-filter-env" style={{ width: 132 }} allowClear placeholder="环境"
@@ -728,7 +749,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
           options={envs.map((e) => ({ value: e.id, label: e.name }))} />
         <Tooltip title="按项目成员筛（名单是项目全员，不限于当前已加载的结果）；全员名单在系统设置里看">
           <Select data-testid="reports-filter-creator" style={{ width: 132 }} allowClear showSearch
-            placeholder="执行人" value={f.createdBy} onChange={(v) => patch({ createdBy: v })}
+            placeholder="创建人" value={f.createdBy} onChange={(v) => patch({ createdBy: v })}
             options={creatorOpts} />
         </Tooltip>
         <Space size={6}>
@@ -762,11 +783,11 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
           // 表宽现算（交互规范 §7）：默认收了列之后写死的数会把多出的那一截灌进
           // 唯一没有宽的「名称」列，藏列等于白藏；200 是名称列的下限，选择列宽走全站唯一的
           // SELECT_COL_WIDTH——勾选列也是真占位的列，不算进去就等于给它 0 宽。
-          // 接线后的账（默认可见的定宽列）：触发 96 + 结果 104 + 通过率 92 + 环境 104
-          // + 执行人 104 + 开始时间 168 + 操作 150 = 818，+ 勾选 72 + 地板 200 = 1090。
-          // 收起的五根（报告类型 96 / 步骤 72 / 耗时 92 / 创建时间 168 / 结束时间 168）
-          // 不计入，勾回时由这个函数自己加回去；D813 起窄屏还会先收开始时间 168（≤1439）
-          // 与环境 104（≤1200），所以空表时 scroll.x 也跟着缩（实测见 shownCols 的账）。
+          // D822 的账（默认可见的定宽列，MS 列序）：创建人 104 + 触发方式 96 + 状态 104
+          // + 通过率 92 + 环境 104 + 操作 150 = 650，+ 勾选 72 + 地板 200 = 922。
+          // 收起的六根（报告类型 96 / 创建时间 168 / 结束时间 168 / 步骤 72 / 耗时 92 /
+          // 开始时间 168）不计入，勾回时由这个函数自己加回去；D822 起窄屏只在 ≤1200 收
+          // 环境 104，故空表时 scroll.x 在上述两档间切换（实测见 shownCols 的账）。
           pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 200) }}
           onRow={(r) => ({
             "data-testid": "reports-row", "data-trigger": r.trigger,

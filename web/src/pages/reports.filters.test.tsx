@@ -575,6 +575,10 @@ describe("行链接与时间列", () => {
       row("r1", { started_at: "2026-11-16T10:00:00" }), // naive → 按 UTC 解释 → +8h
       row("r2", { started_at: null }),
     ], next_cursor: null } };
+    // D822：「开始时间」随列集对齐 MS 起改为默认收起（六根 defaultHidden 之一），本例量的是
+    // 这一格的时间换算与 null 哨兵，所以先把列偏好设成「全显」把它勾回来（无偏好时按
+    // defaultHidden 收）。空 hidden 是「用户勾开了全列」的既有形状，同 uiReports D830 先例。
+    localStorage.setItem("tp.listCols.report", JSON.stringify({ hidden: [] }));
     await renderAndSettle();
     // 哨兵从 shared/numfmt 现取：手抄一份字面量＝第二套口径，口径改了它照样绿
     //（本文件 emptyDist 的头注把这条理由写死过，同一把尺子）。
