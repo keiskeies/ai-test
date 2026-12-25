@@ -27,7 +27,7 @@ import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
 import { statusMeta } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
-import { workbenchListApi, type WorkbenchCreatedPage } from "../api/workbench";
+import { WORKBENCH_CREATION_LABEL, workbenchListApi, type WorkbenchCreatedPage } from "../api/workbench";
 import type { CreatedBucket } from "../shared/homeDrilldown";
 
 // Tab 联合 = shared/homeDrilldown.ts 的 CreatedBucket。两处必须一致（改一处改两处），
@@ -172,7 +172,7 @@ export default function WorkbenchCreationPage() {
               <div data-testid="creation-creator-summary" className="tp-statstrip"
                 style={{ padding: "8px 16px 0" }}>
                 {data.creator_summary.map((t) => (
-                  <StatBlock key={t.key} label={t.label} size="sm"
+                  <StatBlock key={t.key} label={WORKBENCH_CREATION_LABEL[t.key] ?? t.label} size="sm"
                     testId={"creation-summary-" + t.key} value={t.mine}
                     hint={`我创建 · 项目共 ${t.total} · 本周 +${t.mine_week}`
                       + (t.unrecorded > 0 ? ` · 未记创建人 ${t.unrecorded}` : "")} />

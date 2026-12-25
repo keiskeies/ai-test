@@ -126,3 +126,31 @@ describe("D612 我创建的四桶", () => {
     expect(String(desc)).not.toContain("只有这两类真的记创建人");
   });
 });
+
+// D844：本页 creator_summary 的标签此前直接画后端 0137 的老叫法（缺陷/场景/压测用例），
+// 与同一页页签、工作台分布卡的 MS 八桶名对不上。只换展示名，key 与 mine 读数不变。
+describe("D844 创建分布词表对齐 MS 八桶", () => {
+  it("creator_summary 七类用 MS 词表；未记创建人的类别仍如实标注", async () => {
+    const withSummary = { ...okData(), creator_summary: [
+      { key: "functional_case", label: "功能用例", total: 3, mine: 3, mine_week: 1, unrecorded: 0 },
+      { key: "defect", label: "缺陷", total: 2, mine: 1, mine_week: 0, unrecorded: 0 },
+      { key: "scenario", label: "场景", total: 1, mine: 1, mine_week: 1, unrecorded: 0 },
+      { key: "perf_case", label: "压测用例", total: 1, mine: 1, mine_week: 0, unrecorded: 0 },
+      { key: "api_definition", label: "接口定义", total: 9, mine: 0, mine_week: 0, unrecorded: 9 },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200,
+      json: async () => JSON.parse(JSON.stringify(withSummary)) }) as unknown as Response));
+    renderAt("/workbench/creation");
+    const box = await screen.findByTestId("creation-creator-summary");
+    const labels = Array.from(box.querySelectorAll(".tp-stat-label")).map((n) => n.textContent);
+    expect(labels).toContain("缺陷管理");
+    expect(labels).toContain("接口自动化");
+    expect(labels).toContain("性能测试");
+    expect(labels).not.toContain("缺陷");
+    expect(labels).not.toContain("场景");
+    expect(labels).not.toContain("压测用例");
+    // 读数不被词表碰：缺陷 mine=1，接口定义 unrecorded=9 仍写出来
+    expect(screen.getByTestId("creation-summary-defect").textContent).toContain("1");
+    expect(screen.getByTestId("creation-summary-api_definition").textContent).toContain("未记创建人 9");
+  });
+});

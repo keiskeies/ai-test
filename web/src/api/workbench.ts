@@ -130,6 +130,16 @@ export type CreatedTypeCount = {
   mine_week: number; unrecorded: number;
 };
 
+// D844：后端 dashboard.cards[].label / creation.types[].label 是 0137 的老叫法（计划/缺陷/
+// 场景/压测用例）；待办/关注/创建页签早已按 MS 八桶词表叫（测试计划/缺陷管理/接口自动化/
+// 性能测试 等）。01「我创建的」页 creator_summary 之前直接画 t.label，与同页签、工作台
+// 分布卡三套名字并存。这张表只换展示名、不动 key 与读数；词表外的 key 回落后端原 label，
+// 后端新加的类别不会被吞。住 api 层是为了 creation 页与 workbench 分布卡共用同一份，不再各抄。
+export const WORKBENCH_CREATION_LABEL: Record<string, string> = {
+  functional_case: "功能用例", defect: "缺陷管理", scenario: "接口自动化",
+  perf_case: "性能测试", api_definition: "接口定义", api_case: "接口用例", ui_case: "UI 用例",
+};
+
 export type WorkbenchCreatedPage = {
   case_total: number; cases: CreatedCaseItem[];
   defect_total: number; defect_total_7d: number; defects: CreatedDefectItem[];

@@ -20,6 +20,7 @@ import {
 } from "../ui/icons";
 import { useNavigate } from "react-router-dom";
 import { get, post } from "../api/client";
+import { WORKBENCH_CREATION_LABEL } from "../api/workbench";
 import ImportWizard from "../api/ImportWizard";
 import ScrollArea from "../ui/ScrollArea";
 import DrawerShell from "../ui/DrawerShell";
@@ -190,10 +191,9 @@ const WB_DASH_LABEL: Record<string, string> = {
   case: "功能用例", plan: "测试计划", review: "用例评审", defect: "缺陷管理",
   api_def: "接口定义", api_case: "接口用例", scenario: "接口自动化", perf_case: "性能测试",
 };
-const WB_CREATION_LABEL: Record<string, string> = {
-  functional_case: "功能用例", defect: "缺陷管理", scenario: "接口自动化",
-  perf_case: "性能测试", api_definition: "接口定义", api_case: "接口用例", ui_case: "UI 用例",
-};
+// D844：分布卡与「我创建的」页 creator_summary 共用 api/workbench 的同一张 MS 桶名词表，
+// 两处各抄一份会漂（本文件原先自己留了一份 WB_CREATION_LABEL）。
+const WB_CREATION_LABEL = WORKBENCH_CREATION_LABEL;
 
 /** 通过率展示：null（无有效分母）→「-」，绝不画 0%。 */
 export function fmtRate(rate: number | null | undefined): string {
