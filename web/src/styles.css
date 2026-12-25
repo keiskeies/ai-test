@@ -1887,6 +1887,15 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
    否则 Tabs 面板只按内容高（Body 页签的巨大空白就是这么来的）。 */
 .tp-record-editor__fill { flex: 1 1 auto; min-height: 0; padding: 12px 16px 16px; }
 .tp-record-editor__fill > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* D863：编辑页右列请求参数下方新增「其他信息」章节（依赖关系，对齐 MS）。原先是单 pane 满高
+   + 内层 Tabs 自己滚，pane 的 overflow:hidden 会把新章节直接裁掉；这里让整列纵滚，并把请求
+   编辑器按 100% 高（减掉头部）固定——只放开纵滚、不压矮原先那张参数/脚本表。
+   50px 是 .tp-record-editor__pane-head 单行的实测高（padding 12×2 + 标题行高 24 + 底线 1，
+   1440 宽量得 50），不是拍的数：多出来的 1px 是行框取整；改头部内边距要一起改这里。 */
+.tp-record-editor__pane--api { overflow-y: auto; }
+.tp-record-editor__pane--api > .tp-record-editor__fill { flex: 1 0 auto; min-height: calc(100% - 50px); }
+.tp-record-editor__pane--api > .tp-record-editor__other { flex: 0 0 auto; padding: 12px 16px 16px; }
+.tp-record-editor__pane--api .tp-record-editor__pane-head--other { border-top: 1px solid var(--tp-split); }
 
 /* 左栏字段：标签 12/500（不再是与输入框同色的 secondary），必填点红，提示退一档 */
 .tp-field { display: flex; flex-direction: column; gap: 6px; }

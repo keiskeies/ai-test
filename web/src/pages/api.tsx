@@ -2640,7 +2640,7 @@ function ApiWorkbench() {
                 </Space>
               </div>
               {editTab === "api" && (
-              <section className="tp-record-editor__pane tp-record-editor__pane--fill"
+              <section className="tp-record-editor__pane tp-record-editor__pane--fill tp-record-editor__pane--api"
                 role="tabpanel" id="api-editor-panel-api" aria-labelledby="api-editor-tab-api">
                 <header className="tp-record-editor__pane-head">
                   <div className="tp-record-editor__pane-title">请求定义</div>
@@ -2668,6 +2668,23 @@ function ApiWorkbench() {
                   ) : (
                     <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}
                       onChange={setRawReq} testIdPrefix="def" />
+                  )}
+                </div>
+                {/* D863：MS 编辑页右列在「请求参数」下面还有「其他信息」章节；本地此前只有详情
+                    抽屉的「依赖关系」页签（D505 的注释说先放那里）。这里把同一个 ApiRelationsTab
+                    搬到编辑页里，省掉「看一眼依赖得先退出编辑」这一跳。不新增后端字段：MS 这一块
+                    还有「备注」子页签，本仓接口定义没有备注列，不做存不进库的空表单。 */}
+                <header className="tp-record-editor__pane-head tp-record-editor__pane-head--other">
+                  <div className="tp-record-editor__pane-title">其他信息</div>
+                </header>
+                <div className="tp-record-editor__other" data-testid="api-editor-other">
+                  {editingDef ? (
+                    <ApiRelationsTab def={editingDef} canEdit={canUpdate} />
+                  ) : (
+                    <EmptyState testId="api-editor-other-empty"
+                      title="保存接口后，就能在这里维护依赖关系"
+                      desc="依赖关系挂在已保存的接口上：先保存当前接口，再回来添加前置接口。"
+                      primary={<Button size="small" type="primary" onClick={() => void save()}>保存当前接口</Button>} />
                   )}
                 </div>
               </section>
