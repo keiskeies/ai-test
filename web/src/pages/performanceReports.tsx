@@ -42,18 +42,22 @@ import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { STATUS, CompareReportsBody } from "./performance/CompareReports";
 
 /**
- * D426 首屏可见列拆分（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
+ * 首屏可见列（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
  *
- * 默认可见 6 列 = 名称 / 状态 / TPS / 错误率 / P95 / 创建时间，加勾选列与操作列正好 8。
- * 依据是这一页的主用途——**triage 与两份报告对比**：
- * - 名称 + 状态：先定位"哪条用例、过没过"，任何列表的入口两列；
- * - TPS / 错误率 / P95：压测 triage 三件套——吞吐够不够、错没错、尾延迟胖不胖，
- *   三个数字就能判断要不要打开详情；
- * - 创建时间：同一条用例会反复压，"哪一轮"是对比场景的第一排序维度。
- * 收起列（总请求/成功/失败/错误/响应(s)/并发数/执行时长/创建人/开始时间/结束时间/触发方式/版本）
- * 都是**同一信号的分解或
- * 派生**：成功+失败+错误 ≈ 总请求，错误率已浓缩失败/错误，响应(s) 被 P95 覆盖，
- * 并发数与执行时长是执行参数而非结果判据——细节在详情页与 CSV（导出列一根没动）都在。
+ * D911：列序与默认列**对齐 MeterSphere 性能报告列表**（2026-12-25 MS 线上 1440 实测，
+ * `web/.tmp/r3-perfstat-ms-report-list.png`）：勾选 / 名称 / 创建人 / 并发数 / 响应(s) /
+ * TPS / 开始时间 / 结束时间 / 执行时长 / 触发方式 / 状态 / 操作 —— 11 个数据列。
+ * 本站硬门更紧（含勾选 + 操作 ≤8 ⇒ 数据列 ≤6），所以按 MS 的相对列序取 6 个：
+ * **名称 / 并发数 / 响应(s) / TPS / 执行时长 / 状态**（+ 勾选 + 操作 = 8 根 th）。
+ * MS 有但被 ≤8 门收起的：创建人 / 开始时间 / 结束时间 / 触发方式（列设置可勾回）；
+ * 本站自有（MS 没有的）列：总请求 / 成功 / 失败 / 错误 / 错误率 / P95 / 版本 / 创建时间。
+ * 共 12 根 defaultHidden（不是删列）——D426 起在首屏的错误率 / P95 / 创建时间三根
+ * 本轮随 MS 列序进默认收起，但列设置与 CSV 导出（导出列一根没动）都还在。
+ *
+ * 为什么取这 6 根而不是 MS 的 11 根全上首屏：≤8 是 product.contract 的硬尺，不放宽。
+ * 与 D822 接口报告列表同先例：MS 列之间的相对顺序原样保留（名称为柔性首列），
+ * MS 没有的本站列接在「状态」之后、「操作」之前——全序即 PERF_REPORT_COL_CHOICES 的顺序。
+ * 窄屏（useNarrowColumns，≤1439）再让位响应(s) 与执行时长两列（账见 PERF_NAME_FLOOR）。
  *
  * 列设置入口走 ColumnSettingsPopover（从 ListToolbar 抽出的同一份实现），**不接整条
  * ListToolbar**：本页筛选是客户端关键词，后端 filter_registry 没登记 perf 的 view_type
@@ -95,42 +99,48 @@ function windowUtc(day: string, kind: "since" | "until"): string {
 // 的列偏好整体作废（存过的 hidden 再也命中不到任何列）；`performanceReports.d426.test.tsx:152`
 // 也逐字钉着这份 key 清单。列头文字才是这次统一的东西（见下面的 label）。
 const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
+  // 数组顺序 = 列设置面板的行序 = D911 起的全列相对序（按 MeterSphere 性能报告列表的
+  // 相对次序：名称 → 创建人 → 并发数 → 响应(s) → TPS → 开始时间 → 结束时间 → 执行时长 →
+  // 触发方式 → 状态；本站自有列接在「状态」之后、「操作」之前，操作列不进本清单）。
+  // 首屏默认显示的 6 根（名称 / 并发数 / 响应(s) / TPS / 执行时长 / 状态）不写 defaultHidden，
+  // 其余 12 根都写 defaultHidden: true。
   // 列头文字归模板（裁定 3：「列头以模板为唯一真相」），所以这一站的名称格从「用例」变成
   // 「名称」—— 模板没有「改列头」这一槽，四站里给某一站开后门就是 F-7 要消掉的那种分裂。
   // 面板 label 必须跟着一起改：表头写「名称」、列设置里写「用例」是同一列两张身份证
   // （`performanceReports.d426.test.tsx:101` 那根 th 全等比对钉的就是表头那一侧）。
   { key: "case_name", label: "名称" },
-  // D717：列名逐字对齐 MS 性能报告列表（AUDIT-DOM.md:142 的 12 列）。同一列两处身份证：
-  // 表头 title 与这里的 label 必须一起改，否则面板写「状态」、表头写「结果」。
-  { key: "status", label: "状态" },
   // D717：MS 12 列里的「创建人」。后端 PerfRunOut 有 created_by（id），名字经成员表 ownerLabel
-  // 解析（三态不混：加载中 … / 查不到 非项目成员 + 短 id）。默认收起（首屏 ≤8 列）。
+  // 解析（三态不混：加载中 … / 查不到 非项目成员 + 短 id）。D911 起按 MS 列序排但默认收起。
   { key: "created_by", label: "创建人", defaultHidden: true },
-  // 0138：版本列（执行时抄的用例版本快照，缺省收起，首屏 ≤8 列不破）。
-  { key: "version_name", label: "版本", defaultHidden: true },
-  { key: "total_requests", label: "总请求", defaultHidden: true },
-  { key: "success", label: "成功", defaultHidden: true },
-  { key: "failed", label: "失败", defaultHidden: true },
-  { key: "error", label: "错误", defaultHidden: true },
-  { key: "rps", label: "TPS" },
-  { key: "error_rate", label: "错误率" },
+  { key: "concurrency", label: "并发数" },
   // D717：MS 列名「响应(s)」——后端 avg_ms 是毫秒，渲染时 /1000 换秒（单位换算，不是重算）。
-  { key: "avg_ms", label: "响应(s)", defaultHidden: true },
-  { key: "p95_ms", label: "P95" },
-  { key: "concurrency", label: "并发数", defaultHidden: true },
-  // label 从「实际耗时」改成模板的「耗时」：同一个 `fmtDuration` 读数在四站同一个名字。
-  // **key 仍留 `actual_seconds` 不改成 `elapsed`** —— 见上面那段：改 key 会作废用户偏好。
-  { key: "actual_seconds", label: "执行时长", defaultHidden: true },
-  // 「执行时间」→「创建时间」（裁定 3）：这一格装的一直是 `created_at`（dataIndex 就写在那列上），
-  // 旧标题是给创建时间贴「执行」的标签。列头说的是假话比不说更糟。
-  { key: "created_at", label: "创建时间" },
+  { key: "avg_ms", label: "响应(s)" },
+  { key: "rps", label: "TPS" },
   // D604：起止时刻两列，默认收起（首屏 ≤8 列）。label 与表头 title 同名——同一列两张
   // 身份证是本仓踩过的坑（见上面 case_name 那段）。
   { key: "started_at", label: "开始时间", defaultHidden: true },
   { key: "ended_at", label: "结束时间", defaultHidden: true },
+  // label 从「实际耗时」改成模板的「耗时」：同一个 `fmtDuration` 读数在四站同一个名字。
+  // **key 仍留 `actual_seconds` 不改成 `elapsed`** —— 见上面那段：改 key 会作废用户偏好。
+  { key: "actual_seconds", label: "执行时长" },
   // D593 前置：触发方式。默认收起——首屏 ≤8 列的门不能破，而且这列多数行同值
   // （一个项目要么手点要么定时），摊在首屏是占宽度。要看的人在列偏好里勾一下就有。
   { key: "trigger_source", label: "触发方式", defaultHidden: true },
+  // D717：列名逐字对齐 MS 性能报告列表（AUDIT-DOM.md:142 的 12 列）。同一列两处身份证：
+  // 表头 title 与这里的 label 必须一起改，否则面板写「状态」、表头写「结果」。
+  { key: "status", label: "状态" },
+  // ↓ 以下为本站自有列（MS 性能报告列表没有），保持 D426 起的相对次序接在「状态」之后。
+  { key: "total_requests", label: "总请求", defaultHidden: true },
+  { key: "success", label: "成功", defaultHidden: true },
+  { key: "failed", label: "失败", defaultHidden: true },
+  { key: "error", label: "错误", defaultHidden: true },
+  { key: "error_rate", label: "错误率", defaultHidden: true },
+  { key: "p95_ms", label: "P95", defaultHidden: true },
+  // 0138：版本列（执行时抄的用例版本快照，缺省收起，首屏 ≤8 列不破）。
+  { key: "version_name", label: "版本", defaultHidden: true },
+  // 「执行时间」→「创建时间」（裁定 3）：这一格装的一直是 `created_at`（dataIndex 就写在那列上），
+  // 旧标题是给创建时间贴「执行」的标签。列头说的是假话比不说更糟。
+  { key: "created_at", label: "创建时间", defaultHidden: true },
 ];
 const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
 
@@ -150,8 +160,6 @@ const PERF_EXPORT_INDEX: Partial<Record<string, string>> = {
   time: "created_at",
 };
 
-/** 模板那四列里本页默认收起的 —— 与 PERF_REPORT_COL_CHOICES 里 `actual_seconds` 的
- *  defaultHidden 必须是同一个判断，两处各写一套就是「面板说隐藏、表格里还在」。 */
 /** D604：可排序的列 key。与后端 services.PERF_RUN_SORTS 一一对应——**前端只列后端认的轴**，
  *  多一根就会画出「点了报 422」的箭头。后端白名单里有 error / p95_ms / concurrency 等轴，
  *  这里只挂本页实际画出来的列：列不在表上，排序入口就无处安放（不为了凑数加隐藏轴）。 */
@@ -198,15 +206,18 @@ const PERF_DEFAULT_HIDDEN = new Set<string>(
 const PERF_SELECT_WIDTH = SELECT_COL_WIDTH;
 /** 柔性列（用例名）地板 220：沿用 api.tsx 对同类"名称/链接"单元格已实测过的
  *  API_NAME_FLOOR = 220（正文 13px 下常见用例名 + 16 内边距，两处同型内容同一把尺）。
- *  scroll.x = 定宽合计 + 勾选列 + 220。**F-7 接线后重算的账**（结果列 90→104、时间列
- *  160→168 是模板那两列的既有宽，见 `reportColumns.tsx` 里 status/time 两条注释的出处）：
- *  D717 重算（列名对齐 MS：状态 104、TPS 90、错误率 90、P95 90、创建时间 168；
- *  操作列在 cols 里覆写为 130，不再是模板默认 96）：
- *  默认可见定宽列 104+90+90+90+168+130 = 672，672 + 72 + 220 = 964
- *  ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）⇒ 横向溢出 0；
- *  窄屏（<1440）再收错误率与创建时间两列，定宽合计 104+90+90+130 = 414，
- *  414 + 72 + 220 = 706，同样不溢出。用例列吃掉 1182−744=438（1285 视口 283），
- *  均高于地板，不会被挤出竖排。新增的「创建人」宽 110 且 defaultHidden，不进默认账。 */
+ *  scroll.x = 定宽合计 + 勾选列 + 220。
+ *  **D911 重算的账**（列集与列序对齐 MS 性能报告列表，见 PERF_REPORT_COL_CHOICES 顶部）：
+ *  默认可见定宽列 = 并发数 90 + 响应(s) 100 + TPS 90 + 执行时长 92（模板 elapsed）+ 状态 104
+ *  （模板 status）+ 操作 130（cols 里覆写，不再是模板默认 96）= 606；
+ *  606 + 72（SELECT_COL_WIDTH）+ 220 = 898。真浏览器六档实测 .ant-table-content clientWidth：
+ *  1440 折叠 1352 / 1440 展开 1246 / 1280 折叠 1192 / 1280 展开 1086 / 1024 折叠 936 /
+ *  1024 展开 830 —— 宽档四档 898 ≤ 1086 最小的一档 ⇒ 横向溢出 0。
+ *  窄屏（<1440）再让位响应(s) 100 与执行时长 92 两根：606−192 = 414，
+ *  414 + 72 + 220 = 706 ≤ 830（1024 展开，六档最小）⇒ 同样不溢出。
+ *  被 defaultHidden 的 12 根（created_by 110 / started_at 168 / ended_at 168 / trigger_source 100 /
+ *  total_requests 90 / success 80 / failed 80 / error 80 / error_rate 90 / p95_ms 90 /
+ *  version_name 100 / created_at 168）不进默认账。 */
 const PERF_NAME_FLOOR = 220;
 
 function csvCell(v: unknown): string {
@@ -577,56 +588,63 @@ function ReportsWorkbench() {
     return {
       ...(to ? { ...c, key: to } : c),
       ...(dataIndex ? { dataIndex } : {}),
-      // 默认收起仍由本站口径决定（模板返回全列、不藏列）。模板这四列里只有「耗时」在
-      // PERF_REPORT_COL_CHOICES 里是 defaultHidden —— 那一处和这里必须同一个判断，
-      // 分开写就是「面板说隐藏、表格里还在」。
+      // 默认收起仍由本站口径决定（模板返回全列、不藏列）。D911 起模板四列里只有
+      // 「创建时间」(created_at) 在 PERF_REPORT_COL_CHOICES 里是 defaultHidden —— 那一处
+      // 和这里必须同一个判断，分开写就是「面板说隐藏、表格里还在」。
       ...(PERF_DEFAULT_HIDDEN.has(to ?? key) ? { defaultHidden: true } : {}),
     } as ColumnsType<PerfRun>[number] & { defaultHidden?: boolean };
   });
 
+  // D911：数组顺序 = PERF_REPORT_COL_CHOICES 的顺序（MS 相对列序在前，本站自有列接状态之后）。
+  // 18 根数据列：首屏默认 6 根，其余 12 根 defaultHidden（列设置里可勾回、CSV 导出不受影响）。
   const cols: Array<ColumnsType<PerfRun>[number] & { defaultHidden?: boolean }> = [
     // 用例列不定宽：整表唯一的柔性列，吃掉容器剩余宽度（scroll.x 的地板见 PERF_NAME_FLOOR）。
     // 写死 200 会让富余宽度无处可去、尾部留白条——同 runs/AuditTab 的"一根柔性列"口径。
-    // ↓ 前四根来自模板（用例 / 结果 / 耗时 / 创建时间），中间的 11 根本页专属，位置一根没动。
     ...templateCols.slice(0, 1),
-    // D717：MS 12 列里的「创建人」（读 created_by，名字经 ownerLabel 三态解析）。
+    // D717：MS 列里的「创建人」（读 created_by，名字经 ownerLabel 三态解析）。
     { title: "创建人", dataIndex: "created_by", key: "created_by", width: 110, defaultHidden: true,
       render: (_: unknown, r: PerfRun) => ownerLabel(r.created_by, members) },
-    // D717：模板的 status 列标题原「结果」→ MS 的「状态」；只覆写 title，宽与 render 照旧。
-    { ...templateCols[1], title: "状态" },
-    { title: "总请求", dataIndex: "total_requests", key: "total_requests", width: 90, defaultHidden: true },
-    { title: "成功", dataIndex: "success", key: "success", width: 80, defaultHidden: true },
-    { title: "失败", dataIndex: "failed", key: "failed", width: 80, defaultHidden: true },
-    { title: "错误", dataIndex: "error", key: "error", width: 80, defaultHidden: true },
-    { title: "TPS", dataIndex: "rps", key: "rps", width: 90, render: (v: number) => v.toFixed(1) },
-    // 窄屏（<1440）在默认收起之外再让位两列：错误率（对失败/错误的派生浓缩，
-    // 详情必查）与创建时间（最宽的一根，168，让位收益最大）→ 首屏 6 列。
-    ...(narrowCols ? [] : [{ title: "错误率", dataIndex: "error_rate", key: "error_rate", width: 90,
-      render: (v: number) => (v * 100).toFixed(2) + "%" }]),
+    // D911：并发数 / 响应(s) 按 MS 列序提回首屏。并发数 90：70 时带排序箭头的「并发数」
+    // 表头在真浏览器里折成两行（1440 实测），抬到 90 与 TPS 同宽后一行放下（宽账同步见下）。
+    { title: "并发数", dataIndex: "concurrency", key: "concurrency", width: 90 },
+    // 窄屏（<1440）在默认列之外再让位两列：响应(s)（100）与执行时长（92）→ 首屏 4 根数据列。
+    // 让位的是列不是勾选：列设置里这两根仍勾着（d426 窄档例逐字钉它们在窄档缺席）。
     // D717：MS 列名「响应(s)」——后端 avg_ms 是毫秒，除 1000 换成秒（单位换算，不是重算）；
     // 3 位小数与 MS avgResponseTime 的秒读数量级一致（毫秒 → 秒保留到 0.001 s）。
-    { title: "响应(s)", dataIndex: "avg_ms", key: "avg_ms", width: 100, defaultHidden: true,
-      render: (v: number | null | undefined) => (v == null ? NO_DATA : (v / 1000).toFixed(3)) },
-    { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, render: (v: number) => v.toFixed(1) + " ms" },
-    { title: "并发数", dataIndex: "concurrency", key: "concurrency", width: 70, defaultHidden: true },
-    { ...templateCols[2], title: "执行时长" },
+    ...(narrowCols ? [] : [{ title: "响应(s)", dataIndex: "avg_ms", key: "avg_ms", width: 100,
+      render: (v: number | null | undefined) => (v == null ? NO_DATA : (v / 1000).toFixed(3)) }]),
+    { title: "TPS", dataIndex: "rps", key: "rps", width: 90, render: (v: number) => v.toFixed(1) },
     // D604：开始时刻 / 结束时刻。默认收起（首屏 ≤8 列的门不能破，见 PERF_REPORT_COL_CHOICES）。
     // null 画哨兵不画 created_at：加列前跑的 run 两格都是 null，「推不出来」必须看得出来。
     { title: "开始时间", dataIndex: "started_at", key: "started_at", width: 168, defaultHidden: true,
       render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
     { title: "结束时间", dataIndex: "ended_at", key: "ended_at", width: 168, defaultHidden: true,
       render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
+    // D911：执行时长（模板 elapsed → 本站 key actual_seconds，宽 92）按 MS 列序提回首屏；
+    // 窄档（<1440）让位这一根。
+    ...(narrowCols ? [] : [{ ...templateCols[2], title: "执行时长" }]),
     // D593 前置：触发方式。**null 画哨兵不猜**——0122 加列前跑的存量行没记过来源，
     // 折成「手动执行」就是把「不知道」说成「有人点了执行」。查表拿不到就原样输出原码
     // （全站词表纪律：查不到不编中文），未知档走 NO_DATA。
+    { title: "触发方式", dataIndex: "trigger_source", key: "trigger_source", width: 100, defaultHidden: true,
+      render: (v: string | null | undefined) => (v ? TRIGGER_LABELS[v] ?? v : NO_DATA) },
+    // D717：模板的 status 列标题原「结果」→ MS 的「状态」；只覆写 title，宽与 render 照旧。
+    { ...templateCols[1], title: "状态" },
+    // ↓ 以下为本站自有列（MS 性能报告列表没有），保持 D426 起的相对次序接在「状态」之后。
+    { title: "总请求", dataIndex: "total_requests", key: "total_requests", width: 90, defaultHidden: true },
+    { title: "成功", dataIndex: "success", key: "success", width: 80, defaultHidden: true },
+    { title: "失败", dataIndex: "failed", key: "failed", width: 80, defaultHidden: true },
+    { title: "错误", dataIndex: "error", key: "error", width: 80, defaultHidden: true },
+    { title: "错误率", dataIndex: "error_rate", key: "error_rate", width: 90, defaultHidden: true,
+      render: (v: number) => (v * 100).toFixed(2) + "%" },
+    { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, defaultHidden: true,
+      render: (v: number) => v.toFixed(1) + " ms" },
     // 0138：版本列（执行时的用例版本名快照）。null 画哨兵，不拿当前版本顶替存量行。
     { title: "版本", dataIndex: "version_name", key: "version_name", width: 100, defaultHidden: true,
       render: (v: string | null | undefined) => v || NO_DATA },
-    { title: "触发方式", dataIndex: "trigger_source", key: "trigger_source", width: 100, defaultHidden: true,
-      render: (v: string | null | undefined) => (v ? TRIGGER_LABELS[v] ?? v : NO_DATA) },
-    // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
-    // 条件保持原样（`performanceReports.d426.test.tsx` 的窄档例逐字钉这两根在窄档缺席）。
-    ...(narrowCols ? [] : [templateCols[3]]),
+    // 模板的创建时间列（原「执行时间」，裁定 3 改名）。D911 起默认收起（defaultHidden 由上面
+    // PERF_DEFAULT_HIDDEN 的判断在 .map 里自动挂上），不再是窄档条件列。
+    templateCols[3],
     // 操作列：模板给 96/空标题，本站按 MS 性能报告列表（operator-width="130px"）覆盖为
     // 「操作」130px 固定右（详情/对比/删除三枚圆形）。
     { ...templateCols[4], title: "操作", width: 130, fixed: "right" as const },

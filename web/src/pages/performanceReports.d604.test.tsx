@@ -125,9 +125,9 @@ describe("D604 报告列表：排序轴与起止时刻", () => {
     await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("rps"));
     // 首屏 size=200 且两行没分页，所以游标本就是空；这里钉的是「参数里不带 cursor 值」。
     expect(lastRunUrl().searchParams.get("cursor")).toBeNull();
-    // 换轴换一根**首屏就在**的列：平均耗时默认收起（表头点不到），P95 是首屏列。
-    await clickSorter("P95");
-    await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("p95_ms"));
+    // 换轴换一根**首屏就在**的列：D911 对齐 MS 后响应(s) avg_ms 首屏可见；P95 已默认收起。
+    await clickSorter("响应(s)");
+    await waitFor(() => expect(lastRunUrl().searchParams.get("sort_field")).toBe("avg_ms"));
     expect(lastRunUrl().searchParams.get("cursor")).toBeNull();
   });
 

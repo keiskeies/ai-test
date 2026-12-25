@@ -3,7 +3,7 @@
 // ① 默认可见列**全等**比对（6 数据列 + 勾选列 + 操作列 = 8 根 th，藏哪列多藏哪列都红）；
 // ② 列设置（ColumnSettingsPopover，testid 与 ListToolbar 同源）勾回一根默认收起的列：
 //    表头出现 + 表宽差值恰是该列声明宽（scroll.x 现算的回归面，同 runs.d425 藏列腿）；
-// ③ 窄档（max-width:1439 命中）只裁决让位错误率与创建时间两列，宽档是阳性对照；
+// ③ 窄档（max-width:1439 命中）只裁决让位响应(s) 与执行时长两列，宽档是阳性对照；
 // ④ CSV 导出口径不随可见列漂：列全收起时导出仍含全部 15 个表头（P99/并发/实际秒在列）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -94,11 +94,12 @@ function tableWidth(): number {
 }
 
 describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV 口径", () => {
-  it("默认可见列全等：勾选 + 名称/状态/TPS/错误率/P95/创建时间 + 操作 = 8 根 th", async () => {
+  it("默认可见列全等：勾选 + 名称/并发数/响应(s)/TPS/执行时长/状态 + 操作 = 8 根 th", async () => {
     await renderPage();
     // 全等比对（不是逐个 not.toContain）：「错误」是「错误率」的子串，逐字包含尺
     // 在错误率在场时根本测不出「错误」列有没有漏藏；只比非空表头，一次定死列集。
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "错误率", "P95", "创建时间", "操作"]);
+    // D911：按 MeterSphere 性能报告列表的相对列序取 6 个数据列（MS 11 列 → 本站 ≤8 门）。
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "并发数", "响应(s)", "TPS", "执行时长", "状态", "操作"]);
     // 勾选列 + 操作列：合计 8，硬尺上限。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     // 收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
@@ -127,23 +128,26 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     // 收回去表宽要还原：只改一边 = 「面板能勾、表宽不动」的假把手。
     await toggleColumn("total_requests");
     await waitFor(() => expect(tableWidth()).toBe(before));
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "错误率", "P95", "创建时间", "操作"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "并发数", "响应(s)", "TPS", "执行时长", "状态", "操作"]);
   });
 
-  it("窄档（1439 命中）只让位错误率与创建时间两根；宽档同腿阳性对照", async () => {
+  it("窄档（1439 命中）只让位响应(s) 与执行时长两根；宽档同腿阳性对照", async () => {
     await renderPage();
-    expect(thTexts()).toContain("错误率"); // 宽档两列在场，否则窄档的缺席断言是恒真
-    expect(thTexts()).toContain("创建时间");
+    expect(thTexts()).toContain("响应(s)"); // 宽档两列在场，否则窄档的缺席断言是恒真
+    expect(thTexts()).toContain("执行时长");
     cleanup();
     narrowMatches = true;
     await renderPage();
-    expect(thTexts().filter(Boolean)).toEqual(["名称", "状态", "TPS", "P95", "操作"]);
+    expect(thTexts().filter(Boolean)).toEqual(["名称", "并发数", "TPS", "状态", "操作"]);
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(6);
     // 让位的是列、不是勾：窄档 + 面板里这两根仍在清单且勾着（藏列由裁决做，不偷用户偏好）。
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    for (const k of ["error_rate", "created_at"]) {
+    for (const k of ["avg_ms", "actual_seconds"]) {
       expect(within(panel).getByTestId("lt-colrow-" + k)).toBeTruthy();
+      // D911：这两根在宽档是**默认显示**的（无 defaultHidden），窄档只让位列、
+      // 不改用户偏好——面板的勾选框应保持勾着。
+      expect((within(panel).getByTestId("lt-colrow-" + k).querySelector("input[type=checkbox]") as HTMLInputElement).checked).toBe(true);
     }
   });
 
