@@ -20,6 +20,7 @@ import { GridComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { tokensFor } from "../../theme";
 import { useTheme } from "../../ui/themeMode";
+import { observeChartResize } from "../../ui/chartResize";
 import type { PerfReportPoint } from "../../api/perfReport";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
@@ -92,9 +93,8 @@ function OneChart({ title, unit, points, metric, refLine, refNote, color, testId
       },
       series,
     });
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
-    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+    const stop = observeChartResize(node, chart);
+    return () => { stop(); chart.dispose(); };
   }, [points, metric, refLine, refNote, color, tp, title, unit]);
 
   return (

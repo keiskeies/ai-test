@@ -8,6 +8,7 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { tokensFor } from "../theme";
+import { observeChartResize } from "../ui/chartResize";
 import { useTheme } from "../ui/themeMode";
 import type { CaseTrendPoint } from "../api/analysis";
 
@@ -53,9 +54,8 @@ export default function AnalysisTrendChart({ points }: { points: CaseTrendPoint[
         },
       ],
     });
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
-    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+    const stop = observeChartResize(el, chart);
+    return () => { stop(); chart.dispose(); };
   }, [points, tp]);
 
   return <div ref={ref} data-testid="an-trend-chart" style={{ height: 260, width: "100%" }} />;

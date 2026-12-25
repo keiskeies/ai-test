@@ -21,6 +21,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { Button } from "antd";
 import { tokensFor } from "../../theme";
 import { useTheme } from "../../ui/themeMode";
+import { observeChartResize } from "../../ui/chartResize";
 import type { PerfSample } from "../../api/performance";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
@@ -91,9 +92,8 @@ function OneChart({ title, unit, a, b, metric, palette, testId, height }: {
           lineStyle: { color: palette[1], width: 2 }, itemStyle: { color: palette[1] } },
       ],
     });
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
-    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+    const stop = observeChartResize(el, chart);
+    return () => { stop(); chart.dispose(); };
   }, [a, b, metric, palette, tp]);
 
   return (

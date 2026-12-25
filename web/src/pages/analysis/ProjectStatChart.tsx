@@ -8,6 +8,7 @@ import { BarChart, LineChart, PieChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { tp, tpv } from "../../theme";
+import { observeChartResize } from "../../ui/chartResize";
 
 echarts.use([BarChart, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
@@ -32,10 +33,9 @@ export default function ProjectStatChart({
     const chart = echarts.init(el);
     chartRef.current = chart;
     readyRef.current?.(chart);
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
+    const stop = observeChartResize(el, chart);
     return () => {
-      window.removeEventListener("resize", onResize);
+      stop();
       chart.dispose();
       chartRef.current = null;
       readyRef.current?.(null);

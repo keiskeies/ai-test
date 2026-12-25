@@ -17,6 +17,7 @@ import { BarChart, LineChart, PieChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import EmptyState from "../../ui/EmptyState";
+import { observeChartResize } from "../../ui/chartResize";
 import { tokensFor } from "../../theme";
 import { useTheme } from "../../ui/themeMode";
 import type { CatalogMeasure, ReportChartType, ReportDataOut } from "../../api/analysis";
@@ -73,9 +74,8 @@ function ChartCanvas({ data, variant }: { data: ReportDataOut; variant: "line" |
         data: data.rows.map((r) => chartValue(m, r.values[m.key] ?? null)),
       })),
     });
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
-    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+    const stop = observeChartResize(el, chart);
+    return () => { stop(); chart.dispose(); };
   }, [data, t]);
 
   return <div ref={ref} data-testid="rb-chart" style={{ height: 260, width: "100%" }} />;
@@ -104,9 +104,8 @@ function PieCanvas({ data, measure }: { data: ReportDataOut; measure: CatalogMea
         label: { color: t.text[2] },
       }],
     });
-    const onResize = () => chart.resize();
-    window.addEventListener("resize", onResize);
-    return () => { window.removeEventListener("resize", onResize); chart.dispose(); };
+    const stop = observeChartResize(el, chart);
+    return () => { stop(); chart.dispose(); };
   }, [data, measure, t]);
   return <div ref={ref} data-testid="rb-pie" style={{ height: 260, width: "100%" }} />;
 }
