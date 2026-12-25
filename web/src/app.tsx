@@ -333,7 +333,7 @@ export const shellRoutes: RouteObject[] = [
       { path: "resource-pools", element: <SettingsShell><ResourcePoolsPage /></SettingsShell> },
       { path: "plugins", element: <SettingsShell><PluginsPage /></SettingsShell> },
       { path: "system/users", element: <SettingsShell><PlatformUsersPage /></SettingsShell> },
-      { path: "system/audit-logs", element: <AuditLogsPage /> },
+      { path: "system/audit-logs", element: <SettingsShell><AuditLogsPage /></SettingsShell> },
       // 0130：系统级 / 工作空间级操作日志独立页（项目级入口在「项目设置 → 操作日志」Tab）。
       { path: "system/operating-logs", element: <SettingsShell><SystemOperatingLogsPage /></SettingsShell> },
       { path: "workspace/operating-logs", element: <SettingsShell><WorkspaceOperatingLogsPage /></SettingsShell> },
@@ -341,7 +341,7 @@ export const shellRoutes: RouteObject[] = [
       { path: "license", element: <SettingsShell><LicensePage /></SettingsShell> },
       { path: "project-quota", element: <SettingsShell><ProjectQuotaPage /></SettingsShell> },
       // G24（W2 dev-auth）：认证源配置（平台级，仅系统管理员，读门 system:auth:read）。
-      { path: "system/auth-sources", element: <AuthSourcesPage /> },
+      { path: "system/auth-sources", element: <SettingsShell><AuthSourcesPage /></SettingsShell> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
       { path: "system/dashboard", element: <SettingsShell><SystemDashboardPage /></SettingsShell> },
       // 2026-12-10：平台治理是**页内 tab**（切 tab 不动路由），所以这里只有一条路由；
