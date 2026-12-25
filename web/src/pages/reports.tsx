@@ -303,8 +303,11 @@ interface Filters {
 /** prop: 模块内报告入口（API 报告 / ADB 报告 / UI 报告薄壳页）锁定了 subject_type，
  *  不用 URL query 再筛一次。不传 prop 时回落到 /reports?subject_type=xxx 深链（作为备用）。
  *  prop 优先：同一个 /reports pane 里 query 变了不会覆盖 prop 锁定的类型。 */
-export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, toolbarLead }: {
+export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, toolbarLead, hideFailureWall }: {
   presetSubject?: string;
+  /** D821：模块内报告入口（接口报告）不画失败类型分布墙——MS 线上没有这块，
+   *  报告中心的 /reports 仍保留。默认 false，不影响中心、adbReports 等调用方。 */
+  hideFailureWall?: boolean;
   /** D756：模块内报告入口默认「不限时间」——MeterSphere 的报告列表不按时间预筛。
    *  报告中心本体不传，保持近 7 天默认（reports.filters.test.tsx 钉着）。 */
   defaultDays?: number;
@@ -681,8 +684,9 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="reports-body">
-      {/* D422 §8.2：失败类型分布墙（口径读上方 Filters 的已应用值；无 api:run:read 整块不渲染）。 */}
-      <FailureWall pid={pid} perms={perms} f={f} />
+      {/* D422 §8.2：失败类型分布墙（口径读上方 Filters 的已应用值；无 api:run:read 整块不渲染）。
+          D821：模块内接口报告入口不画这块（MS 线上无墙），用 hideFailureWall 关掉，连请求也不发。 */}
+      {!hideFailureWall && <FailureWall pid={pid} perms={perms} f={f} />}
       <ListPanel toolbar={(<>
       {/* D215：D47-a 三件套 + 七个快捷筛选**同一条线**（2026-11-26 统一）：
           筛选在左、动作（刷新）在右。高级搜索是「任意组合」，快捷筛选是「常用一刀」。 */}

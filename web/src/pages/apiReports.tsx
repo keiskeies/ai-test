@@ -42,7 +42,7 @@ function GatedApiReports() {
        用站内既有 .tp-view-seg 连体分段（同接口三视图 / 功能用例的 ViewSeg）：选中格底是
        --tp-primary-600 紫、白字，外框同色，32px 高 —— 与 MS 线上 Element 按钮组同外观。
        自带 margin-bottom 是给直挂右列时留的，进了工具栏要把这一项外距收掉（inline）。 */
-    <ReportsWorkbench presetSubject={subject} defaultDays={0} toolbarLead={(
+    <ReportsWorkbench presetSubject={subject} defaultDays={0} hideFailureWall toolbarLead={(
       <div role="tablist" aria-label="报告对象类型" data-testid="api-reports-subject-toggle"
         className="tp-view-seg" style={{ marginBottom: 0 }}>
         {([["scenario", "场景"], ["api_case", "用例"]] as const).map(([value, label]) => (
