@@ -1006,3 +1006,47 @@ describe("D902 右侧 7 类指令面板（对齐 MS 场景编辑页指令库）"
     expect(screen.getAllByTestId("cmd-row").length).toBe(1);
   });
 });
+
+describe("D901 步骤展开区的高级设置四页签 + 追加页面（缺失能力如实在位说明）", () => {
+  it("点开 open 步骤行：高级设置四页签（前置操作/后置操作/错误处理/其他设置）与禁用的「追加页面」都在", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("cmd-row").length).toBe(1));
+    expect(screen.queryByTestId("ui-case-adv")).toBeNull();
+    fireEvent.click(screen.getAllByTestId("cmd-row")[0]);
+    const adv = await screen.findByTestId("ui-case-adv");
+    expect(adv.textContent).toContain("高级设置");
+    const tabs = screen.getByTestId("ui-case-adv-tabs");
+    const labels = Array.from(tabs.querySelectorAll(".ant-tabs-tab-btn")).map((n) => n.textContent);
+    expect(labels).toEqual(["前置操作", "后置操作", "错误处理", "其他设置"]);
+    const chk = screen.getByTestId("ui-case-adv-append-page") as HTMLInputElement;
+    expect(chk.disabled).toBe(true);
+    expect(adv.querySelector("[data-testid=ui-case-adv-pre]")!.textContent).toContain("尚未接入");
+  });
+
+  it("切到「错误处理」页签：说明指向已有的「失败继续」开关（optional），不造第二套策略控件", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("cmd-row").length).toBe(1));
+    fireEvent.click(screen.getAllByTestId("cmd-row")[0]);
+    await screen.findByTestId("ui-case-adv");
+    const errTab = Array.from(document.querySelectorAll(".ant-tabs-tab-btn"))
+      .find((n) => n.textContent === "错误处理") as HTMLElement;
+    fireEvent.click(errTab);
+    await waitFor(() => expect(screen.getByTestId("ui-case-adv-err").textContent)
+      .toContain("失败继续"));
+    expect(screen.getByTestId("ui-case-adv-err").textContent).toContain("optional");
+  });
+
+  it("「追加页面」只挂在 open 行；click 行的展开区有高级设置但没有它", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("cmd-panel-cmd-click")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("cmd-panel-cmd-click"));
+    await waitFor(() => expect(screen.getAllByTestId("cmd-row").length).toBe(2));
+    fireEvent.click(screen.getAllByTestId("cmd-row")[1]);
+    await screen.findByTestId("ui-case-adv");
+    expect(screen.queryByTestId("ui-case-adv-append-page")).toBeNull();
+    expect(screen.getByTestId("ui-case-adv-tabs")).not.toBeNull();
+  });
+});

@@ -26,6 +26,7 @@ import CommandParams from "../ui/CommandParams";
 import UiDebugPanel from "../ui/UiDebugPanel";
 import StepListEditor, { type StepDescriptor, type StepIssue } from "../shared/StepListEditor";
 import CommandPalette from "../ui/CommandPalette";
+import StepAdvanced from "../ui/StepAdvanced";
 import {
   COMMAND_CATEGORIES, COMMAND_HINTS, LABELS, INSERTABLE_UI, newCommand, nextId, summary,
   validateCommands, type UiCommand,
@@ -189,9 +190,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     validate: validateCommands,
     toggleable: true,
     renderParams: (s, { testIdPrefix, onChange }) => (
-      <CommandParams cmd={s} testIdPrefix={testIdPrefix}
-        onChange={onChange}
-        onElementNames={(n, id) => setNames((m) => ({ ...m, [id]: n }))} />
+      <>
+        <CommandParams cmd={s} testIdPrefix={testIdPrefix}
+          onChange={onChange}
+          onElementNames={(n, id) => setNames((m) => ({ ...m, [id]: n }))} />
+        <StepAdvanced type={s.type} />
+      </>
     ),
   }), [names]);
 
