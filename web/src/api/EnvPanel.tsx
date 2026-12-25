@@ -1053,8 +1053,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     <Typography.Text type="danger" data-testid="env-manager-failed">
                       环境列表没取到，这里不能当「没有环境」——新建或保存环境会重新拉。
                     </Typography.Text>
-                  ) : envKeyword.trim() ? <EmptyState compact variant="filtered" title="当前筛选下没有环境" />
-                    : <EmptyState compact title="还没有环境" /> }}
+                  ) : envKeyword.trim() ? (
+                    <EmptyState compact variant="filtered" title="当前筛选下没有环境"
+                      primary={<Button size="small" data-testid="env-search-clear"
+                        onClick={() => setEnvKeyword("")}>清除搜索</Button>} />
+                  ) : <EmptyState compact title="还没有环境" /> }}
                   renderItem={(e) => (
                     <List.Item
                       data-testid="env-item"

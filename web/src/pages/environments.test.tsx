@@ -174,5 +174,10 @@ describe("环境管理独立页", () => {
     expect(screen.getByText("当前筛选下没有环境")).toBeTruthy();
     fireEvent.change(box, { target: { value: "" } });
     expect(screen.getAllByTestId("env-item")).toHaveLength(3);
+    // D950：筛选空态不能只有一句话——给它一个「清除搜索」把手（emptyStateActions 棘轮）。
+    fireEvent.change(box, { target: { value: "不存在" } });
+    fireEvent.click(screen.getByTestId("env-search-clear"));
+    expect((box as HTMLInputElement).value).toBe("");
+    expect(screen.getAllByTestId("env-item")).toHaveLength(3);
   });
 });
