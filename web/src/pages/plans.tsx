@@ -1072,7 +1072,8 @@ function PlansPanel() {
     // 它会让 rc-table 多插一条隐藏的 measure-row（Table.js:501），把 tbody 的勾选框数从 2 变成 3；
     // 保底宽度由 AdminTable 现算列宽和走 CSS 给。吸左/吸右只靠 sticky 类，不依赖它。
     // R2 D829：按 1440 展开态实测（容器 942）重新分配列宽：名称 200 → 状态 96 → 测试阶段 100
-    // → 测试进度 132 → 所属项目 110 → 操作 200 = 838（≥800 保底刚好 ≤942，不横向滚）。
+    // → 测试进度 132 → 所属项目 110 → 操作 220 = 858（D991 对齐 MS operator-width="220px"；
+    // 保底刚好 ≤942，不横向滚，真机 1440/1280/1152/1024 两态量 sw==cw）。
     { title: "名称", dataIndex: "name", key: "name", width: 200, fixed: "left",
       render: (v: string, r) => (
         // 6b 已把 /plans/:id 接成真路由（app.tsx），点名字真去详情页——⑬ 当初钉住「暂不
@@ -1145,7 +1146,7 @@ function PlansPanel() {
     // 状态/通过率是「结论轴」——两列合计 214px，收掉任何一列都不够买回窄屏的横向溢出，
     // 却把「过没过」这个首要判据从首屏拿掉，不值。进度画的百分比与通过率列的百分比
     // 在扫读上高度同形（执行率 ≠ 通过率是详情页的事），进度条本体又与状态点同屏冗余，
-    // 是窄档最先让位的数据列。恒等式：宽档可见列合计 1036，收两列后 1036-132-150=754。
+    // 是窄档最先让位的数据列。恒等式：宽档可见列合计 1056，收两列后 1056-132-150=774。
     ...(narrowCols ? [] : [{ title: "测试进度", key: "progress", width: 132,
       render: (_: unknown, r: PlanRow) => {
         const s = summaries[r.id];
@@ -1306,11 +1307,11 @@ function PlansPanel() {
         />
       ) },
     // 2026-12-20：对位 MeterSphere 计划列表操作列（operator-width="220px"）——
-    // 行内圆形图标：执行（蓝，:execute）/编辑（:update）/复制（:create）/删除（:delete）+
+    // 行内圆形图标：运行（蓝，:execute，MS i18n「运行」）/编辑（:update）/复制（:create）+
     // ⋯ 菜单（定时任务 :schedule:task:create、归档 :manage）。原主操作「打开」移到计划名
     // 链接（plans-open-<id> 锚点保留在同一目标 /plans/:id 上）。缺位按权限**不渲染**；
     // 已归档行沿用 MS：执行/编辑置灰、定时任务项置灰、归档项不摆（终态），复制/删除照在。
-    { title: "操作", key: "ops", width: 200, fixed: "right",
+    { title: "操作", key: "ops", width: 220, fixed: "right",
       render: (_: unknown, row: PlanRow) => {
         const ops: RowOperatorItem[] = [
           ...(canExecute ? [{
