@@ -9,9 +9,10 @@
 //
 // tab 的无障碍名只取标题（desc 不进名字）：`getByRole("tab", { name: "角色" })` 这类
 // 断言与读屏念出来的都是干净的两个字，而不是标题加一句说明。
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Select } from "antd";
 import type { LucideIcon } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 
 export type SideTabEntry = {
   /** 页内标识：只用于选中态与 testid，不是 URL。 */
@@ -76,7 +77,7 @@ function renderNavItems(entries: SideTabEntry[], tabTestId: string | undefined,
   return items;
 }
 
-export default function SideTabs({ entries, testId, tabTestId, bodyTestId, ariaLabel }: {
+type SideTabsProps = {
   entries: SideTabEntry[];
   /** 根（整张卡）的 testid：同时罩住左侧页签与右侧内容。 */
   testId?: string;
@@ -84,8 +85,16 @@ export default function SideTabs({ entries, testId, tabTestId, bodyTestId, ariaL
   tabTestId?: string;
   bodyTestId?: string;
   ariaLabel: string;
-}) {
-  const [activeKey, setActiveKey] = useState(entries[0]?.key ?? "");
+  /** D846 可选深链：传了就把「当前分区」写进地址栏的 `?<urlKey>=<key>`，并从它初始化。
+   *  不传的调用方（平台治理）行为与以前逐字节相同：纯页内状态、地址栏不动。
+   *  默认不启用，是因为历史上业主明确说过「内部 tab 切换为何会影响路由地址」——
+   *  只有明确需要可分享链接的调用方（项目设置）才开。 */
+  urlKey?: string;
+};
+
+
+function SideTabsView({ entries, testId, tabTestId, bodyTestId, ariaLabel, activeKey, onSelect }:
+  SideTabsProps & { activeKey: string; onSelect: (key: string) => void }) {
   const active = entries.find((e) => e.key === activeKey) ?? entries[0];
   if (!active) return null;
 
@@ -94,10 +103,10 @@ export default function SideTabs({ entries, testId, tabTestId, bodyTestId, ariaL
       {/* 窄屏（<=900）下拉兜底：十几项竖排会吃掉内容宽度 */}
       <Select className="tp-side-select" value={active.key}
         options={entries.map((e) => ({ value: e.key, label: e.title }))}
-        onChange={setActiveKey} />
+        onChange={onSelect} />
       <div className="tp-side-split">
         <nav className="tp-side-nav" role="tablist" aria-label={ariaLabel}>
-          {renderNavItems(entries, tabTestId, setActiveKey, active.key)}
+          {renderNavItems(entries, tabTestId, onSelect, active.key)}
         </nav>
         <div className="tp-side-body" role="tabpanel" data-testid={bodyTestId}>
           {active.node}
@@ -105,4 +114,34 @@ export default function SideTabs({ entries, testId, tabTestId, bodyTestId, ariaL
       </div>
     </div>
   );
+}
+
+export default function SideTabs(props: SideTabsProps) {
+  // 两个分支各自持有自己的 hooks：不传 urlKey 时绝不碰 react-router（不少单测是裸渲染
+  // SideTabs，没有 Router 上下文；无条件 useSearchParams 会直接抛）。
+  return props.urlKey ? <UrlLinkedSideTabs {...props} urlKey={props.urlKey} /> : <LocalSideTabs {...props} />;
+}
+
+function LocalSideTabs(props: SideTabsProps) {
+  const [activeKey, setActiveKey] = useState(props.entries[0]?.key ?? "");
+  return <SideTabsView {...props} activeKey={activeKey} onSelect={setActiveKey} />;
+}
+
+function UrlLinkedSideTabs(props: SideTabsProps & { urlKey: string }) {
+  const { entries, urlKey } = props;
+  const [sp, setSp] = useSearchParams();
+  const fromUrl = sp.get(urlKey);
+  // 非法值 / 无权限的分区（entries 里没有）→ 回落第一项，与本地状态版同一口径。
+  const [activeKey, setActiveKey] = useState(() =>
+    (fromUrl && entries.some((e) => e.key === fromUrl)) ? fromUrl : entries[0]?.key ?? "");
+  useEffect(() => {
+    if (fromUrl && fromUrl !== activeKey && entries.some((e) => e.key === fromUrl)) setActiveKey(fromUrl);
+  }, [fromUrl, activeKey, entries]);
+  const select = (key: string) => {
+    setActiveKey(key);
+    const next = new URLSearchParams(sp);
+    next.set(urlKey, key);
+    setSp(next, { replace: true });
+  };
+  return <SideTabsView {...props} activeKey={activeKey} onSelect={select} />;
 }

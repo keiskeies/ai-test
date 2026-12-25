@@ -152,8 +152,10 @@ export function SettingsWorkbench() {
           切换器就是它，角色工作台也有，同屏画两遍不增信息。故 body 第一子节点就是页签壳。 */}
       {/* 外壳是一张 tp-card：页签栏与内容落进同一块卡片，才分得出「壳」与「页」。
           testid 仍在壳根上（同时罩住左侧栏与右内容），与旧的 settings-tabs 口径一致。 */}
+      {/* D846：项目设置左侧分区支持 `?tab=<key>` 深链（如 ?tab=meta 直达「模板与字段」）。
+          不传 urlKey 的平台治理页仍是纯页内状态、地址栏不动。 */}
       <SideTabs entries={entries} testId="settings-tabs" ariaLabel="项目设置分区"
-        tabTestId="settings-tab" bodyTestId="settings-panel" />
+        tabTestId="settings-tab" bodyTestId="settings-panel" urlKey="tab" />
     </div>
   );
 }

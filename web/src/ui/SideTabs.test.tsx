@@ -8,6 +8,7 @@
 // matchMedia 桩抄 shared/listPagination.test.tsx（antd Select 裸 jsdom 会炸）。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -111,6 +112,40 @@ describe("SideTabs：窄屏下拉与分段标题", () => {
     const plain: SideTabEntry[] = ENTRIES;
     cleanup();
     render(<SideTabs entries={plain} ariaLabel="设置" />);
-    expect(document.querySelectorAll(".tp-side-tab-group")).toHaveLength(0);
+   expect(document.querySelectorAll(".tp-side-tab-group")).toHaveLength(0);
+ });
+});
+
+// D846：可选 URL 深链。只有显式传 urlKey 的调用方（项目设置）进地址栏；
+// 不传的平台治理仍是旧行为（地址栏不动，也不需要 Router 上下文）。
+describe("SideTabs：?tab= 深链（D846）", () => {
+  function Loc() { const l = useLocation(); return <div data-testid="loc">{l.search}</div>; }
+  function renderLinked(initial: string) {
+    return render(
+      <MemoryRouter initialEntries={[initial]}>
+        <SideTabs entries={ENTRIES} ariaLabel="项目设置" urlKey="tab" />
+        <Loc />
+      </MemoryRouter>,
+    );
+  }
+  it("带 ?tab=b 直接进第二块；无参数默认第一块", () => {
+    renderLinked("/settings?tab=b");
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("权限面板");
+    cleanup();
+    renderLinked("/settings");
+    expect(screen.getAllByRole("tab")[0].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("角色面板");
+  });
+  it("点页签把 ?tab= 写回地址", () => {
+    renderLinked("/settings");
+    fireEvent.click(screen.getAllByRole("tab")[2]);
+    expect(screen.getByTestId("loc").textContent).toContain("tab=c");
+    expect(document.body.textContent).toContain("通知面板");
+  });
+  it("?tab= 非法值回落第一块，不空页也不报错", () => {
+    renderLinked("/settings?tab=no-such");
+    expect(screen.getAllByRole("tab")[0].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("角色面板");
   });
 });
