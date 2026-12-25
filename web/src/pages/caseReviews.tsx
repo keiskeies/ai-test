@@ -587,7 +587,11 @@ function ReviewsList() {
                 )}
               </div>) },
             // D724：MS 的「评审人」列画姓名（reviewer_names 去重列表）；没给姓名的旧数据画「—」。
-            { title: "评审人", key: "reviewer_count", width: 80,
+            // D828：80 宽实测「系统管理员」被折成 2 行、「演示项目管理员、系统管理员」折成 4 行
+            // （整行 99px）。加宽到 96 让单个姓名放得下，并加 ellipsis 单行省略；
+            // onCell title 让被省略的多人姓名悬停可读。
+            { title: "评审人", key: "reviewer_count", width: 96, ellipsis: true,
+              onCell: (r: ReviewRow) => ({ title: r.reviewer_names?.length ? r.reviewer_names.join("、") : "—" }),
               render: (_: unknown, r: ReviewRow) =>
                 r.reviewer_names?.length ? r.reviewer_names.join("、") : "—" },
             // D724：按 MS 用例评审列表补齐的归属列。D826 起「所属项目/所属模块」默认显示。
@@ -595,7 +599,7 @@ function ReviewsList() {
               render: (_: unknown, r) => (project?.name
                 ? <span data-testid={"reviews-project-" + r.id}>{project.name}</span>
                 : <Typography.Text type="secondary" data-testid={"reviews-project-" + r.id}>—</Typography.Text>) },
-            { title: "所属模块", key: "module", width: 180, ellipsis: true,
+            { title: "所属模块", key: "module", width: 160, ellipsis: true,
               render: (_: unknown, r: ReviewRow) => {
                 const path = r.module_id ? modulePathMap.get(r.module_id) : undefined;
                 return path
@@ -667,14 +671,17 @@ function ReviewsList() {
               return <RowActions testId="caseReviews-row-actions" operators={ops} />;
             } },
   ];
-  // D826 窄档收列（口径同 uiCases/performanceCases 的 NARROW_SUPERSET）：
-  // 桌面默认固定宽 = 评审人80+所属项目120+所属模块180+创建人110+状态100+操作140 = 730，
-  // 再加勾选列 88 = 818；1440 展开态容器 942 ⇒ 评审名称 124 可用。
+  // D826 窄档收列（口径同 uiCases/performanceCases 的 NARROW_SUPERSET）。
+  // R2 D828 实测（3 条评审：长名/两人评审/空评审人）：评审人列 80 会让「系统管理员」折 2 行、
+  // 「演示项目管理员、系统管理员」折 4 行（整行 99px）→ 评审人 96 + ellipsis 单行（title 悬停看全名），
+  // 所属模块 180→160 腾出这 16px。
+  // 桌面默认固定宽 = 评审人96+所属项目120+所属模块160+创建人110+状态100+操作140 = 726，
+  // 再加勾选列 88 = 814；1440 展开态实测容器 942 ⇒ 评审名称 128 可用。
   // ≤1439 时容器实测 1280 展开 782 / 1152 展开 822 / 1024 展开 694 / 1024 折叠 800，
-  // 818 装不下 ⇒ 先收桌面已默认收起的 9 列（本来就不占宽，只是补齐口径），再额外收
-  // 「所属项目」120 + 「创建人」110 ⇒ 固定 588；1024 展开 694 − 588 = 106 仍不够 ⇒
-  // ≤1200 再收「评审人」80 ⇒ 固定 508，1024 展开 694 时评审名称仍有 186。
-  // 真浏览器四档两态实测见提交说明与 web/.tmp/track/measure-rv.mjs。
+  // 814 装不下 ⇒ 先收桌面已默认收起的 9 列（本来就不占宽，只是补齐口径），再额外收
+  // 「所属项目」120 + 「创建人」110 ⇒ 固定 586；1024 展开 694 − 586 = 108 仍不够 ⇒
+  // ≤1200 再收「评审人」96 ⇒ 固定 490，1024 展开 694 时评审名称仍有 204（实测 206）。
+  // 真浏览器四档两态实测见 web/.tmp/track/measure-rv.mjs 与 rv-measure.jsonl。
   const shownCols = narrowCols
     ? allCols.filter((c) => c.key !== "num" && c.key !== "stage" && c.key !== "rate"
       && c.key !== "pass_rule" && c.key !== "tags" && c.key !== "cases" && c.key !== "created"
