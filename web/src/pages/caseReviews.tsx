@@ -8,6 +8,7 @@ import {
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
@@ -40,26 +41,32 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 // D221：列设置面板（操作列不在内）。「状态/通过率」是后端读时聚合的展示列，
 // 可以藏但**不可筛**（筛选白名单见后端 CASE_REVIEW_LIST_FILTER）。
 // D724：按 MS 用例评审列表补齐列集（评审名称 / 评审人 / 所属项目 / 所属模块 / 创建人 /
-// 状态 / 创建时间 / 截止时间 / 标签 / 用例数 / 通过率 / 操作）。首屏可见列（含勾选与操作）
-// 仍须 ≤8，所以新增的「所属项目/所属模块/创建时间/截止时间/用例数」沿用 defaultHidden：
-// 列设置面板里可勾开，但默认收起。defaultHidden 必须同时落在这一份 choices 与下方 columns
-// 定义上——只写一边，列设置面板与表格就会各说各话（已知坑）。
+// 状态 / 创建时间 / 截止时间 / 标签 / 用例数 / 通过率 / 操作）。
+// R2 D826：列序与默认列对齐 MS 用例评审列表（1440 实测表头）：
+//   评审名称 / 评审人 / 所属项目 / 所属模块 / 创建人 / 状态 / 创建时间 / 截止时间 /
+//   标签 / 用例数 / 通过率 / 操作（MS 的「阶段/规则/更新时间/ID」是 TP 扩展列，排最后）。
+// 默认可见 = MS 顺序的前 6 个数据列（评审名称→评审人→所属项目→所属模块→创建人→状态）
+// + 操作列 + 勾选列，恰 8 格（首屏 ≤8 上限，见 product.contract.test.ts）。其余 9 列
+// defaultHidden=true：列设置面板里可勾开，但默认收起。MS 首屏还可见创建时间/截止时间/
+// 标签/用例数/通过率，本地受「首屏 ≤8」硬上限约束只能收到列设置（取舍见最终报告）。
+// defaultHidden 必须同时落在这一份 choices 与下方 columns 定义上——只写一边，
+// 列设置面板与表格就会各说各话（已知坑）。
 const REVIEW_COL_CHOICES: ColumnChoice[] = [
-  { key: "num", label: "ID" },
   { key: "name", label: "评审名称" },
-  { key: "status", label: "状态" },
-  { key: "stage", label: "阶段", defaultHidden: true },
-  { key: "rate", label: "通过率" },
-  { key: "pass_rule", label: "规则", defaultHidden: true },
-  { key: "tags", label: "标签" },
   { key: "reviewer_count", label: "评审人" },
-  { key: "creator", label: "创建人", defaultHidden: true },
-  { key: "upd", label: "更新时间", defaultHidden: true },
-  { key: "project", label: "所属项目", defaultHidden: true },
-  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "project", label: "所属项目" },
+  { key: "module", label: "所属模块" },
+  { key: "creator", label: "创建人" },
+  { key: "status", label: "状态" },
   { key: "created", label: "创建时间", defaultHidden: true },
   { key: "due", label: "截止时间", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
   { key: "cases", label: "用例数", defaultHidden: true },
+  { key: "rate", label: "通过率", defaultHidden: true },
+  { key: "stage", label: "阶段", defaultHidden: true },
+  { key: "pass_rule", label: "规则", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
+  { key: "num", label: "ID", defaultHidden: true },
 ];
 
 function toModNodes(nodes: ReviewModuleNode[]): ModNode[] {
@@ -341,10 +348,10 @@ function ReviewsList() {
   const [createOpen, setCreateOpen] = useState(false);
   // 0125：编辑评审（复用同一表单弹窗，编辑态不重复拉用例列表）。
   const [editing, setEditing] = useState<ReviewRow | null>(null);
-  // 窄档（<1440）收列：这张表 1440 档声明宽合计 1016px，而左树+右栏留出的表体可视宽
-  // 实测只有 878px（版式量测轨 1280 档读数）——不点名收列时 antd 按比例缩窄名称列，
-  // 中文逐字断行=竖排。收哪两列按「低优先级先让位」定：评审人数只是计数、标签在本页
-  // 是过滤维度而非阅读对象（口径同 defects/plans 的 narrowCols 两处门）。
+  // D826：窄档收列的两个断点（都只用来算 shownCols 的列集）。narrowCols = ≤1439
+  // （useNarrowColumns，桌面默认列之外再收 project/creator）；narrow = ≤1200
+  // （useNarrowLayout，再收评审人 reviewer_count）。jsdom 的 matchMedia 桩恒 false，
+  // 组件测试看到的仍是桌面列集。计算见下方 shownCols。
   const narrowCols = useNarrowColumns();
   const [del, setDel] = useState<ReviewRow | null>(null);
   const [delName, setDelName] = useState("");
@@ -552,6 +559,129 @@ function ReviewsList() {
     ],
   };
 
+  // D826：列定义按 MS 用例评审列表的表头顺序排列（1440 实测：评审名称 / 评审人 / 所属项目 /
+  // 所属模块 / 创建人 / 状态 / 创建时间 / 截止时间 / 标签 / 用例数 / 通过率 / 操作）。
+  // 桌面默认显示前 6 个数据列 + 操作列（+ 勾选列 = 8 格，不超首屏 ≤8 上限）；其余 9 列 defaultHidden，
+  // 可在列设置里勾回。
+  const allCols: NonNullable<AdminTableProps<ReviewRow>["columns"]> = [
+            // D760：名称列无 width，盈余全给它是靠 table-layout:fixed；但 antd 默认不裁文本，
+            // 长中文名会在 flex 格子里折成 5 行（1440 实测 103px 行高）。用 td 级 ellipsis 会把
+            // 同行关注星一起裁掉（实测星消失），所以改成「链接 flex:1 单行省略 + 星 flexShrink:0」。
+            { title: "评审名称", key: "name", dataIndex: "name", ellipsis: true, render: (v: string, r) => (
+              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}
+                  title={v}
+                  style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span data-testid="review-row-name">{v}</span>
+                </Typography.Link>
+                {/* D334：星是「我自己」的开关，幂等，颜色只反映服务端回执。
+                    权限按 review:review:update（与 review_follow 同源，不借读位）。 */}
+                {canUpdate && (
+                  <Button type="text" size="small" data-testid={"review-follow-" + r.id}
+                    data-followed={r.followed ? "1" : "0"}
+                    aria-label={r.followed ? "取消关注" : "关注"}
+                    onClick={() => void toggleFollow(r)}
+                    style={{ flexShrink: 0 }}
+                    icon={<StarOutlined
+                      style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+                )}
+              </div>) },
+            // D724：MS 的「评审人」列画姓名（reviewer_names 去重列表）；没给姓名的旧数据画「—」。
+            { title: "评审人", key: "reviewer_count", width: 80,
+              render: (_: unknown, r: ReviewRow) =>
+                r.reviewer_names?.length ? r.reviewer_names.join("、") : "—" },
+            // D724：按 MS 用例评审列表补齐的归属列。D826 起「所属项目/所属模块」默认显示。
+            { title: "所属项目", key: "project", width: 120, ellipsis: true,
+              render: (_: unknown, r) => (project?.name
+                ? <span data-testid={"reviews-project-" + r.id}>{project.name}</span>
+                : <Typography.Text type="secondary" data-testid={"reviews-project-" + r.id}>—</Typography.Text>) },
+            { title: "所属模块", key: "module", width: 180, ellipsis: true,
+              render: (_: unknown, r: ReviewRow) => {
+                const path = r.module_id ? modulePathMap.get(r.module_id) : undefined;
+                return path
+                  ? <span data-testid={"reviews-module-" + r.id}>{path}</span>
+                  : <Typography.Text type="secondary" data-testid={"reviews-module-" + r.id}>—</Typography.Text>;
+              } },
+            { title: "创建人", key: "creator", width: 110,
+              render: (_, r) => r.created_by_name ?? "—" },
+            { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string) => {
+              const m = REVIEW_STATUS_META[v] ?? { label: v, color: "default" };
+              return <Tag color={m.color}>{m.label}</Tag>;
+            } },
+            { title: "创建时间", key: "created", width: 150, defaultHidden: true,
+              render: (_: unknown, r) => fmtTime(r.created_at, { seconds: false }) ?? "—" },
+            { title: "截止时间", key: "due", width: 150, defaultHidden: true,
+              render: (_: unknown, r) => fmtTime(r.end_at, { seconds: false }) ?? "—" },
+            // D291：标签（最多两枚 + 溢出计数，空画「—」；与功能用例同口径）
+            { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_: unknown, r: ReviewRow) => {
+                if (!r.tags?.length) return <Typography.Text type="secondary"
+                  data-testid={"review-tags-" + r.id}>—</Typography.Text>;
+                return <Tooltip title={r.tags.join("、")}>
+                  <Space size={4} data-testid={"review-tags-" + r.id}>
+                    {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+                    {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
+                  </Space>
+                </Tooltip>;
+              } },
+            { title: "用例数", key: "cases", width: 80, defaultHidden: true, render: (_: unknown, r) => r.case_count },
+            // D724：分母为 0 画「—」不画 0%（口径纪律：0/0 没有可信的百分比）。
+            { title: "通过率", key: "rate", width: 160, defaultHidden: true, render: (_, r) => (
+              r.case_count > 0 ? (
+                <Space size={6}>
+                  <Progress percent={r.pass_rate} size="small" style={{ width: 90 }}
+                    status={r.status === "completed" && r.pass_count < r.case_count ? "exception" : "normal"} />
+                  <Typography.Text className="tp-text-sm">{r.pass_count}/{r.case_count}</Typography.Text>
+                </Space>
+              ) : (
+                <Typography.Text type="secondary" data-testid={"review-rate-" + r.id}>—</Typography.Text>
+              )) },
+            { title: "阶段", key: "stage", dataIndex: "stage", width: 100, defaultHidden: true,
+              render: (v: string | undefined, r) => {
+                const code = v || (r.status === "completed" ? "completed"
+                  : r.status === "in_review" ? "underway" : "prepare");
+                const m = REVIEW_STAGE_META[code] ?? { label: code, color: "default" };
+                return <Tag color={m.color}>{m.label}</Tag>;
+              } },
+            { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, defaultHidden: true,
+              render: (v: string) => (
+              <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
+            { title: "更新时间", key: "upd", width: 140, defaultHidden: true, render: (_, r) => (
+              <Typography.Text type="secondary" className="tp-text-sm">
+                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) },
+            { title: "ID", key: "num", dataIndex: "num", width: 90, defaultHidden: true },
+            // D760：MS 原版 operator-width 220 是给三个常驻圆形图标留的；这里只有编辑/删除两枚，
+            // 220 会在 1440 下把无宽度的「评审名称」挤到 60px（换行成「评审\n名称」），1024 更会竖排。
+            // 收到 140（仍 ≤ 契约白名单 MS_OPS_WIDTH 220）：两枚 28px 圆形加间距足够，名称列吃回 80px。
+            { title: "操作", key: "ops", width: 140, fixed: "right", render: (_, r) => {
+              const ops: RowOperatorItem[] = [
+                ...(canUpdate ? [{
+                  key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
+                  testId: "review-edit", onClick: () => setEditing(r),
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
+                  testId: "review-del", onClick: () => { setDel(r); setDelName(""); },
+                }] : []),
+              ];
+              return <RowActions testId="caseReviews-row-actions" operators={ops} />;
+            } },
+  ];
+  // D826 窄档收列（口径同 uiCases/performanceCases 的 NARROW_SUPERSET）：
+  // 桌面默认固定宽 = 评审人80+所属项目120+所属模块180+创建人110+状态100+操作140 = 730，
+  // 再加勾选列 88 = 818；1440 展开态容器 942 ⇒ 评审名称 124 可用。
+  // ≤1439 时容器实测 1280 展开 782 / 1152 展开 822 / 1024 展开 694 / 1024 折叠 800，
+  // 818 装不下 ⇒ 先收桌面已默认收起的 9 列（本来就不占宽，只是补齐口径），再额外收
+  // 「所属项目」120 + 「创建人」110 ⇒ 固定 588；1024 展开 694 − 588 = 106 仍不够 ⇒
+  // ≤1200 再收「评审人」80 ⇒ 固定 508，1024 展开 694 时评审名称仍有 186。
+  // 真浏览器四档两态实测见提交说明与 web/.tmp/track/measure-rv.mjs。
+  const shownCols = narrowCols
+    ? allCols.filter((c) => c.key !== "num" && c.key !== "stage" && c.key !== "rate"
+      && c.key !== "pass_rule" && c.key !== "tags" && c.key !== "cases" && c.key !== "created"
+      && c.key !== "due" && c.key !== "upd" && c.key !== "project" && c.key !== "creator"
+      && (!narrow || c.key !== "reviewer_count"))
+    : allCols;
+
   // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
   const treeNode = (
           <Card size="small">
@@ -687,110 +817,7 @@ function ReviewsList() {
                   onClick={() => setCreateOpen(true)}>创建用例评审</Button>
               ) : undefined} />
           ) }}
-          columns={applyColumnPrefs([
-            { title: "ID", key: "num", dataIndex: "num", width: 90 },
-            // D760：名称列无 width，盈余全给它是靠 table-layout:fixed；但 antd 默认不裁文本，
-            // 长中文名会在 flex 格子里折成 5 行（1440 实测 103px 行高）。用 td 级 ellipsis 会把
-            // 同行关注星一起裁掉（实测星消失），所以改成「链接 flex:1 单行省略 + 星 flexShrink:0」。
-            { title: "评审名称", key: "name", dataIndex: "name", ellipsis: true, render: (v: string, r) => (
-              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-                <Typography.Link data-testid="review-row-open" onClick={() => nav("/reviews/" + r.id)}
-                  title={v}
-                  style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  <span data-testid="review-row-name">{v}</span>
-                </Typography.Link>
-                {/* D334：星是「我自己」的开关，幂等，颜色只反映服务端回执。
-                    权限按 review:review:update（与 review_follow 同源，不借读位）。 */}
-                {canUpdate && (
-                  <Button type="text" size="small" data-testid={"review-follow-" + r.id}
-                    data-followed={r.followed ? "1" : "0"}
-                    aria-label={r.followed ? "取消关注" : "关注"}
-                    onClick={() => void toggleFollow(r)}
-                    style={{ flexShrink: 0 }}
-                    icon={<StarOutlined
-                      style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
-                )}
-              </div>) },
-            { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string) => {
-              const m = REVIEW_STATUS_META[v] ?? { label: v, color: "default" };
-              return <Tag color={m.color}>{m.label}</Tag>;
-            } },
-            { title: "阶段", key: "stage", dataIndex: "stage", width: 100, defaultHidden: true,
-              render: (v: string | undefined, r) => {
-                const code = v || (r.status === "completed" ? "completed"
-                  : r.status === "in_review" ? "underway" : "prepare");
-                const m = REVIEW_STAGE_META[code] ?? { label: code, color: "default" };
-                return <Tag color={m.color}>{m.label}</Tag>;
-              } },
-            // D724：分母为 0 画「—」不画 0%（口径纪律：0/0 没有可信的百分比）。
-            { title: "通过率", key: "rate", width: 160, render: (_, r) => (
-              r.case_count > 0 ? (
-                <Space size={6}>
-                  <Progress percent={r.pass_rate} size="small" style={{ width: 90 }}
-                    status={r.status === "completed" && r.pass_count < r.case_count ? "exception" : "normal"} />
-                  <Typography.Text className="tp-text-sm">{r.pass_count}/{r.case_count}</Typography.Text>
-                </Space>
-              ) : (
-                <Typography.Text type="secondary" data-testid={"review-rate-" + r.id}>—</Typography.Text>
-              )) },
-            { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, defaultHidden: true,
-              render: (v: string) => (
-              <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
-            // D291：标签（最多两枚 + 溢出计数，空画「—」；与功能用例同口径）
-            ...(narrowCols ? [] : [{ title: "标签", key: "tags", width: 140, render: (_: unknown, r: ReviewRow) => {
-                if (!r.tags?.length) return <Typography.Text type="secondary"
-                  data-testid={"review-tags-" + r.id}>—</Typography.Text>;
-                return <Tooltip title={r.tags.join("、")}>
-                  <Space size={4} data-testid={"review-tags-" + r.id}>
-                    {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
-                    {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
-                  </Space>
-                </Tooltip>;
-              } }]),
-            // D724：MS 的「评审人」列画姓名（reviewer_names 去重列表）；没给姓名的旧数据画「—」。
-            ...(narrowCols ? [] : [{ title: "评审人", key: "reviewer_count", width: 80,
-              render: (_: unknown, r: ReviewRow) =>
-                r.reviewer_names?.length ? r.reviewer_names.join("、") : "—" }]),
-            { title: "创建人", key: "creator", width: 110, defaultHidden: true,
-              render: (_, r) => r.created_by_name ?? "—" },
-            { title: "更新时间", key: "upd", width: 140, defaultHidden: true, render: (_, r) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            // D724：按 MS 用例评审列表补齐的 5 列（全部 defaultHidden，首屏列数不变）。
-            { title: "所属项目", key: "project", width: 120, defaultHidden: true, ellipsis: true,
-              render: (_: unknown, r) => (project?.name
-                ? <span data-testid={"reviews-project-" + r.id}>{project.name}</span>
-                : <Typography.Text type="secondary" data-testid={"reviews-project-" + r.id}>—</Typography.Text>) },
-            { title: "所属模块", key: "module", width: 180, defaultHidden: true, ellipsis: true,
-              render: (_: unknown, r: ReviewRow) => {
-                const path = r.module_id ? modulePathMap.get(r.module_id) : undefined;
-                return path
-                  ? <span data-testid={"reviews-module-" + r.id}>{path}</span>
-                  : <Typography.Text type="secondary" data-testid={"reviews-module-" + r.id}>—</Typography.Text>;
-              } },
-            { title: "创建时间", key: "created", width: 150, defaultHidden: true,
-              render: (_: unknown, r) => fmtTime(r.created_at, { seconds: false }) ?? "—" },
-            { title: "截止时间", key: "due", width: 150, defaultHidden: true,
-              render: (_: unknown, r) => fmtTime(r.end_at, { seconds: false }) ?? "—" },
-            { title: "用例数", key: "cases", width: 80, defaultHidden: true, render: (_: unknown, r) => r.case_count },
-            // D760：MS 原版 operator-width 220 是给三个常驻圆形图标留的；这里只有编辑/删除两枚，
-            // 220 会在 1440 下把无宽度的「评审名称」挤到 60px（换行成「评审\n名称」），1024 更会竖排。
-            // 收到 140（仍 ≤ 契约白名单 MS_OPS_WIDTH 220）：两枚 28px 圆形加间距足够，名称列吃回 80px。
-            { title: "操作", key: "ops", width: 140, fixed: "right", render: (_, r) => {
-              const ops: RowOperatorItem[] = [
-                ...(canUpdate ? [{
-                  key: "edit", label: "编辑", icon: <EditOutlined />, tone: "primary" as const,
-                  testId: "review-edit", onClick: () => setEditing(r),
-                }] : []),
-                ...(canDelete ? [{
-                  key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
-                  testId: "review-del", onClick: () => { setDel(r); setDelName(""); },
-                }] : []),
-              ];
-              return <RowActions testId="caseReviews-row-actions" operators={ops} />;
-            } },
-          ], colPref)}
+          columns={applyColumnPrefs(shownCols, colPref)}
           cardFooter={(
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">

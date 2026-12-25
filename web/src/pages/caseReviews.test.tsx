@@ -274,26 +274,54 @@ describe("评审列表 D221 高级搜索与列设置", () => {
     });
   });
 
-  it("列设置勾掉「通过率」只藏那一列（其余表头原样）", async () => {
+  it("D826 默认首屏列按 MS 顺序：评审名称/评审人/所属项目/所属模块/创建人/状态（+操作）", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    const ths = (): string[] => Array.from(document.querySelectorAll(".ant-table-thead th"))
+      .map((e) => (e.textContent ?? "").trim()).filter(Boolean);
+    // 勾选列表头是 SelectScopeTitle（有文字），略去后按 MS 顺序比对数据列 + 操作列。
+    const data = ths().filter((t) => !/选择|全选/.test(t));
+    expect(data).toEqual(["评审名称", "评审人", "所属项目", "所属模块", "创建人", "状态", "操作"]);
+    // 默认收起的 9 列一个都不在表头（可进列设置勾回，见下一条）。
+    for (const hidden of ["创建时间", "截止时间", "标签", "用例数", "通过率", "阶段", "规则", "更新时间", "ID"]) {
+      expect(ths()).not.toContain(hidden);
+    }
+  });
+
+  it("列设置：默认勾选 6 列；勾「通过率」「标签」即出现，再勾掉即消失", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
     const thead = (): string => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("通过率");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "评审名称", "状态", "阶段", "通过率", "规则", "标签", "评审人",
-      "创建人", "更新时间", "所属项目", "所属模块", "创建时间", "截止时间", "用例数"]);
+    // D826：列设置清单顺序改成 MS 表头顺序（TP 扩展列排后）。
+    expect(labels).toEqual(["评审名称", "评审人", "所属项目", "所属模块", "创建人", "状态",
+      "创建时间", "截止时间", "标签", "用例数", "通过率", "阶段", "规则", "更新时间", "ID"]);
+    // D826 默认勾选 = 前 6 个数据列（+ 勾选列/操作列不在列设置里，表头共 8 格）。
+    expect(boxes.filter((b) => b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim()))
+      .toEqual(["评审名称", "评审人", "所属项目", "所属模块", "创建人", "状态"]);
+    expect(boxes[labels.indexOf("通过率")].checked).toBe(false);
+    expect(thead()).not.toContain("通过率");
+    fireEvent.click(boxes[labels.indexOf("通过率")]);
+    await waitFor(() => expect(thead()).toContain("通过率"));
     fireEvent.click(boxes[labels.indexOf("通过率")]);
     await waitFor(() => expect(thead()).not.toContain("通过率"));
     expect(thead()).toContain("状态");
   });
-
   // D291：MS 评审表单/列表的标签。
   it("列表画标签（两枚 + 溢出计数）；新建带标签 → POST body 带 tags", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    // D826：标签列默认收进列设置，勾上才在表头出现。
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const colPanel = await screen.findByTestId("lt-col-panel");
+    const tagBox = within(colPanel).getAllByRole("checkbox")
+      .find((b) => (b.closest("label")?.textContent ?? "").trim() === "标签") as HTMLInputElement | undefined;
+    if (!tagBox) throw new Error("列设置面板里没有「标签」——清单改了要同步本例");
+    fireEvent.click(tagBox);
+    await waitFor(() => expect(screen.queryByTestId("review-tags-r1")).toBeTruthy());
     const tagCell = screen.getByTestId("review-tags-r1");
     expect(tagCell.textContent).toContain("回归");
     expect(tagCell.textContent).toContain("冒烟");
