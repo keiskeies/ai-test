@@ -432,7 +432,7 @@ function Detail({ id }: { id: string }) {
         {/* D890：MS IssueEditDetail（截图 ms-defect-detail2.png）的分区头 = 左缘主色竖条 + 区名。
             原来是 h5 裸标题；h5 与 testid 保留，仅套上同款分区头。 */}
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: 2, background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
+          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: "var(--tp-radius-xs)", background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
           <Typography.Title level={5} style={{ margin: 0 }} data-testid="defect-detail-basic-section">
             基础信息
           </Typography.Title>
@@ -587,7 +587,7 @@ function Detail({ id }: { id: string }) {
           既有 testid 断言（如 attachments / defect-comment-input）不因当前激活页签而扑空。 */}
       <div className="tp-card tp-card--pad tp-card--gap" data-testid="defect-other-info">
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: 2, background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
+          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: "var(--tp-radius-xs)", background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
           <Typography.Title level={5} style={{ margin: 0 }}>其他信息</Typography.Title>
         </div>
         <Tabs
