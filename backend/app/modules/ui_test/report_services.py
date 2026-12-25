@@ -181,6 +181,7 @@ async def ui_report_list(payload: schemas.UiReportListIn, ctx) -> ServiceResult:
         created_by_name=n, status=r.status,
         stats=r.stats, pass_rate=_pass_rate(r.stats),
         elapsed_ms=r.elapsed_ms, started_at=iso_dt(r.started_at),
+        created_at=iso_dt(r.created_at), finished_at=iso_dt(r.finished_at),
     ) for r, n in page.items]
     # total 透传（D47-b）：键集路径恒 None → _dump 不写这个键；页码路径带筛选后总数给页脚。
     return Page(items=items, next_cursor=page.next_cursor, total=page.total)

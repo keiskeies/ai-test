@@ -70,6 +70,11 @@ class UiReportItemOut(BaseModel):
     pass_rate: float | None = None  # pass/(total−skip)；分母 ≤0 或缺 stats → None（画「-」）
     elapsed_ms: int | None = None   # 老数据缺耗时就是 None，不伪造 0（D10）
     started_at: str | None = None
+    # D834：列表原样透传 run_record 的创建时刻与结束时刻（与报告中心 D813 同尺）。
+    # created_at 是行落库时间（排队/入队时刻），与 started_at（真正开跑）不是同一格；
+    # finished_at 对 queued/running 行是 null，前端如实画「—」，不拿 elapsed 现算。
+    created_at: str | None = None
+    finished_at: str | None = None
 
 
 class UiReportGetIn(BaseModel):

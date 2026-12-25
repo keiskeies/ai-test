@@ -286,3 +286,51 @@ async def test_cursor_and_current_together_is_400(client, make_user) -> None:
     bad = await client.get(BASE + "/ui-reports",
                            params={"project_id": pid, "status": "nope"}, headers=h)
     assert bad.status_code == 422
+
+
+# ---------- ⑨ D834：列表透传 created_at / finished_at ----------
+
+
+async def test_list_returns_created_at_and_finished_at(client, session, make_user) -> None:
+    """列表出参补 created_at / finished_at（与报告中心 D813 同尺）。
+
+    created_at 是行落库时刻，started_at 是真正开跑时刻——两者不是同一个值，
+    不许拿 started_at 顶 created_at 的列；未结束（running/queued）的 finished_at 如实 null。
+    """
+    _, h = await make_user("d2a8")
+    pid = await _proj(client, h, "D2报告时间列")
+    created = datetime(2026, 12, 1, 8, 0, 0)
+    started = datetime(2026, 12, 1, 8, 0, 5)
+    finished = datetime(2026, 12, 1, 8, 0, 9)
+    done = RunRecord(project_id=pid, subject_type="ui_case", subject_id=new_id(),
+                     subject_name="完成的时间列", trigger="manual", status="passed",
+                     created_by=new_id(), created_at=created, updated_at=created,
+                     started_at=started, finished_at=finished, elapsed_ms=4000)
+    running = RunRecord(project_id=pid, subject_type="ui_case", subject_id=new_id(),
+                        subject_name="在跑的时间列", trigger="manual", status="running",
+                        created_by=new_id(), created_at=created, updated_at=created,
+                        started_at=started, finished_at=None, elapsed_ms=None)
+    session.add_all([done, running])
+    await session.commit()
+
+    body = await _list(client, h, pid)
+    by_name = {i["subject_name"]: i for i in body["items"]}
+    d = by_name["完成的时间列"]
+    assert d["created_at"] == "2026-12-01T08:00:00"
+    assert d["started_at"] == "2026-12-01T08:00:05"
+    assert d["finished_at"] == "2026-12-01T08:00:09"
+    assert d["created_at"] != d["started_at"], "创建时间与开始时间是两格，不许互相顶替"
+    run = by_name["在跑的时间列"]
+    assert run["created_at"] == "2026-12-01T08:00:00"
+    assert run["finished_at"] is None, "未结束的行没有结束时间，null 不拿 elapsed 现算"
+
+    # 老行没有 started_at 也有 created_at（TimestampMixin 非空）→ 列表同样透传。
+    legacy = RunRecord(project_id=pid, subject_type="ui_case", subject_id=new_id(),
+                       subject_name="老时间列", trigger="manual", status="passed",
+                       created_by=new_id(), created_at=created, updated_at=created)
+    session.add(legacy)
+    await session.commit()
+    body2 = await _list(client, h, pid, keyword="老时间列")
+    assert body2["items"][0]["created_at"] == "2026-12-01T08:00:00"
+    assert body2["items"][0]["started_at"] is None
+    assert body2["items"][0]["finished_at"] is None
