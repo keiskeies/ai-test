@@ -66,9 +66,13 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
     data: { project_id: projectId, name: "版式组" },
   });
   expect(suite.status).toBe(201);
-  for (const n of ["甲", "乙", "丙"]) {
+  // D858 后 1280 档 UI 报告列表收起「开始时间」列（168），首屏可见格里只剩这一列名称
+  // 是长文本——名字只有「用例甲」3 字时，layoutRulers 的竖排尺自证找不到 ≥6 字的格子
+  // （e2e 实测报 stackCtl null）。种子名写长一点，让尺子有真文本可放（同 D701 接口
+  // 定义种子名的先例）；不改任何页面逻辑。
+  for (const n of ["版式量测用例甲", "版式量测用例乙", "版式量测用例丙"]) {
     expect((await asUser(token, "post", "ui-cases", {
-      data: { project_id: projectId, name: "用例" + n, priority: "P2", steps: openStep(),
+      data: { project_id: projectId, name: n, priority: "P2", steps: openStep(),
         suite_id: suite.body.id },
     })).status).toBe(201);
   }
