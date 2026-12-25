@@ -1040,9 +1040,13 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     每项一条分隔线 + 整块又住在 .tp-card 里，三层框套在一起。
                     左列是「选哪个环境」的导航，按分隔规矩属于卡内的一组：去掉外框，
                     只保留行间细线；选中态用底色（下方 List.Item 的 bg-selected）而不是再描边。 */}
-                <Input.Search data-testid="env-search" allowClear size="small"
-                  placeholder="根据名称搜索" value={envKeyword}
-                  onChange={(ev) => setEnvKeyword(ev.target.value)} />
+                {/* D925：嵌入形态把搜索挪到顶部工具栏（对齐 MS 环境页：左动作组 + 右搜索）；
+                    Modal 形态保持原样，左列仍有搜索框。 */}
+                {!embedded && (
+                  <Input.Search data-testid="env-search" allowClear size="small"
+                    placeholder="根据名称搜索" value={envKeyword}
+                    onChange={(ev) => setEnvKeyword(ev.target.value)} />
+                )}
                 <List size="small"
                   dataSource={shownEnvs}
                   locale={{ emptyText: failed ? (
@@ -1089,7 +1093,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     </List.Item>
                   )}
                 />
-                {canCreate && (
+                {/* D925：嵌入形态的「创建环境」在顶部工具栏（对齐 MS）；Modal 形态保留这里。 */}
+                {canCreate && !embedded && (
                   <Button block icon={<PlusOutlined />} data-testid="env-new"
                     onClick={() => setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0))}>
                     新建环境
@@ -1265,17 +1270,30 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
     <>
       {embedded ? (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
-          <Space wrap style={{ justifyContent: "space-between", width: "100%" }}>
-            <Typography.Text type="secondary">环境变量、公共请求头、域名、HTTP 与前后置脚本均参与接口执行。</Typography.Text>
-            {canCreate && (
-              <Space wrap>
-                <Tooltip title="导出环境 JSON"><Button icon={<DownloadOutlined />} aria-label="导出环境"
-                data-testid="env-export" onClick={exportEnvironments} /></Tooltip>
-                <Tooltip title="导入环境 JSON"><Button icon={<UploadOutlined />} aria-label="导入环境"
-                  data-testid="env-import" onClick={() => setImportOpen(true)} /></Tooltip>
-              </Space>
-            )}
-          </Space>
+          {/* D925：嵌入形态的工具栏对齐 MS 环境页——左「创建环境 / 导入 / 导出」成组，
+              右「根据名称搜索」。此前左侧只有一句口径说明，搜索挤在 240px 窄列里，
+              导入/导出是没文字的图标钮。Modal 形态（设置弹窗）不动。 */}
+          <div className="tp-env-toolbar" data-testid="env-toolbar">
+            <Space wrap size={8}>
+              {canCreate && (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="env-new"
+                  onClick={() => setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0))}>
+                  创建环境
+                </Button>
+              )}
+              {canCreate && (
+                <Button icon={<UploadOutlined />} aria-label="导入环境" data-testid="env-import"
+                  onClick={() => setImportOpen(true)}>导入</Button>
+              )}
+              {canCreate && (
+                <Button icon={<DownloadOutlined />} aria-label="导出环境" data-testid="env-export"
+                  onClick={exportEnvironments}>导出</Button>
+              )}
+            </Space>
+            <Input.Search data-testid="env-search" allowClear className="tp-env-toolbar-search"
+              placeholder="根据名称搜索" value={envKeyword}
+              onChange={(ev) => setEnvKeyword(ev.target.value)} />
+          </div>
           {tabs}
         </Space>
       ) : (

@@ -144,6 +144,23 @@ describe("环境管理独立页", () => {
     expect(domains).toEqual(["http://api.test", "http://only.test", "—"]);
   });
 
+  it("D925：嵌入形态顶部工具栏成组（创建环境/导入/导出）+ 右侧搜索；env-new 只在工具栏出现一次，点它开新草稿", async () => {
+    signIn(PROJECT);
+    render(<MemoryRouter><EnvironmentsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("env-item")).toHaveLength(3));
+    const toolbar = screen.getByTestId("env-toolbar");
+    expect(toolbar.textContent).toContain("创建环境");
+    expect(toolbar.textContent).toContain("导入");
+    expect(toolbar.textContent).toContain("导出");
+    // 对齐 MS 工具栏：创建在左、搜索在右；旧左列底部那枚重复的新建钮在嵌入形态不再出现。
+    expect(screen.getAllByTestId("env-new")).toHaveLength(1);
+    expect(toolbar.contains(screen.getByTestId("env-new"))).toBe(true);
+    expect(toolbar.contains(screen.getByPlaceholderText("根据名称搜索"))).toBe(true);
+    fireEvent.click(screen.getByTestId("env-new"));
+    await waitFor(() => expect(screen.getByTestId("env-name")).toBeTruthy());
+    expect((screen.getByTestId("env-name") as HTMLInputElement).value).toBe("");
+  });
+
   it("D923：按名称搜索只过滤左列显示，清空回完整列表", async () => {
     signIn(PROJECT);
     render(<MemoryRouter><EnvironmentsPage /></MemoryRouter>);

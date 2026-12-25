@@ -2529,6 +2529,16 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 /* 导航轨上的行：悬停提亮到容器底而不是走 bg-hover（后者与 inset 只差 1.01，见上方树节点注释）。 */
 .tp-envsplit > .ant-col:first-child .ant-list-item:hover { background: var(--tp-bg-elevated); }
 
+/* D925：嵌入形态（/environments 页面）的工具栏——对齐 MS 环境页：左动作组、右搜索。
+   窄档（≤900）换行成两行，搜索框吃满宽度；不像此前挤在 240px 导航列里那样只剩半截输入。 */
+.tp-env-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.tp-env-toolbar-search { flex: 0 1 260px; min-width: 180px; }
+@media (max-width: 900px) {
+  .tp-env-toolbar-search { flex: 1 1 100%; }
+}
+
 /* 表单里的分组（环境变量 / 公共请求头 / Hosts 绑定 / 超时）：
    此前只有 14px 空隙，四组读成一片连续的输入框。每组一条顶线 + 统一的 13/500 组头。 */
 .tp-formcol { display: flex; flex-direction: column; width: 100%; }
