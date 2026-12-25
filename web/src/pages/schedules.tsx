@@ -41,7 +41,7 @@ import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import type { RowOperatorItem } from "../ui/RowActions";
 import { rowSelBatch } from "../ui/batchMenu";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { useAuth } from "../auth/store";
 import { analysisApi } from "../api/analysis";
@@ -55,9 +55,11 @@ import { useServerList } from "../shared/useServerList";
 import { STATUSES } from "../shared/runVocab";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import {
-  applyColumnPrefs, emptyFilter, isFilterEmpty,
+  applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 // D598：新建/编辑抽屉抽到 ui/ScheduleTaskDrawer.tsx，与压测用例页（performanceCases）共用。
 // 词表/cron 正反手/候选名单从组件 re-export——本页与 schedules.test.tsx 的引用一字不动，
 // 搬移对本页是零行为变更。
@@ -134,6 +136,11 @@ export function pickDeepLinkHit<T extends { id: string }>(rows: T[], target: str
 const enc = encodeURIComponent;
 // MeterSphere 列表操作列形态（对应列表 operator-width 150px）与全站一致。
 const SCHEDULE_OPS_WIDTH = 150;
+/** D857：名称列是唯一的柔性列（不写 width，吃剩余宽）。定宽列合计 920 时它被挤到 36px
+ *  （1024/1152 展开实测），所以给名称一个地板，并把它算进 scroll.x。
+ *  全站名称类列表的地板是 180（FC/PERF/UI_CASE），本页名字短，且窄档还要再让两列；
+ *  取 170 是 1024 展开 830 的紧口径：定宽和 580 + 勾选 72 + 170 = 822（留 8）。 */
+const SCHEDULE_NAME_FLOOR = 170;
 
 // ── 小件 ─────────────────────────────────────────────────────────────────────
 
@@ -266,6 +273,9 @@ function TasksPanel() {
   // D240：高级搜索条件组 + 列设置偏好（D47-a 三件套铺到定时任务页）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("schedule", SCHEDULE_COL_CHOICES.map((c) => c.key));
+  // D857：窄档两级收列（同 D830/D854/D855 口径）：≤1439 先收「调度 + 连续失败」，≤1200 再收「启用」。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   const [drawer, setDrawer] = useState<{ editing: TaskRow | null } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -536,7 +546,7 @@ function TasksPanel() {
     });
   }
 
-  const columns = applyColumnPrefs([
+  const cols = [
     { title: "名称", dataIndex: "name", key: "name",
       render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
     { title: "主体", key: "subject", width: 220,
@@ -612,7 +622,23 @@ function TasksPanel() {
         ];
         return <RowActions testId="schedule-row-actions" operators={ops} />;
       } },
-  ], colPref);
+  ];
+  const columns = applyColumnPrefs(cols, colPref);
+  // D857：窄档两级收列（同 D830/D854/D855）。真浏览器实测（web/.tmp/r2-schedules-measure.mjs，
+  // 四档×侧栏两态）：改前宽档 8 列，定宽和 920（主体 220 + 调度 170 + 启用 80 + 最近结果 210
+  // + 连续失败 90 + 操作 150）+ 勾选 72 + 名称 36（唯一柔性列，被挤到 36px）。
+  //   1440 两态 cw 1352；1280 折叠 1192 / 展开 1086；1152 折叠 1064 / 展开 958；
+  //   1024 折叠 936 / 展开 830。宽档 920+72+170=1162，1280 两态也装得下。
+  //   ≤1439 先收「调度」170 与「连续失败」90 ⇒ 定宽 660 + 72 + 170 = 902（1152 两态过）；
+  //   ≤1200 再收「启用」80 ⇒ 580 + 72 + 170 = 822（1024 展开 830，留 8）。
+  //   两列都是辅助轴（调度原文、连续失败计数在编辑抽屉里可看）；结论轴「最近结果」与
+  //   主体/名称/操作不动。收列在 applyColumnPrefs **之前**：只让当前屏缺省，列设置勾选/偏好
+  //   一件不动，宽屏回来列还在原处。
+  const hiddenByWidth = new Set<string>();
+  if (narrowCols) { hiddenByWidth.add("cron"); hiddenByWidth.add("consecutive_failures"); }
+  if (narrowLayout) hiddenByWidth.add("enabled");
+  const baseCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  const shownCols = applyColumnPrefs(baseCols, colPref);
 
   // 无读权限：表格压根不渲染（也不发列表请求）——只给一句人话，不演假空表。
   if (!mayRead) {
@@ -666,7 +692,11 @@ function TasksPanel() {
       )}
       </>)}>
       <div data-testid="schedules-table" className="tp-fill-body">
-        <AdminTable rowKey="id" loading={loading} dataSource={rows} columns={columns}
+        <AdminTable rowKey="id" loading={loading} dataSource={rows} columns={shownCols}
+          // D857：tableMinWidth 自动口径（定宽和 ≥800）会把 1024 的 min-width 钉在 920、
+          // 与 scroll.x 的 822 打架；这里让 scroll.x 单独决定表宽（D854/D855 同走 scroll.x）。
+          tableMinWidth={0}
+          scroll={{ x: columnsScrollX(shownCols, SELECT_COL_WIDTH, SCHEDULE_NAME_FLOOR) }}
           batchMenu={rowSelBatch(sel.bulk, canDelete
             ? [{ key: "delete", label: "批量删除", danger: true, testId: "schedule-batch-delete", onClick: batchRemove }]
             // 无 schedule:task:delete 的人也有勾选列：给一个真能用的动作（导出所选），
