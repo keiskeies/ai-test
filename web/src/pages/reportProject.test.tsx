@@ -244,3 +244,57 @@ describe("D702 报表统计 · 项目报表", () => {
     expect(calls.length).toBe(0);
   });
 });
+
+describe("D843 报表内页「全部报表 / 我的报表」历史报表栏", () => {
+  it("点开测试用例统计卡：显示历史报表栏，默认查全部报表（report_type=TEST_CASE_COUNT&tab=all），空态说明不是没有", async () => {
+    renderPage();
+    await waitFor(() => expect(findCall("GET", "/analysis/project-statistics/init")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("report-project-card-count"));
+    await screen.findByTestId("an-pc-result");
+    const h = findCall("GET", "/analysis/statistics-history");
+    expect(h).toBeTruthy();
+    expect(h!.url).toContain("report_type=TEST_CASE_COUNT");
+    expect(h!.url).toContain("tab=all");
+    expect(screen.getByTestId("report-project-history-tab").textContent).toContain("全部报表");
+    expect(screen.getByTestId("report-project-history-tab").textContent).toContain("我的报表");
+    await waitFor(() => expect(screen.getByTestId("report-project-history-empty").textContent).toContain("还没有保存过"));
+  });
+
+  it("切「我的报表」：重新按 tab=mine 查历史报表", async () => {
+    renderPage();
+    await waitFor(() => expect(findCall("GET", "/analysis/project-statistics/init")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("report-project-card-count"));
+    await screen.findByTestId("an-pc-result");
+    await waitFor(() => expect(findCall("GET", "/analysis/statistics-history")).toBeTruthy());
+    const mine = screen.getByText("我的报表");
+    fireEvent.click(mine);
+    await waitFor(() => {
+      const q = findCall("GET", "/analysis/statistics-history");
+      expect(q!.url).toContain("tab=mine");
+    });
+  });
+
+  it("历史报表有项：点开走 statistics-history/:id 取详情并回填工作台", async () => {
+    const base = global.fetch as unknown as (i: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/statistics-history") && url.includes("h1")) {
+        calls.push({ url, method: "GET", body: undefined });
+        return resp(200, HIST_DETAIL);
+      }
+      if (url.includes("/analysis/statistics-history")) {
+        calls.push({ url, method: "GET", body: undefined });
+        return resp(200, { items: [{ id: "h1", project_id: "p1", name: "月度用例统计", report_type: "TEST_CASE_COUNT", created_by: "u1", created_at: null, updated_at: null, is_mine: true }] });
+      }
+      return base(input, init);
+    });
+    renderPage();
+    await waitFor(() => expect(findCall("GET", "/analysis/project-statistics/init")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("report-project-card-count"));
+    await screen.findByTestId("an-pc-result");
+    const item = await screen.findByTestId("report-project-history-item-h1");
+    fireEvent.click(item);
+    await waitFor(() => expect(findCall("GET", "/analysis/statistics-history/h1")).toBeTruthy());
+  });
+});
+

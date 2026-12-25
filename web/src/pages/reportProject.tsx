@@ -9,16 +9,17 @@
 //「当前打开的存档」，查询、保存、导出的细节都留在工作台里。权限门取 analysis:read（后端
 // project_stat_init 的 ctx.require 位），缺位时早返回 locked，一个请求都不发（没权限 ≠ 加载失败）。
 import { Suspense, lazy, useEffect, useState } from "react";
-import { Alert, Button, Card, Select, Spin, Typography, message } from "antd";
+import { Alert, Button, Card, Segmented, Select, Spin, Typography, message } from "antd";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
-import { CloseOutlined } from "../ui/icons";
+import { CloseOutlined, ReloadOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import {
   analysisApi,
   type ProjectStatInitOut,
+  type StatisticsHistoryItem,
   type StatisticsHistoryOut,
 } from "../api/analysis";
 import type { HistorySaveRequest } from "./analysis/CaseCountWorkspace";
@@ -79,6 +80,14 @@ function ReportProjectBody() {
   const [initFailed, setInitFailed] = useState(false);
   const [active, setActive] = useState<ReportKind | null>(null);
   const [saved, setSaved] = useState<StatisticsHistoryOut | null>(null);
+  // D843：MS 报表内页左侧的「全部报表 / 我的报表」历史报表页签 + 列表。
+  // 复用 /analysis/statistics-history（与项目统计页同一套存档，不新开接口）。
+  const [tab, setTab] = useState<"all" | "mine">("all");
+  const [histItems, setHistItems] = useState<StatisticsHistoryItem[]>([]);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histFailed, setHistFailed] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [histReload, setHistReload] = useState(0);
 
   useEffect(() => {
     if (!canRead) return;
@@ -100,13 +109,39 @@ function ReportProjectBody() {
     );
   }
 
+  // D843：工作台内页打开时才查历史报表（列表按当前类型 + 全部/我的）。
+  useEffect(() => {
+    if (active == null || !canRead) return undefined;
+    let dead = false;
+    setHistLoading(true);
+    setHistFailed(false);
+    analysisApi.statisticsHistoryList(pid, { report_type: REPORT_TYPE_OF[active], tab })
+      .then((out) => { if (!dead) setHistItems(out.items ?? []); })
+      .catch(() => { if (!dead) { setHistItems([]); setHistFailed(true); } })
+      .finally(() => { if (!dead) setHistLoading(false); });
+    return () => { dead = true; };
+  }, [pid, active, tab, canRead, histReload]);
+
   function open(kind: ReportKind) {
     setSaved(null);
+    setHistItems([]);
     setActive(kind);
   }
   function close() {
     setActive(null);
     setSaved(null);
+    setHistItems([]);
+  }
+  async function openHistory(item: StatisticsHistoryItem) {
+    if (openingId) return;
+    setOpeningId(item.id);
+    try {
+      setSaved(await analysisApi.statisticsHistoryGet(pid, item.id));
+    } catch {
+      // client.ts 已 toast；不清空当前打开项
+    } finally {
+      setOpeningId(null);
+    }
   }
 
   async function onSaveHistory(req: HistorySaveRequest) {
@@ -187,22 +222,63 @@ function ReportProjectBody() {
             <Button icon={<CloseOutlined />} data-testid="report-project-close"
               onClick={close}>关闭</Button>
           </div>
-          {active === "count" ? (
-            <Suspense fallback={<Spin />}>
-              <CaseCountWorkspace
-                projectId={pid} init={init} canSave={canSave}
-                loaded={saved && saved.report_type === "TEST_CASE_COUNT" ? saved : null}
-                canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
-            </Suspense>
-          ) : active === "trend" ? (
-            <Suspense fallback={<Spin />}>
-              <CaseAnalysisWorkspace
-                projectId={pid} projectName={project!.name} init={init} canSave={canSave}
-                canRead={canReadCase}
-                loaded={saved && saved.report_type === "TEST_CASE_ANALYSIS" ? saved : null}
-                canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
-            </Suspense>
-          ) : null}
+          <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+            {/* D843：MS 报表内页左侧「全部报表 / 我的报表」历史报表栏（对齐分析页 an-ps-history 同款数据源）。 */}
+            <div data-testid="report-project-history" style={{ width: 230, flex: "0 0 230px", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <Segmented size="small" data-testid="report-project-history-tab" value={tab}
+                  onChange={(v) => setTab(v as "all" | "mine")}
+                  options={[{ value: "all", label: "全部报表" }, { value: "mine", label: "我的报表" }]} />
+                <Button size="small" type="text" icon={<ReloadOutlined />} aria-label="刷新历史报表"
+                  data-testid="report-project-history-reload" onClick={() => setHistReload((n) => n + 1)} />
+              </div>
+              <div style={{ marginTop: 8 }}>
+                {histFailed ? (
+                  <Typography.Text type="warning" className="tp-text-sm" data-testid="report-project-history-failed">
+                    历史报表未加载（本次请求失败）— 列表为空不是没有
+                  </Typography.Text>
+                ) : histLoading ? (
+                  <Spin size="small" data-testid="report-project-history-loading" />
+                ) : histItems.length === 0 ? (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="report-project-history-empty">
+                    {tab === "mine" ? "你还没有保存过这类报表" : "这个项目还没有保存过这类报表"}
+                  </Typography.Text>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {histItems.map((it) => (
+                      <Button key={it.id} type="text" size="small" block
+                        data-testid={"report-project-history-item-" + it.id}
+                        loading={openingId === it.id}
+                        onClick={() => void openHistory(it)}
+                        style={{ justifyContent: "flex-start", textAlign: "left", whiteSpace: "normal",
+                          height: "auto", padding: "4px 6px",
+                          background: saved?.id === it.id ? "var(--tp-bg-selected)" : undefined }}>
+                        {it.name}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {active === "count" ? (
+                <Suspense fallback={<Spin />}>
+                  <CaseCountWorkspace
+                    projectId={pid} init={init} canSave={canSave}
+                    loaded={saved && saved.report_type === "TEST_CASE_COUNT" ? saved : null}
+                    canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
+                </Suspense>
+              ) : active === "trend" ? (
+                <Suspense fallback={<Spin />}>
+                  <CaseAnalysisWorkspace
+                    projectId={pid} projectName={project!.name} init={init} canSave={canSave}
+                    canRead={canReadCase}
+                    loaded={saved && saved.report_type === "TEST_CASE_ANALYSIS" ? saved : null}
+                    canUpdateLoaded={canUpdateLoaded} onSaveHistory={onSaveHistory} />
+                </Suspense>
+              ) : null}
+            </div>
+          </div>
         </div>
       )}
     </div>
