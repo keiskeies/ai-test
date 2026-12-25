@@ -74,6 +74,8 @@ import PerformanceReportsPage from "./pages/performanceReports";
 // 静态挂载：零图表库（日历是纯 CSS 网格），与 api-home 同口径。
 import PerformanceHomePage from "./pages/performanceHome";
 import SystemParametersPage from "./pages/systemParameters";
+// D850：系统设置左栏壳（14 条路由共用：13 项导航 + 无高亮的系统仪表盘）。
+import SettingsShell from "./layout/SettingsShell";
 // G1 / G3：工作空间（含配额）、用户组、系统仪表盘三个平台面独立成页。
 // 文件名不叫 systemXxx：/system/* 前缀在本仓是"仅系统管理员"的读门口径
 // （见下面路由段注释），而工作空间与用户组的读门是空间角色 / 组织管理位。
@@ -269,7 +271,7 @@ export const shellRoutes: RouteObject[] = [
       { path: "settings/mcp", element: <SettingsPage /> },
       { path: "settings/skills", element: <SettingsPage /> },
       // 系统参数（平台级：站点 URL / Prometheus / Selenium Grid / 帮助文档），对齐 MS「系统参数设置 / 基本配置」。
-      { path: "settings/system-parameters", element: <SystemParametersPage /> },
+      { path: "settings/system-parameters", element: <SettingsShell><SystemParametersPage /></SettingsShell> },
       // 模型配置独立成页（2026-11-26）：平台级配置，不再占「项目与成员」的一个 Tab。
       { path: "models", element: <ModelConfigPage /> },
       // D270：组织页（平台级，不依赖当前项目；组织管理员也有入口）。
@@ -326,33 +328,33 @@ export const shellRoutes: RouteObject[] = [
       { path: "public-cases", element: <PublicCasesPage /> },
       // D295：项目版本管理（版本容器 / 最新版 / 启用开关）。
       { path: "project-versions", element: <ProjectVersionsPage /> },
-      { path: "environments", element: <EnvironmentsPage /> },
-      { path: "integrations", element: <IntegrationsPage /> },
-      { path: "resource-pools", element: <ResourcePoolsPage /> },
-      { path: "plugins", element: <PluginsPage /> },
-      { path: "system/users", element: <PlatformUsersPage /> },
+      { path: "environments", element: <SettingsShell><EnvironmentsPage /></SettingsShell> },
+      { path: "integrations", element: <SettingsShell><IntegrationsPage /></SettingsShell> },
+      { path: "resource-pools", element: <SettingsShell><ResourcePoolsPage /></SettingsShell> },
+      { path: "plugins", element: <SettingsShell><PluginsPage /></SettingsShell> },
+      { path: "system/users", element: <SettingsShell><PlatformUsersPage /></SettingsShell> },
       { path: "system/audit-logs", element: <AuditLogsPage /> },
       // 0130：系统级 / 工作空间级操作日志独立页（项目级入口在「项目设置 → 操作日志」Tab）。
-      { path: "system/operating-logs", element: <SystemOperatingLogsPage /> },
-      { path: "workspace/operating-logs", element: <WorkspaceOperatingLogsPage /> },
+      { path: "system/operating-logs", element: <SettingsShell><SystemOperatingLogsPage /></SettingsShell> },
+      { path: "workspace/operating-logs", element: <SettingsShell><WorkspaceOperatingLogsPage /></SettingsShell> },
       // 0130：授权管理（/system/license* 系统管理员门）与项目配额（/system/projects/quota*）。
-      { path: "license", element: <LicensePage /> },
-      { path: "project-quota", element: <ProjectQuotaPage /> },
+      { path: "license", element: <SettingsShell><LicensePage /></SettingsShell> },
+      { path: "project-quota", element: <SettingsShell><ProjectQuotaPage /></SettingsShell> },
       // G24（W2 dev-auth）：认证源配置（平台级，仅系统管理员，读门 system:auth:read）。
       { path: "system/auth-sources", element: <AuthSourcesPage /> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
-      { path: "system/dashboard", element: <SystemDashboardPage /> },
+      { path: "system/dashboard", element: <SettingsShell><SystemDashboardPage /></SettingsShell> },
       // 2026-12-10：平台治理是**页内 tab**（切 tab 不动路由），所以这里只有一条路由；
       // 各分区原有的独立页（/models、/integrations …）保留，供外部深链直接进入。
       { path: "platform", element: <PlatformGovernancePage /> },
       // G1 / G3：工作空间与用户组不挂 /system/ 前缀——它们的读门是"空间角色 / 组织管理位"，
       // 空间管理员与组织管理员都要能进。前缀在这里就是门禁语义的一部分，
       // 写成 /system/* 会让下一个人以为非系统管理员进不来（D270 组织页的旧病）。
-      { path: "workspaces", element: <WorkspacesPage /> },
-      { path: "user-groups", element: <UserGroupsPage /> },
+      { path: "workspaces", element: <SettingsShell><WorkspacesPage /></SettingsShell> },
+      { path: "user-groups", element: <SettingsShell><UserGroupsPage /></SettingsShell> },
       // G10：项目列表 + 项目首页。首页路由写成 projects/:id/home 而不是 projects/:id——
       // 后者会与未来的项目级子页（设置/成员）抢一段，且页内 nav 已按 /home 落。
-      { path: "projects", element: <ProjectsPage /> },
+      { path: "projects", element: <SettingsShell><ProjectsPage /></SettingsShell> },
       { path: "projects/:id/home", element: <ProjectHomePage /> },
       // D296：版本视图（选版本 → 五类资产规模 → 直奔已筛好的列表）。
       { path: "version-view", element: <VersionViewPage /> },

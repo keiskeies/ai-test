@@ -61,42 +61,39 @@ export const SYSTEM_SETTINGS_GROUPS: SystemSettingsNavGroup[] = [
   },
 ];
 
-/** 导航卡的格子：320px 是「两列并在 1440 宽下不换行、窄屏自动落成单列」的断点（auto-fit）。 */
-const GROUP_MIN_WIDTH = 320;
-/** 链接 chip 的行内边距：4px 上下对齐 26px 行高（14px 字号 + 8 行距），10px 左右给足点击面。 */
-const LINK_PADDING = "4px 10px";
+/**
+ * 两种形态（D850）：默认 `rail` 是 208px 左栏里的一列（layout/SettingsShell.tsx 用），
+ * `strip` 是 ≤1200px 的横铺 chip（D719 原形状，只多了 header）。样式在
+ * layout/settingsShell.css：这里不写内联样式，窄屏切换才不会与外壳断成两套。
+ */
+export type SystemSettingsNavVariant = "rail" | "strip";
 
-export default function SystemSettingsNav({ current }: { current?: string }) {
+export default function SystemSettingsNav({ current, variant = "rail" }: {
+  current?: string;
+  variant?: SystemSettingsNavVariant;
+}) {
   return (
     <nav data-testid="system-settings-nav" aria-label="系统设置导航"
-      className="tp-card"
-      style={{ padding: "var(--tp-gap-md)", marginTop: "var(--tp-gap-sm)" }}>
-      <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: "var(--tp-gap-sm)",
-        marginBottom: "var(--tp-gap-sm)" }}>
-        <span className="tp-text-sm" style={{ fontWeight: 600, color: "var(--tp-text-1)" }}>系统设置导航</span>
-        <span className="tp-text-xs" style={{ color: "var(--tp-text-3)" }}>
-          按「系统 / 工作空间」两组列出系统设置入口，与 MeterSphere 的设置菜单对齐。
-        </span>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(${GROUP_MIN_WIDTH}px, 1fr))`,
-        gap: "var(--tp-gap-md)" }}>
+      className={"tp-card tp-settings-nav tp-settings-nav--" + variant}>
+      {variant === "strip" ? (
+        <div className="tp-settings-nav-head">
+          <span className="tp-text-sm" style={{ fontWeight: 600, color: "var(--tp-text-1)" }}>系统设置导航</span>
+          <span className="tp-text-xs" style={{ color: "var(--tp-text-3)" }}>
+            按「系统 / 工作空间」两组列出系统设置入口，与 MeterSphere 的设置菜单对齐。
+          </span>
+        </div>
+      ) : null}
+      <div className="tp-settings-nav-groups">
         {SYSTEM_SETTINGS_GROUPS.map((group) => (
           <section key={group.key} aria-label={group.title}>
-            <div className="tp-side-tab-group" style={{ color: "var(--tp-text-3)" }}>{group.title}</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--tp-gap-xs)" }}>
+            <div className="tp-side-tab-group">{group.title}</div>
+            <div className="tp-settings-nav-links">
               {group.items.map((item) => {
                 const on = current === item.key;
                 return (
                   <Link key={item.key} to={item.to} data-testid={"system-settings-nav-" + item.key}
                     aria-current={on ? "page" : undefined} title={item.hint}
-                    className="tp-text-sm"
-                    style={{
-                      display: "inline-flex", alignItems: "center", padding: LINK_PADDING,
-                      borderRadius: "var(--tp-radius-md)", textDecoration: "none",
-                      color: on ? "var(--tp-primary-600)" : "var(--tp-text-2)",
-                      background: on ? "var(--tp-bg-selected)" : "var(--tp-bg-hover)",
-                      fontWeight: on ? 600 : 400,
-                    }}>
+                    className="tp-settings-nav-link">
                     {item.label}
                   </Link>
                 );

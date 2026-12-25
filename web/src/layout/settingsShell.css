@@ -1,0 +1,78 @@
+/* D850 系统设置左栏壳（layout/SettingsShell.tsx）：把 D719 原先横铺在仪表盘页顶的
+   分组导航改成与 MeterSphere 对齐的竖向左栏，13 个系统设置路由共用一份。
+   宽度 208 + 16 间距；列宽只在 ≥1201px 生效，≤1200 由 useNarrowLayout 切回横铺 chip，
+   避免把 1024/1100 的既有窄屏表格再挤窄（r2-ss-siderstate 实测右栏被吃 224 后无新溢）。
+   本文件由 SettingsShell.tsx 直接 import，不进 styles.css：2026-12-25 styles.css
+   有其他车道的未提交改动，不共享文件。 */
+.tp-settings-shell {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  column-gap: var(--tp-gap-md);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.tp-settings-shell-main {
+  display: flex; flex-direction: column;
+  min-width: 0; min-height: 0;
+}
+/* 原来挂在 .tp-content > * 上的那组（吃满高度 / 自己滚 / 留滚动槽）现在落在壳的正文列上。 */
+.tp-settings-shell-main > * {
+  flex: 1 1 auto; min-height: 0; height: auto;
+  overflow: hidden auto; scrollbar-gutter: stable;
+}
+.tp-settings-shell-main > .tp-fill-stack { height: auto; min-height: 0; }
+
+/* 竖栏：整块白卡，随 pane 拉伸到同高；导航比视口高时只在自身里面滚。 */
+.tp-settings-nav--rail {
+  display: flex; flex-direction: column;
+  min-width: 0; min-height: 0;
+  padding: var(--tp-gap-sm) var(--tp-gap-xs);
+  overflow-x: hidden; overflow-y: auto;
+}
+.tp-settings-nav--rail .tp-settings-nav-groups { display: flex; flex-direction: column; gap: 2px; }
+.tp-settings-nav--rail .tp-side-tab-group {
+  padding: var(--tp-gap-sm) var(--tp-gap-sm) 4px 12px;
+}
+.tp-settings-nav--rail .tp-settings-nav-links { display: flex; flex-direction: column; gap: 2px; }
+.tp-settings-nav--rail .tp-settings-nav-link {
+  display: flex; align-items: center; min-height: 40px; padding: 0 12px;
+  border-radius: var(--tp-radius-md); text-decoration: none;
+  color: var(--tp-text-2); font-size: var(--tp-fs-base); line-height: 22px;
+  transition: background .12s ease, color .12s ease;
+}
+.tp-settings-nav--rail .tp-settings-nav-link:hover { background: var(--tp-bg-hover); }
+.tp-settings-nav--rail .tp-settings-nav-link[aria-current="page"] {
+  background: var(--tp-bg-selected); color: var(--tp-primary-600); font-weight: 600;
+}
+
+/* 窄屏（≤1200）退回横铺 chip：D719 原形状，占高度不占宽度，整页在 pane 里纵滚。 */
+.tp-settings-shell--strip {
+  display: flex; flex-direction: column;
+  gap: var(--tp-gap-sm);
+}
+/* flex 列里没有 grid 的默认 stretch：不让正文列吃剩余高度，整页就只有内容那么高。 */
+.tp-settings-shell--strip .tp-settings-shell-main { flex: 1 1 auto; }
+.tp-settings-nav--strip {
+  display: flex; flex-direction: column; gap: var(--tp-gap-sm);
+  padding: var(--tp-gap-sm) var(--tp-gap-md);
+  flex: 0 0 auto;
+}
+.tp-settings-nav-head {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--tp-gap-sm);
+}
+.tp-settings-nav--strip .tp-settings-nav-groups {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--tp-gap-sm) var(--tp-gap-md);
+}
+.tp-settings-nav--strip section { min-width: 0; }
+.tp-settings-nav--strip .tp-side-tab-group { padding: 0 0 4px; }
+.tp-settings-nav--strip .tp-settings-nav-links { display: flex; flex-wrap: wrap; gap: var(--tp-gap-xs); }
+.tp-settings-nav--strip .tp-settings-nav-link {
+  display: inline-flex; align-items: center; padding: 4px 10px;
+  border-radius: var(--tp-radius-md); text-decoration: none;
+  font-size: var(--tp-fs-sm); color: var(--tp-text-2); background: var(--tp-bg-hover);
+}
+.tp-settings-nav--strip .tp-settings-nav-link[aria-current="page"] {
+  background: var(--tp-bg-selected); color: var(--tp-primary-600); font-weight: 600;
+}
