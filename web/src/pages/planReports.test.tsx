@@ -89,6 +89,9 @@ describe("计划报告中心 · 缺口③ 门腿", () => {
   });
 
   it("有 :read：列表渲染，行带 plan_name + created_by_name，请求带 project_id", async () => {
+    // R2 D830：创建人默认收起（守首屏 ≤8 列硬门，MS 列集齐全可在列设置勾回）。
+    // 本腿看的是「身份列的值能上屏」 → 先把列偏好设成全不隐藏。
+    localStorage.setItem("tp.listCols.plan_report_list", JSON.stringify({ hidden: [] }));
     seed(PROJECT.my_perms);
     renderPage();
     await waitFor(() => expect(listGets().length).toBeGreaterThan(0));
