@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Col, Input, InputNumber, List, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { del, get, patch, post, ApiErr } from "./client";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -826,6 +827,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   embedded?: boolean;
 }) {
   const [tab, setTab] = useState("env");
+  // D953：≤1200 时根页是 240 左列 + 余量右栏，1024 展开右栏只剩 298px。三张通用键值表
+  // 的 PairTable scroll.x 保底 420 会顶出横向滚动 → 窄档传 fit 收掉 scroll.x（列随容器摊）。
+  const narrow = useNarrowLayout();
   const [importOpen, setImportOpen] = useState(false);
   // D923：按环境名称搜索（对齐 MS 环境页工具栏的「根据名称搜索」）。只过滤左列显示，
   // 不影响 envs 顺序、默认选中与保存口径；清空即回到完整列表。
@@ -1153,7 +1157,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                         <div className="tp-formgroup">
                           <div className="tp-formgroup-head">环境变量</div>
                           <PairTable idPrefix="env-var" rows={draft.vars} onChange={(v) => setDraft({ ...draft, vars: v })}
-                            ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" />
+                            ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" fit={narrow} />
                           <PairIssues testId="env-var-issues" issues={saveIssues.filter((i) => i.scope === "var")} />
                         </div>
                         <div className="tp-formgroup">
@@ -1165,7 +1169,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                         <div className="tp-formgroup">
                           <div className="tp-formgroup-head">公共请求头</div>
                           <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
-                            ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
+                            ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" fit={narrow} />
                           <PairIssues testId="env-header-issues" issues={saveIssues.filter((i) => i.scope === "header")} />
                         </div>
                         <div className="tp-formgroup">
@@ -1174,7 +1178,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                             域名 → IP：请求地址仍写域名（TLS/SNI/证书校验按域名走），连接打到指定 IP。
                           </Typography.Paragraph>
                           <PairTable idPrefix="env-host" rows={draft.hosts} onChange={(v) => setDraft({ ...draft, hosts: v })}
-                            ro={false} kPh="域名，如 api.example.com" vPh="IP，如 10.0.0.8" />
+                            ro={false} kPh="域名，如 api.example.com" vPh="IP，如 10.0.0.8" fit={narrow} />
                         </div>
                         <div className="tp-formgroup">
                           <div className="tp-formgroup-head">超时</div>
@@ -1627,6 +1631,8 @@ const HTTP_FIELDS: { key: Exclude<keyof DraftHttp, "conditions">; label: string;
 ];
 
 function HttpTab({ value, onChange }: { value: DraftHttp; onChange: (v: DraftHttp) => void }) {
+  // D953：HTTP 条件表里也有一张 PairTable（同为 plain，scroll.x 420），窄档同法收掉保底。
+  const narrow = useNarrowLayout();
   const issues = httpConditionIssues(value.conditions);
   const writeCond = (i: number, patch: Partial<DraftHttpCondition>) =>
     onChange({ ...value, conditions: value.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
@@ -1665,7 +1671,7 @@ function HttpTab({ value, onChange }: { value: DraftHttp; onChange: (v: DraftHtt
                 <Typography.Text type="secondary" className="tp-text-sm">命中时覆盖请求头（同名覆盖）</Typography.Text>
                 <PairTable idPrefix={"env-http-cond-" + i + "-hdr"} rows={c.headers}
                   onChange={(rows) => writeCond(i, { headers: rows })}
-                  ro={false} kPh="头名，如 X-Tenant" vPh="值，可写 ${var}" />
+                  ro={false} kPh="头名，如 X-Tenant" vPh="值，可写 ${var}" fit={narrow} />
               </div>
               <Space wrap size={12} style={{ marginTop: 6 }}>
                 {HTTP_OVERRIDE_KEYS.map((k) => (
@@ -2372,6 +2378,8 @@ function WsTab({ value, onChange }: { value: EnvWsOptions; onChange: (v: EnvWsOp
 
 
 export function GlobalConfig({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  // D953：全局变量 / 全局请求头两张 PairTable 同理：窄档收掉 scroll.x 保底。
+  const narrow = useNarrowLayout();
   const { project } = useAuth();
   const [scopes, setScopes] = useState<Record<string, unknown>>({ VAR: [], HEADER: [], ASSERT: [], EXTRACT: [] });
   const [vars, setVars] = useState<Rows>([["", ""]]);
@@ -2461,7 +2469,7 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
       <Tabs size="small" items={[
         { key: "VAR", label: `全局变量${cnt(toPairs(vars).length)}`, children: (
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
-            <PairTable idPrefix="gvar" rows={vars} onChange={(v) => { editGen.current += 1; setVars(v); }} ro={!canManage} kPh="变量名，如 base_url" vPh="值" />
+            <PairTable idPrefix="gvar" rows={vars} onChange={(v) => { editGen.current += 1; setVars(v); }} ro={!canManage} kPh="变量名，如 base_url" vPh="值" fit={narrow} />
             <PairIssues testId="gvar-issues" issues={saveIssues.filter((i) => i.scope === "var")} />
             {canManage && (
               <Button type="primary" data-testid="global-save-var" loading={saving === "VAR"} disabled={scopesState !== "ok"}
@@ -2471,7 +2479,7 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
         ) },
         { key: "HEADER", label: `全局请求头${cnt(toPairs(headers).length)}`, children: (
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
-            <PairTable idPrefix="ghdr" rows={headers} onChange={(v) => { editGen.current += 1; setHeaders(v); }} ro={!canManage} kPh="Header 名" vPh="值" />
+            <PairTable idPrefix="ghdr" rows={headers} onChange={(v) => { editGen.current += 1; setHeaders(v); }} ro={!canManage} kPh="Header 名" vPh="值" fit={narrow} />
             <PairIssues testId="ghdr-issues" issues={saveIssues.filter((i) => i.scope === "header")} />
             {canManage && (
               <Button type="primary" data-testid="global-save-header" loading={saving === "HEADER"} disabled={scopesState !== "ok"}

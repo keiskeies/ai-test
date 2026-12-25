@@ -43,6 +43,8 @@ import {
   type IssueTemplateItem, type TemplateItem,
 } from "../api/projectMeta";
 import { orgApi, type OrgItem } from "../api/org";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 // 0137：项目扩展配置表单（平台/模板/第三方单号）。新建与编辑共用一张表单模型；
 // 模板下拉只在编辑时可用（新建那一刻项目还没有自己的模板）。
@@ -118,6 +120,14 @@ export default function ProjectsPage() {
   const nav = useNavigate();
   const { user } = useAuth();
   const isSysAdmin = Boolean(user?.is_system_admin);
+  // D953：D931 把 1024–1200 的系统壳左栏固定成 rail 后，本页可用宽度又少一截。
+  // 桌面默认列定宽合计 788（含勾选列 72：220+88+110+104+84+110+72）。
+  // 真浏览器 before：1152 展开容器 724/788、1024 折叠 702/788、1024 展开 596/788。
+  // narrowCols = ≤1439：收「成员数」88 +「我的角色」104 → 定宽 596（1152 展开 / 1024 折叠都装得下）；
+  // narrow = ≤1200：再收「描述」220 → 定宽 376（1024 展开 596 下名称仍余 220，不会挤成一字一行）。
+  // jsdom 的 matchMedia 桩恒 false → 组件测试仍是桌面全列集。
+  const narrowCols = useNarrowColumns();
+  const narrow = useNarrowLayout();
 
   const [rows, setRows] = useState<ProjectRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -471,6 +481,14 @@ export default function ProjectsPage() {
     } },
   ];
 
+  // D953 窄档收列只改「显示的列」；导出仍用完整的 columns，CSV 表头不随视口变。
+  const shownColumns = narrowCols
+    ? columns.filter((c) => {
+      const di = (c as { dataIndex?: unknown }).dataIndex;
+      return di !== "member_count" && di !== "my_role" && (!narrow || di !== "description");
+    })
+    : columns;
+
   const filteredActive = keyword.trim() !== "" || onlyArchived;
   const emptyNode = failed ? (
     <EmptyState variant="error" testId="projects-empty-error" title="项目列表没取到，不是你没有项目"
@@ -576,7 +594,7 @@ export default function ProjectsPage() {
             </>
           )}>
           <AdminTable<ProjectRow>
-            testId="projects-table" rowKey="id" loading={loading} columns={columns}
+            testId="projects-table" rowKey="id" loading={loading} columns={shownColumns}
             dataSource={shown}
             batchMenu={rowSelBatch(sel.bulk, archivableAll
               ? [{ key: "archive", label: "批量归档", testId: "project-batch-archive", onClick: () => void batchArchive() }]

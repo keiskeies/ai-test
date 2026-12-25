@@ -187,7 +187,7 @@ export function clearPairCols(idPrefix: string): void {
   try { localStorage.removeItem(pairColsKey(idPrefix)); } catch { /* 同 savePairCols */ }
 }
 
-export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false }: {
+export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false, fit = false }: {
   rows: Pair[]; onChange: (v: Pair[]) => void; ro?: boolean; kPh: string; vPh: string;
   /** 输入框内的示例（列头仍用 kPh/vPh；不给示例就沿用列头） */
   kHint?: string; vHint?: string;
@@ -207,6 +207,14 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
   idPrefix?: string;
   /** 表脚多出「批量添加」：粘贴成段内容比点 N 次添加一行快，只在参数类表上开 */
   allowBatch?: boolean;
+  /**
+   * D953：窄容器里不设横向滚动保底，让列跟着容器摊（环境页嵌入形态 1024 展开右栏
+   * 实测只有 298px：MIN_W_PLAIN 420 的 scroll.x 会顶出一条横向滚动，而这一档要求
+   * 表格 content 的 scrollWidth ≤ clientWidth）。只给「整页里宽度随壳变」的环境页三张
+   * 通用键值表传；抽屉 / 弹窗里的输入型表仍按 MIN_W_* 保底（否则描述列输入框
+   * 会被压到十几像素，见上方宽度口径注释）。默认 false = 行为与原来逐字相同。
+   */
+  fit?: boolean;
 }) {
   const data: (PairRow & { i: number })[] = rows.map((p, i) => ({ i, ...pairCells(p) }));
   // 列设置（D546，对位 MS 的 ApiParamsConfig 齿轮）：按 idPrefix 记，
@@ -239,7 +247,8 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
   return (
     <Table className="tp-pair-table" size="small" pagination={false} rowKey="i" dataSource={data}
       // 描述列还在时才是 520 的六列账；收掉描述回落到 420 档（藏列后表宽也跟着缩，同列设置口径）。
-      scroll={{ x: withMeta && showDesc ? MIN_W_META : MIN_W_PLAIN }}
+      // D953：fit 时不传 scroll —— antd 无 scroll.x 走 auto layout，列随容器收，无横向滚动。
+      scroll={fit ? undefined : { x: withMeta && showDesc ? MIN_W_META : MIN_W_PLAIN }}
       locale={{ emptyText: emptyText ?? "暂无" }}
       footer={ro ? undefined : () => (
         // 表脚而不是整条虚线块：1500 宽的编辑器里一条横贯全宽的「添加一行」像占位条
