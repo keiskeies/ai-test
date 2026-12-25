@@ -599,7 +599,7 @@ function ApiWorkbench() {
   }, [sp]);
   const deepRef = useRef<{ consumed: boolean; target: string | null }>({ consumed: false, target: null });
   const [firstLoaded, setFirstLoaded] = useState(false);
-  type DetailTab = "def" | "case" | "refs" | "mock" | "changes" | "relations" | "versions";
+  type DetailTab = "def" | "case" | "refs" | "mock" | "changes" | "versions";
   const [deepIntent, setDeepIntent] = useState<{ defId: string; tab: DetailTab | null; caseId: string | null }>(
     { defId: "", tab: null, caseId: null });
 
@@ -3046,7 +3046,7 @@ function ApiWorkbench() {
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
 function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null, onInspectVersion }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
-  initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "relations" | "versions"; onChanged: () => void;
+  initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "versions"; onChanged: () => void;
   /** L-4：`?case=` 带进来的用例 id，交给用例 Tab 定位（不透传就是跨页丢上下文）。 */
   locateCaseId?: string | null;
   onInspectVersion?: (definitionId: string) => void;
@@ -3180,10 +3180,6 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
           data-testid="detail-tab-mock" onClick={() => setTab("mock")}>MOCK</Button>
         <Button size="small" type={tab === "changes" ? "primary" : "default"}
           data-testid="detail-tab-changes" onClick={() => setTab("changes")}>变更记录</Button>
-        {/* D505：MS 把「依赖关系」放在编辑页「其他信息」里；我方放详情页签——它读的
-            是关系表，与定义编辑无关，放这里不需要为了看一眼依赖先打开编辑抽屉。 */}
-        <Button size="small" type={tab === "relations" ? "primary" : "default"}
-          data-testid="detail-tab-relations" onClick={() => setTab("relations")}>依赖关系</Button>
         <Button size="small" type={tab === "versions" ? "primary" : "default"}
           data-testid="detail-tab-versions" onClick={() => setTab("versions")}>版本历史</Button>
       </Space>
@@ -3335,9 +3331,6 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       )}
       {/* 变更记录（对齐 MS 编辑页右侧的「变更记录」）：object_change 字段级流水。 */}
       {tab === "changes" && <ChangeLogBlock def={def} />}
-      {tab === "relations" && (
-        <ApiRelationsTab def={def} canEdit={can(perms, "api:def:update")} />
-      )}
       {tab === "versions" && (
         <div data-testid="detail-versions">
           <VersionHistoryTab def={def} canUpdate={can(perms, "api:def:update")}

@@ -142,3 +142,18 @@ describe("D960 编辑页右列三节：请求参数 / 响应内容 / 其他信�
     });
   });
 });
+
+describe("D962 详情抽屉不再重复挂「依赖关系」页签", () => {
+  it("抽屉页签里没有 detail-tab-relations，也没有依赖关系页签按钮", async () => {
+    mockBackend([def()]);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("detail-tab-def");
+    expect(screen.queryByTestId("detail-tab-relations")).toBeNull();
+    expect(screen.queryByTestId("detail-relations")).toBeNull();
+    // 其余页签一个没少，抽屉本身还在。
+    for (const id of ["detail-tab-def", "detail-tab-case", "detail-tab-refs", "detail-tab-mock", "detail-tab-changes", "detail-tab-versions"]) {
+      expect(screen.getByTestId(id)).toBeTruthy();
+    }
+  });
+});
