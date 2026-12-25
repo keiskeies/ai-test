@@ -128,9 +128,13 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   // 1620 只剩 1252 仍溢，≥1640 才装得下 1354（1640 展开 1380）。收扩展列 550 剩 804
   // （1440/1280 两态均过），≤1200 再收入口 78 剩 726（1024 展开最小 764 也过）。
   // 1639 不是 1439：useNarrowColumns 的默认档只到 1439，1440–1639 仍会横向滚 36–174px。
+  // D856：1280 展开容器 786（视口 1280 − 侧栏 150 − 壳外边距 344），收扩展列后 804 仍差
+  // 18px；≤1319 再收入口 78 ⇒ 726，786 起装得下（1319 展开容器约 825，仍 > 804）。
+  // 1201–1319 的「入口」是唯一留给当前屏的一列；宽屏回来它还在原处。
   // jsdom 的 matchMedia 桩恒 false ⇒ 组件测试默认仍是宽档列集。
   const narrowCols = useNarrowColumns("(max-width: 1639px)");
   const narrowLayout = useNarrowLayout();
+  const tightCols = useNarrowColumns("(max-width: 1319px)");
 
   // 请求代次（同 uiElements D180 loadGen / bench stGen 的惯法）：挂载时的无筛选 load 与
   // 筛选提交后的 load 会**同时**在途；冷后端下旧的（无筛选）可能后落，把新筛出的表盖掉
@@ -326,7 +330,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   ];
   const shownCols = narrowCols
     ? allCols.filter((c) => c.key !== "workspace" && c.key !== "project" && c.key !== "module"
-      && c.key !== "object" && (!narrowLayout || c.key !== "entry"))
+      && c.key !== "object" && (!(narrowLayout || tightCols) || c.key !== "entry"))
     : allCols;
   const cols: ColumnsType<AuditLogRow> = applyColumnPrefs(shownCols, colPref);
 

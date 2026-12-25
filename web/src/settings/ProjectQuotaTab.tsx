@@ -1,4 +1,4 @@
-// 项目配额（0130，对齐 MS MxProjectQuota）：工作空间的项目默认配额 + 各项目配额列表。
+﻿// 项目配额（0130，对齐 MS MxProjectQuota）：工作空间的项目默认配额 + 各项目配额列表。
 // 端点：GET /system/projects/quota/default、POST /system/projects/quota/default/update、
 // GET /system/projects/quota/list、GET /system/projects/quota、POST .../update|reset|delete。
 // 授权：系统管理员或项目所属工作空间管理员（后端 dynamic_perm 复核；前端按同一谓词门）。
@@ -16,6 +16,9 @@ import RowActions from "../ui/RowActions";
 import StateView from "../ui/StateView";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
+import { columnsScrollX } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { workspaceApi, type WorkspaceItem } from "../api/workspaces";
 import {
   MODULE_LABELS, QUOTA_KEYS, QUOTA_LABELS, QUOTA_MODULES, VUM_TOTAL_MAX,
@@ -270,6 +273,13 @@ export default function ProjectQuotaTab() {
   const isSysAdmin = Boolean(user?.is_system_admin);
   const allowed = isSysAdmin && can(perms, "system:workspace:quota:manage");
   const canManage = allowed;
+  // D856：窄档两级收列（同 D855/D854 口径）。真浏览器四档两态实测
+  // （web/.tmp/r2ss-d856-final.json）：改前定宽合计 810（工作空间 150 + 生效限额 240 +
+  // 并发/时长/VUM 190 + 超限 110 + 操作 120），1280 展开 792 差 18、1024 展开 760 差 50。
+  // ≤1439 先收「工作空间」150 ⇒ 660：1280 展开 792 过；≤1200 再收「超限」110 ⇒ 550：
+  // 1024 展开 760 过。工作空间在本页已有顶部选择器限定，超限详情在抽屉里，不丢数据。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
 
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [wsErr, setWsErr] = useState<string | null>(null);
@@ -448,6 +458,18 @@ export default function ProjectQuotaTab() {
       )) },
   ];
 
+  // D856：收列在渲染前，宽屏回来列还在原处。用户没有列设置面板，所以只是当前屏让位。
+  const hiddenByWidth = new Set<string>();
+  if (narrowCols) hiddenByWidth.add("ws");
+  if (narrowLayout) hiddenByWidth.add("exceeded");
+  const shownCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  // 保底宽按当前列集现算：宽档的列宽合计 810 恰好触发 AdminTable 的自动保底（≥800）；
+  // 窄档 660/550 已不足 800，不显式给保底就会退回 auto layout。给项目名称留 128 的地板：
+  // 1280 展开容器 792 − 定宽 660 = 132，取 128 留 4px 亚像素余量（仍 ≤ 792）。
+  const tableMinWidth = hiddenByWidth.size
+    ? columnsScrollX(shownCols, 0, 128)
+    : undefined;
+
   return (
     <div data-testid="tab-project-quota" className="tp-fill-tab">
       {wsErr && (
@@ -509,7 +531,7 @@ export default function ProjectQuotaTab() {
                 action={<Button size="small" onClick={() => void loadList(wsId, q, onlyConfigured)}>重试</Button>} />
             )}
             <AdminTable<ProjectQuotaRow> rowKey="project_id" loading={listLoading}
-              dataSource={rows} columns={cols}
+              dataSource={rows} columns={shownCols} tableMinWidth={tableMinWidth}
               onRow={(r) => ({ "data-testid": "project-quota-row-" + r.project_id } as React.HTMLAttributes<HTMLTableRowElement>)}
               locale={{ emptyText: listErr
                 ? <EmptyState compact variant="error" title="项目配额列表没取到，以上方的加载失败提示为准" />

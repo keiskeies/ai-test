@@ -15,8 +15,10 @@ import { get, post } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import ListPanel from "../ui/ListPanel";
 import type { ColumnsType } from "antd/es/table";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+import { columnsScrollX } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 interface Skill {
   id: string;
@@ -50,6 +52,11 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [report, setReport] = useState<SyncReport | null>(null);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
+  // D856：≤1439 收「最近同步」（170）。真浏览器四档两态实测（web/.tmp/r2ss-d856-final.json）：
+  // 改前 1024 展开容器 830、表 900 差 70（勾选 72 + 名称 212 + allowed-tools 260 + 状态 90
+  // + 最近同步 170 + 操作 96 = 900）。最近同步只是状态快照，窄屏让位后保底 730 =
+  // 900 − 170，最窄 830 也过；宽屏回来列还在原处。
+  const narrowCols = useNarrowColumns();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -157,6 +164,12 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
     },
   ];
 
+  // D856：收列在列设置之后、渲染之前；宽屏回来列还在原处。
+  const shownColumns = narrowCols ? columns.filter((c) => c.key !== "synced") : columns;
+  // 名称列地板 212 沿用原 900 的推导（900 − 勾选 72 − 其余定宽 616）；按当前列集现算，
+  // 收掉「最近同步」后 72 + 616−170 + 212 = 730，不再写死一个不随列集缩的 900。
+  const tableMinWidth = columnsScrollX(shownColumns, SELECT_COL_WIDTH, 212);
+
   const needle = kw.trim().toLowerCase();
   const shown = needle
     ? items.filter((x) => (x.name + " " + x.description).toLowerCase().includes(needle))
@@ -247,7 +260,7 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
         </div>
       ) : (
         <AdminTable<Skill> rowKey="id" loading={loading} testId="skill-table"
-          tableMinWidth={900} rowSelection={sel.rowSelection} columns={columns} dataSource={shown}
+          tableMinWidth={tableMinWidth} rowSelection={sel.rowSelection} columns={shownColumns} dataSource={shown}
           batchMenu={rowSelBatch(sel.bulk, canManage
             ? [
               { key: "enable", label: "批量启用", testId: "skill-batch-enable", onClick: () => batchToggle(true) },

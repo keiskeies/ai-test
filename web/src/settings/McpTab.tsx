@@ -15,8 +15,10 @@ import ListPanel from "../ui/ListPanel";
 import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
 import type { ColumnsType } from "antd/es/table";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+import { columnsScrollX } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 export type Transport = "stdio" | "sse" | "http";
 
@@ -151,6 +153,13 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
   const [form, setForm] = useState<FormState | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ server: McpServer; items: McpTool[] } | null>(null);
+  // D856：≤1439 收「最近探测」（190）。
+  // 真浏览器四档两态实测（web/.tmp/r2ss-d856-final.json）：1152 展开 958、1024 折叠 936、
+  // 1024 展开 830 都装不下原 980 保底（勾选 72 + 名称 322 + transport 110 + 状态 100
+  // + 工具数 90 + 最近探测 190 + 操作 96 = 980）。
+  // 最近探测只是状态快照（状态列已给在线/离线），窄屏让位后保底 790 = 980 − 190，
+  // 最窄 830 也过。只影响当前屏的列集：导出仍用完整 columns，用户不丢数据。
+  const narrowCols = useNarrowColumns();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -353,6 +362,12 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
     },
   ];
 
+  // D856：收列在列设置之后、渲染之前；宽屏回来列还在原处。
+  const shownColumns = narrowCols ? columns.filter((c) => c.key !== "checked") : columns;
+  // 名称列地板 322 沿用原 980 的推导（980 − 勾选 72 − 其余定宽 586）；按当前列集现算，
+  // 收掉「最近探测」后 72 + 586−190 + 322 = 790，不再写死一个不随列集缩的 980。
+  const tableMinWidth = columnsScrollX(shownColumns, SELECT_COL_WIDTH, 322);
+
   const needle = kw.trim().toLowerCase();
   const shown = needle
     ? items.filter((x) => (x.name + " " + x.command + " " + x.url).toLowerCase().includes(needle))
@@ -413,7 +428,7 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
           </div>
         ) : (
           <AdminTable<McpServer> rowKey="id" loading={loading} testId="mcp-table"
-            tableMinWidth={980} rowSelection={sel.rowSelection} columns={columns} dataSource={shown}
+            tableMinWidth={tableMinWidth} rowSelection={sel.rowSelection} columns={shownColumns} dataSource={shown}
             batchMenu={rowSelBatch(sel.bulk, canManage
               ? [{ key: "remove", label: "批量删除", danger: true, testId: "mcp-batch-remove", onClick: batchRemove }]
               : [{
