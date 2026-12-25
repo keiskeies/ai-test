@@ -130,7 +130,7 @@ describe("D424① 窄档收列：只收「进度 + 计划结束」，其余列�
     mockBackend();
     await renderSettled();
     const titles = theadTitles();
-    expect(titles).toContain("进度");
+    expect(titles).toContain("测试进度");
     expect(titles).toContain("计划结束");
     expect(screen.getByTestId("plans-progress-p1")).not.toBeNull(); // Progress 本体（summary total=3）
     // p1 的 planned_end 有真值：单元格内容是时刻不是「—」。
@@ -152,8 +152,8 @@ describe("D424① 窄档收列：只收「进度 + 计划结束」，其余列�
     await renderSettled();
     const narrow = theadTitles();
     // 全等比对：不是「这两列不见了」的单向缺席断言——多收一列（比如顺手收了通过率）也红
-    expect(narrow).toEqual(wide.filter((t) => t !== "进度" && t !== "计划结束"));
-    expect(narrow).not.toContain("进度");
+    expect(narrow).toEqual(wide.filter((t) => t !== "测试进度" && t !== "计划结束"));
+    expect(narrow).not.toContain("测试进度");
     expect(narrow).not.toContain("计划结束");
     expect(document.querySelector("[data-testid='plans-progress-p1']")).toBeNull();
     expect(document.querySelector("[data-testid='plans-planned-end']")).toBeNull();

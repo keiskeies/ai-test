@@ -62,19 +62,26 @@ import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 // defaultHidden 必须**列定义与这份清单两边都写**：没设过偏好时读列定义，设过偏好时
 // 读清单算勾选态——只写一边就是「面板显示勾着、表里没有」的假开关。
 const PLAN_COL_CHOICES: ColumnChoice[] = [
+  // R2 D829：列设置顺序与默认可见列对齐线上 MeterSphere 测试计划列表
+  // （#/track/plan/index，1440 实测）。MS 默认可见 5 列数据：
+  // 名称 / 状态 / 测试阶段 / 测试进度 / 所属项目（加勾选列与操作列 = 7 格）。
+  // 其余仍是可选列，默认收进列设置；顺序按 MS 的列设置列表排。
   { key: "name", label: "名称" },
-  { key: "description", label: "描述", defaultHidden: true },
-  { key: "tags", label: "标签", defaultHidden: true },
-  // D709：MS 测试计划列表的「所属项目」「所属模块」（TestPlanList.vue:205-222）——
-  // 都是归属线索，默认收起，首屏 7 格不变。
-  { key: "project", label: "所属项目", defaultHidden: true },
-  { key: "module", label: "所属模块", defaultHidden: true },
   { key: "status", label: "状态" },
-  { key: "progress", label: "进度" },
-  { key: "pass_rate", label: "通过率" },
-  // 总数在「进度」的 tooltip 里已给（已执行 12 / 20），分类型明细是次级信息；
-  // 220px 的双行单元格挤进 882px 容器会让整表横向滚，收进列设置。
-  { key: "cases", label: "用例数", defaultHidden: true },
+  { key: "stage", label: "测试阶段" },
+  { key: "progress", label: "测试进度" },
+  { key: "project", label: "所属项目" },
+  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "planned_start", label: "计划开始", defaultHidden: true },
+  { key: "planned_end", label: "计划结束", defaultHidden: true },
+  { key: "actual_start", label: "实际开始", defaultHidden: true },
+  { key: "actual_end", label: "实际结束", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
+  // MS 词表：test_track.plan.schedule（「定时任务」）
+  { key: "schedule", label: "定时任务", defaultHidden: true },
+  { key: "pass_rate", label: "通过率", defaultHidden: true },
+  // 0126：MS 计划列表对齐列
+  { key: "creator", label: "创建人", defaultHidden: true },
   // D709：MS 计划列表的五类用例计数列（TestPlanList.vue:226-265）——
   // 口径与「用例数」同一份批量摘要 counts（同一次 /plan-status-batch）。
   { key: "case_functional", label: "功能用例数", defaultHidden: true },
@@ -82,19 +89,14 @@ const PLAN_COL_CHOICES: ColumnChoice[] = [
   { key: "case_scenario", label: "场景用例数", defaultHidden: true },
   { key: "case_ui_scenario", label: "UI 场景用例数", defaultHidden: true },
   { key: "case_perf", label: "性能用例数", defaultHidden: true },
-  { key: "stage", label: "测试阶段", defaultHidden: true },
   { key: "owner", label: "责任人", defaultHidden: true },
-  { key: "planned_start", label: "计划开始", defaultHidden: true },
-  { key: "planned_end", label: "计划结束" },
-  { key: "actual_start", label: "实际开始", defaultHidden: true },
-  { key: "actual_end", label: "实际结束", defaultHidden: true },
+  // 以下为 TP 扩展列（MS 列设置里没有），排在 MS 词表之后。
+  { key: "description", label: "描述", defaultHidden: true },
+  // 总数在「测试进度」的 tooltip 里已给（已执行 12 / 20），分类型明细是次级信息。
+  { key: "cases", label: "用例数", defaultHidden: true },
   { key: "archived", label: "归档", defaultHidden: true },
   { key: "created_at", label: "创建时间", defaultHidden: true },
   { key: "updated_at", label: "更新时间", defaultHidden: true },
-  // 0126：MS 计划列表对齐列（默认收起，首屏仍 ≤8 列）
-  { key: "creator", label: "创建人", defaultHidden: true },
-  // MS 词表：test_track.plan.schedule（「定时任务」）
-  { key: "schedule", label: "定时任务", defaultHidden: true },
   { key: "manual_status", label: "手动状态", defaultHidden: true },
 ];
 
@@ -1019,7 +1021,9 @@ function PlansPanel() {
     // 表在卡内横向滚动（.tp-fill-body .ant-table-content 的 overflow:auto），仍不写 scroll.x——
     // 它会让 rc-table 多插一条隐藏的 measure-row（Table.js:501），把 tbody 的勾选框数从 2 变成 3；
     // 保底宽度由 AdminTable 现算列宽和走 CSS 给。吸左/吸右只靠 sticky 类，不依赖它。
-    { title: "名称", dataIndex: "name", key: "name", width: 220, fixed: "left",
+    // R2 D829：按 1440 展开态实测（容器 942）重新分配列宽：名称 200 → 状态 96 → 测试阶段 100
+    // → 测试进度 132 → 所属项目 110 → 操作 200 = 838（≥800 保底刚好 ≤942，不横向滚）。
+    { title: "名称", dataIndex: "name", key: "name", width: 200, fixed: "left",
       render: (v: string, r) => (
         // 6b 已把 /plans/:id 接成真路由（app.tsx），点名字真去详情页——⑬ 当初钉住「暂不
         // 可点」的前提（catch-all 静默弹回工作台）随路由落地消失，入口与测试同批翻。
@@ -1062,7 +1066,8 @@ function PlansPanel() {
     // 所属项目 = 当前项目名（本页的一切行都属于 useAuth().project）；所属模块 = 模块
     // 全路径（modulePathMap，无 path 字段时按 MS NodeTree 的拼法递归算）。两列都是
     // 归属线索：未设 module_id / 模块已被删 → 画「—」，不伪装成一个不存在的路径。
-    { title: "所属项目", key: "project", width: 120, defaultHidden: true, ellipsis: true,
+    // R2 D829：MS 计划列表默认可见「所属项目」（1440 实测它在首屏）。
+    { title: "所属项目", key: "project", width: 110,
       render: (_: unknown, r) => (project?.name
         ? <span data-testid={"plans-project-" + r.id}>{project.name}</span>
         : <Typography.Text type="secondary" data-testid={"plans-project-" + r.id}>—</Typography.Text>) },
@@ -1091,7 +1096,7 @@ function PlansPanel() {
     // 却把「过没过」这个首要判据从首屏拿掉，不值。进度画的百分比与通过率列的百分比
     // 在扫读上高度同形（执行率 ≠ 通过率是详情页的事），进度条本体又与状态点同屏冗余，
     // 是窄档最先让位的数据列。恒等式：宽档可见列合计 1036，收两列后 1036-132-150=754。
-    ...(narrowCols ? [] : [{ title: "进度", key: "progress", width: 132,
+    ...(narrowCols ? [] : [{ title: "测试进度", key: "progress", width: 132,
       render: (_: unknown, r: PlanRow) => {
         const s = summaries[r.id];
         if (!s) return <Typography.Text type="secondary" data-testid={"plans-progress-" + r.id}>—</Typography.Text>;
@@ -1106,7 +1111,8 @@ function PlansPanel() {
       } }]),
     // 数字列右对齐 + 等宽（.tp-num）：一列百分比左对齐时，位数不同的行首会对不齐，
     // 扫读要靠眼睛重新找起点。这是「表看起来专业」最便宜的一条。
-    { title: "通过率", key: "pass_rate", width: 118, align: "right",
+    // R2 D829：MS 计划列表默认不显示「通过率」（在列设置里可勾回）。
+    { title: "通过率", key: "pass_rate", width: 118, align: "right", defaultHidden: true,
       render: (_: unknown, r) => {
         const s = summaries[r.id];
         if (!s) return <Typography.Text type="secondary" data-testid={"plans-passrate-" + r.id}>—</Typography.Text>;
@@ -1165,7 +1171,8 @@ function PlansPanel() {
     })),
     // D279：阶段/责任人/四个时刻。六列都是 plan_record 的真实列（列表行自带，不需要
     // 额外请求）；没填就画「—」，不拿更新时间冒充实际时间，也不把「未指派」画成某个人。
-    { title: "测试阶段", dataIndex: "stage", key: "stage", width: 110, defaultHidden: true,
+    // R2 D829：MS 计划列表默认可见「测试阶段」（1440 实测）。
+    { title: "测试阶段", dataIndex: "stage", key: "stage", width: 100,
       render: (v: string | null) => (v
         ? <Tag data-testid="plans-stage">{v}</Tag>
         : <Typography.Text type="secondary" data-testid="plans-stage">—</Typography.Text>) },
@@ -1183,7 +1190,8 @@ function PlansPanel() {
     // 计划结束是首屏唯一留下来的时刻列：过期没过期就看这一格（§7 首屏 ≤8 列的取舍）。
     // D424①：但窄档（<1440）它与进度一起收起（150px）——窄屏下「过没过期」退到
     // 详情页看，换回其余各列不被挤出容器；宽档仍然首屏在位。收窄的裁决见「进度」列注释。
-    ...(narrowCols ? [] : [{ title: "计划结束", dataIndex: "planned_end", key: "planned_end", width: 150,
+    // R2 D829：MS 默认不显示计划结束（列设置可勾回）；窄档照旧整列不拼。
+    ...(narrowCols ? [] : [{ title: "计划结束", dataIndex: "planned_end", key: "planned_end", width: 150, defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-planned-end">
           {fmtTime(v) ?? "—"}
@@ -1252,7 +1260,7 @@ function PlansPanel() {
     // ⋯ 菜单（定时任务 :schedule:task:create、归档 :manage）。原主操作「打开」移到计划名
     // 链接（plans-open-<id> 锚点保留在同一目标 /plans/:id 上）。缺位按权限**不渲染**；
     // 已归档行沿用 MS：执行/编辑置灰、定时任务项置灰、归档项不摆（终态），复制/删除照在。
-    { title: "操作", key: "ops", width: 220, fixed: "right",
+    { title: "操作", key: "ops", width: 200, fixed: "right",
       render: (_: unknown, row: PlanRow) => {
         const ops: RowOperatorItem[] = [
           ...(canExecute ? [{
@@ -1293,6 +1301,17 @@ function PlansPanel() {
         return <RowActions testId="plans-row-actions" operators={ops} items={items} />;
       } },
   ];
+
+  // R2 D829：表头列序对齐线上 MS 测试计划列表（名称 → 状态 → 测试阶段 → 测试进度 →
+  // 所属项目 → 操作）。列数组按历史顺序堆叠，PLAN_COL_CHOICES 才是 MS 的列设置顺序：
+  // 这里按清单顺序稳定重排一次，未登记在清单里的列（操作）自然落到最后。
+  // 只在渲染前排一次；applyColumnPrefs 仍按用户偏好里的 order 排（有 order 时以用户为准）。
+  const choiceOrder = new Map(PLAN_COL_CHOICES.map((c, i) => [c.key, i]));
+  const orderedColumns = columns.slice().sort((a, b) => {
+    const ai = choiceOrder.get(String(a.key)) ?? Number.MAX_SAFE_INTEGER;
+    const bi = choiceOrder.get(String(b.key)) ?? Number.MAX_SAFE_INTEGER;
+    return ai - bi;
+  });
 
   // 无读权限：表格压根不渲染（也不发列表请求）——只给一句人话，不演假空表。
   if (!mayRead) {
@@ -1452,7 +1471,7 @@ function PlansPanel() {
           dragSort={canUpdate && rows.length > 1
             ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "plan" } : undefined}
           batchMenu={plansBatchMenu}
-          columns={applyColumnPrefs(columns, colPref)}
+          columns={applyColumnPrefs(orderedColumns, colPref)}
           pagination={false}
           // D209：勾选列只在有删权限时出现（READONLY/MEMBER 看不到一个用不了的勾选框）。
           rowSelection={canDelete ? {

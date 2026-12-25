@@ -631,24 +631,27 @@ describe("D212 计划列表高级搜索 / 列设置", () => {
     mockBackend();
     await renderSettled();
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    // R2 D829：默认列集对齐线上 MS 计划列表（名称/状态/测试阶段/测试进度/所属项目）。
     expect(thead()).not.toContain("描述");
-    expect(thead()).toContain("通过率");
+    expect(thead()).toContain("测试阶段");
+    expect(thead()).toContain("测试进度");
+    expect(thead()).toContain("所属项目");
+    expect(thead()).not.toContain("通过率");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "描述", "标签", "所属项目", "所属模块", "状态", "进度", "通过率",
-      "用例数", "功能用例数", "接口用例数", "场景用例数", "UI 场景用例数", "性能用例数", "测试阶段",
-      "责任人", "计划开始", "计划结束", "实际开始", "实际结束", "归档", "创建时间", "更新时间",
-      "创建人", "定时任务", "手动状态"]);
+    expect(labels).toEqual(["名称", "状态", "测试阶段", "测试进度", "所属项目", "所属模块", "计划开始", "计划结束",
+      "实际开始", "实际结束", "标签", "定时任务", "通过率", "创建人", "功能用例数", "接口用例数", "场景用例数",
+      "UI 场景用例数", "性能用例数", "责任人", "描述", "用例数", "归档", "创建时间", "更新时间", "手动状态"]);
     // 面板与表头必须同步动两次（勾上→出现、再勾掉→消失）：只改一边就是「面板能勾、
     // 表头不动」的假把手，而 defaultHidden 的清单与列定义正是最容易漂移的一对。
     fireEvent.click(boxes[labels.indexOf("描述")]);
     await waitFor(() => expect(thead()).toContain("描述"));
-    expect(thead()).toContain("通过率");
+    expect(thead()).toContain("测试阶段");
     fireEvent.click(boxes[labels.indexOf("描述")]);
     await waitFor(() => expect(thead()).not.toContain("描述"));
-    expect(thead()).toContain("通过率");
+    expect(thead()).toContain("测试阶段");
   });
 });
 
@@ -1323,12 +1326,12 @@ describe("plans 行内定时任务入口（D563）", () => {
 // 值只许来自后端答过的东西（项目名来自 useAuth().project，模块路径来自模块树，
 // 五类计数来自同一次 /plan-status-batch 摘要的 counts），取不到画「—」不画 0。
 describe("D709 MS 计划列表补列（默认收起，值来自后端）", () => {
-  it("默认（从没设过偏好）：新增 7 列都收在「更多列」里，表头不乘客", async () => {
+  it("默认（从没设过偏好）：R2 D829 后只有所属项目进首屏，其余新增列收在「更多列」里", async () => {
     localStorage.clear();
     mockBackend();
     await renderSettled();
     const thead = document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead).not.toContain("所属项目");
+    expect(thead).toContain("所属项目");
     expect(thead).not.toContain("所属模块");
     expect(thead).not.toContain("功能用例数");
     expect(thead).not.toContain("接口用例数");
