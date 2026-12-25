@@ -370,6 +370,14 @@ function Detail({ id }: { id: string }) {
     /* 面包屑尾节点只报页面类型（实体名在正文卡里）。 */
     <DetailPage testId="page-defect-detail" title="缺陷详情" actions={<>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/defects")}>返回列表</Button>
+        {/* D890：MS 缺陷详情是「右上 返回 / 保存」的编辑态；保存钮从表单底部搬到顶栏，
+            data-testid 与 onClick 一字不动（只读成员仍然不渲染 —— 门在 canUpdate）。 */}
+        {canUpdate && (
+          <Button type="primary" data-testid="defect-detail-save" loading={saving}
+            onClick={() => void save()}>
+            保存
+          </Button>
+        )}
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
         {canUpdate && (
           <Button data-testid="defect-detail-follow"
@@ -416,83 +424,105 @@ function Detail({ id }: { id: string }) {
         <Divider style={{ margin: "12px 0" }} />
         {/* D726：MS IssueEditDetail 用 ms-form-divider「基础信息」把标题/状态头与表单隔开；
             本仓此前 Divider 后直接接字段，无分区名。只加一行小节标题，标题 level4 与 testid 不动。 */}
-        <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 8 }} data-testid="defect-detail-basic-section">
-          基础信息
-        </Typography.Title>
-        <Space direction="vertical" size={10} style={{ width: "100%" }}>
-          <div>
-            <Typography.Text strong>标题</Typography.Text>
-            <Input data-testid="defect-detail-title-input" maxLength={255} value={title}
+        {/* D890：基础信息区按 MS IssueEditDetail 重排（截图 ms-defect-detail2.png 100–370px）：
+            * 标题 标签在左 + 整行输入框；下一行三列 * 严重程度 / * 处理人 / * 状态；
+            再下一行 * 缺陷内容 标签在左 + 整块编辑区。MS 没有的 优先级/缺陷来源/标签 不删，
+            沿用同一套「标签在左」网格排在第二行（不丢本站独有可写位）。
+            每个字段的 data-testid、取值与 onChange 一字未动，只改排版。 */}
+        {/* D890：MS IssueEditDetail（截图 ms-defect-detail2.png）的分区头 = 左缘主色竖条 + 区名。
+            原来是 h5 裸标题；h5 与 testid 保留，仅套上同款分区头。 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: 2, background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
+          <Typography.Title level={5} style={{ margin: 0 }} data-testid="defect-detail-basic-section">
+            基础信息
+          </Typography.Title>
+        </div>
+        <Space direction="vertical" size={14} style={{ width: "100%" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <label htmlFor="defect-detail-title-input" style={{ width: 96, flex: "0 0 auto", textAlign: "right" }}>
+              <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span>
+              <Typography.Text>标题</Typography.Text>
+            </label>
+            <Input id="defect-detail-title-input" data-testid="defect-detail-title-input" maxLength={255} value={title}
               disabled={!canUpdate} onChange={(e) => setTitle(e.target.value)} />
           </div>
-          <div>
-            <Typography.Text strong>描述（Markdown）</Typography.Text>
-            <Input.TextArea data-testid="defect-detail-description" rows={4} value={description}
-              disabled={!canUpdate} onChange={(e) => setDescription(e.target.value)} />
-            {/* 本域统一富文本渲染：编辑仍是 Markdown 文本，展示走 RichText（描述与评论同一组件）。 */}
-            {description.trim() && (
-              <div data-testid="defect-detail-description-preview"
-                style={{ marginTop: 8, padding: 8, background: tpv.bg.layout,
-                  borderRadius: "var(--tp-radius-md)" }}>
-                <Typography.Text type="secondary" className="tp-text-sm">预览</Typography.Text>
-                <RichText text={description} />
-              </div>
-            )}
-          </div>
-          <Space size={16} wrap>
-            <div>
-              <Typography.Text strong>状态</Typography.Text>
-              <Select data-testid="defect-detail-status" style={{ width: 140 }} value={status}
-                disabled={!canUpdate}
-                onChange={(v) => setStatus(String(v))}
-                options={statusChoices.map((v) => ({ value: v, label: flowLabel(flow, v) }))} />
-              {statusChoices.length <= 1 && (
-                <Typography.Text type="secondary" className="tp-text-sm">（终态，无可转移去向）</Typography.Text>
-              )}
-            </div>
-            <div>
-              <Typography.Text strong>优先级</Typography.Text>
-              <Select style={{ width: 100 }} value={priority} disabled={!canUpdate}
-                onChange={(v) => setPriority(String(v))}
-                options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))} />
-            </div>
-            <div>
-              <Typography.Text strong>严重程度</Typography.Text>
-              <Select data-testid="defect-detail-severity-select" style={{ width: 120 }} allowClear
+          {/* 三列等分：MS 三列各自是「标签 + 控件」，标签定宽 78、控件吃满剩余（grid 1fr 三列）。 */}
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)", gap: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-severity-select" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}>
+                <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span>
+                <Typography.Text>严重程度</Typography.Text>
+              </label>
+              <Select id="defect-detail-severity-select" data-testid="defect-detail-severity-select" style={{ flex: 1, minWidth: 0 }} allowClear
                 value={severity ?? undefined} disabled={!canUpdate} placeholder="未评估"
                 onChange={(v) => setSeverity(v ?? null)} options={SEVERITY_OPTIONS} />
             </div>
-            <div>
-              <Typography.Text strong>缺陷来源</Typography.Text>
-              <Input data-testid="defect-detail-source-input" style={{ width: 160 }} maxLength={64}
-                value={source} disabled={!canUpdate} placeholder="如「客户反馈」"
-                onChange={(e) => setSource(e.target.value)} />
-            </div>
-            <div>
-              <Typography.Text strong>处理人</Typography.Text>
-              <Select style={{ width: 180 }} allowClear value={handle ?? undefined}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-handle-select" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}>
+                <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span>
+                <Typography.Text>处理人</Typography.Text>
+              </label>
+              <Select id="defect-detail-handle-select" data-testid="defect-detail-handle-select" style={{ flex: 1, minWidth: 0 }} allowClear value={handle ?? undefined}
                 disabled={!canUpdate} placeholder="未指派"
                 onChange={(v) => setHandle(v ?? null)}
                 options={members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }))} />
             </div>
-          </Space>
-          <div>
-            <Typography.Text strong>标签</Typography.Text>
-            <Select mode="tags" style={{ width: "100%" }} value={tags} disabled={!canUpdate}
-              maxCount={20} tokenSeparators={[",", "，"]} onChange={setTags} />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-status" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}>
+                <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span>
+                <Typography.Text>状态</Typography.Text>
+              </label>
+              <Select id="defect-detail-status" data-testid="defect-detail-status" style={{ flex: 1, minWidth: 0 }} value={status}
+                disabled={!canUpdate}
+                onChange={(v) => setStatus(String(v))}
+                options={statusChoices.map((v) => ({ value: v, label: flowLabel(flow, v) }))} />
+            </div>
+          </div>
+          {statusChoices.length <= 1 && (
+            <Typography.Text type="secondary" className="tp-text-sm" style={{ marginTop: -8 }}>（终态，无可转移去向）</Typography.Text>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)", gap: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-priority" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}><Typography.Text>优先级</Typography.Text></label>
+              <Select id="defect-detail-priority" style={{ flex: 1, minWidth: 0 }} value={priority} disabled={!canUpdate}
+                onChange={(v) => setPriority(String(v))}
+                options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))} />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-source-input" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}><Typography.Text>缺陷来源</Typography.Text></label>
+              <Input id="defect-detail-source-input" data-testid="defect-detail-source-input" style={{ flex: 1, minWidth: 0 }} maxLength={64}
+                value={source} disabled={!canUpdate} placeholder="如「客户反馈」"
+                onChange={(e) => setSource(e.target.value)} />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <label htmlFor="defect-detail-tags" style={{ width: 78, flex: "0 0 auto", textAlign: "right" }}><Typography.Text>标签</Typography.Text></label>
+              <Select id="defect-detail-tags" mode="tags" style={{ flex: 1, minWidth: 0 }} value={tags} disabled={!canUpdate}
+                maxCount={20} tokenSeparators={[",", "，"]} onChange={setTags} />
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+            <label htmlFor="defect-detail-description" style={{ width: 96, flex: "0 0 auto", textAlign: "right", paddingTop: 4 }}>
+              <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span>
+              <Typography.Text>缺陷内容</Typography.Text>
+            </label>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <Input.TextArea id="defect-detail-description" data-testid="defect-detail-description" rows={4} value={description}
+                disabled={!canUpdate} onChange={(e) => setDescription(e.target.value)} />
+              {/* 本域统一富文本渲染：编辑仍是 Markdown 文本，展示走 RichText（描述与评论同一组件）。 */}
+              {description.trim() && (
+                <div data-testid="defect-detail-description-preview"
+                  style={{ marginTop: 8, padding: 8, background: tpv.bg.layout,
+                    borderRadius: "var(--tp-radius-md)" }}>
+                  <Typography.Text type="secondary" className="tp-text-sm">预览</Typography.Text>
+                  <RichText text={description} />
+                </div>
+              )}
+            </div>
           </div>
           {saveErr && <Alert type="error" showIcon data-testid="defect-detail-save-error" message={saveErr} />}
-          {canUpdate && (
-            <div>
-              <Button type="primary" data-testid="defect-detail-save" loading={saving}
-                onClick={() => void save()}>
-                保存
-              </Button>
-            </div>
-          )}
+          {/* D890：保存钮上移到顶栏（MS 是右上「返回 / 保存」）。本卡片不再重复摆一枚。 */}
         </Space>
       </div>
-
       <div className="tp-card tp-card--pad tp-card--gap">
         <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="defect-custom-section">
           自定义字段{tpl ? "（模板：" + tpl.name + "）" : ""}
