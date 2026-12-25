@@ -25,7 +25,7 @@ import AnchorMenu from "../ui/AnchorMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds, fetchAllIdsByCursor } from "../shared/selectAll";
-import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { CloseOutlined, CopyOutlined, DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import EmptyState from "../ui/EmptyState";
@@ -338,6 +338,12 @@ function ScenesWorkbench() {
   const [copyToTarget, setCopyToTarget] = useState<string | null>(null);
   const [copyToLoading, setCopyToLoading] = useState(false);
   const [copyToErr, setCopyToErr] = useState(false);
+  // D970：场景行内「复制」圆钮（MS operator 里编辑与删除之间那枚 document-copy）。
+  // 弹窗只收名称（预填后端默认的「<原名> - 副本」）：单条 duplicate 撞名 409 时窗要留着改名重试，
+  // 不能点完就静默失败。批量/跨项目复制仍走 batchCopy（自动加数字后缀），两套语义各自有主。
+  const [copyRow, setCopyRow] = useState<Row | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copyBusy, setCopyBusy] = useState(false);
   // D365：一键转压测。场景没有性能域槽位的（params/auth/assertions/提取器/数据集）
   // 与「多步只取首请求」都进 discarded，弹窗原样回显——用户看清代价再决定去不去跑。
   const [convertOpen, setConvertOpen] = useState(false);
@@ -757,6 +763,25 @@ function ScenesWorkbench() {
       message.success("已复制 " + r.created + " 个场景（名称自动加「 - 副本」）");
       await reload();
     } catch { /* toast */ } finally { setBusy(false); }
+  }
+
+  function openCopy(r: Row): void {
+    setCopyRow(r);
+    setCopyName(r.name + " - 副本");
+  }
+
+  async function submitCopy(): Promise<void> {
+    if (!copyRow) return;
+    const nm = copyName.trim();
+    if (!nm) { message.warning("场景名必填"); return; }
+    setCopyBusy(true);
+    try {
+      const out = await sceneApi.duplicate(copyRow.id, { project_id: pid, name: nm });
+      message.success("已复制场景「" + out.name + "」");
+      setCopyRow(null);
+      await reload();
+    } catch { /* client 已 toast（撞名 409「场景名已存在」）；弹窗留着改名重试 */ }
+    finally { setCopyBusy(false); }
   }
 
   // D365：转压测（单场景）。后端 POST /performance-cases/convert 建性能用例、
@@ -1780,8 +1805,9 @@ function ScenesWorkbench() {
             //   正常行 = opt-before 执行圆形（el-icon-video-play 蓝，PROJECT_API_SCENARIO:READ+RUN）
             //           + unTrashOperators 编辑/复制/删除圆形 + opt-behind（ScenarioExtendBtns，⋯）；
             //   回收站行 = trashOperators 恢复 + 彻底删除圆形（不挂 ⋯，与 MS v-if="!trashEnable" 同形）。
-            // 本页「编辑」就是打开场景画布（保留既有锚点 scene-open-canvas）；复制在本页只有批量入口
-            // （scene-batch-copy），没有单行 handler，不硬编一颗假门。权限位沿用既有 canX 变量。
+            // 本页「编辑」就是打开场景画布（保留既有锚点 scene-open-canvas）；「复制」走单条
+            // sceneApi.duplicate（D970，对齐 MS 编辑后/删除前的 document-copy 圆钮），权限位沿用
+            // 既有 canUpdate（=scenario:update，与后端口径一致）。
             { title: "操作", key: "ops", width: 200, fixed: "right", render: (_, r) => {
               if (r.status === "recycled") {
                 const ops: RowOperatorItem[] = [
@@ -1806,6 +1832,10 @@ function ScenesWorkbench() {
                   key: "open", label: "打开画布", icon: <EditOutlined />, tone: "primary" as const,
                   testId: "scene-open-canvas", onClick: () => openScene(r),
                 },
+                ...(canUpdate ? [{
+                  key: "copy", label: "复制", icon: <CopyOutlined />, tone: "primary" as const,
+                  testId: "scene-row-copy", onClick: () => openCopy(r),
+                }] : []),
                 ...(canDelete ? [{
                   key: "del", label: "回收", icon: <DeleteOutlined />, tone: "danger" as const,
                   testId: "scene-delete", onClick: () => removeOne(r),
@@ -1945,6 +1975,19 @@ function ScenesWorkbench() {
           <Select mode="tags" data-testid="scene-blank-tags" style={{ width: "100%" }}
             value={blankTags} placeholder="标签（可选，回车或逗号分隔）"
             tokenSeparators={[",", "，"]} onChange={(v: string[]) => setBlankTags(v)} />
+        </Space>
+      </Modal>
+
+      {/* D970：单条复制（对齐 MS 行内 document-copy 圆钮）。名称默认「<原名> - 副本」，可改；
+          撞名 409 时窗留着改名重试，不静默失败。 */}
+      <Modal centered open={copyRow !== null} title={"复制场景「" + (copyRow?.name ?? "") + "」"}
+        okText="复制" cancelText="取消" confirmLoading={copyBusy} destroyOnHidden
+        data-testid="scene-copy-modal" okButtonProps={{ "data-testid": "scene-copy-ok" }}
+        onOk={() => void submitCopy()} onCancel={() => setCopyRow(null)}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Input data-testid="scene-copy-name" maxLength={200} value={copyName} autoFocus
+            placeholder="副本名称" onChange={(e) => setCopyName(e.target.value)}
+            onPressEnter={() => void submitCopy()} />
         </Space>
       </Modal>
 

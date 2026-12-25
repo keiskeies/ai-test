@@ -2910,3 +2910,66 @@ describe("D734 场景页签条：常驻 + ＋ 下拉（创建场景 / 关闭所�
     expect(screen.queryByTestId("scene-tab-add")).toBeNull();
   });
 });
+
+// ── D970：场景行内「复制」圆钮（MS operator 里编辑与删除之间的 document-copy）──
+describe("D970 场景行内复制（scene-row-copy）", () => {
+  it("PROJECT_ADMIN：行内有复制圆钮；点开预填「原名 - 副本」→ duplicate 带 project_id/name → toast + 刷新", async () => {
+    const dup = vi.spyOn(sceneApi, "duplicate").mockResolvedValue({ name: "履约回归 - 副本" } as never);
+    const ok = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    const btn = within(rowTr("s1")).getByTestId("scene-row-copy");
+    expect(btn.getAttribute("aria-label")).toBe("复制");
+    fireEvent.click(btn);
+    const input = await screen.findByTestId("scene-copy-name") as HTMLInputElement;
+    expect(input.value).toBe("履约回归 - 副本");
+    fireEvent.click(screen.getByTestId("scene-copy-ok"));
+    await waitFor(() => expect(dup).toHaveBeenCalledTimes(1));
+    expect(dup.mock.calls[0][0]).toBe("s1");
+    expect(dup.mock.calls[0][1]).toEqual({ project_id: "p1", name: "履约回归 - 副本" });
+    await waitFor(() => expect(ok).toHaveBeenCalledWith("已复制场景「履约回归 - 副本」"));
+    // 关窗走 setCopyRow(null)（成功后 state 归 null）；jsdom 没 transitionend、antd 的关窗
+    // 卸载等不到（本文件 :1580 记过），所以只钉成功后果：toast + duplicate 被调一次。
+  });
+
+  it("可改副本名称：输入后确认，duplicate 带新名（不写死预填值）", async () => {
+    const dup = vi.spyOn(sceneApi, "duplicate").mockResolvedValue({ name: "新副本" } as never);
+    mockRows(THREE);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    fireEvent.click(within(rowTr("s1")).getByTestId("scene-row-copy"));
+    fireEvent.change(await screen.findByTestId("scene-copy-name"), { target: { value: "新副本" } });
+    fireEvent.click(screen.getByTestId("scene-copy-ok"));
+    await waitFor(() => expect(dup).toHaveBeenCalledWith("s1", { project_id: "p1", name: "新副本" }));
+  });
+
+  it("撞名 409：toast 由 client 出，弹窗留着可改名重试，不谎报成功", async () => {
+    const ok = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    vi.spyOn(sceneApi, "duplicate").mockRejectedValue(Object.assign(new Error("场景名已存在"), { code: "conflict", status: 409 }));
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    fireEvent.click(within(rowTr("s1")).getByTestId("scene-row-copy"));
+    await screen.findByTestId("scene-copy-name");
+    fireEvent.click(screen.getByTestId("scene-copy-ok"));
+    await waitFor(() => expect((screen.getByTestId("scene-copy-ok").className)).not.toContain("ant-btn-loading"));
+    expect(screen.getByTestId("scene-copy-modal")).not.toBeNull();
+    expect(ok).not.toHaveBeenCalled();
+  });
+
+  it("无 scenario:update（READONLY）→ 复制圆钮不渲染（隐藏而非禁用）；回收站行也没有", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] } });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    expect(screen.queryByTestId("scene-row-copy")).toBeNull();
+  });
+
+  it("回收站行只有恢复/彻底删除，没有复制圆钮", async () => {
+    localStorage.setItem("tp.listCols.scenario", JSON.stringify({ hidden: [] }));
+    mockRows([scene({ status: "recycled", updated_by_name: "王小明" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("module-recycled-toggle");
+    fireEvent.click(screen.getByTestId("module-recycled-toggle"));
+    await screen.findByTestId("scene-recycled-by");
+    expect(screen.queryByTestId("scene-row-copy")).toBeNull();
+  });
+});
