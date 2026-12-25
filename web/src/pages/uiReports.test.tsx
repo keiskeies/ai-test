@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App as AntApp } from "antd";
 import UiReportsPage from "./uiReports";
 import { useAuth } from "../auth/store";
+import { NO_DATA } from "../shared/numfmt";
 
 // jsdom 没有 matchMedia / ResizeObserver，antd 的响应式栅格与表格会在渲染期抛
 // （现场记录见 src/pages/adbReports.test.tsx 文件头）。本页经 RowActions 内部的 Breakpoint
@@ -537,5 +538,57 @@ describe("2026-12 报告闭环", () => {
     const drawer = await screen.findByTestId("ui-report-drawer");
     await waitFor(() => expect(drawer.textContent).toContain("场景"));
     expect(screen.queryByTestId("ui-report-case-link")).toBeNull();
+  });
+});
+
+// D834：后端 report_list 本轮补出的 created_at / finished_at 必须真上屏 —— 列头名不能再
+// 用「创建时间」谎称那一格是 started_at（模板 time 槽 = 「开始时间」），真的创建/结束时间
+// 是默认收起的两个新列，勾回后画 fmtTime 的东八区时刻，null 走 NO_DATA。
+describe("D834 UI 报告列表补创建时间/结束时间列", () => {
+  it("默认只显示开始时间；勾回创建时间/结束时间后画东八区时刻，finished_at null 画「-」", async () => {
+    localStorage.clear();
+    mockBackend({
+      items: [
+        {
+          id: "r-done", subject_id: "c-1", subject_name: "登录后下单成功", trigger: "manual",
+          env_name: "本地", created_by_name: "张三", status: "failed",
+          stats: { total: 3, pass: 1, fail: 2, skip: 0 }, pass_rate: 1 / 3, elapsed_ms: 4200,
+          started_at: "2026-11-16T02:00:00", created_at: "2026-11-16T01:58:00",
+          finished_at: "2026-11-16T02:01:40",
+        },
+        {
+          id: "r-run", subject_id: "c-1", subject_name: "仍在跑的那条", trigger: "manual",
+          env_name: "本地", created_by_name: "张三", status: "running",
+          stats: null, pass_rate: null, elapsed_ms: null,
+          started_at: "2026-11-16T02:00:00", created_at: "2026-11-16T01:59:00",
+          finished_at: null,
+        },
+      ],
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId("ui-reports-row").length).toBe(2));
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead()).toContain("开始时间");
+    expect(thead()).not.toContain("创建时间");
+    expect(thead()).not.toContain("结束时间");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    expect(labels).toEqual([
+      "名称", "报告类型", "触发方式", "状态", "通过率", "耗时", "环境", "创建人",
+      "开始时间", "创建时间", "结束时间",
+    ]);
+    fireEvent.click(boxes[labels.indexOf("创建时间")]);
+    await waitFor(() => expect(thead()).toContain("创建时间"));
+    const boxes2 = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels2 = boxes2.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes2[labels2.indexOf("结束时间")]);
+    await waitFor(() => expect(thead()).toContain("结束时间"));
+    const rows = screen.getAllByTestId("ui-reports-row");
+    expect(within(rows[0]).getByTestId("ui-report-col-created").textContent).toBe("2026-11-16 09:58:00");
+    expect(within(rows[0]).getByTestId("ui-report-col-finish").textContent).toBe("2026-11-16 10:01:40");
+    expect(within(rows[1]).getByTestId("ui-report-col-finish").textContent).toBe(NO_DATA);
+    expect(within(rows[1]).getByTestId("ui-report-col-created").textContent).toBe("2026-11-16 09:59:00");
   });
 });

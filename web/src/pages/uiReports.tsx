@@ -36,7 +36,7 @@ import { downloadBlob } from "../api/ImportWizard";
 // **所有** run_record 的统一动作，不是 UI 专属，所以这一页借 reportApi.update 而不是另开一条。
 import { reportApi } from "../api/report";
 import { fmtTime, parseUtc } from "../shared/timefmt";
-import { fmtDuration } from "../shared/numfmt";
+import { fmtDuration, NO_DATA } from "../shared/numfmt";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
 import { FailureKindCell } from "../shared/failureKindCell";
 import { cmdLabel } from "../ui/debugRows";
@@ -82,18 +82,19 @@ const COL_CHOICES: ColumnChoice[] = [
   { key: "pass", label: "通过率" },
   { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境", defaultHidden: true },
-  // D722：MS 列头「创建人」「创建时间」；这一格装的是 started_at（列表出参没有
-  // created_at，ui_test/report_schemas.py:55 只发 started_at）——字段口径仍按后端事实，
-  // 标题按 MS 对齐（NEEDS SHARED：待后端补 created_at）。
   { key: "creator", label: "创建人" },
-  { key: "time", label: "创建时间" },
+  // D834：模板 time 槽喂 started_at、列头「开始时间」；created_at / finished_at 由本页
+  // 自己补的两列走（后端 report_list 已透传）。两列默认收起守住首屏 ≤8 列，列设置可勾回。
+  { key: "time", label: "开始时间" },
+  { key: "created", label: "创建时间", defaultHidden: true },
   { key: "finish", label: "结束时间", defaultHidden: true },
 ];
 const COL_KEYS = COL_CHOICES.map((c) => c.key);
 
 /** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
- *  时间格喂 started_at —— 这一站和报告中心一样，列表响应里没有 created_at
- *  （`ui_test/report_schemas.py:55`），所以模板列头是「开始时间」。
+ *  时间格喂 started_at，所以模板列头是「开始时间」；D834 起列表响应另带
+ *  created_at / finished_at，由本页补的「创建时间」「结束时间」两列直接读行，
+ *  不与这个槽互相顶替。
  *  `name` 取 title ?? subject_name（P1-5 裁定 A）：重命名过的报告读 title，从未重命名的
  *  回落 subject_name——它是**执行时快照**（§14），用例删了这个名字照样读得出，所以既不标
  *  「已删除」也不留空。title 缺省（存储位 0113 未落/该行未改名）时 === null，?? 自然回落，
@@ -141,13 +142,23 @@ const REPORT_TYPE_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: 
     return <span data-testid="ui-report-col-reportType">{label ?? (v ?? "—")}</span>;
   },
 };
-// D722：MS 的「结束时间」列。UI 报告列表出参 UiReportItemOut 只有 started_at，没有
-// finished_at / created_at（ui_test/report_schemas.py:48-56）→ 这一格只能诚实画「—」占位，
-// 不拿 started_at + elapsed_ms 现算（那会把「后端没给的数」演成读数）。默认收起；
-// 待后端补 finished_at 字段后把 render 接上即可（NEEDS SHARED 已报）。
+// D834：MS 的「创建时间」「结束时间」两列。UI 报告列表出参 UiReportItemOut 本轮已补
+// created_at / finished_at（ui_test/report_schemas.py:74-77，report_list 原样透传）→
+// 两格直接读后端字段；null 走 NO_DATA，不拿 started_at + elapsed_ms 现算。
+// 两列默认收起（首屏 ≤8 列保持），列设置里可勾回。
+const CREATED_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean } = {
+  title: "创建时间", key: "created", dataIndex: "created_at", width: 168, defaultHidden: true,
+  render: (v: string | null) => (
+    <Typography.Text className="tp-text-sm" data-testid="ui-report-col-created">
+      {fmtTime(v) ?? NO_DATA}
+    </Typography.Text>) ,
+};
 const FINISH_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean } = {
-  title: "结束时间", key: "finish", width: 168, defaultHidden: true,
-  render: () => <span data-testid="ui-report-col-finish">—</span>,
+  title: "结束时间", key: "finish", dataIndex: "finished_at", width: 168, defaultHidden: true,
+  render: (v: string | null) => (
+    <Typography.Text className="tp-text-sm" data-testid="ui-report-col-finish">
+      {fmtTime(v) ?? NO_DATA}
+    </Typography.Text>) ,
 };
 
 /** 制品取字节的三态（reportDetail.tsx 同纪律）：没取到 ≠ 取到了，不许装绿图/碎图标。 */
@@ -789,10 +800,10 @@ function UiReportsWorkbench() {
       },
     }, reportSlot).map((c) => ({
       ...c,
-      // D722：列名对位 MS 的 UI 测试报告——「状态」「创建时间」。模板给 ui 站的默认标题是
-      // 「结果」「开始时间」（reportColumns.tsx:309 / TIME_TITLE.ui），本页按 MS 列名覆盖。
+      // D722：列名对位 MS 的 UI 测试报告——「状态」。模板给 ui 站的默认标题是「结果」
+      // （reportColumns.tsx:309），本页按 MS 列名覆盖；D834 起 time 槽保模板的「开始时间」
+      // （它装的是 started_at），不再改叫「创建时间」。
       ...(c.key === "status" ? { title: "状态" } : {}),
-      ...(c.key === "time" ? { title: "创建时间" } : {}),
       ...(EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey]
         ? { dataIndex: EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey] } : {}),
       // 耗时默认收起：模板返回全列、不替页面藏列（`ui/reportColumns.tsx:15-17`），
@@ -807,13 +818,25 @@ function UiReportsWorkbench() {
       render: (v: string | null) => v ?? "-" },
     { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 104,
       render: (v: string | null) => v ?? "-" },
+    // D834：创建时间 / 结束时间读后端 created_at / finished_at；两列默认收起。
+    CREATED_COLUMN,
     FINISH_COLUMN,
   ];
   // D788：窄屏（≤1439）再收一列「创建人」104 —— 真浏览器实测（侧栏展开）1280 容器 1086、
   // 定宽合计 1090 溢 4；1152 容器 958、溢 48（侧栏默认折叠下 1064 不溢，但展开态仍溢）。
   // 收 creator 后 986：1280 余 100，1152 余 28。宽档 1440（8 列 / 1246）不动，仍是 MS 首屏列。
+  //
+  // D835：D834 起 time 槽的列头是「开始时间」（168 宽，默认可见）。fresh 真浏览器实测
+  // （web/.tmp/r2ui-geom-fresh.json，两态×四档）：1024 展开（容器 830）定宽列 904 > 830，
+  // 定宽 = 触发 96 + 状态 104 + 通过率 92 + 开始时间 168 + 操作 150 = 610，+ 勾选 72 +
+  // 名称地板 220 = 902，差 72。≤1439（narrowCols）再收「开始时间」168 ⇒ 734：1280 两态、
+  // 1152 两态、1024 折叠（936）全过；1024 展开 830 ≥ 734 也过。宽档 1440 的 7 列不动。
+  // 先收列、再 applyColumnPrefs：窄屏是布局判决（同 reports.tsx D813 的先例），不是偏好。
+  const shownCols = narrowCols
+    ? allCols.filter((c) => c.key !== "creator" && c.key !== "time")
+    : allCols;
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs(
-    narrowCols ? allCols.filter((c) => c.key !== "creator") : allCols, colPref);
+    shownCols, colPref);
 
   if (!canRead) {
     return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：ui:report:read", 403,

@@ -27,6 +27,10 @@ export interface UiReportItem {
   /** 老数据缺耗时就是 null，不伪造 0（D10）。 */
   elapsed_ms: number | null;
   started_at: string | null;
+  /** D834：行落库时刻（排队/入队）与结束时刻；与 started_at（真正开跑）不是同一格。
+   *  queued/running 行 finished_at 为 null（前端画「—」，不拿 elapsed 现算）。 */
+  created_at?: string | null;
+  finished_at?: string | null;
 }
 
 /** 命令步（UiReportStepOut，R102 一命令一行）：step_key=命令 id、kind=命令类型。 */
