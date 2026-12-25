@@ -313,6 +313,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   return (
     // 满高写法与 uiCaseDetail 统一：.tp-fill 从 metrics 反解遮挡，不再手写视口减法
     <div className="tp-fill">
+      {/* D838：MS 场景编辑页头部有可见的场景名；uiCaseDetail 在 D726 已补，ADB 这半边漏了——
+          只读/无权限时原先只能在输入框里看到名字，看不出在看哪一条。只补一行只读标题，
+          adb-case-meta 内部的顺序/间距/testid 一字不动。 */}
+      <Typography.Title level={4} data-testid="adb-case-title" style={{ marginTop: 0, marginBottom: 8 }}>
+        {isNew ? "新建 ADB 用例" : (name || "未命名 ADB 用例")}
+      </Typography.Title>
       <Space wrap size={8} style={{ marginBottom: 8 }} data-testid="adb-case-meta">
         <Input data-testid="case-name" style={{ width: 256 }} maxLength={200} value={name}
           disabled={!canUpdate} placeholder="用例名（项目内唯一）" onChange={(e) => setName(e.target.value)} />
@@ -401,6 +407,11 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
+
+      {/* D838：与 uiCaseDetail 同款（MS 顶部「步骤总数: N」）。数草稿、不读 step_count。 */}
+      <div data-testid="adb-case-step-count" style={{ marginTop: 8 }}>
+        <Typography.Text type="secondary" className="tp-text-sm">步骤总数：{steps.length}</Typography.Text>
+      </div>
 
       {/* 场景引用（只读事实；adb_case 上画布后「这条用例被谁用了」必须看得见）
           ——同一套卡壳（.tp-card）：这一段此前是裸灰字漂在页面底色上，与上方带边框的步骤区不成一套。 */}

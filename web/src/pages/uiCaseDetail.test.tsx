@@ -886,3 +886,27 @@ describe("P0-5 执行入队", () => {
     expect(screen.queryByTestId("landed-runs")).toBeNull();
   });
 });
+
+describe("D838 详情页头与步骤总数（对齐 MS 场景编辑页统计条）", () => {
+  it("ui-case-title：详情态显示用例名，新建态显示固定文案，不再只剩输入框", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-title")).not.toBeNull());
+    expect(screen.getByTestId("ui-case-title").textContent).toBe("登录用例");
+    cleanup();
+    mockBackend();
+    renderPage("/ui/cases/new");
+    await waitFor(() => expect(screen.getByTestId("ui-case-title")).not.toBeNull());
+    expect(screen.getByTestId("ui-case-title").textContent).toBe("新建 UI 用例");
+  });
+
+  it("ui-case-step-count：数字跟着草稿 steps.length 走，末尾加一条即 1→2", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-step-count")).not.toBeNull());
+    expect(screen.getByTestId("ui-case-step-count").textContent).toBe("步骤总数：1");
+    fireEvent.click(screen.getByTestId("cmd-add-end"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-step-count").textContent)
+      .toBe("步骤总数：2"));
+  });
+});

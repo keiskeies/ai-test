@@ -398,6 +398,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
 
+      {/* D838：MS 场景编辑页顶部有「步骤总数: N」统计条；本页此前只能自上而下数步骤行。
+          数的是当前草稿（= 屏幕上的步骤），不是库里 step_count——不然改一步后数字是假的。 */}
+      <div data-testid="ui-case-step-count" style={{ marginTop: 8 }}>
+        <Typography.Text type="secondary" className="tp-text-sm">步骤总数：{steps.length}</Typography.Text>
+      </div>
+
       {/* G04 执行场景面板（浏览器/性能模式/变量/套件编组）：独立组件、独立保存通道
           （diffScenePatch 最小 PATCH），新建态没有 case 行可 PATCH，不渲染。 */}
       {!isNew && meta && (

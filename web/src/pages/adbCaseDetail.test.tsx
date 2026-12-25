@@ -126,9 +126,9 @@ function mockBackend(
   }) as unknown as typeof fetch;
 }
 
-function renderPage() {
+function renderPage(entry = "/adb/cases/c1") {
   return render(
-    <MemoryRouter initialEntries={["/adb/cases/c1"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/adb/cases/:id" element={<AdbCaseDetailPage />} />
         {/* D123：落点不再是一枚裸 div——执行投完队列跳的是 /runs?run=<id>，
@@ -641,5 +641,29 @@ describe("D308 启用开关与执行前判定", () => {
     expect(String(warn.mock.calls[0][0])).toContain("已停用");
     expect(state.runBody).toBeUndefined();
     warn.mockRestore();
+  });
+});
+
+describe("D838 详情页头与步骤总数（与 uiCaseDetail 同款）", () => {
+  it("adb-case-title：详情态显示用例名，新建态显示「新建 ADB 用例」", async () => {
+    mockBackend({ patched: [] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-title")).not.toBeNull());
+    expect(screen.getByTestId("adb-case-title").textContent).toBe("登录冒烟");
+    cleanup();
+    mockBackend({ patched: [] });
+    renderPage("/adb/cases/new");
+    await waitFor(() => expect(screen.getByTestId("adb-case-title")).not.toBeNull());
+    expect(screen.getByTestId("adb-case-title").textContent).toBe("新建 ADB 用例");
+  });
+
+  it("adb-case-step-count：数字跟着草稿 steps.length 走，末尾加一条即 1→2", async () => {
+    mockBackend({ patched: [] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-step-count")).not.toBeNull());
+    expect(screen.getByTestId("adb-case-step-count").textContent).toBe("步骤总数：1");
+    fireEvent.click(screen.getByTestId("cmd-add-end"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-step-count").textContent)
+      .toBe("步骤总数：2"));
   });
 });
