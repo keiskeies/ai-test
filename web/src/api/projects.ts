@@ -3,8 +3,8 @@
 // 口径对表（逐端点核过源码，改后端先看这里）：
 // · GET /projects（routes.py:107）：keyset 分页，响应 {items, next_cursor}——**没有 total**，
 //   排序 created_at DESC（routes 层直接 dump dict，不是 @service 的 Page）。size 硬上限 200
-//   （core/errors.paginate）。ProjectOut 没有 created_at 字段（list_projects 查了列但没进
-//   出参），所以列表页画不出「创建时间」列——这不是遗漏，是出参里就没有。
+//   （core/errors.paginate）。D845 起 ProjectOut 带 created_at（list_projects 早已 select 该列，
+//   只是没进 ProjectOut）；列表页是否画「创建时间」列以 MS 实测列集为准，不凭有字段就加。
 // · 生命周期五端点（project_lifecycle_services.py，L5 裁定不开新动词）：
 //   POST /projects/{id}/delete   perm project:delete  body {project_id, confirm_name} → OkOut
 //   POST /projects/{id}/purge    perm project:delete  body {project_id, confirm_name} → OkOut
@@ -30,6 +30,9 @@ export interface ProjectRow {
   member_count: number | null;
   created_by: string | null;
   created_by_name: string | null;
+  /** D845：后端 ProjectOut 新带的创建时间（ISO，UTC 偏移按 UtcDateTime 列带 +00:00）。
+   *  老后端没有这个键时是 undefined，展示层用「—」兜底，不画假时间。 */
+  created_at?: string | null;
   /** 列表谓词已滤 deleted_at IS NULL，活列表里恒 null；详情按出参形状保留。 */
   deleted_at: string | null;
 }

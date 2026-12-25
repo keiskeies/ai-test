@@ -273,6 +273,10 @@ class ProjectOut(BaseModel):
     created_by: str | None = None
     created_by_name: str | None = None
     deleted_at: str | None = None
+    # D845：MS 项目首页「项目信息」有『创建时间：2026-12-02 16:53:57』（线上 DOM 实测），
+    # 项目列表也带创建时间列。Project(TimestampMixin) 本来就有 created_at，只是 0137 的
+    # ProjectOut 没带出去。可选 + 默认 None：老调用点不传时形状逐字节不变。
+    created_at: datetime | None = None
 
 
 class MemberIn(BaseModel):

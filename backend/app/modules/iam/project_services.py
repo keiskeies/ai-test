@@ -222,7 +222,7 @@ async def create_project(db: AsyncSession, user: User, payload: schemas.ProjectI
     my_perms = sorted(await perms_for(db, user, proj.id))
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role="PROJECT_ADMIN", my_perms=my_perms)
+                              my_role="PROJECT_ADMIN", my_perms=my_perms, created_at=proj.created_at)
 
 
 async def _resolve_org_for_new_project(db: AsyncSession, user: User, org_id: str | None) -> str | None:
@@ -279,6 +279,7 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
         out.append(schemas.ProjectOut(id=rid, name=name, description=desc, status=status, my_role=role,
                                my_perms=pat.get(rid, []), archived=bool(archived),
                                member_count=counts.get(rid, 0), created_by=created_by,
+                               created_at=_created,
                                created_by_name=creators.get(created_by) if created_by else None))
     return Page(items=out, next_cursor=page.next_cursor)
 
@@ -310,6 +311,7 @@ async def get_project(db: AsyncSession, user: User, project_id: str) -> schemas.
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status, my_role=role,
                                my_perms=sorted(perms), archived=bool(proj.archived),
                                member_count=counts.get(proj.id, 0), created_by=proj.created_by,
+                               created_at=proj.created_at,
                                created_by_name=creators.get(proj.created_by) if proj.created_by else None)
 
 
@@ -326,7 +328,8 @@ async def update_project(db: AsyncSession, user: User, project_id: str, payload:
         proj.archived = payload.archived
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role=role_of(perms), my_perms=sorted(perms), archived=bool(proj.archived))
+                              my_role=role_of(perms), my_perms=sorted(perms), archived=bool(proj.archived),
+                              created_at=proj.created_at)
 
 
 
