@@ -9,17 +9,17 @@ import { useEffect, useState } from "react";
 
 const QUERY = "(max-width: 1439px)";
 
-export function useNarrowColumns(): boolean {
+export function useNarrowColumns(query: string = QUERY): boolean {
   const [narrow, setNarrow] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-    try { return window.matchMedia(QUERY).matches; } catch { return false; }
+    try { return window.matchMedia(query).matches; } catch { return false; }
   });
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
-    const mq = window.matchMedia(QUERY);
+    const mq = window.matchMedia(query);
     const on = () => setNarrow(mq.matches);
     mq.addEventListener?.("change", on);
     return () => mq.removeEventListener?.("change", on);
-  }, []);
+  }, [query]);
   return narrow;
 }

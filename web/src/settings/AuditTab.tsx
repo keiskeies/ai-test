@@ -25,6 +25,8 @@ import {
 import type { CandidateRow, Page } from "../api/api";
 import { auditApi, type AuditLogRow, type AuditMeta } from "../api/audit";
 import { workspaceApi } from "../api/workspaces";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 const PAGE = 20;
 const ENTRIES: Record<string, string> = { http: "HTTP", agent: "Pilot", schedule: "定时" };
@@ -121,6 +123,14 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   const allChoices = scope === "legacy"
     ? AUDIT_COL_CHOICES : [...AUDIT_COL_CHOICES, ...AUDIT_SCOPE_COL_CHOICES];
   const [colPref, setColPref] = useColumnPrefs("audit", allChoices.map((c) => c.key));
+  // D849：≤1639 收四列作用域扩展列（工作空间/项目/模块/对象），≤1200 再收「入口」。
+  // 真浏览器实测：宽屏 10 列（含勾选/操作）1354px；工作空间日志展开态容器 = 视口−260，
+  // 1620 只剩 1252 仍溢，≥1640 才装得下 1354（1640 展开 1380）。收扩展列 550 剩 804
+  // （1440/1280 两态均过），≤1200 再收入口 78 剩 726（1024 展开最小 764 也过）。
+  // 1639 不是 1439：useNarrowColumns 的默认档只到 1439，1440–1639 仍会横向滚 36–174px。
+  // jsdom 的 matchMedia 桩恒 false ⇒ 组件测试默认仍是宽档列集。
+  const narrowCols = useNarrowColumns("(max-width: 1639px)");
+  const narrowLayout = useNarrowLayout();
 
   // 请求代次（同 uiElements D180 loadGen / bench stGen 的惯法）：挂载时的无筛选 load 与
   // 筛选提交后的 load 会**同时**在途；冷后端下旧的（无筛选）可能后落，把新筛出的表盖掉
@@ -259,7 +269,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
 
   // D246：key 与 AUDIT_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉。
-  const cols: ColumnsType<AuditLogRow> = applyColumnPrefs([
+  const allCols: ColumnsType<AuditLogRow> = [
     // 宽 150 与 UsersTab 创建时间列同尺：「2026-11-15 11:24:05」19 字符在 12/13 号
     // 数字字距下渲染约 123px + 单元格左右 8+8，150 装得下，168 是过度预留。
     { title: "时间", key: "time", dataIndex: "ts", width: 150, render: (v: string | null) => (
@@ -313,7 +323,12 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
           onClick: () => setDiffRow(r),
         }]} />
     ) },
-  ], colPref);
+  ];
+  const shownCols = narrowCols
+    ? allCols.filter((c) => c.key !== "workspace" && c.key !== "project" && c.key !== "module"
+      && c.key !== "object" && (!narrowLayout || c.key !== "entry"))
+    : allCols;
+  const cols: ColumnsType<AuditLogRow> = applyColumnPrefs(shownCols, colPref);
 
   return (
     <div data-testid="tab-audit" className="tp-fill-tab">
