@@ -62,9 +62,9 @@ export const SYSTEM_SETTINGS_GROUPS: SystemSettingsNavGroup[] = [
 ];
 
 /**
- * 两种形态（D850）：默认 `rail` 是 208px 左栏里的一列（layout/SettingsShell.tsx 用），
- * `strip` 是 ≤1200px 的横铺 chip（D719 原形状，只多了 header）。样式在
- * layout/settingsShell.css：这里不写内联样式，窄屏切换才不会与外壳断成两套。
+ * 两种形态（D850）：默认 `rail` 是 208px 左栏里的一列（layout/SettingsShell.tsx 恒用 rail，D931），
+ * `strip` 是横铺 chip（D719 原形状，只多了 header）——D931 起外壳不再自动切到它，
+ * 只在显式指定 variant="strip" 时渲染。样式在 layout/settingsShell.css：这里不写内联样式。
  */
 export type SystemSettingsNavVariant = "rail" | "strip";
 
