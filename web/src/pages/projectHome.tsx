@@ -17,9 +17,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import type { ReactNode } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { Alert, Button, Card, List, Space, Spin, Tag, Tooltip, Typography } from "antd";
-import { InfoCircleOutlined, PlusOutlined } from "../ui/icons";
+import { InfoCircleOutlined, PlusOutlined, TeamOutlined, UsergroupOutlined, ApiOutlined,
+  FolderOutlined, CodeOutlined, FileTextOutlined, MobileOutlined, EditOutlined } from "../ui/icons";
 import { get } from "../api/client";
-import { projectsApi, type ProjectRow } from "../api/projects";
+import { projectsApi, type ProjectMemberRow, type ProjectRow } from "../api/projects";
 import { projectAssetsApi } from "../api/projectAssets";
 import { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -90,6 +91,10 @@ export default function ProjectHomePage() {
   const [statsFailed, setStatsFailed] = useState(false);
   const [envCount, setEnvCount] = useState<number | null>(null);
   const [scriptCount, setScriptCount] = useState<number | null>(null);
+  // D847：MS 项目信息卡上有一行「管理员」。本仓 ProjectOut 没有 admin 字段，只能从
+  // 真实成员表里按 PROJECT_ADMIN 角色找；取不到就画「—」，不拿创建人冒充管理员。
+  const [adminNames, setAdminNames] = useState<string[] | null>(null);
+  const switchProject = useAuth((s) => s.setProject);
 
   const loadDetail = useCallback(async () => {
     if (!id) return;
@@ -130,6 +135,19 @@ export default function ProjectHomePage() {
     }
   }, [id, canEnv, canScript]);
   useEffect(() => { void loadCounts(); }, [loadCounts]);
+
+  useEffect(() => {
+    if (detailState !== "ok" || !id) return;
+    let alive = true;
+    projectsApi.members(id).then((r) => {
+      if (!alive) return;
+      const admins = (r.items as ProjectMemberRow[])
+        .filter((m) => m.role_code === "PROJECT_ADMIN")
+        .map((m) => m.name || m.account);
+      setAdminNames(admins);
+    }).catch(() => { if (alive) setAdminNames(null); });
+    return () => { alive = false; };
+  }, [detailState, id]);
 
   // 若本页看的恰好是当前项目，同步刷新顶栏快照不是本页职责——不做，避免和 ProjectGate
   // 的持久化（tp_project）抢写。
@@ -186,6 +204,13 @@ export default function ProjectHomePage() {
   }
 
   const p = project!;
+  // 本页是按 URL 里的 :id 打开的项目；点右侧入口去的是「当前项目」页（设置/环境/文件），
+  // 所以先把顶栏当前项目切到这个项目，否则会打开另一个项目的资料——那是错人错账。
+  const openProjectPage = (to: string) => {
+    switchProject({ id: p.id, name: p.name, description: p.description ?? null, status: p.status,
+      my_role: p.my_role ?? "", my_perms: p.my_perms ?? [] });
+    nav(to);
+  };
   return (
     <div data-testid="page-project-home" className="tp-fill-stack">
       <PageHead title={`项目首页 · ${p.name}`}
@@ -196,29 +221,46 @@ export default function ProjectHomePage() {
             message="项目已归档：只读态。新建/编辑会被后端 ensure_project_writable 拦下；回项目列表可取消归档。" />
         )}
 
-        {/* 0137：项目摘要 + 快捷入口（对照 MS ProjectHome.vue）。数据全部来自已取回的
-            GET /projects/{id}（不额外发请求，额度/数字不编）。 */}
-        <Section title="项目摘要">
-          <div data-testid="ph-summary">
-            <Space size={8} wrap style={{ marginBottom: "var(--tp-gap-sm)" }}>
-              <Typography.Text strong data-testid="ph-summary-name">{p.name}</Typography.Text>
+        {/* D847：对齐 MS 项目首页的「项目信息」版式——左卡项目资料、右卡七条图标入口。
+            MS 顶部的 项目信息/项目成员/项目环境/文件管理/更多选项 五视图在本仓已有
+            「项目设置」那套（settings.tsx → ProjectSettingsShell），此处不重做第二套页签，
+            只把右侧入口接到那些真实页面，并先切当前项目再跳。 */}
+        <div data-testid="ph-info-layout"
+          style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+            gap: "var(--tp-gap-md)", alignItems: "start", marginBottom: "var(--tp-gap-md)" }}>
+          <div className="tp-card" data-testid="ph-summary" style={{ padding: "28px 24px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+              <Typography.Text strong data-testid="ph-summary-name"
+                style={{ fontSize: 18, color: "var(--tp-primary-600)" }}>{p.name}</Typography.Text>
               {p.archived && <Tag data-testid="ph-summary-archived">已归档</Tag>}
               {can(perms, "project:update") && (
-                <Button size="small" data-testid="ph-edit-project"
-                  onClick={() => nav(`/projects?edit=${encodeURIComponent(p.id)}`)}>编辑项目</Button>
+                <Button size="small" type="text" data-testid="ph-edit-project"
+                  aria-label="编辑项目" title="编辑项目" icon={<EditOutlined />}
+                  onClick={() => nav(`/projects?edit=${encodeURIComponent(p.id)}`)} />
               )}
-            </Space>
-            <Typography.Paragraph data-testid="ph-summary-desc"
-              type={p.description ? undefined : "secondary"}
-              style={{ marginBottom: "var(--tp-gap-sm)" }}>
-              {p.description ?? "这个项目还没有填写描述。"}
-            </Typography.Paragraph>
-            <Space size={16} wrap data-testid="ph-summary-facts">
-              <Typography.Text type="secondary" className="tp-text-sm">
+            </div>
+            <div data-testid="ph-summary-desc" style={{ marginBottom: 14, wordBreak: "break-word" }}>
+              <Typography.Text type="secondary">项目描述：</Typography.Text>
+              <Typography.Text type={p.description ? undefined : "secondary"}>
+                {p.description ?? "这个项目还没有填写描述。"}
+              </Typography.Text>
+            </div>
+            <div data-testid="ph-summary-facts" style={{ display: "grid", rowGap: 10 }}>
+              <Typography.Text>
+                管理员：<Typography.Text data-testid="ph-summary-admin">
+                  {adminNames === null ? NO_DATA : (adminNames.length ? adminNames.join("、") : NO_DATA)}
+                </Typography.Text>
+              </Typography.Text>
+              <Typography.Text>
                 创建人：<Typography.Text data-testid="ph-summary-creator">{p.created_by_name ?? NO_DATA}</Typography.Text>
               </Typography.Text>
-              <Typography.Text type="secondary" className="tp-text-sm">
-                成员数：<Typography.Text data-testid="ph-summary-members">{fmtCount(p.member_count)}</Typography.Text>
+              <Typography.Text>
+                项目成员：<Typography.Text data-testid="ph-summary-members">{fmtCount(p.member_count)}</Typography.Text>
+              </Typography.Text>
+              <Typography.Text>
+                创建时间：<Typography.Text data-testid="ph-summary-created">
+                  {p.created_at ? (fmtTime(p.created_at) ?? NO_DATA) : NO_DATA}
+                </Typography.Text>
               </Typography.Text>
               <Typography.Text type="secondary" className="tp-text-sm">
                 我的角色：<Typography.Text data-testid="ph-summary-role">
@@ -228,9 +270,39 @@ export default function ProjectHomePage() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 项目 ID：<Typography.Text code data-testid="ph-summary-id">{p.id}</Typography.Text>
               </Typography.Text>
-            </Space>
+            </div>
           </div>
-        </Section>
+
+          <div className="tp-card" data-testid="ph-project-entries" style={{ padding: "10px 8px" }}>
+            {([
+              ['members', '项目成员', '添加项目成员以及项目成员管理', '/settings', '', TeamOutlined],
+              ['groups', '用户组与权限', '添加用户组与权限以及全局配置', '/settings?tab=project-user-groups', 'project:user_group:read', UsergroupOutlined],
+              ['envs', '项目环境', '项目运行环境以及全局配置', '/environments', 'env:config:read', ApiOutlined],
+              ['files', '文件管理', 'jar包以及资源文件管理', '/files', 'file:file:read', FolderOutlined],
+              ['snippets', '自定义代码片段', '本仓暂无对应页面', '', '', CodeOutlined],
+              ['audit', '操作日志', '项目全部操作过程', '/settings?tab=audit', 'project:audit:read', FileTextOutlined],
+              ['apps', '应用管理', '本仓暂无对应页面', '', '', MobileOutlined],
+            ] as const).map(([key, title, sub, to, perm, Icon]) => {
+              const allowed = perm === "" || can(perms, perm);
+              if (!allowed) return null;
+              const clickable = to !== "";
+              return (
+                <button key={key} type="button" data-testid={"ph-entry-" + key}
+                  disabled={!clickable} onClick={clickable ? () => openProjectPage(to) : undefined}
+                  style={{ display: "flex", alignItems: "center", gap: 12, width: "100%",
+                    padding: "12px 12px", background: "none", border: "none",
+                    cursor: clickable ? "pointer" : "not-allowed", textAlign: "left",
+                    opacity: clickable ? 1 : 0.55 }}>
+                  <Icon size={22} style={{ color: "var(--tp-primary-600)", flex: "0 0 auto" }} />
+                  <span>
+                    <span style={{ display: "block", fontSize: 14, color: "var(--tp-text-1)" }}>{title}</span>
+                    <span className="tp-text-sm" style={{ color: "var(--tp-text-3)" }}>{sub}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <Section title="快捷入口" tip="只列当前角色有读取权限的入口；无权限的入口不渲染。">
           <Space size={8} wrap data-testid="ph-quick-entries">
