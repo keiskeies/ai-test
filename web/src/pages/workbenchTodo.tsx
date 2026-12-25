@@ -399,7 +399,7 @@ export default function WorkbenchTodoPage() {
               </div>
             ) : view === "list" ? (
             <>
-            <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
+            <div className="tp-statstrip tp-statstrip--wrap" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("exec", "待我执行", "todos-total-exec", "计划内指派给我、尚无结论的功能用例")} />
               <StatBlock {...statProps("review", "待我评审", "todos-total-review", "我是评审人、名下有未出结论的用例")} />
               <StatBlock {...statProps("case", "待处理功能用例", "todos-total-case", "我创建且未完结的功能用例")} />
@@ -642,7 +642,7 @@ export default function WorkbenchTodoPage() {
             </>
             ) : (
               /* D710：仪表盘视图＝同一份 /workbench-todos 的八桶读数，不画表格/分页/勾选。 */
-              <div className="tp-statstrip" data-testid="todos-dashboard" style={{ padding: "12px 16px 0" }}>
+              <div className="tp-statstrip tp-statstrip--wrap" data-testid="todos-dashboard" style={{ padding: "12px 16px 0" }}>
                 {TOP_TABS.map((t) => (
                   <StatBlock key={t} {...statProps(t,
                     t === "case" ? "功能用例" : t === "plan" ? "测试计划" : t === "review" ? "用例评审" :

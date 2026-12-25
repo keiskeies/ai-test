@@ -950,7 +950,18 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
    第 4 格 label 36px，其余 18px）。标签一行省略 + title 悬停看全名：九格等高、数字同行对齐。
    只封指标条内部；独立 StatBlock 的标签仍可换行（如创建分布卡）。 */
 .tp-statstrip .tp-stat-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 */
+/* D922：待办/关注页的九格指标条在 1440（带左树后内容宽 1024）一行九列时，每格只剩 110px：
+   「待处理接口自动化」「关注接口自动化」等标签被省略号截断（实测 scrollWidth 104 > clientWidth 77）。
+   九格改为可换行的自适应栅格：minmax(190px, 1fr) 在 1024 宽下排 5 列（2 行），标签不再截断；
+   多行时不再画竖分隔线（每格上下都有一条线会成网格）。只给带 --wrap 类的九格条用，
+   其余 3–4 格指标条仍是原来的一行竖线版式。 */
+.tp-statstrip--wrap { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); row-gap: var(--tp-gap-md); }
+.tp-statstrip--wrap > * { padding-inline: 0; }
+.tp-statstrip--wrap > * + * { border-inline-start: 0; }
+@media (max-width: 900px) {
+  .tp-statstrip--wrap { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
+/* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 *//* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 */
 @media (max-width: 900px) {
   .tp-statstrip { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--tp-gap-md); }
   .tp-statstrip > * { padding-inline: 0; }
@@ -1548,12 +1559,16 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 .tp-editor-mainbar__right { margin-left: auto; flex: 0 0 auto; flex-wrap: nowrap; }
 /* D741：MS 编辑页左栏「基本信息」的紫色章节竖条（线上截图：标题左贴一根约 3px 宽的紫条）。
    只作用于整页编辑器的 side-head，抽屉里共用 .tp-record-editor__side-head 的别处不受影响。 */
-.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title {
+.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title,
+.tp-record-editor--page .tp-record-editor__pane-head .tp-record-editor__pane-title {
   display: flex;
   align-items: center;
   gap: var(--tp-gap-xs);
 }
-.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title::before {
+/* D861：MS 线上右侧章节标题同样左贴紫条（请求参数 / 响应内容 / 其他信息），
+   与左栏「基本信息」同一根竖条（同宽同高同色），不只给左栏。 */
+.tp-record-editor--page .tp-record-editor__side-head .tp-record-editor__pane-title::before,
+.tp-record-editor--page .tp-record-editor__pane-head .tp-record-editor__pane-title::before {
   content: "";
   flex: 0 0 auto;
   width: 3px;
@@ -3579,3 +3594,7 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
 .tp-change-log-table .ant-table.ant-table-small .ant-table-tbody > tr > td { padding-top: 4px; padding-bottom: 4px; }
 .tp-change-log-table pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
 
+/* D823 场景三栏的 antd Splitter 分隔条补了 tabIndex/键盘操作（SceneEditor），但 antd 自己不给
+   焦点环（bar 不是 button）；键盘用户 Tab 到它时必须有可见描边。取 2px 主色内描边，与上面
+   .tp-api-side-drag:focus-visible 同一口径。 */
+.ant-splitter-bar:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }

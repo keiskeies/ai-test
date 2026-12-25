@@ -263,7 +263,7 @@ export default function WorkbenchFocusPage() {
                   onChange={(v?: string) => { setVersionId(v ?? undefined); setPage(1); }} />
               </div>
             )}
-            <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
+            <div className="tp-statstrip tp-statstrip--wrap" style={{ padding: "12px 16px 0" }}>
               <StatBlock {...statProps("plan", "关注测试计划", "focus-total-plan")} />
               <StatBlock {...statProps("case", "关注功能用例", "focus-total-case")} />
               <StatBlock {...statProps("defect", "关注缺陷管理", "focus-total-defect")} />
