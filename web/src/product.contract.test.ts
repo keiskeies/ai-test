@@ -98,7 +98,10 @@ describe("列表列治理：P2 字段默认收起（首屏 ≤8 列）", () => {
   // 830 差 188；只收 defaultHidden 五列（本就在桌面已收）一像素也减不下来 ⇒ ≤1439 额外收
   // 「创建时间」160 ⇒ 858（1152 两态与 1024 折叠都过），≤1200 再收「并发」80 ⇒ 778（1024 展开
   // 也过）。旧「==」门在这三档零溢出上无解，故随 uiCases 先例一起放宽，漏收 defaultHidden 仍红。
-  const NARROW_SUPERSET = new Set(["pages/uiCases.tsx", "pages/performanceCases.tsx"]);
+  // D837 / 2026-12-25：adbCases 同理放宽为 ⊇。真浏览器实测 1024 展开态表体 cw=694、
+  // 桌面默认列集（名称地板 180 + 优先级 80 + 默认设备 150 + 启用 78 + 最近结果 110 + 操作 96 + 勾选 88）
+  // = 782 ⇒ 溢 88；≤1200 再收「最近结果」110 ⇒ 672，1024 展开/折叠（694/800）与 1280/1152 两态均零溢。
+  const NARROW_SUPERSET = new Set(["pages/uiCases.tsx", "pages/performanceCases.tsx", "pages/adbCases.tsx"]);
   for (const [file, marker] of NARROW_PAIRS) {
     const superset = NARROW_SUPERSET.has(file);
     it(`${file}：窄屏收的列 ${superset ? "⊇" : "=="} 清单的 defaultHidden 集（两套不许各收各的）`, () => {

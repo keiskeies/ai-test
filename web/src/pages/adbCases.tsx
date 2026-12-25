@@ -571,8 +571,13 @@ function CasesList() {
   // 逐字同一套优先级（简报：别出现「桌面靠列设置收起、窄屏靠代码收起、两套各收各的」）。
   // 「默认设备」明确**不收**：台账站 4.2 写明它是本页的执行策略本体（文件头①），
   // 与清单把它排在第四位（仅次于名称/优先级）是同一个判断。
+  // D837：≤1200 的窄布局档（左树进 Drawer，同 D812 performanceCases 先例）再收「最近结果」110 ——
+  // 真浏览器实测 1024 展开态（侧栏展开）表体 cw=694、表宽 782 → 溢 88；收这一列后 672 ≤ 694 零溢。
+  // 1280/1152 展开态 782/822 与折叠 888/928 本就零溢，保持原列集。product.contract.test.ts
+  // 的 NARROW_PAIRS 已按 uiCases/performanceCases 的 ⊇ 先例把 adbCases 加进 NARROW_SUPERSET。
   const adbShownCols = narrowCols
-    ? adbAllCols.filter((c) => c.key !== "owner" && c.key !== "upd")
+    ? adbAllCols.filter((c) => c.key !== "owner" && c.key !== "upd"
+      && (!narrow || c.key !== "last"))
     : adbAllCols;
   const adbColumns = applyColumnPrefs(adbShownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
