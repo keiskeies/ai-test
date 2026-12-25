@@ -18,7 +18,7 @@ import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { Button } from "antd";
+import { Button, Card } from "antd";
 import { tokensFor } from "../../theme";
 import { useTheme } from "../../ui/themeMode";
 import { observeChartResize } from "../../ui/chartResize";
@@ -107,8 +107,12 @@ function OneChart({ title, unit, a, b, metric, palette, testId, height }: {
   );
 }
 
-/** 对比弹窗的两条叠加曲线：负载（RPS）与响应耗时（avg_ms）。两份报告叠同一根轴。 */
-export default function CompareCharts({ a, b }: { a: CompareSeries; b: CompareSeries }) {
+/** 对比弹窗的两条叠加曲线：负载（RPS）与响应耗时（avg_ms）。两份报告叠同一根轴。
+ *  D1011：对比页（MS）是三张卡 Overview / Load / Response Time，独立对比页传 cards
+ *  把两张图各自收进同名卡；对比弹窗沿旧版默认不传，DOM 层级（minWidth:0 链）原样不动。 */
+export default function CompareCharts({ a, b, cards = false }: {
+  a: CompareSeries; b: CompareSeries; cards?: boolean;
+}) {
   const mode = useTheme((s) => s.mode);
   const tp = tokensFor(mode);
   // 色板是 theme.ts 的既有 Token（tp.chart），这里只取前两格给两份报告；memo 化是为了
@@ -160,10 +164,24 @@ export default function CompareCharts({ a, b }: { a: CompareSeries; b: CompareSe
             background: tp.bg.container, padding: 16, overflow: "auto" },
             "data-testid": "perf-compare-full-mask" }
         : { style: { minWidth: 0 } })}>
-        <OneChart title="负载" unit="req/s" a={a} b={b} metric="rps" palette={palette}
-          testId="perf-compare-chart-rps" height={chartH} />
-        <OneChart title="响应耗时" unit="ms" a={a} b={b} metric="avg_ms" palette={palette}
-          testId="perf-compare-chart-ms" height={chartH} />
+        {cards ? (
+          <Card size="small" title="Load" data-testid="perf-compare-load-card">
+            <OneChart title="负载" unit="req/s" a={a} b={b} metric="rps" palette={palette}
+              testId="perf-compare-chart-rps" height={chartH} />
+          </Card>
+        ) : (
+          <OneChart title="负载" unit="req/s" a={a} b={b} metric="rps" palette={palette}
+            testId="perf-compare-chart-rps" height={chartH} />
+        )}
+        {cards ? (
+          <Card size="small" title="Response Time" data-testid="perf-compare-response-card">
+            <OneChart title="响应耗时" unit="ms" a={a} b={b} metric="avg_ms" palette={palette}
+              testId="perf-compare-chart-ms" height={chartH} />
+          </Card>
+        ) : (
+          <OneChart title="响应耗时" unit="ms" a={a} b={b} metric="avg_ms" palette={palette}
+            testId="perf-compare-chart-ms" height={chartH} />
+        )}
       </div>
     </div>
   );

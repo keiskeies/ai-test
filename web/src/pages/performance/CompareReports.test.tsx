@@ -13,6 +13,16 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
+// D1011 新测试真的等 CompareCharts（lazy）出来断言两张卡的标题，echarts 在 jsdom 里没有
+// canvas，和 CompareCharts.test 一样在模块边界 mock 掉，只留下组件树。
+vi.mock("echarts/core", () => ({
+  use: vi.fn(),
+  init: vi.fn(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() })),
+}));
+vi.mock("echarts/charts", () => ({ LineChart: {} }));
+vi.mock("echarts/components", () => ({ GridComponent: {}, TooltipComponent: {}, LegendComponent: {} }));
+vi.mock("echarts/renderers", () => ({ CanvasRenderer: {} }));
+
 import PerformanceComparePage from "./CompareReports";
 import { useAuth } from "../../auth/store";
 import type { PerfRun } from "../../api/performance";
@@ -107,5 +117,27 @@ describe("性能独立对比页", () => {
     await waitFor(() => expect(screen.getByTestId("perf-compare-error")).toBeTruthy());
     expect(screen.getByTestId("perf-compare-error").textContent).toContain("报告不存在");
     expect(screen.queryByTestId("perf-compare-table")).toBeNull();
+  });
+
+  it("D1011 对齐 MS 三卡：指标表在 Overview 卡，两张曲线各自 Load / Response Time 卡", async () => {
+    REPORT = {
+      r1: run("r1", { samples: [{ id: "s0", run_id: "r1", second: 0, requests: 10, success: 10,
+        failed: 0, error: 0, rps: 10, avg_ms: 50 }] }),
+      r2: run("r2", { samples: [{ id: "s1", run_id: "r2", second: 0, requests: 12, success: 12,
+        failed: 0, error: 0, rps: 12, avg_ms: 60 }] }),
+    };
+    renderPage("/performance-reports/compare?left=r1&right=r2");
+    await screen.findByTestId("perf-compare-table");
+    const overview = screen.getByTestId("perf-compare-overview-card");
+    expect(overview.textContent).toContain("Overview");
+    expect(overview.contains(screen.getByTestId("perf-compare-table"))).toBe(true);
+    // MS Overview 的 createTime 也有对应行（只多这一行，其余指标不变）。
+    expect(overview.textContent).toContain("创建时间");
+    const load = await screen.findByTestId("perf-compare-load-card");
+    expect(load.textContent).toContain("Load");
+    expect(load.contains(screen.getByTestId("perf-compare-chart-rps"))).toBe(true);
+    const response = screen.getByTestId("perf-compare-response-card");
+    expect(response.textContent).toContain("Response Time");
+    expect(response.contains(screen.getByTestId("perf-compare-chart-ms"))).toBe(true);
   });
 });

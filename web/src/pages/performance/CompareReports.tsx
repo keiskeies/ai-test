@@ -9,13 +9,14 @@
 // 同用例才画「差异来自执行时刻的配置/环境」；不伪造任何指标，缺参/同报告直接给错误空态。
 import { Suspense, lazy, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Alert, Spin, Table, Typography } from "antd";
+import { Alert, Card, Spin, Table, Typography } from "antd";
 import { perfApi } from "../../api/performance";
 import type { PerfRun } from "../../api/performance";
 import { useAuth } from "../../auth/store";
 import ProjectGate, { PageHead } from "../../layout/ProjectGate";
 import EmptyState from "../../ui/EmptyState";
 import { NO_DATA } from "../../shared/numfmt";
+import { fmtTime } from "../../shared/timefmt";
 
 // 结果状态词表（与性能报告列表/详情同一份中文；本文件导出给 performanceReports 复用，
 // 避免两处各写一套中文导致同一状态在弹窗和列表里叫两个名字）。
@@ -33,6 +34,8 @@ const CompareCharts = lazy(() => import("./CompareCharts"));
 /** 对比指标表的行定义：标签 + 取值函数（与旧 CompareModal 逐项一致）。 */
 const METRICS: Array<[string, (r: PerfRun) => string]> = [
   ["结果", (r) => STATUS[r.status]?.label ?? r.status],
+  // D1011：MS 对比页 Overview 卡有 createTime 列，指标表补同一行（只多一行，不是新增假数据）。
+  ["创建时间", (r) => fmtTime(r.created_at) ?? NO_DATA],
   ["总请求", (r) => String(r.total_requests)],
   ["成功", (r) => String(r.success)],
   ["失败 / 错误", (r) => `${r.failed} / ${r.error}`],
@@ -103,18 +106,23 @@ export function CompareReportsBody({ leftId, rightId, projectId }: {
               同用例对比：两份报告属于同一用例「{reports[0].case_name}」，差异来自执行时刻的配置/环境
             </Typography.Text>
           )}
-          <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-table"
-            dataSource={METRICS.map(([label]) => ({ metric: label }))}
-            columns={[
-              { title: "指标", dataIndex: "metric", width: 150 },
-              { title: reports[0].name ?? reports[0].case_name, key: "a",
-                render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[0]) },
-              { title: reports[1].name ?? reports[1].case_name, key: "b",
-                render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[1]) },
-            ]} />
+          {/* D1011：MS 对比页是三张卡（Overview / Load / Response Time）。这里把既有并排
+              指标表收进 Overview 卡，指标口径与 testid 一字未改；两张图各自的卡见
+              CompareCharts 的 cards 开关（对比页与列表「对比」弹窗共用本体内，两处同卡）。 */}
+          <Card size="small" title="Overview" data-testid="perf-compare-overview-card">
+            <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-table"
+              dataSource={METRICS.map(([label]) => ({ metric: label }))}
+              columns={[
+                { title: "指标", dataIndex: "metric", width: 150 },
+                { title: reports[0].name ?? reports[0].case_name, key: "a",
+                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[0]) },
+                { title: reports[1].name ?? reports[1].case_name, key: "b",
+                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[1]) },
+              ]} />
+          </Card>
           <div style={{ marginTop: 16 }}>
             <Suspense fallback={<Spin style={{ display: "block", margin: "24px auto" }} />}>
-              <CompareCharts
+              <CompareCharts cards
                 a={{ label: reports[0].name ?? reports[0].case_name, samples: reports[0].samples }}
                 b={{ label: reports[1].name ?? reports[1].case_name, samples: reports[1].samples }} />
             </Suspense>
