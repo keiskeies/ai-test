@@ -12,7 +12,7 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Dropdown, Input, Modal, Segmented, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   CopyOutlined, DeleteOutlined, FileTextOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
@@ -52,7 +52,11 @@ import {
   type UiCaseImportPreviewItem,
   type UiCaseImportPreviewOut,
   type UiCaseListRow,
+  type UiCaseCommandRow,
 } from "../api/ui";
+// D903：指令视图的「指令类型」中文名与摘要走同一份词表（ui/commands.ts 的 LABELS/summary），
+// 不在页面里另写一套中文映射——步骤编辑器与只读投影说的是同一句话。
+import { LABELS as COMMAND_LABELS, summary as commandSummary } from "../ui/commands";
 // D679：导出落盘与选文件入口复用 api/ImportWizard 的两件**通用**手法（不复制第二份，
 // 见 api.tsx:390 / scenes.tsx:743 / analysis.tsx:171 同一先例）。向导本体不复用，
 // 理由写在下面 importOpen 那段。
@@ -76,6 +80,10 @@ import PlanPickerModal from "../ui/PlanPickerModal";
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
 
 type Row = UiCaseListRow;
+
+/** D903：UI 用例的两种列表投影（决策 D4）——同一批 ui_case 行、同一条 WHERE。
+ *  scene = 现有场景视图（按用例一行）；command = 按 steps 摊平的只读指令列表（按步骤一行）。 */
+type UiCaseView = "scene" | "command";
 
 /** 取数轴：回站视图 / 高级条件 / 未分类 / 模块 / 套件 / 页码。memo 化后交给 useServerList。 */
 type UiCasesQuery = {
@@ -221,6 +229,10 @@ function CasesList() {
   // 一页只许有一个「我在第几页」的真相；默认档位 20 是 ListPager 档位表（20/50/100）里的真值。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  // D903：双视图（决策 D4）。scene = 现有按用例一行；command = 按 steps 摊平的只读指令列表。
+  // 回收站视图只有场景投影（回收行不是可执行指令），故 shownView 在回收站态强制回 scene。
+  const [view, setView] = useState<UiCaseView>("scene");
+  const [commandCaseTotal, setCommandCaseTotal] = useState<number | null>(null);
   // D213：高级搜索条件 + 列偏好。条件与回收站/模块等顶层开关并行（后端同一个 WHERE）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_case", UI_CASE_COL_CHOICES.map((c) => c.key));
@@ -229,6 +241,8 @@ function CasesList() {
   const [scheduleMap, setScheduleMap] = useState<Record<string, { total: number; enabled: number; cron: string | null }>>({});
   // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
   const narrowCols = useNarrowColumns();
+  // D903：当前真正生效的投影。回收站视图没有指令投影（回收行不是可执行步骤），强制场景。
+  const shownView: UiCaseView = inRecycled ? "scene" : view;
   // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
   const narrow = useNarrowLayout();
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
@@ -320,6 +334,19 @@ function CasesList() {
   // 回收站守卫统一不发，回正常视图时筛选恢复——这是既有行为，本刀不改。
   const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
 
+  // D903：切投影。页码回 1（两视图的页是各自投影的切片，停在第 3 页换过去落的是无关切片）；
+  // 批量选择清空——勾选的是场景行的用例 id，指令视图中一行不是一条用例，留着名单会指着
+  // 屏幕上看不见的 id 动手。commandCaseTotal 也清掉，等指令回执回来再写。
+  const pickView = (v: UiCaseView): void => {
+    if (v === view) return;
+    setView(v);
+    setCurrent(1);
+    setSelected([]);
+    selAllRef.current = false;
+    setSelAll(false);
+    setCommandCaseTotal(null);
+  };
+
   // D427：空态口径的唯一谓词（裁定 A，与 runs.tsx / api.tsx 同形）——读**已提交**的筛选值。
   // 四轴与 buildListQuery 逐条对齐：条件组（含快捷搜索的 filter.keyword）、模块、未分类、套件；
   // 回收站是视图轴不是筛选（裁定 B），不进谓词。模块/未分类/套件只对正常视图取数生效，口径同
@@ -376,6 +403,8 @@ function CasesList() {
 
   const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
     query,
+    // D903：指令视图在前台时场景投影不取数（同一条当前页状态，但两投影各有各的总数）。
+    enabled: shownView === "scene",
     load: fetchPage,
     errorText: "用例列表加载失败",
     // onLoaded 只在最新一次成功时被调：视图模板追平点击（D180），失败不翻。
@@ -386,11 +415,31 @@ function CasesList() {
     },
   });
 
+  // D903：指令视图（view=command）。与场景同一 query/页码/筛选轴，只是后端 URL 多带 view=command，
+  // 回执的 total 是步骤行数、case_total 是筛选下的用例数（后者 = 场景视图的 total）。
+  const commandQuery = useMemo<UiCasesQuery & { view: "command" }>(() => ({ ...query, view: "command" }), [query]);
+  const fetchCommandPage = useCallback(async (q: UiCasesQuery) => {
+    const r = await uiApi.listCaseCommands(buildListQuery(q.pageSize, q.current, q));
+    return { items: r.items, total: r.total ?? null, side: { caseTotal: r.case_total ?? null } };
+  }, [buildListQuery]);
+  const commandList = useServerList<UiCaseCommandRow, UiCasesQuery & { view: "command" }, { caseTotal: number | null }>({
+    query: commandQuery,
+    enabled: canRead && shownView === "command",
+    load: fetchCommandPage,
+    errorText: "指令列表加载失败",
+    onLoaded: (_q, payload) => setCommandCaseTotal(payload.side?.caseTotal ?? null),
+  });
+
+  /** D903：当前投影下的 loading / error / 计数（场景与指令各读各的，不互相冒充）。 */
+  const viewLoading = shownView === "command" ? commandList.loading : loading;
+  const viewTotal = shownView === "command" ? commandList.total : total;
+
   // 0134：当前页定时投影（批量读，一页一次请求）。失败保持空表——列显示「无定时」之外
   // 还有「未取到」态，不能用空表冒充「确实没定时」。
   const [scheduleLoaded, setScheduleLoaded] = useState(false);
   useEffect(() => {
-    if (!canRead || rows.length === 0) { setScheduleMap({}); setScheduleLoaded(false); return; }
+    // D903：指令视图前台时不为隐藏的场景行发定时投影（一次批量读只服务于场景列）。
+    if (!canRead || shownView !== "scene" || rows.length === 0) { setScheduleMap({}); setScheduleLoaded(false); return; }
     let cancelled = false;
     uiApi.caseScheduleBatch(pid, rows.map((r) => r.id)).then((res) => {
       if (cancelled) return;
@@ -400,7 +449,7 @@ function CasesList() {
       setScheduleLoaded(true);
     }).catch(() => { if (!cancelled) { setScheduleMap({}); setScheduleLoaded(false); } });
     return () => { cancelled = true; };
-  }, [canRead, pid, rows]);
+  }, [canRead, pid, rows, shownView]);
 
   // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
   async function moveTo(fromId: string, toId: string): Promise<void> {
@@ -1161,6 +1210,60 @@ function CasesList() {
   // 保底少算 32px 只会让名称列多 32px 呼吸空间，方向是安全的（多算才会凭空造滚动条）。
   const uiCaseMinWidth = columnsScrollX(uiCaseColumns, SELECT_COL_WIDTH_SCOPE, UI_CASE_NAME_FLOOR);
 
+  // D903：指令视图列（只读投影：一行是一条步骤，不是一条用例，所以没有勾选/批量/拖拽）。
+  // 类型与摘要走 ui/commands.ts 同一份词表——步骤编辑器与只读投影说同一句话。
+  const commandColumns: NonNullable<AdminTableProps<UiCaseCommandRow>["columns"]> = [
+    { title: "用例", key: "case", width: 180, render: (_, r) => (
+      <Typography.Link data-testid="ui-case-cmd-row-name" onClick={() => nav("/ui/cases/" + r.case_id)}>
+        {r.case_name}
+      </Typography.Link>) },
+    { title: "步骤", key: "index", width: 64, render: (_, r) => (
+      <span data-testid="ui-case-cmd-index">{r.step_index + 1}</span>) },
+    { title: "命令类型", key: "type", width: 96, render: (_, r) => (
+      <span data-testid="ui-case-cmd-type">{COMMAND_LABELS[r.step_type ?? ""] ?? r.step_type ?? "—"}</span>) },
+    { title: "摘要", key: "summary", render: (_, r) => (
+      <span data-testid="ui-case-cmd-summary">{r.step === null
+        ? <Tag color="red">步骤损坏</Tag>
+        : commandSummary(r.step, {})}</span>) },
+    { title: "步骤 ID", key: "stepid", width: 110, render: (_, r) => r.step_id ?? "—" },
+    { title: "优先级", key: "prio", width: 72, render: (_, r) => (
+      <Tag color={PRIO_COLOR[r.case_priority ?? "P2"] ?? "default"}>{r.case_priority ?? "P2"}</Tag>) },
+    { title: "启用", key: "cenabled", width: 64, render: (_, r) => (r.case_enabled === false ? "停用" : "启用") },
+    { title: "环境", key: "cenv", width: 90, render: (_, r) => r.env_name ?? "—" },
+    { title: "所属套件", key: "csuite", width: 100, render: (_, r) => r.suite_name ?? "—" },
+  ];
+  // 表宽：没有勾选列（selectWidth 0），摘要列自适应地板 220（同 uiCaseMinWidth 的尺子）。
+  const commandMinWidth = columnsScrollX(commandColumns, 0, 220);
+
+  // D903：页码/脚注两投影共用一块（pageLayout 契约：一页只画一次 ListPager）。
+  // total 读当前投影的服务端总数：指令视图的 total 是步骤行数（用例数另由 case_total 报）。
+  const listFooterNode = (
+    <div className="tp-cardfoot">
+      <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+      {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
+          永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
+          这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
+          「上次取到 N 条（本次刷新失败，这个数可能已旧）」那条腿也没有意义了——失败就清行，
+          这里只剩一句真话（照 api.tsx:656）。 */}
+      {shownView === "scene" ? (
+        <>{loadError ? "本次列表加载失败，本行计数不作数" : ""}</>
+      ) : (
+        <>{commandList.error ? "本次指令列表加载失败，本行计数不作数" : ""}</>
+      )}
+      {shownRecycled ? " · 回收站视图" : ""}
+      {(loadError || shownRecycled) ? " · " : ""}
+      {shownView === "command" ? "指令视图：按步骤摊平，一行是一条步骤 · " : ""}「最近结果」只记正式执行（调试是过程，不回写结论）
+      </Typography.Text>
+      <ListPager
+        current={current}
+        pageSize={pageSize}
+        total={viewTotal}
+        onPage={setCurrent}
+        onPageSize={setPageSize}
+      />
+    </div>
+  );
+
   // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
   const treeNode = (
     <Card size="small">
@@ -1221,8 +1324,16 @@ function CasesList() {
           projectId={pid} viewType="ui_case"
           filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
           quickSearch
-          allColumns={UI_CASE_COL_CHOICES}
-          columnPref={colPref} onColumnPrefChange={setColPref}
+          // D903：场景/指令两投影切换（同一条 WHERE、各自页码）。回收站只有场景投影，
+          // 此时 shownView 已被强制回 scene，切换器仍可按但 pickView 不做越界切换。
+          lead={inRecycled ? undefined : (
+            <Segmented size="small" data-testid="ui-case-view-switch" value={shownView}
+              onChange={(v) => pickView(v as UiCaseView)}
+              options={[{ label: "场景视图", value: "scene" }, { label: "指令视图", value: "command" }]} />
+          )}
+          allColumns={shownView === "command" ? undefined : UI_CASE_COL_CHOICES}
+          columnPref={shownView === "command" ? undefined : colPref}
+          onColumnPrefChange={setColPref}
           canSaveView canDeleteView
           // G04：套件就地筛选（runs.tsx 的平铺 filters 先例，不进折叠弹层）。
           // 具名套件 + 「未编组」（G04 ①-c 补上：后端 suite_unfiled_only 谓词按契约就位，
@@ -1327,6 +1438,34 @@ function CasesList() {
             )} />
         )}
         </>)}>
+        {shownView === "command" ? (
+          <AdminTable<UiCaseCommandRow> rowKey="key" loading={commandList.loading} dataSource={commandList.rows}
+            tableMinWidth={commandMinWidth}
+            pagination={false}
+            testId="ui-case-command-table"
+            columns={commandColumns}
+            locale={{ emptyText: commandList.error ? (
+              <StateView kind="error" title="指令列表没取到，以上方的加载失败提示为准"
+                action={<Button size="small" onClick={() => void commandList.reload()}>重试</Button>} />
+            ) : (
+              <EmptyState
+                variant={isFiltered ? "filtered" : "first"}
+                title={isFiltered ? "当前筛选下没有 UI 指令" : "还没有 UI 指令"}
+                desc={isFiltered ? undefined : "先在场景视图里为用例添加步骤，指令视图就会把它们摊平在这里。"}
+                primary={isFiltered ? (
+                  <Button size="small" data-testid="ui-case-cmd-empty-clear"
+                    onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null, suiteUnfiled: false }); }}>
+                    清除筛选
+                  </Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-cmd-new-empty" onClick={openNewCase}>
+                    新建用例
+                  </Button>
+                ) : undefined} />
+            ) }}
+            cardFooter={listFooterNode}
+          />
+        ) : (
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           // F-14：显式列宽保底（口径同 McpTab.tsx:416 / adbDiscover.tsx:262 的既有先例）。
           // 不传的话 AdminTable 的自动保底要定宽合计 ≥800 才生效，而本站默认视图只有 604
@@ -1433,30 +1572,9 @@ function CasesList() {
               ) : undefined} />
           ) }}
           columns={uiCaseColumns}
-          cardFooter={(
-            // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
-            <div className="tp-cardfoot">
-              <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
-              {/* D47-b 步5a：「单页上限 200，后面还有没取的」随游标世界退役——页码模式下下一页
-                  永远点得到，「还有没取的」不再是脚注能说的事；「共 N 条」从此只有服务端 total
-                  这一张嘴（ListPager 报），脚注不再拿 rows.length 现攒。失败清行清 total，
-                  「上次取到 N 条（本次刷新失败，这个数可能已旧）」那条腿也没有意义了——失败就清行，
-                  这里只剩一句真话（照 api.tsx:656）。 */}
-              {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-              {shownRecycled ? " · 回收站视图" : ""}
-              {(loadError || shownRecycled) ? " · " : ""}
-              「最近结果」只记正式执行（调试是过程，不回写结论）
-              </Typography.Text>
-              <ListPager
-                current={current}
-                pageSize={pageSize}
-                total={total}
-                onPage={setCurrent}
-                onPageSize={setPageSize}
-              />
-            </div>
-          )}
+          cardFooter={listFooterNode}
         />
+        )}
             </ListPanel>
       </MasterDetail>
 </div>

@@ -90,7 +90,39 @@ export type CaseListInput = Pick<CaseListQuery, "project_id"> & Partial<Omit<Cas
        *  （后端按契约新增，同族先例 unfiled_only → module_id.is_(None)）——哨兵值
        *  "__unfiled__" 绝不允许出现在 suite_id 里冒充未编组，翻译发生在 uiCases.tsx
        *  的 buildListQuery，见该处注释。 */
-        suite_id?: string; suite_unfiled_only?: boolean };
+        suite_id?: string; suite_unfiled_only?: boolean;
+        /** D903：双视图（决策 D4）——同一批 ui_case 行的两种投影。
+         *  `command` = 按 steps 摊平的只读指令列表；生成物尚未收录（同 current 手补），
+         *  后端 UiCaseListIn.view 的取值就是 scene | command。 */
+        view?: "scene" | "command" };
+
+/** D903：指令视图的一行 = （用例，步骤）对。字段逐字照后端 schemas.UiCaseCommandRow。
+ *  step=null 是**真实存在的畸形旧步骤**（非 dict），不是缺席值——界面要把它亮出来。 */
+export interface UiCaseCommandRow {
+  case_id: string;
+  case_name: string;
+  case_priority?: string | null;
+  case_enabled?: boolean | null;
+  module_id?: string | null;
+  suite_id?: string | null;
+  env_id?: string | null;
+  env_name?: string | null;
+  suite_name?: string | null;
+  step_index: number;
+  key: string;
+  step_id?: string | null;
+  step_type?: string | null;
+  step: Record<string, unknown> | null;
+}
+
+/** D903：指令视图分页回执。total = 展开后的**步骤行数**，case_total = 本次筛选下的
+ *  **用例数**（= 场景视图同筛选条件的 total）——「同一数据两种视图计数一致」靠它对账。 */
+export interface UiCaseCommandPageOut {
+  items: UiCaseCommandRow[];
+  next_cursor: string | null;
+  total: number;
+  case_total: number;
+}
 
 /** 409 referenced_by_case 的 details（element_services._guard_delete）：
  * 无 ui:case:read 时数量照报、明细隐瞒（details_hidden=true 且 cases=[]）。 */
@@ -402,6 +434,12 @@ export const uiApi = {
   /** UI 用例列表（最近结果读冗余列，不 N+1 查 run_record；updated_by_name 同元素列表）。 */
   listCases: (q: CaseListInput) =>
     get<Page<UiCaseListRow>>("/ui-cases?" + qs(q), { silent: true }),
+
+  /** D903：指令视图（同一批 ui_case 行按 steps 摊平的只读投影）——GET /ui-cases?view=command
+   *  吃与场景视图同一条 WHERE（module/suite/filter/unfiled 逐字同轴），回执多带 case_total
+   *  （本次筛选下的用例数，= 场景视图同筛选的 total）。 */
+  listCaseCommands: (q: Omit<CaseListInput, "view">) =>
+    get<UiCaseCommandPageOut>("/ui-cases?" + qs({ ...q, view: "command" }), { silent: true }),
 
   /** UI 用例详情（含 live issues：打开老用例就看得见校验问题，不必等保存 422）。
    *  G04：返回形状带场景字段叠加（后端 UiCaseOut 一直下发 browser/performance_mode/
