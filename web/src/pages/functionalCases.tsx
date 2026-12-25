@@ -8,7 +8,7 @@ import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Drawer, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { InputRef } from "antd";
 import {
-  ExportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
+  ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -722,7 +722,7 @@ function CasesList() {
   const [colPref, setColPref] = useColumnPrefs("functional_case",
     FUNCTIONAL_COL_CHOICES.map((c) => c.key));
   useEffect(() => registerCommandActions([
-    ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "新建用例", run: openNewForm }] : []),
+    ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "创建用例", run: openNewForm }] : []),
     { id: "fc-refresh", label: "刷新用例列表", run: () => { void reload(); void loadTree(); } },
     ...(!inRecycled ? [{ id: "fc-export", label: "导出当前结果", run: () => void exportCases() }] : []),
     // openNewForm 不进依赖：它只调 setState（三个 setter 都恒定），所以每次渲染的那一份
@@ -1710,6 +1710,20 @@ function CasesList() {
           )}
         </div>
         )}
+        {/* D824：MS 线上功能用例列表右栏顶部有一枚计数标题「全部用例 (N)」（线上 .count-div
+            实测 18px/500，选模块后仍是「全部用例 (6)」——计数随 total 变、词不随模块名变）。
+            本仓此前缺这枚标题，选择器只看得到左树的「全部用例 2」。只在有行或取到 total
+            时画；total 为 null（没取到）时画「—」不编数字，口径同列表底部「共 N 条」。 */}
+        {!showMind && (
+          <div data-testid="fc-list-count" data-count={total ?? ""}
+            style={{
+              margin: "0 12px 8px", flex: "0 0 auto",
+              fontSize: 18, fontWeight: 500, lineHeight: "24px",
+              color: "var(--tp-text-1)",
+            }}>
+            全部用例 ({total ?? "—"})
+          </div>
+        )}
         {!showMind && (
         <>
         <ListPanel toolbar={(<>
@@ -1819,10 +1833,19 @@ function CasesList() {
                   {inRecycled ? "退出回收站" : "♻ 回收站"}
                 </Button>
               )}
+              {/* D824：MS 线上功能用例列表右上角「创建用例 / 导入」两枚常显（截图 ms-func-cases）。
+                  本仓此前只有「新建用例」，导入藏在「更多」菜单里（菜单项保留，测试锚 fc-import）。
+                  明面「导入」只复用同一个 Excel 文件选择器（fc-import-input accept .xlsx）。 */}
+              {canCreate && !inRecycled && (
+                <Button icon={<ImportOutlined />} data-testid="fc-import-top"
+                  onClick={() => fileRef.current?.click()}>
+                  导入
+                </Button>
+              )}
               {canCreate && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new"
                   onClick={openNewForm}>
-                  新建用例
+                  创建用例
                 </Button>
               )}
             </>)} />

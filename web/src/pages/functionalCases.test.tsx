@@ -393,6 +393,43 @@ describe("功能用例列表", () => {
     expect(screen.getByTestId("fc-new")).toBeTruthy();
   });
 
+  // D824：对齐 MS 线上功能用例列表——右栏顶部有「全部用例 (N)」计数标题（线上 .count-div
+  // 18px/500，选中模块后词仍是「全部用例」、数字随 total 变）；右上是「创建用例 / 导入」。
+  it("D824：计数标题「全部用例 (N)」跟着服务端 total 走，主 CTA 是「创建用例」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const count = screen.getByTestId("fc-list-count");
+    expect(count.textContent!.replace(/\s+/g, " ").trim()).toBe("全部用例 (2)");
+    expect(count.getAttribute("data-count")).toBe("2");
+    expect(screen.getByTestId("fc-new").textContent).toContain("创建用例");
+    expect(screen.getByTestId("fc-new").textContent).not.toContain("新建用例");
+  });
+
+  it("D824：明面「导入」按钮走同一个 Excel 选择器（fc-import-input），只读角色不画", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const top = screen.getByTestId("fc-import-top");
+    expect(top.textContent).toContain("导入");
+    const input = screen.getByTestId("fc-import-input") as HTMLInputElement;
+    let clicked = 0;
+    const orig = input.click;
+    input.click = () => { clicked += 1; };
+    fireEvent.click(top);
+    expect(clicked).toBe(1);
+    input.click = orig;
+    // 「更多」里的「按模板导入」原样保留（同一路由，只是多一个明面入口）
+    await openMore();
+    expect(screen.getByTestId("fc-import")).toBeTruthy();
+  });
+
+  it("D824：只读角色不画「创建用例」也不画「导入」", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("fc-new")).toBeNull();
+    expect(screen.queryByTestId("fc-import-top")).toBeNull();
+  });
+
   it("D277 评审/执行两列：一次批量；从未发生画「未评审/未执行」而不是「未通过」", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
