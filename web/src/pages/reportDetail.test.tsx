@@ -2313,3 +2313,75 @@ describe("D687 步骤树错误报告/未执行过滤", () => {
     expect(screen.getAllByTestId("report-step-row").map((n) => n.getAttribute("data-key")).sort()).toEqual(["login", "post"]);
   });
 });
+
+describe("D871 报告概览指标（照 MS MetricChart：成功断言 / 请求 / 请求失败率）", () => {
+  const withMetrics = (over: Partial<ReportDetail>): ReportDetail =>
+    ({ ...REPORT, ...over }) as unknown as ReportDetail;
+
+  it("steps 带断言/请求字段时：成功断言 = Σ通过/Σ总数，请求 = 带方法/地址的步数；失败率照 MS error/total", async () => {
+    mockBackend(withMetrics({
+      stats: { total: 4, pass: 2, fail: 1, skip: 1, error: 1 },
+      steps: [
+        { step_key: "login", kind: "api_case", status: "pass", parent_step_key: null,
+          subject_name: null, elapsed_ms: 300, attempts: 1, row_no: 0, pass_rows: null, total_rows: null,
+          request_method: "POST", request_url: "http://x/login",
+          assertions_total: 2, assertions_passed: 2 } as ReportDetail["steps"][number],
+        { step_key: "poll", kind: "loop", status: "pass", parent_step_key: null,
+          subject_name: null, elapsed_ms: 10, attempts: 1, row_no: 0, pass_rows: null, total_rows: null,
+          request_method: null, request_url: null,
+          assertions_total: 0, assertions_passed: 0 } as ReportDetail["steps"][number],
+        { step_key: "q", kind: "api_case", status: "fail", parent_step_key: "poll",
+          subject_name: null, elapsed_ms: 500, attempts: 1, row_no: 0, pass_rows: null, total_rows: null,
+          request_method: "GET", request_url: "http://x/q",
+          assertions_total: 5, assertions_passed: 3 } as ReportDetail["steps"][number],
+      ],
+    }));
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.getByTestId("report-metric-assertions").textContent).toContain("5 / 7");
+    expect(screen.getByTestId("report-metric-requests").textContent).toContain("2");
+    // MS 公式：((error / total) * 100).toFixed(0) + '%' = (1/4)*100 = 25%
+    expect(screen.getByTestId("report-metric-fail-rate").textContent).toContain("25%");
+  });
+
+  it("老载荷（steps 没有断言/请求字段）：两格画「—」，不画假 0；失败率仍按 stats 算", async () => {
+    mockBackend(REPORT);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.getByTestId("report-metric-assertions").textContent).toContain("—");
+    expect(screen.getByTestId("report-metric-requests").textContent).toContain("—");
+    // REPORT.stats: total=2, error=0 → MS 公式 0%（data 在，才画数字）
+    expect(screen.getByTestId("report-metric-fail-rate").textContent).toContain("0%");
+  });
+
+  it("steps=[] 或 stats.total=0：仍画「—」；有 total 但 error=0 才是 0%", async () => {
+    mockBackend(withMetrics({ steps: [], stats: { total: 0, pass: 0, fail: 0, skip: 0, error: 0 } }));
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.getByTestId("report-metric-assertions").textContent).toContain("—");
+    expect(screen.getByTestId("report-metric-requests").textContent).toContain("—");
+    expect(screen.getByTestId("report-metric-fail-rate").textContent).toContain("—");
+    cleanup();
+    mockBackend(withMetrics({ stats: { total: 3, pass: 3, fail: 0, skip: 0, error: 0 } }));
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.getByTestId("report-metric-fail-rate").textContent).toContain("0%");
+  });
+
+  it("只有 assertions_total=0 的步骤（采到 0 条断言）：画 0 / 0，不是「—」；无请求字段也不编请求数", async () => {
+    mockBackend(withMetrics({
+      stats: { total: 1, pass: 1, fail: 0, skip: 0, error: 0 },
+      steps: [
+        { step_key: "loop", kind: "loop", status: "pass", parent_step_key: null,
+          subject_name: null, elapsed_ms: 1, attempts: 1, row_no: 0, pass_rows: null, total_rows: null,
+          request_method: null, request_url: null,
+          assertions_total: 0, assertions_passed: 0 } as ReportDetail["steps"][number],
+      ],
+    }));
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.getByTestId("report-metric-assertions").textContent).toContain("0 / 0");
+    // 新载荷里 request_method/url 都在但为 null：采到了「无请求」→ 计 0
+    expect(screen.getByTestId("report-metric-requests").textContent).toContain("0");
+  });
+});

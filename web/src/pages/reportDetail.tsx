@@ -251,6 +251,92 @@ export function MetricChart({ stats }: { stats: Record<string, unknown> | null |
   );
 }
 
+// D871：MS MetricChart 右侧三格（失败 / 成功断言 / 请求）里，「成功断言」「请求」两格的
+// 本地数据腿。**不新增后端字段**——report.steps 的 assertions_passed/assertions_total
+// （0140 导出用，后端从 row_no=0 的 detail 现算）与 request_method/request_url 已经是
+// 同一份快照的逐步骤事实，汇总只是把它们加起来。
+//
+// 口径（照实写，不改后端定义）：
+//   · assertions_total 是「该节点基准行里带 passed 键的断言条数」；数据集展开行（row_no>0）
+//     的 detail 不进摘要（report_services.py:584），所以这里的合计是**节点基准行**口径，
+//     不等于逐数据行断言总数——页面只写「成功断言」，不宣称「全部数据行」。
+//   · requests = 带 request_method 或 request_url 的 steps 行数。**按步骤摘要的请求字段计**：
+//     一条 steps 行对应一个节点，数据集展开行（row_no>0）已折叠、不计入；UI/ADB 步骤的
+//     detail.request 是元数据占位（无 method/url），不算请求。不是从网络层抓的精确 HTTP 次数。
+//   · 老载荷没有这些键（0140 前落库）→ 整格画「—」，**不画 0**：缺字段不是零次请求。
+export interface StepMetricSummary {
+  assertionsPassed: number | null;
+  assertionsTotal: number | null;
+  requests: number | null;
+}
+
+export function stepMetricSummary(steps: ReportStepSummary[] | null | undefined): StepMetricSummary {
+  const empty: StepMetricSummary = { assertionsPassed: null, assertionsTotal: null, requests: null };
+  if (!Array.isArray(steps) || steps.length === 0) return empty;
+  let passed = 0, total = 0, hasAssert = false;
+  for (const s of steps) {
+    if (typeof s.assertions_total !== "number" || typeof s.assertions_passed !== "number") continue;
+    hasAssert = true;
+    total += s.assertions_total;
+    passed += s.assertions_passed;
+  }
+  let requests: number | null = null;
+  for (const s of steps) {
+    // 用「键在不在」区分老载荷与新载荷：新载荷里非请求步的这两个键是 null（明确的「无请求」）。
+    if (!("request_method" in s) && !("request_url" in s)) continue;
+    if (requests === null) requests = 0;
+    if (s.request_method || s.request_url) requests += 1;
+  }
+  return {
+    // 「采到 0 条断言」是事实（如只有空断言列表的步骤），照样画 0 / 0；没采集才是「—」。
+    assertionsPassed: hasAssert ? passed : null,
+    assertionsTotal: hasAssert ? total : null,
+    requests,
+  };
+}
+
+/**
+ * D871：MS MetricChart 的「失败」格：((error / total) * 100).toFixed(0) + '%'
+ * （MetricChart.vue:317-319）。本地 stats.error 是「请求失败」步数、stats.fail 是
+ * 「断言失败」步数，**两者不是一回事**；照 MS 的公式取 error/total，因此标签写
+ * 「请求失败率」，不写会让人读成断言失败率的「失败率」。total ≤ 0 画「—」不画 0%。
+ */
+export function errorRateText(stats: Record<string, unknown> | null | undefined): string | null {
+  if (!stats) return null;
+  const total = Number(stats.total);
+  const error = Number(stats.error);
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(error)) return null;
+  return ((error / total) * 100).toFixed(0) + "%";
+}
+
+/** D871：把上面三格挂在指标图旁（成功断言 / 请求 / 请求失败率）。缺数据画「—」。 */
+export function StepMetricTiles({ steps, stats }: {
+  steps: ReportStepSummary[] | null | undefined;
+  stats: Record<string, unknown> | null | undefined;
+}) {
+  const m = stepMetricSummary(steps);
+  const rate = errorRateText(stats);
+  const tiles: Array<{ id: string; label: string; value: string; hint?: string }> = [
+    { id: "report-metric-assertions", label: "成功断言",
+      value: m.assertionsTotal == null ? "—" : m.assertionsPassed + " / " + m.assertionsTotal },
+    { id: "report-metric-requests", label: "请求",
+      value: m.requests == null ? "—" : String(m.requests),
+      hint: "按步骤摘要中带请求方法/地址的步骤数计（数据集展开行已折叠）" },
+    { id: "report-metric-fail-rate", label: "请求失败率", value: rate ?? "—" },
+  ];
+  return (
+    <div style={{ display: "flex", gap: 24, alignItems: "center", flexWrap: "wrap" }}>
+      {tiles.map((t) => (
+        <div key={t.id} data-testid={t.id} title={t.hint}
+          style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <span className="tp-text-xs tp-tertiary">{t.label}</span>
+          <span className="tp-mono" style={{ fontSize: 18, lineHeight: "24px" }}>{t.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
 export function filterStepRows(steps: ReportStepSummary[], f: StepFilter): ReportStepSummary[] {
   if (f === "all" || f === "console") return steps;
@@ -994,8 +1080,10 @@ function Detail() {
         </Space>
         {/* 0133：MS MetricChart 的本地等价物——通过/失败/跳过/错误四段 donut + 计数图例。
             数据只读后端 stats；缺失或无计数画「无指标数据」。 */}
-        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--tp-split)" }}>
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--tp-split)",
+          display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
           <MetricChart stats={report.stats} />
+          <StepMetricTiles steps={report.steps} stats={report.stats} />
         </div>
         {report.error && (
           <Alert type="error" showIcon style={{ marginTop: 8 }}
