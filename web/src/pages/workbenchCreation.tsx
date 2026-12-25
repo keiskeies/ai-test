@@ -16,9 +16,13 @@
 // 用户拿贡献卡的 3 对这里的 47 不会对不上。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import WorkbenchTabs from "../ui/WorkbenchTabs";
+// D848：左列项目树（与「我的待办」同一份组件）；主从两栏走全站唯一 MasterDetail。
+import MasterDetail from "../ui/MasterDetail";
+import WorkbenchProjectTree from "../ui/WorkbenchProjectTree";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -27,7 +31,7 @@ import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
 import { statusMeta } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
-import { WORKBENCH_CREATION_LABEL, workbenchListApi, type WorkbenchCreatedPage } from "../api/workbench";
+import { WORKBENCH_CREATION_LABEL, workbenchListApi, workbenchMetaApi, type WorkbenchCreatedPage, type WorkbenchProjectItem } from "../api/workbench";
 import type { CreatedBucket } from "../shared/homeDrilldown";
 
 // Tab 联合 = shared/homeDrilldown.ts 的 CreatedBucket。两处必须一致（改一处改两处），
@@ -60,8 +64,12 @@ const BUCKET_TOTAL: Record<Tab, (d: WorkbenchCreatedPage) => number> = {
 
 
 export default function WorkbenchCreationPage() {
-  const { project } = useAuth();
+  const { project, setProject } = useAuth();
   const nav = useNavigate();
+  // D848：左列项目树（数据与「我的待办」同源，走 /workbench-projects）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
+  const [projects, setProjects] = useState<WorkbenchProjectItem[]>([]);
   // ?tab=<桶> 读端（D611/D612，写法 B：URL 为唯一真相）。三个口径必须同时成立：
   //   ① 认 URL 里的那一个（否则 from=workbench 的下钻点了白点）；
   //   ② 值不在四桶里 → 回落第一桶，**不报错也不留空页**（别人给的链接可能过时）；
@@ -80,6 +88,28 @@ export default function WorkbenchCreationPage() {
   const [err, setErr] = useState<string | null>(null);
   // 0137：版本候选（全站唯一一份）；关闭版本管理时回空 = 不画下拉。
   const versionOpts = useVersionOptionsFetch(project?.id);
+
+  // D848：项目树数据——当前用户可见项目；失败当没有侧栏，不挡主列表。
+  useEffect(() => {
+    if (!project?.id) { setProjects([]); return; }
+    let alive = true;
+    workbenchMetaApi.projects(project.id)
+      .then((r) => { if (alive) setProjects(Array.isArray(r?.items) ? r.items : []); })
+      .catch(() => { if (alive) setProjects([]); });
+    return () => { alive = false; };
+  }, [project?.id]);
+
+  // D848：点左树切项目——与待办页同一套最小 ProjectOut 切换；权限位由后端按新项目重算。
+  const pickFromTree = useCallback((p: WorkbenchProjectItem) => {
+    setTreeDrawerOpen(false);
+    if (p.id !== project?.id) {
+      setProject({
+        id: p.id, name: p.name, description: null,
+        status: p.archived ? "archived" : "normal",
+        my_role: project?.my_role ?? "MEMBER",
+      });
+    }
+  }, [project?.id, project?.my_role, setProject]);
 
   const query = useMemo(
     () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
@@ -127,6 +157,13 @@ export default function WorkbenchCreationPage() {
       )} />
   );
 
+  // D848：左列项目树——桌面 288 列，≤1200px 收成抽屉（同一份树节点两处共用）。
+  const treeNode = (
+    <Card size="small">
+      <WorkbenchProjectTree projects={projects} currentId={project?.id} onPick={pickFromTree} />
+    </Card>
+  );
+
   return (
     <div className="tp-fill-stack" data-testid="page-wb-creation">
       <WorkbenchTabs active="creation" />
@@ -138,7 +175,20 @@ export default function WorkbenchCreationPage() {
             message={err}
             action={<a data-testid="creation-retry" onClick={() => void load()}>重试</a>} />
         )}
-        <div className="tp-fill-body">
+        <div className="tp-fill tp-tree-page">
+          <MasterDetail
+            sideWidth={narrow ? 120 : 288}
+            sideStyle={narrow ? { marginBottom: 8 } : undefined}
+            side={narrow ? (
+              <>
+                <Button data-testid="wb-project-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>项目列表</Button>
+                <Drawer title="项目列表" placement="left" width="min(320px, 90vw)"
+                  open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+                  {treeNode}
+                </Drawer>
+              </>
+            ) : treeNode}
+          >
           <Card size="small" className="tp-listpanel">
             {versionOpts.length > 0 && (
               <div data-testid="creation-version-filter"
@@ -299,6 +349,7 @@ export default function WorkbenchCreationPage() {
                 onPage={setPage} onPageSize={setSize} />
             </div>
           </Card>
+          </MasterDetail>
         </div>
       </ProjectGate>
     </div>

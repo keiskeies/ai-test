@@ -3523,3 +3523,43 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
   border: 2px solid var(--tp-bg-container);
   font-size: var(--tp-fs-xs); line-height: 15px; text-align: center;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   D848 工作台项目树（我的待办 / 我创建的 左列）：对齐 MS 的 .ms-aside-node-tree。
+   顶部关键字过滤 + 「全部项目」根行（只折叠/展开，不可选）+ 项目子项（选中整行浅底）。
+   树不带计数——MS 的这棵树本来就没有数字。颜色全走 --tp-*，深浅主题同一套。
+   ══════════════════════════════════════════════════════════════════════════ */
+.tp-wbptree {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  min-width: 0;
+}
+.tp-wbptree-search.ant-input-affix-wrapper,
+.tp-wbptree-search.ant-input { flex: 0 0 auto; width: 100%; }
+.tp-wbptree-search.ant-input-affix-wrapper { margin-bottom: 6px; }
+.tp-wbptree-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.tp-wbptree-node { min-width: 0; }
+/* 行高 / 字号 / 缩进照 MS 实测：行 26px、字 14px、子项左缩进 18px。 */
+.tp-wbptree-root {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 26px; padding: 0; cursor: pointer; user-select: none;
+  color: var(--tp-text-2); font-size: var(--tp-fs-base); line-height: 26px;
+}
+.tp-wbptree-root:hover { background: var(--tp-bg-hover); }
+.tp-wbptree-root:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: -2px; }
+.tp-wbptree-root .tp-modtree-caret { flex: 0 0 auto; }
+.tp-wbptree-rootlabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-wbptree-item {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  height: 26px; padding: 0 0 0 18px; border: 0; border-radius: 0;
+  background: transparent; text-align: left; cursor: pointer;
+  color: var(--tp-text-2); font-size: var(--tp-fs-base); line-height: 26px;
+}
+.tp-wbptree-item:hover { background: var(--tp-bg-hover); }
+.tp-wbptree-item:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: -2px; }
+.tp-wbptree-item--active { background: var(--tp-bg-selected); }
+.tp-wbptree-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-wbptree-archived { flex: 0 0 auto; font-size: var(--tp-fs-xs); color: var(--tp-text-4); }
+.tp-wbptree-empty { padding: 8px 18px; font-size: var(--tp-fs-sm); color: var(--tp-text-4); }
+/* MS 的过滤框字号 13px、左右内边距 15px（antd Input 默认 11px）。 */
+.tp-wbptree-search .ant-input { font-size: var(--tp-fs-md); padding-left: 15px; padding-right: 15px; }
+

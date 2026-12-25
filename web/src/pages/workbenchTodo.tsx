@@ -18,9 +18,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Segmented, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Segmented, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import WorkbenchTabs from "../ui/WorkbenchTabs";
+// D848：左列项目树（对齐 MS workstation .ms-aside-node-tree）；主从两栏走全站唯一 MasterDetail。
+import MasterDetail from "../ui/MasterDetail";
+import WorkbenchProjectTree from "../ui/WorkbenchProjectTree";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
@@ -129,6 +133,9 @@ export default function WorkbenchTodoPage() {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [ignoring, setIgnoring] = useState(false);
   const [projects, setProjects] = useState<WorkbenchProjectItem[]>([]);
+  // D848：左列项目树。桌面直接放 288 列；≤1200px 收成抽屉入口（与 uiCases / adbCases 同款）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
 
   const perms = patternsForProject(project, user?.is_system_admin);
   const canIgnore = can(perms, "workbench:update");
@@ -146,6 +153,20 @@ export default function WorkbenchTodoPage() {
       .catch(() => { if (alive) setProjects([]); });
     return () => { alive = false; };
   }, [project?.id]);
+
+  // D848：左树点项目与「项目」下拉同一套语义——回到具体项目态并切 ProjectOut；
+  // 「全部项目」态下树不高亮（currentId 传 undefined），点任一项目即回到单项目视图。
+  const pickFromTree = useCallback((p: WorkbenchProjectItem) => {
+    setAllMode(false);
+    setTreeDrawerOpen(false);
+    if (p.id !== project?.id) {
+      setProject({
+        id: p.id, name: p.name, description: null,
+        status: p.archived ? "archived" : "normal",
+        my_role: project?.my_role ?? "MEMBER",
+      });
+    }
+  }, [project?.id, project?.my_role, setProject]);
 
   const query = useMemo(
     () => ({ project_id: project?.id ?? "", page, size, version_id: versionId }),
@@ -278,6 +299,15 @@ export default function WorkbenchTodoPage() {
     to: t === "perf_case" ? PERF_BUCKET_HREF : todoDrillHref(t),
   });
 
+  // D848：左列项目树——桌面放 288 列（MasterDetail 的默认宽），≤1200px 收成抽屉；
+  // 同一份树节点两处共用。当前项目高亮；「全部项目」态下不高亮任何项目。
+  const treeNode = (
+    <Card size="small">
+      <WorkbenchProjectTree projects={projects} currentId={allMode ? undefined : project?.id}
+        onPick={pickFromTree} />
+    </Card>
+  );
+
   return (
     <div className="tp-fill-stack" data-testid="page-wb-todos">
       <WorkbenchTabs active="todo" />
@@ -289,7 +319,20 @@ export default function WorkbenchTodoPage() {
             message={err}
             action={<a data-testid="todos-retry" onClick={() => void load()}>重试</a>} />
         )}
-        <div className="tp-fill-body">
+        <div className="tp-fill tp-tree-page">
+          <MasterDetail
+            sideWidth={narrow ? 120 : 288}
+            sideStyle={narrow ? { marginBottom: 8 } : undefined}
+            side={narrow ? (
+              <>
+                <Button data-testid="wb-project-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>项目列表</Button>
+                <Drawer title="项目列表" placement="left" width="min(320px, 90vw)"
+                  open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+                  {treeNode}
+                </Drawer>
+              </>
+            ) : treeNode}
+          >
           <Card size="small" className="tp-listpanel">
             {/* D710：列表 / 仪表盘是同一份 /workbench-todos 的两种画法，不另起请求。 */}
             <div style={{ padding: "12px 16px 0", display: "flex", justifyContent: "flex-end" }}>
@@ -614,6 +657,7 @@ export default function WorkbenchTodoPage() {
               </div>
             )}
           </Card>
+          </MasterDetail>
         </div>
       </ProjectGate>
     </div>
