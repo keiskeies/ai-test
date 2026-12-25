@@ -1,6 +1,6 @@
 // 0132 版本管理对齐测试：行内状态/最新开关、保存并新建、删除前预检。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ConfigProvider } from "antd";
 
@@ -95,6 +95,11 @@ describe("版本管理 0132 对齐", () => {
     const patch = calls.find((c) => c.method === "PATCH")!;
     expect(patch.url).toContain("/project-versions/v1");
     expect(patch.body).toMatchObject({ status: "closed" });
+    // D854：「最新版」列默认收起（首屏 ≤8 列），本用例要测它就在列设置里勾回来。
+    fireEvent.click(screen.getByTestId("lt-cols"));
+    const colPanel = await screen.findByTestId("lt-col-panel");
+    fireEvent.click(within(within(colPanel).getByTestId("lt-colrow-latest")).getByRole("checkbox"));
+    await waitFor(() => expect(screen.getByTestId("version-latest-v1")).not.toBeNull());
     expect(screen.getByTestId("version-latest-v1").hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByTestId("version-latest-v2"));
     await waitFor(() => expect(calls.some((c) => c.method === "POST"

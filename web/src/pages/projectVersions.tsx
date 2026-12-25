@@ -1,4 +1,4 @@
-﻿// 项目版本管理（D295，对齐 MS「项目设置 → 版本管理」/ project_version）。
+// 项目版本管理（D295，对齐 MS「项目设置 → 版本管理」/ project_version）。
 //
 // 语义取自 MS 源码（取证见 docs 台账 D295 条）：
 // - 版本三列：名称 / 状态（open 出现在下拉、closed 只留历史）/ 是否最新（每项目唯一）；
@@ -8,7 +8,7 @@
 //   （后端 409 version_in_use + 五类计数；前端把计数摊开说清是谁占着，不做隐含级联）。
 //
 // 本页不画「版本」本身的内容（用例/场景），只做这层容器：那是各资产页的版本列。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert, Button, Descriptions, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography,
   message,
@@ -18,7 +18,7 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { BatchMenuProvider, rowSelBatch } from "../ui/batchMenu";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { ColumnsType } from "antd/es/table";
 import { useAuth } from "../auth/store";
@@ -33,8 +33,11 @@ import { refreshVersionOptions } from "../shared/versionOptions";
 import { ListPager } from "../shared/listPagination";
 import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
-import { timeFromLocalInput, timeToLocalInput } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, timeFromLocalInput, timeToLocalInput, type ColumnChoice } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 const STATUS_META: Record<VersionStatus, { color: string; label: string }> = {
   open: { color: "green", label: "未关闭" },
@@ -68,6 +71,26 @@ const EXPORT_COLS: ColumnsType<ProjectVersion> = [
   { title: "创建时间", dataIndex: "created_at" },
 ];
 
+/** D854 列设置：列口径见下注释。默认只留 6 个数据列 + 勾选 + 操作 = 8 根 th。 */
+const VERSION_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "版本名称" },
+  { key: "status", label: "状态" },
+  // 四个时间/最新版列宽 96–170，是首屏最不常看的四列；默认收起，列设置里随时可勾回。
+  { key: "latest", label: "最新版", defaultHidden: true },
+  { key: "description", label: "说明" },
+  { key: "usage_count", label: "引用资产" },
+  { key: "publish_time", label: "发布时间", defaultHidden: true },
+  { key: "start_time", label: "开始时间", defaultHidden: true },
+  { key: "end_time", label: "结束时间", defaultHidden: true },
+  { key: "create_user_name", label: "创建人" },
+  { key: "created_at", label: "创建时间" },
+  { key: "ops", label: "操作" },
+];
+const VERSION_COL_KEYS = VERSION_COL_CHOICES.map((c) => c.key);
+const VERSION_DEFAULT_HIDDEN = new Set(VERSION_COL_CHOICES.filter((c) => c.defaultHidden).map((c) => c.key));
+/** 说明列是唯一没有定宽的柔性列；定宽合计 + 勾选列（72）+ 此下限 = scroll.x。 */
+/** 最窄档（1024 折叠）容器 936：窄档去创建人、≤1200 再去创建时间后，定宽和 556 + 72 + 120 = 748，留 188 余量。 */
+const VERSION_DESC_FLOOR = 120;
 function VersionModal({ open, projectId, editing, onClose, onSaved }: {
   open: boolean;
   projectId: string;
@@ -231,6 +254,11 @@ function VersionsWorkbench() {
   const [modal, setModal] = useState<{ editing: ProjectVersion | null } | null>(null);
   const [usageFor, setUsageFor] = useState<{ row: ProjectVersion; usage: VersionUsage } | null>(null);
 
+  // D854：列设置偏好（localStorage，viewType 全仓唯一）+ 窄屏两级收列。
+  const [colPref, setColPref] = useColumnPrefs("project_version", VERSION_COL_KEYS);
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
+
   // 勾选列全站统一（ui/useRowSelect.tsx）。resetKey 只读筛选状态、不含页码：翻页不清选择。
   const sel = useRowSelect<ProjectVersion>({
     rows, getId: (r) => r.id, total, testIdPrefix: "version",
@@ -264,10 +292,10 @@ function VersionsWorkbench() {
    * 新建的版本要刷新页面才出现在下拉里，关掉「启用版本管理」后那些下拉还挂着。
    * force=true：刚发出去的改动不能复用改动之前的在途请求。
    */
-  async function afterMutate(): Promise<void> {
+  const afterMutate = useCallback(async (): Promise<void> => {
     await load();
     void refreshVersionOptions(pid, true);
-  }
+  }, [load, pid]);
 
   async function remove(row: ProjectVersion): Promise<void> {
     try {
@@ -361,6 +389,101 @@ function VersionsWorkbench() {
       onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), EXPORT_COLS, "项目版本"),
     }], "version-batch-bar", batchBusy);
 
+  // D854 列设置（ColumnSettingsPopover 与其它列表共用）：columns 是内联 JSX 搬过来的，
+  // render 原样不动。defaultHidden 必须同时写在 VERSION_COL_CHOICES 与列定义上：
+  // 面板按 choices 算勾选、applyColumnPrefs 按列上的 defaultHidden 过滤，漏一处就是假把手。
+  const columns = useMemo<Array<ColumnsType<ProjectVersion>[number] & { defaultHidden?: boolean }>>(() => [
+            { title: "版本名称", dataIndex: "name", key: "name", width: 200, render: (v: string, r) => (
+              <Space size={6}>
+                <Typography.Text strong>{v}</Typography.Text>
+                {r.latest && <Tag color="blue">最新</Tag>}
+              </Space>) },
+            { title: "状态", dataIndex: "status", key: "status", width: 160,
+              render: (v: VersionStatus, r) => (
+                <Space size={6}>
+                  <Switch size="small" data-testid={"version-status-" + r.id} checked={v === "open"}
+                    disabled={!canUpdate}
+                    onChange={async (checked) => {
+                      try {
+                        await versionApi.update(r.id, {
+                          project_id: pid, version_id: r.id, status: checked ? "open" : "closed",
+                        });
+                        message.success(checked ? "已设为未关闭" : "已关闭");
+                        await afterMutate();
+                      } catch (e) { message.error(e instanceof ApiErr ? e.message : "状态保存失败"); }
+                    }} />
+                  <Tag color={STATUS_META[v]?.color}>{STATUS_META[v]?.label ?? v}</Tag>
+                </Space>) },
+            { title: "最新版", key: "latest", defaultHidden: true, width: 96,
+              render: (_: unknown, r: ProjectVersion) => (
+                <Tooltip title={r.latest ? "当前最新版（把别的版本设为最新即可切换）" : "设为最新版本"}>
+                  <Switch size="small" data-testid={"version-latest-" + r.id} checked={r.latest}
+                    disabled={!canUpdate || r.latest}
+                    onChange={async (checked) => {
+                      if (!checked) return;
+                      try {
+                        await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
+                        message.success("已设为最新版本");
+                        await afterMutate();
+                      } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
+                    }} />
+                </Tooltip>) },
+            { title: "说明", dataIndex: "description", key: "description", ellipsis: true,
+              render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
+            { title: "引用资产", dataIndex: "usage_count", key: "usage_count", width: 100,
+              render: (v: number, r) => (
+                <Button type="link" size="small" style={{ padding: 0 }}
+                  onClick={async () => {
+                    try {
+                      setUsageFor({ row: r, usage: await versionApi.usage(r.id, pid) });
+                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "查询失败"); }
+                  }}>{v}</Button>) },
+            { title: "发布时间", dataIndex: "publish_time", key: "publish_time", defaultHidden: true, width: 150,
+              render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
+            { title: "开始时间", dataIndex: "start_time", key: "start_time", defaultHidden: true, width: 150,
+              render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
+            { title: "结束时间", dataIndex: "end_time", key: "end_time", defaultHidden: true, width: 150,
+              render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
+            { title: "创建人", dataIndex: "create_user_name", key: "create_user_name", width: 110,
+              render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
+            { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 170,
+              render: (v: string | null) => (v ? fmtTime(v) : "—") },
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
+              // §3 两目标：编辑直出，「设为最新 / 删除」进 ⋯。最新版那条留禁用态并把原因写进
+              // 文案——藏掉就等于让用户以为这一版可以删，试一下才报错。
+              <RowActions testId="projectVersions-row-actions"
+                primary={canUpdate ? {
+                  label: "编辑", testId: "version-edit-" + r.name, onClick: () => setModal({ editing: r }),
+                } : undefined}
+                items={[
+                  ...(canUpdate && !r.latest ? [{
+                    key: "latest", label: "设为最新", testId: "version-set-latest-" + r.name,
+                    onClick: async () => {
+                      try {
+                        await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
+                        message.success("已设为最新版本");
+                        await afterMutate();
+                      } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
+                    },
+                  }] : []),
+                  ...(canDelete ? [{
+                    key: "del", label: r.latest ? "删除（最新版不可删）" : "删除",
+                    disabled: r.latest, danger: true, separatorBefore: true,
+                    testId: "version-delete-" + r.name, onClick: () => void confirmRemove(r),
+                  }] : []),
+                ]} />) },
+  ], [canUpdate, canDelete, pid, afterMutate]);
+
+  // 窄屏两级收列（先例 performanceReports / planReports）：≤1439 收创建人 110，≤1200 再收创建时间 170。
+  // 列设置只在用户手动勾选后写偏好，窄屏收列不进 colPref——宽屏回来列还在原处。
+  const shownCols = useMemo(() => {
+    const hiddenByWidth = new Set<string>();
+    if (narrowCols) hiddenByWidth.add("create_user_name");
+    if (narrowLayout) hiddenByWidth.add("created_at");
+    const base = hiddenByWidth.size ? columns.filter((c) => !hiddenByWidth.has(String(c.key))) : columns;
+    return applyColumnPrefs(base, colPref);
+  }, [columns, colPref, narrowCols, narrowLayout]);
+
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：工具栏 + 表 + 卡底页码住进一张面板卡。
        此前搜索框/开关/新建按钮浮在页面底色上、表裸铺、页码掉在卡外成一行。 */
@@ -371,6 +494,7 @@ function VersionsWorkbench() {
             {/* 一条线口径（同接口页）：次要动作只留图标 + Tooltip + aria-label，primary 恒最右。 */}
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
               onClick={() => void load()} /></Tooltip>
+            <ColumnSettingsPopover allColumns={VERSION_COL_CHOICES} pref={colPref} onChange={setColPref} />
             {canCreate && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="version-new"
                 onClick={() => setModal({ editing: null })}>新建版本</Button>
@@ -457,87 +581,9 @@ function VersionsWorkbench() {
             ) : undefined} />
         ) }}
         data-testid="version-table"
-        columns={[
-          { title: "版本名称", dataIndex: "name", width: 200, render: (v: string, r) => (
-            <Space size={6}>
-              <Typography.Text strong>{v}</Typography.Text>
-              {r.latest && <Tag color="blue">最新</Tag>}
-            </Space>) },
-          { title: "状态", dataIndex: "status", width: 160,
-            render: (v: VersionStatus, r) => (
-              <Space size={6}>
-                <Switch size="small" data-testid={"version-status-" + r.id} checked={v === "open"}
-                  disabled={!canUpdate}
-                  onChange={async (checked) => {
-                    try {
-                      await versionApi.update(r.id, {
-                        project_id: pid, version_id: r.id, status: checked ? "open" : "closed",
-                      });
-                      message.success(checked ? "已设为未关闭" : "已关闭");
-                      await afterMutate();
-                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "状态保存失败"); }
-                  }} />
-                <Tag color={STATUS_META[v]?.color}>{STATUS_META[v]?.label ?? v}</Tag>
-              </Space>) },
-          { title: "最新版", key: "latest", width: 96,
-            render: (_: unknown, r: ProjectVersion) => (
-              <Tooltip title={r.latest ? "当前最新版（把别的版本设为最新即可切换）" : "设为最新版本"}>
-                <Switch size="small" data-testid={"version-latest-" + r.id} checked={r.latest}
-                  disabled={!canUpdate || r.latest}
-                  onChange={async (checked) => {
-                    if (!checked) return;
-                    try {
-                      await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
-                      message.success("已设为最新版本");
-                      await afterMutate();
-                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
-                  }} />
-              </Tooltip>) },
-          { title: "说明", dataIndex: "description", ellipsis: true,
-            render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
-          { title: "引用资产", dataIndex: "usage_count", width: 100,
-            render: (v: number, r) => (
-              <Button type="link" size="small" style={{ padding: 0 }}
-                onClick={async () => {
-                  try {
-                    setUsageFor({ row: r, usage: await versionApi.usage(r.id, pid) });
-                  } catch (e) { message.error(e instanceof ApiErr ? e.message : "查询失败"); }
-                }}>{v}</Button>) },
-          { title: "发布时间", dataIndex: "publish_time", width: 150,
-            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
-          { title: "开始时间", dataIndex: "start_time", width: 150,
-            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
-          { title: "结束时间", dataIndex: "end_time", width: 150,
-            render: (v: string | null) => (v ? fmtTime(v, { seconds: false }) : "—") },
-          { title: "创建人", dataIndex: "create_user_name", width: 110,
-            render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
-          { title: "创建时间", dataIndex: "created_at", width: 170,
-            render: (v: string | null) => (v ? fmtTime(v) : "—") },
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
-            // §3 两目标：编辑直出，「设为最新 / 删除」进 ⋯。最新版那条留禁用态并把原因写进
-            // 文案——藏掉就等于让用户以为这一版可以删，试一下才报错。
-            <RowActions testId="projectVersions-row-actions"
-              primary={canUpdate ? {
-                label: "编辑", testId: "version-edit-" + r.name, onClick: () => setModal({ editing: r }),
-              } : undefined}
-              items={[
-                ...(canUpdate && !r.latest ? [{
-                  key: "latest", label: "设为最新", testId: "version-set-latest-" + r.name,
-                  onClick: async () => {
-                    try {
-                      await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
-                      message.success("已设为最新版本");
-                      await afterMutate();
-                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
-                  },
-                }] : []),
-                ...(canDelete ? [{
-                  key: "del", label: r.latest ? "删除（最新版不可删）" : "删除",
-                  disabled: r.latest, danger: true, separatorBefore: true,
-                  testId: "version-delete-" + r.name, onClick: () => void confirmRemove(r),
-                }] : []),
-              ]} />) },
-        ]} />
+        columns={shownCols}
+        scroll={{ x: columnsScrollX(shownCols, SELECT_COL_WIDTH, VERSION_DESC_FLOOR) }}
+        />
       </BatchMenuProvider>
       {/* 页码进卡底（与接口管理 / 运行记录同一处）：此前它掉在卡外，成了页面底色上的一行 */}
       <div className="tp-panel-foot">
