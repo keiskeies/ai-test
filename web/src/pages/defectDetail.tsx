@@ -7,7 +7,7 @@
 // ③ 关联用例的对象被删后**保留关联行并标缺失**（后端 case_exists=false），不悄悄消失。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Divider, Input, Select, Space, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Divider, Input, Select, Space, Tabs, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
 import ReactMarkdown from "react-markdown";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -542,18 +542,7 @@ function Detail({ id }: { id: string }) {
           run 已删 / 无执行读位）的判法与文案都在组件里；无读位时它自己返回 null 不占位。 */}
       <DefectSceneCard projectId={pid} defectId={row.id} />
 
-      <div className="tp-card tp-card--pad tp-card--gap">
-        <Space style={{ marginBottom: 8 }} wrap>
-          <Typography.Title level={5} style={{ margin: 0 }}>附件</Typography.Title>
-          {canWriteAttach && (
-            <Button size="small" data-testid="defect-attach-relate-open"
-              onClick={() => void openRelateFiles()}>关联已有文件</Button>
-          )}
-        </Space>
-        <Attachments key={attKey} projectId={pid} targetType="bug" targetId={row.id}
-          canWrite={canWriteAttach}
-          canDelete={can(perms, "file:attachment:delete")} />
-      </div>
+
 
       {/* 0135：第三方平台身份与平台状态流转只读面（local 缺陷不渲染该卡；无平台数据也不画假空）。 */}
       {pt && pt.platform && (
@@ -592,42 +581,110 @@ function Detail({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="tp-card tp-card--pad tp-card--gap">
-        <Space style={{ marginBottom: 8 }} wrap>
-          <Typography.Title level={5} style={{ margin: 0 }}>关联用例（{links.length}）</Typography.Title>
+      {/* D891：MS 缺陷详情把次要信息收在「其他信息」三页签（关联用例 / 附件 / 评论，截图
+          ms-defect-detail2.png 390–560px）。本地原先三张纵向卡片 → 同一个 Tabs 容器，
+          卡片内部的字段、data-testid、请求与空态一字不动；forceRender 保证三页签照旧进页就渲染，
+          既有 testid 断言（如 attachments / defect-comment-input）不因当前激活页签而扑空。 */}
+      <div className="tp-card tp-card--pad tp-card--gap" data-testid="defect-other-info">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+          <span aria-hidden="true" style={{ width: 3, height: 14, borderRadius: 2, background: "var(--tp-primary-600)", flex: "0 0 auto" }} />
+          <Typography.Title level={5} style={{ margin: 0 }}>其他信息</Typography.Title>
+        </div>
+        <Tabs
+          data-testid="defect-other-tabs"
+          defaultActiveKey="links"
+          items={[
+            { key: "links", forceRender: true,
+              label: <span data-testid="defect-tab-links">关联用例</span>,
+              children: (
+                <div data-testid="defect-other-links">
+  <Space style={{ marginBottom: 8 }} wrap>
+    <Typography.Title level={5} style={{ margin: 0 }}>关联用例（{links.length}）</Typography.Title>
+    {canLink && (
+      <Button size="small" data-testid="defect-link-add"
+        onClick={() => { setLinkOpen(true); setPicked([]); setLinkType("scenario"); setLinkKeyword("");
+          void searchOptions(undefined, "scenario"); }}>
+        关联用例
+      </Button>
+    )}
+  </Space>
+  {links.length === 0 ? <EmptyState compact title="尚未关联用例" /> : (
+    <Space direction="vertical" size={6} style={{ width: "100%" }}>
+      {links.map((l) => (
+        <Space key={l.id} size={8} wrap data-testid="defect-link-row">
+          <Tag>{CASE_TYPE_LABELS[l.case_type] ?? l.case_type}</Tag>
+          {l.case_exists
+            ? <Typography.Text>{l.case_name ?? l.case_id}</Typography.Text>
+            : (
+              <Tooltip title="对象已被删除；关联行保留以如实记录当时挂过什么">
+                <Typography.Text type="secondary">对象已不存在（{l.case_id.slice(0, 8)}）</Typography.Text>
+              </Tooltip>
+            )}
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {fmtTime(l.created_at, { seconds: false }) ?? "—"}
+          </Typography.Text>
           {canLink && (
-            <Button size="small" data-testid="defect-link-add"
-              onClick={() => { setLinkOpen(true); setPicked([]); setLinkType("scenario"); setLinkKeyword("");
-                void searchOptions(undefined, "scenario"); }}>
-              关联用例
+            <Button size="small" type="link" danger data-testid="defect-link-remove"
+              onClick={() => void removeLink(l)}>
+              取消关联
             </Button>
           )}
         </Space>
-        {links.length === 0 ? <EmptyState compact title="尚未关联用例" /> : (
-          <Space direction="vertical" size={6} style={{ width: "100%" }}>
-            {links.map((l) => (
-              <Space key={l.id} size={8} wrap data-testid="defect-link-row">
-                <Tag>{CASE_TYPE_LABELS[l.case_type] ?? l.case_type}</Tag>
-                {l.case_exists
-                  ? <Typography.Text>{l.case_name ?? l.case_id}</Typography.Text>
-                  : (
-                    <Tooltip title="对象已被删除；关联行保留以如实记录当时挂过什么">
-                      <Typography.Text type="secondary">对象已不存在（{l.case_id.slice(0, 8)}）</Typography.Text>
-                    </Tooltip>
-                  )}
-                <Typography.Text type="secondary" className="tp-text-sm">
-                  {fmtTime(l.created_at, { seconds: false }) ?? "—"}
-                </Typography.Text>
-                {canLink && (
-                  <Button size="small" type="link" danger data-testid="defect-link-remove"
-                    onClick={() => void removeLink(l)}>
-                    取消关联
-                  </Button>
-                )}
-              </Space>
-            ))}
-          </Space>
-        )}
+      ))}
+    </Space>
+  )}
+                </div>
+              ) },
+            { key: "attachments", forceRender: true,
+              label: <span data-testid="defect-tab-attachments">附件</span>,
+              children: (
+                <div data-testid="defect-other-attachments">
+  <Space style={{ marginBottom: 8 }} wrap>
+    <Typography.Title level={5} style={{ margin: 0 }}>附件</Typography.Title>
+    {canWriteAttach && (
+      <Button size="small" data-testid="defect-attach-relate-open"
+        onClick={() => void openRelateFiles()}>关联已有文件</Button>
+    )}
+  </Space>
+  <Attachments key={attKey} projectId={pid} targetType="bug" targetId={row.id}
+    canWrite={canWriteAttach}
+    canDelete={can(perms, "file:attachment:delete")} />
+                </div>
+              ) },
+            { key: "comments", forceRender: true,
+              label: <span data-testid="defect-tab-comments">评论</span>,
+              children: (
+                <div data-testid="defect-other-comments">
+  <Typography.Title level={5} style={{ marginTop: 0 }}>评论（{row.comment_count}）</Typography.Title>
+  {replyTo && (
+    <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-reply-to">
+      正在回复 @{replyTo.created_by_name ?? replyTo.created_by}
+      <Button size="small" type="link" onClick={() => setReplyTo(null)}>取消</Button>
+    </Typography.Text>
+  )}
+  {comments.length === 0 ? <EmptyState compact title="还没有评论" /> : (
+    <div data-testid="defect-comment-list">
+      {comments.map((c) => (
+        <CommentNode key={c.id} c={c} canComment={canComment} meId={user?.id ?? ""}
+          onReply={setReplyTo} onChanged={() => void load()} />
+      ))}
+    </div>
+  )}
+  {canComment && (
+    <Space direction="vertical" size={6} style={{ width: "100%", marginTop: 12 }}>
+      <Input.TextArea data-testid="defect-comment-input" rows={3} value={commentText}
+        placeholder={replyTo ? "回复 @" + (replyTo.created_by_name ?? replyTo.created_by) : "写评论"}
+        onChange={(e) => setCommentText(e.target.value)} />
+      <Button type="primary" data-testid="defect-comment-submit" loading={commentBusy}
+        onClick={() => void submitComment()}>
+        发表评论
+      </Button>
+    </Space>
+  )}
+                </div>
+              ) },
+          ]}
+        />
       </div>
 
       {/* D302：档案（谁建的、谁最后改的）。缺陷详情原来只有两个时间戳、没有人——
@@ -688,34 +745,7 @@ function Detail({ id }: { id: string }) {
         )}
       </div>
 
-      <div className="tp-card tp-card--pad">
-        <Typography.Title level={5} style={{ marginTop: 0 }}>评论（{row.comment_count}）</Typography.Title>
-        {replyTo && (
-          <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-reply-to">
-            正在回复 @{replyTo.created_by_name ?? replyTo.created_by}
-            <Button size="small" type="link" onClick={() => setReplyTo(null)}>取消</Button>
-          </Typography.Text>
-        )}
-        {comments.length === 0 ? <EmptyState compact title="还没有评论" /> : (
-          <div data-testid="defect-comment-list">
-            {comments.map((c) => (
-              <CommentNode key={c.id} c={c} canComment={canComment} meId={user?.id ?? ""}
-                onReply={setReplyTo} onChanged={() => void load()} />
-            ))}
-          </div>
-        )}
-        {canComment && (
-          <Space direction="vertical" size={6} style={{ width: "100%", marginTop: 12 }}>
-            <Input.TextArea data-testid="defect-comment-input" rows={3} value={commentText}
-              placeholder={replyTo ? "回复 @" + (replyTo.created_by_name ?? replyTo.created_by) : "写评论"}
-              onChange={(e) => setCommentText(e.target.value)} />
-            <Button type="primary" data-testid="defect-comment-submit" loading={commentBusy}
-              onClick={() => void submitComment()}>
-              发表评论
-            </Button>
-          </Space>
-        )}
-      </div>
+
 
       <ModalShell centered open={linkOpen} onCancel={() => setLinkOpen(false)} size="md"
         title="关联用例" okText={"关联" + (picked.length ? "（" + picked.length + "）" : "")}
