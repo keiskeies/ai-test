@@ -38,6 +38,8 @@ import { fmtTime } from "../shared/timefmt";
 import { useServerList } from "../shared/useServerList";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { tp, tpv } from "../theme";
 
 /** 源类型词表：值域 = SyncSourceIn validator（openapi3|swagger2）。脏数据落在词表外
@@ -453,6 +455,9 @@ function SourcesPanel() {
   const [keyword, setKeyword] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string | undefined>();
   const [colPref, setColPref] = useColumnPrefs("sync-source", COL_CHOICES.map((c) => c.key));
+  // D855：窄档两级收列（同 D830/D854 口径）：≤1439 先收「最近同步」，≤1200 再收「归属模块」。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   const [drawer, setDrawer] = useState<{ editing: SyncSourceRow | null } | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [runRes, setRunRes] = useState<{ url: string; ok: boolean; body: SyncRunResult | null; reason: string } | null>(null);
@@ -605,7 +610,20 @@ function SourcesPanel() {
         return <RowActions testId="sync-src-row-actions" operators={ops} />;
       } },
   ];
-  const shownCols = applyColumnPrefs(cols, colPref);
+  // D855：窄档收列。真浏览器实测（web/.tmp/r2-api-d855-measure.mjs，四档×侧栏两态）改前：
+  //   scroll.x 972（勾选实测 72 + URL 地板 240 + 类型 130 + 归属模块 160 + 最近同步 220
+  //   + 操作 150）；1440/1280 两态装得下，1152 展开 958 差 14、1024 展开 830 差 142、
+  //   1024 折叠 936 差 36。
+  //   ≤1439（narrowCols）先收「最近同步」220 ⇒ 752：1152 两态、1024 折叠都过。
+  //   ≤1200（narrowLayout）再收「归属模块」160 ⇒ 592：1024 展开 830 也过。
+  //   最近同步是状态快照、归属模块可回到源抽屉里看；URL/类型/操作不动。
+  //   收列在 applyColumnPrefs **之前**：只是当前屏不让位，用户的列设置勾选/偏好一件不动，
+  //   宽屏回来列还在原处（D854 projectVersions 同法）。
+  const hiddenByWidth = new Set<string>();
+  if (narrowCols) hiddenByWidth.add("last_result");
+  if (narrowLayout) hiddenByWidth.add("module");
+  const baseCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  const shownCols = applyColumnPrefs(baseCols, colPref);
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="api-sync-sources-body">

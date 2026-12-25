@@ -34,6 +34,8 @@ import { FilterBar } from "../../ui/Toolbar";
 import { ColumnSettingsPopover, useColumnPrefs } from "../../shared/listToolbar/ListToolbar";
 import { useVersionOptionsFetch } from "../../shared/versionOptions";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../../shared/listFilters";
+import { useNarrowColumns } from "../../shared/useNarrowColumns";
+import { useNarrowLayout } from "../../ui/useNarrowLayout";
 import { STATUSES, vocabMeta } from "../../shared/runVocab";
 import { fmtTime } from "../../shared/timefmt";
 import { useAuth } from "../../auth/store";
@@ -94,6 +96,9 @@ export default function ApiCaseView() {
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [colPref, setColPref] = useColumnPrefs("api_case_view", CASE_VIEW_COL_KEYS);
+  // D855：窄档两级收列（同 D830/D854 口径）：≤1439 先收「最近运行时间」，≤1200 再收「最近结果」。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<{ runs: BatchRunRow[]; failed: BatchRunFail[] } | null>(null);
   // W2：批量编辑。镜像 api.tsx:1156 的三态哨兵——「不改动」与「清成空」是两件事，
@@ -230,7 +235,20 @@ export default function ApiCaseView() {
         }]} />
     ) },
   ];
-  const shownCols = applyColumnPrefs(cols, colPref);
+  // D855：窄档收列。真浏览器实测（web/.tmp/r2-api-d855-measure.mjs，四档×侧栏两态）改前：
+  //   默认视图 scroll.x 978（勾选实测 72 + 用例名地板 220 + 接口 240 + 优先级 72 + 结果 104
+  //   + 最近运行时间 120 + 操作 190）；1440/1280 两态装得下，1152 展开 958 差 20、
+  //   1024 展开 830 差 148、1024 折叠 936 差 42。
+  //   ≤1439（narrowCols）先收「最近运行时间」120 ⇒ 858：1152 两态、1024 折叠都过。
+  //   ≤1200（narrowLayout）再收「最近结果」104 ⇒ 754：1024 展开 830 也过。
+  //   两列都是辅助信息（结论轴是用例名/所属接口/优先级），优先级同 api.tsx 窄屏收 badge。
+  //   收列在 applyColumnPrefs **之前**：只是当前屏不让位，用户的列设置勾选/偏好一件不动，
+  //   宽屏回来列还在原处（D854 projectVersions 同法）。
+  const hiddenByWidth = new Set<string>();
+  if (narrowCols) hiddenByWidth.add("lastat");
+  if (narrowLayout) hiddenByWidth.add("result");
+  const baseCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  const shownCols = applyColumnPrefs(baseCols, colPref);
 
   if (!canRead) {
     return (
