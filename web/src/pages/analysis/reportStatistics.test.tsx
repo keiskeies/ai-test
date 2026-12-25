@@ -329,6 +329,37 @@ describe("0129/0131 项目统计（用例统计）", () => {
     expect((opt.yAxis as Record<string, unknown>).minInterval).toBe(1);
   });
 
+  it("「选项」右栏：水平轴/纵向轴/创建时间上屏，更多选项默认折叠，确定触发查询", async () => {
+    await gotoProjectStat();
+    const opt = screen.getByTestId("an-pc-options");
+    expect(opt.textContent).toContain("水平轴系列");
+    expect(opt.textContent).toContain("纵向轴系列");
+    expect(opt.textContent).toContain("创建时间");
+    expect(within(opt).getByTestId("an-pc-xaxis")).toBeTruthy();
+    expect(within(opt).getByTestId("an-pc-yaxis")).toBeTruthy();
+    expect(within(opt).getByTestId("an-pc-timetype")).toBeTruthy();
+    // 更多选项（排序 / 更多筛选 / 添加筛选）默认折叠
+    expect(screen.queryByTestId("an-pc-order")).toBeNull();
+    fireEvent.click(screen.getByTestId("an-pc-more-options"));
+    expect(await screen.findByTestId("an-pc-order")).toBeTruthy();
+    expect(screen.getByTestId("an-pc-add-filter")).toBeTruthy();
+    // 加一条筛选（默认用例类型）→ 行内出现类型/值 Select 与删除按钮
+    fireEvent.click(screen.getByTestId("an-pc-add-filter"));
+    expect(await screen.findByTestId("an-pc-filter-0")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("an-pc-filter-remove-0"));
+    await waitFor(() => expect(screen.queryByTestId("an-pc-filter-0")).toBeNull());
+    // 折叠后「更多选项」状态保留过滤器要求；这里只验证排序控件重新隐藏
+    fireEvent.click(screen.getByTestId("an-pc-more-options"));
+    await waitFor(() => expect(screen.queryByTestId("an-pc-order")).toBeNull());
+    // 确定 = 以当前选项重查
+    const before = calls.filter((c) => c.url.includes("/analysis/project-statistics/case-count")).length;
+    fireEvent.click(screen.getByTestId("an-pc-options-apply"));
+    await waitFor(() => {
+      const n = calls.filter((c) => c.url.includes("/analysis/project-statistics/case-count")).length;
+      expect(n).toBe(before + 1);
+    });
+  });
+
   it("导出 PNG / JPG 走 ECharts getDataURL（白底、扩展名如实）", async () => {
     await gotoProjectStat();
     fireEvent.click(screen.getByTestId("an-pc-export-png"));

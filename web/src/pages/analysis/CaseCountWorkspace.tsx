@@ -10,10 +10,10 @@
 //   CASE_STATUS_LABELS（词表外的值原文渲染），不在前端编枚举。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Col, Input, InputNumber, Modal, Row, Segmented, Select,
+  Alert, Button, Card, Checkbox, Input, InputNumber, Modal, Segmented, Select,
   Space, Spin, Table, Tag, Tooltip, Typography, message,
 } from "antd";
-import { DeleteOutlined, PlusOutlined, ReloadOutlined } from "../../ui/icons";
+import { DeleteOutlined, DownOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from "../../ui/icons";
 import EmptyState from "../../ui/EmptyState";
 import { caseStatusLabel } from "../../api/functional";
 import {
@@ -169,7 +169,22 @@ export default function CaseCountWorkspace({
   const [saveAsName, setSaveAsName] = useState("");
   const [loadedNote, setLoadedNote] = useState("");
   const chartRef = useRef<ChartInstance | null>(null);
-
+  const [moreOpen, setMoreOpen] = useState(false);
+  // 「选项」从右栏改成上下叠放的断点（D850）：看容器自身宽度，不看 window。
+  // 实测 1440 的 reportProject 工作台（含 230 历史栏）本容器 1006 → 放进 340 的选项栏
+  // 后中栏约 654，图表与 4×110+90 的表格仍放得下；1280 时只剩 846，并排会把表格
+  // 挤成横向滚动，所以改上下叠放（选项在上、结果在下）。
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [rowLayout, setRowLayout] = useState(true);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const apply = () => setRowLayout(el.clientWidth >= 1000);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const buildQuery = useCallback((): CaseCountQuery | null => {
     if (yaxis.length === 0) {
       message.warning("至少选择一类用例（纵轴）");
@@ -301,173 +316,209 @@ export default function CaseCountWorkspace({
   const maxRange = rangeUnit === "day" ? 31 : rangeUnit === "month" ? 12 : 1;
 
   return (
-    <div data-testid="an-pc">
-      <Card size="small" title="筛选条件" style={{ marginBottom: 12 }}>
-        <Space direction="vertical" size={10} style={{ width: "100%" }}>
-          <Space wrap size={12}>
-            <span>横轴</span>
-            <Segmented data-testid="an-pc-xaxis" value={xaxis}
-              onChange={(v) => setXaxis(v as CaseCountXAxis)} options={XAXIS_OPTIONS} />
-          </Space>
-          <Space wrap size={12}>
-            <span>纵轴（用例类型）</span>
-            <Checkbox.Group data-testid="an-pc-yaxis" value={yaxis}
-              onChange={(vs) => setYaxis(vs.map(String))}
-              options={CASE_TYPE_KEYS.map((k) => ({ value: k, label: CASE_TYPE_LABELS[k] }))} />
-          </Space>
-          <Space wrap size={12}>
-            <span>时间</span>
-            <Segmented data-testid="an-pc-timetype" value={timeType}
-              onChange={(v) => setTimeType(v as "fixedTime" | "dynamicTime")}
-              options={[{ value: "dynamicTime", label: "动态时间" }, { value: "fixedTime", label: "固定时间" }]} />
-            {timeType === "dynamicTime" ? (
-              <>
-                <span>最近</span>
-                <InputNumber data-testid="an-pc-range" min={1} max={maxRange} value={rangeNum}
-                  onChange={(v) => setRangeNum(Math.min(maxRange, Math.max(1, v ?? 7)))} />
-                <Select data-testid="an-pc-range-unit" value={rangeUnit} style={{ width: 90 }}
-                  onChange={(v) => setRangeUnit(v)} options={[
-                    { value: "day", label: "天" }, { value: "month", label: "月" }, { value: "year", label: "年" },
-                  ]} />
-              </>
-            ) : (
-              <>
-                <input type="datetime-local" aria-label="开始时间" data-testid="an-pc-start"
-                  value={fixedStart} onChange={(e) => setFixedStart(e.target.value)} />
-                <span>至</span>
-                <input type="datetime-local" aria-label="结束时间" data-testid="an-pc-end"
-                  value={fixedEnd} onChange={(e) => setFixedEnd(e.target.value)} />
-              </>
-            )}
-          </Space>
-          <Space wrap size={12}>
-            <span>排序</span>
-            <Select data-testid="an-pc-order" value={order} style={{ width: 110 }}
-              onChange={(v) => setOrder(v)} options={[
-                { value: "default", label: "默认" }, { value: "desc", label: "降序" }, { value: "asc", label: "升序" },
-              ]} />
-            <span>更多筛选</span>
-            <Select data-testid="an-pc-filtertype" value={filterType} style={{ width: 90 }}
-              onChange={(v) => setFilterType(v)} options={[
-                { value: "And", label: "满足全部" }, { value: "Or", label: "满足任一" },
-              ]} />
-            <Button icon={<PlusOutlined />} data-testid="an-pc-add-filter"
-              disabled={filters.length >= MAX_MORE_FILTERS}
-              onClick={() => setFilters((xs) => [...xs, { type: "casetype", values: [] }])}>
-              添加筛选
-            </Button>
-            <Typography.Text type="secondary" className="tp-text-sm">
-              最多 {MAX_MORE_FILTERS} 条
-            </Typography.Text>
-          </Space>
-          {filters.length > 0 ? (
-            <Space direction="vertical" size={6} style={{ width: "100%" }}>
-              {filters.map((f, idx) => (
-                <Space key={idx} wrap data-testid={"an-pc-filter-" + idx}>
-                  <Select style={{ width: 130 }} value={f.type || undefined}
-                    data-testid={"an-pc-filter-type-" + idx}
-                    onChange={(v) => updateFilter(idx, { type: v, values: [] })}
-                    options={FILTER_TYPE_OPTIONS} />
-                  <Select mode="multiple" style={{ minWidth: 260 }} value={f.values}
-                    data-testid={"an-pc-filter-values-" + idx}
-                    placeholder="选择筛选值"
-                    onChange={(vs) => updateFilter(idx, { values: vs.map(String) })}
-                    options={optionsForFilter(f.type, init).map((o) => ({ value: o.id, label: o.label }))} />
-                  <Button danger icon={<DeleteOutlined />} data-testid={"an-pc-filter-remove-" + idx}
-                    onClick={() => setFilters((xs) => xs.filter((_, i) => i !== idx))} />
+    <div data-testid="an-pc" ref={rootRef}>
+      <div style={{
+        display: "flex", flexDirection: rowLayout ? "row" : "column", gap: 12,
+        alignItems: rowLayout ? "flex-start" : "stretch",
+      }}>
+        {/* D850：右栏「选项」对位 MS 的 Filter 面板（水平轴系列 / 纵向轴系列 / 创建时间 /
+            更多选项 / 确定）。容器宽度不够时整条叠到结果上方，不把图表和表格挤成横向滚动。 */}
+        <Card size="small" title="选项" data-testid="an-pc-options"
+          style={{ flex: rowLayout ? "0 0 340px" : "1 1 auto", width: rowLayout ? 340 : "100%",
+            minWidth: 0, order: rowLayout ? 1 : 0 }}>
+          <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <div>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>水平轴系列</Typography.Text>
+              {/* 340 宽时 5 项横排会把「用例类型/状态/等级」截成「用例…」；窄时竖排单列可读、不丢字，
+                  上下叠放（整行宽）时仍横排省高度。 */}
+              <Segmented vertical={rowLayout} block size="small" data-testid="an-pc-xaxis" value={xaxis}
+                onChange={(v) => setXaxis(v as CaseCountXAxis)} options={XAXIS_OPTIONS} />
+            </div>
+            <div>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>纵向轴系列</Typography.Text>
+              <Checkbox.Group data-testid="an-pc-yaxis" value={yaxis}
+                onChange={(vs) => setYaxis(vs.map(String))}
+                options={CASE_TYPE_KEYS.map((k) => ({ value: k, label: CASE_TYPE_LABELS[k] }))} />
+            </div>
+            <div>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>创建时间</Typography.Text>
+              <Segmented block size="small" data-testid="an-pc-timetype" value={timeType}
+                onChange={(v) => setTimeType(v as "fixedTime" | "dynamicTime")}
+                options={[{ value: "dynamicTime", label: "动态时间" }, { value: "fixedTime", label: "固定时间" }]} />
+              {timeType === "dynamicTime" ? (
+                <Space wrap size={8} style={{ marginTop: 8 }}>
+                  <span>最近</span>
+                  <InputNumber data-testid="an-pc-range" min={1} max={maxRange} value={rangeNum}
+                    style={{ width: 76 }}
+                    onChange={(v) => setRangeNum(Math.min(maxRange, Math.max(1, v ?? 7)))} />
+                  <Select data-testid="an-pc-range-unit" value={rangeUnit} style={{ width: 90 }}
+                    onChange={(v) => setRangeUnit(v)} options={[
+                      { value: "day", label: "天" }, { value: "month", label: "月" },
+                      { value: "year", label: "年" },
+                    ]} />
                 </Space>
-              ))}
-            </Space>
-          ) : null}
-          <Space wrap>
-            <Button type="primary" data-testid="an-pc-query" loading={status === "loading"}
-              onClick={() => void query()}>查询</Button>
-            <Button icon={<ReloadOutlined />} data-testid="an-pc-reset" onClick={() => {
-              setXaxis("creator"); setYaxis([...CASE_TYPE_KEYS]); setTimeType("dynamicTime");
-              setRangeNum(7); setRangeUnit("day"); setOrder("default"); setFilterType("And");
-              setFilters([]); setLoadedNote("");
-            }}>重置</Button>
-            <Button data-testid="an-pc-save" disabled={!canSave || !result} loading={busySave}
-              onClick={() => void save("create")}>保存</Button>
-            <Button data-testid="an-pc-saveas" disabled={!canSave || !result}
-              onClick={() => { setSaveAsName(""); setSaveAsOpen(true); }}>另存为</Button>
-            <Button data-testid="an-pc-update" disabled={!canSave || !result || !canUpdateLoaded}
-              loading={busySave} onClick={() => void save("update")}>更新</Button>
-            <Button data-testid="an-pc-export-png" disabled={!result}
-              onClick={() => doExport("png")}>导出 PNG</Button>
-            <Button data-testid="an-pc-export-jpg" disabled={!result}
-              onClick={() => doExport("jpeg")}>导出 JPG</Button>
-            <Tooltip title="导出为当前图表位图（白底）；表格数据请用表格工具/截图，不谎称整页截图">
-              <Typography.Text type="secondary" className="tp-text-sm">图片 = 当前图表</Typography.Text>
-            </Tooltip>
-          </Space>
-        </Space>
-      </Card>
-
-      {loadedNote ? (
-        <Alert type="info" showIcon style={{ marginBottom: 12 }} data-testid="an-pc-loaded-note"
-          message={loadedNote} />
-      ) : null}
-
-      <Card size="small" title="统计结果" data-testid="an-pc-result">
-        {status === "loading" ? (
-          <Spin style={{ display: "block", margin: "32px auto" }} data-testid="an-pc-loading" />
-        ) : status === "error" ? (
-          <EmptyState variant="error" testId="an-pc-error" title="用例统计未加载（本次请求失败）"
-            primary={<Button icon={<ReloadOutlined />} onClick={() => void query()}>重试</Button>} />
-        ) : result ? (
-          <div>
-            {result.note ? (
-              <Alert type="warning" showIcon data-testid="an-pc-note"
-                message={result.note} style={{ marginBottom: 8 }} />
-            ) : null}
-            {result.excluded.length > 0 ? (
-              <Alert type="warning" showIcon data-testid="an-pc-excluded" style={{ marginBottom: 8 }}
-                message={"本次口径未包含：" + result.excluded.map((e) => e.label + "（" + e.reason + "）").join("；")} />
-            ) : null}
-            {result.unavailable.length > 0 ? (
-              <Alert type="error" showIcon data-testid="an-pc-unavailable" style={{ marginBottom: 8 }}
-                message={"未取数类型（计数画「—」，不是 0）："
-                  + result.unavailable.map((e) => e.label + "（" + e.reason + "）").join("；")} />
-            ) : null}
-            <Space size={12} wrap style={{ marginBottom: 8 }}>
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="an-pc-scanned">
-                共扫描 {result.scanned} 条
-              </Typography.Text>
-              <Typography.Text type="secondary" className="tp-text-sm">
-                已取数类型：{result.computed_types.map((t) => CASE_TYPE_LABELS[t] ?? t).join("、") || "无"}
-              </Typography.Text>
-              {result.total_partial ? <Tag color="orange" data-testid="an-pc-partial">合计不完整</Tag> : null}
-            </Space>
-            {result.groups.length === 0 ? (
-              <EmptyState testId="an-pc-empty" variant="filtered" title="当前筛选下没有可统计的用例" />
-            ) : (
-              <>
-                <Space style={{ marginBottom: 8 }}>
-                  <Segmented size="small" value={chartKind} data-testid="an-pc-chartkind"
-                    onChange={(v) => setChartKind(v as "bar" | "pie")}
-                    options={[{ value: "bar", label: "柱状图" }, { value: "pie", label: "饼图" }]} />
+              ) : (
+                <Space direction="vertical" size={6} style={{ width: "100%", marginTop: 8 }}>
+                  <input type="datetime-local" aria-label="开始时间" data-testid="an-pc-start"
+                    style={{ width: "100%" }} value={fixedStart}
+                    onChange={(e) => setFixedStart(e.target.value)} />
+                  <span>至</span>
+                  <input type="datetime-local" aria-label="结束时间" data-testid="an-pc-end"
+                    style={{ width: "100%" }} value={fixedEnd}
+                    onChange={(e) => setFixedEnd(e.target.value)} />
                 </Space>
-                <ProjectStatChart testId="an-pc-chart" option={chartOption ?? {}}
-                  onReady={(c) => { chartRef.current = c; }} />
-                <Table<CaseCountGroup> size="small" rowKey="key" pagination={false}
-                  style={{ marginTop: 12 }} data-testid="an-pc-table"
-                  dataSource={result.groups} columns={tableColumns} />
-                <div data-testid="an-pc-caliber" style={{ marginTop: 8 }}>
-                  {result.caliber.map((c, i) => (
-                    <div key={i}><Typography.Text type="secondary" className="tp-text-sm">{c}</Typography.Text></div>
+              )}
+            </div>
+            <div>
+              <Button type="text" block data-testid="an-pc-more-options"
+                aria-expanded={moreOpen || filters.length > 0}
+                onClick={() => setMoreOpen((v) => !v)}
+                style={{ justifyContent: "space-between", paddingLeft: 0, paddingRight: 0 }}>
+                更多选项 {moreOpen ? <DownOutlined /> : <RightOutlined />}
+              </Button>
+              {(moreOpen || filters.length > 0) ? (
+                <Space direction="vertical" size={10} style={{ width: "100%", marginTop: 8 }}>
+                  <Space wrap size={8}>
+                    <span>排序</span>
+                    <Select data-testid="an-pc-order" value={order} style={{ width: 110 }}
+                      onChange={(v) => setOrder(v)} options={[
+                        { value: "default", label: "默认" }, { value: "desc", label: "降序" },
+                        { value: "asc", label: "升序" },
+                      ]} />
+                  </Space>
+                  <Space wrap size={8}>
+                    <span>更多筛选</span>
+                    <Select data-testid="an-pc-filtertype" value={filterType} style={{ width: 100 }}
+                      onChange={(v) => setFilterType(v)} options={[
+                        { value: "And", label: "满足全部" }, { value: "Or", label: "满足任一" },
+                      ]} />
+                    <Button icon={<PlusOutlined />} data-testid="an-pc-add-filter"
+                      disabled={filters.length >= MAX_MORE_FILTERS}
+                      onClick={() => setFilters((xs) => [...xs, { type: "casetype", values: [] }])}>
+                      添加筛选
+                    </Button>
+                    <Typography.Text type="secondary" className="tp-text-sm">
+                      最多 {MAX_MORE_FILTERS} 条
+                    </Typography.Text>
+                  </Space>
+                  {filters.map((f, idx) => (
+                    <div key={idx} data-testid={"an-pc-filter-" + idx}
+                      style={{ display: "flex", flexDirection: "column", gap: 6,
+                        paddingTop: 6, borderTop: "1px dashed var(--tp-split)" }}>
+                      <Space wrap size={6}>
+                        <Select style={{ width: 130 }} value={f.type || undefined}
+                          data-testid={"an-pc-filter-type-" + idx}
+                          onChange={(v) => updateFilter(idx, { type: v, values: [] })}
+                          options={FILTER_TYPE_OPTIONS} />
+                        <Button danger icon={<DeleteOutlined />} data-testid={"an-pc-filter-remove-" + idx}
+                          onClick={() => setFilters((xs) => xs.filter((_, i) => i !== idx))} />
+                      </Space>
+                      <Select mode="multiple" style={{ width: "100%" }} value={f.values}
+                        data-testid={"an-pc-filter-values-" + idx}
+                        placeholder="选择筛选值"
+                        onChange={(vs) => updateFilter(idx, { values: vs.map(String) })}
+                        options={optionsForFilter(f.type, init).map((o) => ({ value: o.id, label: o.label }))} />
+                    </div>
                   ))}
-                </div>
-              </>
-            )}
-          </div>
-        ) : (
-          <EmptyState testId="an-pc-idle" title="按当前筛选条件取数"
-            desc="尚未加载统计结果。"
-            primary={<Button type="primary" icon={<ReloadOutlined />} onClick={() => void query()}>查询</Button>} />
-        )}
-      </Card>
+                </Space>
+              ) : null}
+            </div>
+            <Button type="primary" block data-testid="an-pc-options-apply"
+              loading={status === "loading"} onClick={() => void query()}>确定</Button>
+          </Space>
+        </Card>
 
+        <div style={{ flex: "1 1 0", minWidth: 0, width: "100%" }}>
+          <Card size="small" title="报表操作" style={{ marginBottom: 12 }}>
+            <Space wrap>
+              <Button type="primary" data-testid="an-pc-query" loading={status === "loading"}
+                onClick={() => void query()}>查询</Button>
+              <Button icon={<ReloadOutlined />} data-testid="an-pc-reset" onClick={() => {
+                setXaxis("creator"); setYaxis([...CASE_TYPE_KEYS]); setTimeType("dynamicTime");
+                setRangeNum(7); setRangeUnit("day"); setOrder("default"); setFilterType("And");
+                setFilters([]); setLoadedNote("");
+              }}>重置</Button>
+              <Button data-testid="an-pc-save" disabled={!canSave || !result} loading={busySave}
+                onClick={() => void save("create")}>保存</Button>
+              <Button data-testid="an-pc-saveas" disabled={!canSave || !result}
+                onClick={() => { setSaveAsName(""); setSaveAsOpen(true); }}>另存为</Button>
+              <Button data-testid="an-pc-update" disabled={!canSave || !result || !canUpdateLoaded}
+                loading={busySave} onClick={() => void save("update")}>更新</Button>
+              <Button data-testid="an-pc-export-png" disabled={!result}
+                onClick={() => doExport("png")}>导出 PNG</Button>
+              <Button data-testid="an-pc-export-jpg" disabled={!result}
+                onClick={() => doExport("jpeg")}>导出 JPG</Button>
+              <Tooltip title="导出为当前图表位图（白底）；表格数据请用表格工具/截图，不谎称整页截图">
+                <Typography.Text type="secondary" className="tp-text-sm">图片 = 当前图表</Typography.Text>
+              </Tooltip>
+            </Space>
+          </Card>
+
+        {loadedNote ? (
+          <Alert type="info" showIcon style={{ marginBottom: 12 }} data-testid="an-pc-loaded-note"
+            message={loadedNote} />
+        ) : null}
+
+        <Card size="small" title="统计结果" data-testid="an-pc-result">
+          {status === "loading" ? (
+            <Spin style={{ display: "block", margin: "32px auto" }} data-testid="an-pc-loading" />
+          ) : status === "error" ? (
+            <EmptyState variant="error" testId="an-pc-error" title="用例统计未加载（本次请求失败）"
+              primary={<Button icon={<ReloadOutlined />} onClick={() => void query()}>重试</Button>} />
+          ) : result ? (
+            <div>
+              {result.note ? (
+                <Alert type="warning" showIcon data-testid="an-pc-note"
+                  message={result.note} style={{ marginBottom: 8 }} />
+              ) : null}
+              {result.excluded.length > 0 ? (
+                <Alert type="warning" showIcon data-testid="an-pc-excluded" style={{ marginBottom: 8 }}
+                  message={"本次口径未包含：" + result.excluded.map((e) => e.label + "（" + e.reason + "）").join("；")} />
+              ) : null}
+              {result.unavailable.length > 0 ? (
+                <Alert type="error" showIcon data-testid="an-pc-unavailable" style={{ marginBottom: 8 }}
+                  message={"未取数类型（计数画「—」，不是 0）："
+                    + result.unavailable.map((e) => e.label + "（" + e.reason + "）").join("；")} />
+              ) : null}
+              <Space size={12} wrap style={{ marginBottom: 8 }}>
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="an-pc-scanned">
+                  共扫描 {result.scanned} 条
+                </Typography.Text>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  已取数类型：{result.computed_types.map((t) => CASE_TYPE_LABELS[t] ?? t).join("、") || "无"}
+                </Typography.Text>
+                {result.total_partial ? <Tag color="orange" data-testid="an-pc-partial">合计不完整</Tag> : null}
+              </Space>
+              {result.groups.length === 0 ? (
+                <EmptyState testId="an-pc-empty" variant="filtered" title="当前筛选下没有可统计的用例" />
+              ) : (
+                <>
+                  <Space style={{ marginBottom: 8 }}>
+                    <Segmented size="small" value={chartKind} data-testid="an-pc-chartkind"
+                      onChange={(v) => setChartKind(v as "bar" | "pie")}
+                      options={[{ value: "bar", label: "柱状图" }, { value: "pie", label: "饼图" }]} />
+                  </Space>
+                  <ProjectStatChart testId="an-pc-chart" option={chartOption ?? {}}
+                    onReady={(c) => { chartRef.current = c; }} />
+                  <Table<CaseCountGroup> size="small" rowKey="key" pagination={false}
+                    style={{ marginTop: 12 }} data-testid="an-pc-table"
+                    dataSource={result.groups} columns={tableColumns} />
+                  <div data-testid="an-pc-caliber" style={{ marginTop: 8 }}>
+                    {result.caliber.map((c, i) => (
+                      <div key={i}><Typography.Text type="secondary" className="tp-text-sm">{c}</Typography.Text></div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <EmptyState testId="an-pc-idle" title="按当前筛选条件取数"
+              desc="尚未加载统计结果。"
+              primary={<Button type="primary" icon={<ReloadOutlined />} onClick={() => void query()}>查询</Button>} />
+          )}
+        </Card>
+        </div>
+      </div>
       <Modal open={saveAsOpen} title="另存为历史报表" okText="保存" cancelText="取消"
         okButtonProps={{ disabled: !saveAsName.trim(), loading: busySave }}
         onCancel={() => setSaveAsOpen(false)}
