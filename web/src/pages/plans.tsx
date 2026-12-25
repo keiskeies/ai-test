@@ -128,6 +128,17 @@ type PlanOut = PlanRow;
  *  只在本页这一列补形状，不改共享 api 层。 */
 type PlanRowWithModule = PlanRow & { module_id?: string | null };
 
+/** D831：MS 表单的字段标签是「左列标签 + 必填红星」。红星只作视觉提示，
+ *  必填判据仍在 submit（名称必填 warning 一字不动），不在这里另造一份校验。 */
+function FieldLabel({ text, required }: { text: string; required?: boolean }) {
+  return (
+    <div style={{ marginBottom: 4 }}>
+      {required ? <span aria-hidden="true" style={{ color: tpv.func.error, marginRight: 4 }}>*</span> : null}
+      <Typography.Text>{text}</Typography.Text>
+    </div>
+  );
+}
+
 /**
  * 展示态徽标的查表（R112 口径）：词表外的值**渲染原文**，绝不回落成友好标签——
  * 把未知值映射成「进行中」这类认识的话，是把没见过的东西演成见过的（runVocab.ts:79-85
@@ -159,15 +170,19 @@ function isoFromLocal(local: string): string | null {
   return timeFromLocalInput(local) ?? null;
 }
 
-function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }: {
+function PlanFormModal({ open, editing, projectId, moduleId, modulePathMap, onClose, onSaved }: {
   open: boolean;
   editing: PlanOut | null;
   projectId: string;
   /** D211：新建时落在左树当前选中的模块里；未选模块（全部/未分组）= 建到未分组。 */
   moduleId: string | null;
+  /** D831：只读展示所属模块全路径（与列表「所属模块」列同一份 modulePathMap）。 */
+  modulePathMap: Map<string, string>;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  // D831：新建「规划&执行」成功后跳 /plans/:id（路由表 app.tsx 已接住）。
+  const nav = useNavigate();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   // D279：阶段/计划与实际起止/责任人（datetime-local 字符串，空串 = 没填）
@@ -236,15 +251,16 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
     [members],
   );
 
-  async function submit(): Promise<void> {
-    if (!name.trim()) { message.warning("计划名称必填"); return; }
+  /** D831：返回创建/保存后的行；「规划&执行」拿它跳详情。校验没过同前，返回 null。 */
+  async function submit(andRun = false): Promise<PlanOut | null> {
+    if (!name.trim()) { message.warning("计划名称必填"); return null; }
     // 先后校验前端先说一句（后端仍会 422，判据不搬家）：datetime-local 的
     // "YYYY-MM-DDTHH:mm" 字符串可直接字典序比较，省一次白跑。
     if (plannedStart && plannedEnd && plannedEnd < plannedStart) {
-      message.warning("计划结束不能早于计划开始"); return;
+      message.warning("计划结束不能早于计划开始"); return null;
     }
     if (actualStart && actualEnd && actualEnd < actualStart) {
-      message.warning("实际结束不能早于实际开始"); return;
+      message.warning("实际结束不能早于实际开始"); return null;
     }
     setBusy(true);
     setSaveErr(null);
@@ -256,11 +272,12 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
       actual_end: isoFromLocal(actualEnd),
       owner_id: ownerId,
     };
+    let saved: PlanOut | null = null;
     try {
       if (editing) {
         // 六列全部带 `*_set` 哨兵：表单呈现的是「这套计划安排的全貌」，清空也必须发得出去
         // （不带哨兵的 null 会被后端当成「这次不改」，清空就静默失败）。
-        await planApi.update(editing.id, {
+        saved = await planApi.update(editing.id, {
           project_id: projectId, name: name.trim(), description,
           ...schedule,
           stage_set: true, planned_start_set: true, planned_end_set: true,
@@ -285,7 +302,7 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
       } else {
         // D211：module_id 只在新建时带（编辑路径不动模块归属——PlanUpdateIn 要 module_set
         // 哨兵才认，弹窗里没有搬模块这一栏，就不许悄悄发一个改不动的字段）。
-        await planApi.create({ project_id: projectId, name: name.trim(), description,
+        saved = await planApi.create({ project_id: projectId, name: name.trim(), description,
           ...schedule, tags,
           automatic_status_update: autoStatus, repeat_case: repeatCase,
           // S-7：与 PATCH 同一条理由——表单是全量语义，新建也如实带上这一档
@@ -298,37 +315,89 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
       message.success(editing ? "已保存" : "测试计划已创建");
       onSaved(); // 重拉当前页：新行在不在这页由后端说了算，不本地插行冒充
       onClose();
+      // D831：MS「规划&执行」= 建完直接进计划详情配用例。只在新建成功那一刻跳。
+      if (andRun && saved && !editing) nav("/plans/" + saved.id);
+      return saved;
     } catch (e) {
       // 409 重名 / 422 的 message 原样上屏——前端不重发明一套判据
       if (e instanceof ApiErr) setSaveErr(e.message);
+      return null;
     } finally { setBusy(false); }
   }
 
   return (
-    <ModalShell open={open} onCancel={onClose} size="md" centered destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} size="lg" centered destroyOnHidden
       title={editing ? `编辑计划：${editing.name}` : "创建测试计划"}
-      okText="保存" okButtonProps={{ loading: busy, "data-testid": "plan-save" }}
-      cancelText="取消"
-      onOk={() => void submit()}>
-      <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      onOk={() => void submit()}
+      footer={(
+        <>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={busy} data-testid="plan-save"
+            onClick={() => void submit()}>确定</Button>
+          {/* D831：MS 的第三颗「规划&执行」。只新建给：编辑时计划已存在，再显示一枚
+              同样行为的按钮只是在换说法。跳转在 submit 成功且未编辑时发生。 */}
+          {editing ? null : (
+            <Button type="primary" loading={busy} data-testid="plan-save-and-run"
+              onClick={() => void submit(true)}>规划&amp;执行</Button>
+          )}
+        </>
+      )}>
+      {/* D831：MS 创建测试计划弹窗是两列对齐表单（截图 ms-plan-create-dialog.png），
+          本站按同一相对顺序摆：名称/所属模块 → 责任人/测试阶段 → 计划起止 → 标签 →
+          两个开关 → 描述 → 执行完通知 → 执行模式/手动状态/实际起止（本站独有字段）。
+          只改排版与占位文案：所有 data-testid、值、submit 的请求体一字节没动。
+          必填红星只标「计划名称」（后端唯一必填）；责任人与测试阶段在 MS 标星，但本站后端
+          允许空，标了就成假门，故只对齐版式不对齐星。 */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <div>
-          <Typography.Text strong>名称</Typography.Text>
-          <Input data-testid="plan-field-name" maxLength={200} value={name} autoFocus
-            placeholder="如「结算回归 v2」" onChange={(e) => setName(e.target.value)} />
+          <FieldLabel text="计划名称" required />
+          <Input data-testid="plan-field-name" maxLength={200} showCount value={name} autoFocus
+            placeholder="请输入测试计划名称" onChange={(e) => setName(e.target.value)} />
         </div>
         <div>
-          <Typography.Text strong>描述（可选）</Typography.Text>
-          <Input.TextArea data-testid="plan-field-description" rows={2} value={description}
-            placeholder="这套计划覆盖什么" onChange={(e) => setDescription(e.target.value)} />
+          <FieldLabel text="所属模块" />
+          {/* 只读展示。新建时进 POST 的 module_id 仍是上面那条三元式（moduleId 才有）；
+              编辑路径依旧不动模块归属（D211）。这里不新增任何可写入口。 */}
+          <Input data-testid="plan-field-module" readOnly
+            value={editing
+              ? ((editing as PlanRowWithModule).module_id
+                ? (modulePathMap.get((editing as PlanRowWithModule).module_id as string)
+                  ?? (editing as PlanRowWithModule).module_id as string)
+                : "未规划模块")
+              : (moduleId ? (modulePathMap.get(moduleId) ?? moduleId) : "未规划模块")}
+            placeholder="未规划模块" />
         </div>
         <div>
-          <Typography.Text strong>标签（可选）</Typography.Text>
+          <FieldLabel text="责任人" />
+          <Select<string | null> data-testid="plan-field-owner" allowClear showSearch
+            optionFilterProp="label" style={{ width: "100%" }} value={ownerId}
+            placeholder={membersError ? "成员列表没取到，稍后再试" : "请选择负责人"}
+            onChange={(v) => setOwnerId(v ?? null)}
+            options={memberOptions} />
+        </div>
+        <div>
+          <FieldLabel text="测试阶段" />
+          <Input data-testid="plan-field-stage" maxLength={32} value={stage}
+            placeholder="如「系统测试」" onChange={(e) => setStage(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel text="计划开始" />
+          <Input type="datetime-local" data-testid="plan-field-planned-start"
+            value={plannedStart} onChange={(e) => setPlannedStart(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel text="计划结束" />
+          <Input type="datetime-local" data-testid="plan-field-planned-end"
+            value={plannedEnd} onChange={(e) => setPlannedEnd(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel text="标签" />
           <Select mode="tags" data-testid="plan-field-tags" style={{ width: "100%" }}
-            value={tags} placeholder="回车或逗号分隔；清空后保存 = 去掉全部标签"
+            value={tags} placeholder="输入回车添加标签"
             tokenSeparators={[",", "，"]} onChange={(v: string[]) => setTags(v)} />
         </div>
-        {/* D292：MS 计划表单两个开关，文案与 tooltip 对齐实机。 */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div />
+        <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <div>
             <Space size={8}>
               <Switch data-testid="plan-field-auto-status" checked={autoStatus}
@@ -350,15 +419,20 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
             </Space>
           </div>
         </div>
+        <div style={{ gridColumn: "1 / -1" }}>
+          <FieldLabel text="描述" />
+          <Input.TextArea data-testid="plan-field-description" rows={2} value={description}
+            placeholder="请输入内容" onChange={(e) => setDescription(e.target.value)} />
+        </div>
         {/* S-7：执行完通知。三选一而不是开关 —— 后端的列就是三值
             （backend/app/modules/testplan/models.py 的 PLAN_NOTIFY_EVENTS：none/on_failure/always），
             做成布尔只能表达其中两档，而「通过也要知道」与「只想知道失败」是两批不同的人。
             接收人**不在这里配**：口径固定是「计划关注人 + 这次的执行人」（hooks.py
             _notify_plan_watchers 口径 ③），把它做成一个选择器会让人以为能指定别人，
             而那个能力并不存在——假门比少一个开关更坏。 */}
-        <div>
+        <div style={{ gridColumn: "1 / -1" }}>
           <Space size={8}>
-            <Typography.Text strong>执行完通知</Typography.Text>
+            <Typography.Text>执行完通知</Typography.Text>
             <Tooltip title="执行结束后给计划关注人和执行人各发一条站内消息。">
               <Typography.Text type="secondary">?</Typography.Text>
             </Tooltip>
@@ -373,61 +447,37 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
               ]} />
           </div>
         </div>
-        {/* D279：阶段 + 责任人并排；四个时刻两列网格（窄屏自动折行由 Modal 宽度兜底）。 */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <div>
-            <Typography.Text strong>测试阶段</Typography.Text>
-            <Input data-testid="plan-field-stage" maxLength={32} value={stage}
-              placeholder="如「系统测试」" onChange={(e) => setStage(e.target.value)} />
-          </div>
-          <div>
-            <Typography.Text strong>执行模式</Typography.Text>
-            <Select data-testid="plan-field-execution-mode" style={{ width: "100%" }}
-              value={execMode} options={EXEC_MODE_OPTIONS}
-              onChange={(v) => setExecMode(v as "serial" | "parallel")} />
-          </div>
-          <div>
-            <Typography.Text strong>手动状态</Typography.Text>
-            <Select allowClear data-testid="plan-field-manual-status" style={{ width: "100%" }}
-              value={manualStatus ?? undefined} placeholder="未设置"
-              options={MANUAL_STATUS_OPTIONS}
-              onChange={(v) => setManualStatus((v ?? null) as "prepare" | "underway" | "finished" | "completed" | null)} />
-          </div>
-          <div>
-            <Typography.Text strong>责任人</Typography.Text>
-            <Select<string | null> data-testid="plan-field-owner" allowClear showSearch
-              optionFilterProp="label" style={{ width: "100%" }} value={ownerId}
-              placeholder={membersError ? "成员列表没取到，稍后再试" : "未指派"}
-              onChange={(v) => setOwnerId(v ?? null)}
-              options={memberOptions} />
-          </div>
-          <div>
-            <Typography.Text strong>计划开始</Typography.Text>
-            <Input type="datetime-local" data-testid="plan-field-planned-start"
-              value={plannedStart} onChange={(e) => setPlannedStart(e.target.value)} />
-          </div>
-          <div>
-            <Typography.Text strong>计划结束</Typography.Text>
-            <Input type="datetime-local" data-testid="plan-field-planned-end"
-              value={plannedEnd} onChange={(e) => setPlannedEnd(e.target.value)} />
-          </div>
-          <div>
-            <Typography.Text strong>实际开始</Typography.Text>
-            <Input type="datetime-local" data-testid="plan-field-actual-start"
-              value={actualStart} onChange={(e) => setActualStart(e.target.value)} />
-          </div>
-          <div>
-            <Typography.Text strong>实际结束</Typography.Text>
-            <Input type="datetime-local" data-testid="plan-field-actual-end"
-              value={actualEnd} onChange={(e) => setActualEnd(e.target.value)} />
-          </div>
+        {/* 以下四个是本站已有、MS 弹窗没有的字段：执行模式/手动状态/实际起止。
+            按同两列网格接着摆，不删字段（删了就是功能倒退）。 */}
+        <div>
+          <FieldLabel text="执行模式" />
+          <Select data-testid="plan-field-execution-mode" style={{ width: "100%" }}
+            value={execMode} options={EXEC_MODE_OPTIONS}
+            onChange={(v) => setExecMode(v as "serial" | "parallel")} />
         </div>
-        {saveErr && (
-          <Alert type="error" showIcon closable data-testid="plan-save-error" message="后端拒绝（原话回显）"
-            description={<EchoBlock text={saveErr} testid="plan-save-error-text" />}
-            onClose={() => setSaveErr(null)} />
-        )}
-      </Space>
+        <div>
+          <FieldLabel text="手动状态" />
+          <Select allowClear data-testid="plan-field-manual-status" style={{ width: "100%" }}
+            value={manualStatus ?? undefined} placeholder="未设置"
+            options={MANUAL_STATUS_OPTIONS}
+            onChange={(v) => setManualStatus((v ?? null) as "prepare" | "underway" | "finished" | "completed" | null)} />
+        </div>
+        <div>
+          <FieldLabel text="实际开始" />
+          <Input type="datetime-local" data-testid="plan-field-actual-start"
+            value={actualStart} onChange={(e) => setActualStart(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel text="实际结束" />
+          <Input type="datetime-local" data-testid="plan-field-actual-end"
+            value={actualEnd} onChange={(e) => setActualEnd(e.target.value)} />
+        </div>
+      </div>
+      {saveErr && (
+        <Alert style={{ marginTop: 12 }} type="error" showIcon closable data-testid="plan-save-error" message="后端拒绝（原话回显）"
+          description={<EchoBlock text={saveErr} testid="plan-save-error-text" />}
+          onClose={() => setSaveErr(null)} />
+      )}
     </ModalShell>
   );
 }
@@ -1539,7 +1589,7 @@ function PlansPanel() {
       </div>
 
       <PlanFormModal open={modal !== null} editing={modal?.editing ?? null} projectId={projectId}
-        moduleId={filter.kind === "module" ? filter.id : null}
+        moduleId={filter.kind === "module" ? filter.id : null} modulePathMap={modulePathMap}
         onClose={() => setModal(null)} onSaved={() => void reload()} />
 
       {/* D563：行内定时任务——lockedSubject 形态：主体类型 plan 与对象定死，
