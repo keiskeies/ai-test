@@ -1140,3 +1140,32 @@ describe("缺口⑧：第三方平台同步", () => {
     expect(screen.queryByTestId("defect-platform-sync")).toBeNull();
   });
 });
+
+// D1074：MS 缺陷列表的「缺陷描述」列 = 行内「预览」链接 + hover 出 500 宽的只读 Markdown 浮层
+// （IssueDescriptionTableItem.vue 的 el-popover + ms-mark-down-text）。
+describe("D1074 缺陷描述列悬浮预览", () => {
+  it("非空行显示「预览」，hover 出 Markdown 浮层（强调渲染成 strong，不露源码）；空行画 —", async () => {
+    mockBackend([
+      row("d1", { title: "登录失败", description: "**回调 30s 未到**\n\n复现步骤" }),
+      row("d2", { title: "支付超时", description: null }),
+    ]);
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    const cells = screen.getAllByTestId("defect-row-desc");
+    // 旧口径的原文仍在 textContent 里（defectLeftoverParity 那条断言不改）
+    expect(cells.some((c) => c.textContent?.includes("回调"))).toBe(true);
+    expect(cells.some((c) => c.textContent === "—")).toBe(true);
+    expect(screen.getAllByTestId("defect-row-desc-preview")).toHaveLength(1);
+    expect(screen.queryByTestId("defect-row-desc-popover")).toBeNull();
+    const before = calls.length;
+    fireEvent.mouseEnter(screen.getByTestId("defect-row-desc-preview"));
+    await waitFor(() => expect(screen.getByTestId("defect-row-desc-popover")).toBeTruthy());
+    const pop = screen.getByTestId("defect-row-desc-popover");
+    expect(pop.textContent).toContain("回调 30s 未到");
+    expect(pop.textContent).toContain("复现步骤");
+    expect(pop.querySelector("strong")?.textContent).toBe("回调 30s 未到");
+    expect(pop.textContent).not.toContain("**");
+    // 浮层纯前端渲染，不额外发请求
+    expect(calls.length).toBe(before);
+  });
+});

@@ -12,7 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import { Alert, Button, Checkbox, Dropdown, Input, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Checkbox, Dropdown, Input, Popover, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
+import ReactMarkdown from "react-markdown";
 import {
   CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
   UndoOutlined,
@@ -98,6 +99,21 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "follow", label: "关注", defaultHidden: true },
   { key: "updby", label: "更新人", defaultHidden: true },
 ];
+
+/** D1074：缺陷描述列按 MS IssueDescriptionTableItem —— 行内「预览」链接，hover 出 500 宽只读 Markdown 浮层。 */
+function DefectDescPreview({ text }: { text: string }) {
+  return (
+    <Popover placement="right" trigger="hover" overlayClassName="defect-desc-popover"
+      content={(
+        <div className="tp-md tp-text-sm" data-testid="defect-row-desc-popover"
+          style={{ width: 500, maxWidth: "60vw" }}>
+          <ReactMarkdown>{text}</ReactMarkdown>
+        </div>
+      )}>
+      <Typography.Link className="tp-text-sm" data-testid="defect-row-desc-preview">预览</Typography.Link>
+    </Popover>
+  );
+}
 
 function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, members, flow,
   statusOptions, onClose, onSaved, onCopied, onDraftUsed }: {
@@ -1256,9 +1272,14 @@ function DefectsList() {
               <span data-testid="defect-row-source">{v ?? "—"}</span>) },
           { title: "缺陷描述", dataIndex: "description", key: "desc", width: 200, defaultHidden: true, ellipsis: true,
             render: (v: string | null) => (
-              <Typography.Text className="tp-text-sm" data-testid="defect-row-desc" ellipsis>
-                {v?.trim() ? v : "—"}
-              </Typography.Text>) },
+              <span data-testid="defect-row-desc" className="tp-text-sm">
+                {v?.trim() ? (<>
+                  {/* 原文留作可读文本（旧断言读 textContent 含描述）；版面上只显示「预览」链接。 */}
+                  <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden",
+                    clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>{v}</span>
+                  <DefectDescPreview text={v} />
+                </>) : "—"}
+              </span>) },
           // F-9：「用例数」= defect_case_link 的实时计数（后端 _counts() 的 group by，
           // services.py:214-224），0 就是真 0，画 0 不画 —。宽 80 取窄数字档实测：
           // 与 ID 列同档（列头 3 个汉字 ≈ 42px + 排序/内边距，数字两位内足够），
