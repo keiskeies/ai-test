@@ -2871,7 +2871,7 @@ function ApiWorkbench() {
         )}
       >
         {detail && (
-          <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
+          <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms} moduleName={moduleName}
             initialTab={deepIntent.defId === detail.id && deepIntent.tab ? deepIntent.tab : "def"}
             onChanged={() => void reload()}
             onInspectVersion={inspectVersion}
@@ -3051,8 +3051,10 @@ function ApiWorkbench() {
 }
 
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
-function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null, onInspectVersion }: {
+function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null, onInspectVersion, moduleName }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
+  /** D1043：模块 id → 名的查表（父层用同一棵树算好的 map，详情行与列表「模块」列同源）。 */
+  moduleName: Map<string, string>;
   initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "versions"; onChanged: () => void;
   /** L-4：`?case=` 带进来的用例 id，交给用例 Tab 定位（不透传就是跨页丢上下文）。 */
   locateCaseId?: string | null;
@@ -3193,6 +3195,27 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
         items={[
+          // D1043：MS 接口编辑页「基础信息」是 名称 / 责任人 / 模块 / 状态 / 标签 / 描述 六格。
+          // 我方只读详情只画了 版本 / 标签 / 描述，责任人、模块、状态三格没有——读一条接口
+          // 不知道它归谁、在哪个模块、什么状态，详情就不是「这条接口的完整档案」。这里补三格，
+          // 口径逐字同列表列（同一份 owner_name、同一份 moduleName map、同一份 STATUS_TAG）：
+          //  · 责任人：owner_id 为 null = 真没填 →「—」；owner_id 有值但 owner_name 为 null =
+          //    账号已删 →「已删除 <短id>」，不画「—」（同列表 :1897 的账）。
+          //  · 模块：module_id 为空 →「—」；查不到（模块被回收）→「已回收模块」，不画裸 uuid。
+          //  · 状态：走 STATUS_TAG + StatusDot（与列表「接口状态」同词表）。
+          { key: "owner", label: "责任人", children: !def.owner_id ? (
+            <Typography.Text type="secondary" data-testid="detail-owner">—</Typography.Text>
+          ) : (
+            <span data-testid="detail-owner">{def.owner_name
+              ?? ("已删除 " + def.owner_id.slice(0, 8))}</span>
+          ) },
+          { key: "module", label: "模块", children: def.module_id ? (
+            <Tag data-testid="detail-module">{moduleName.get(def.module_id) ?? "已回收模块"}</Tag>
+          ) : <Typography.Text type="secondary" data-testid="detail-module">—</Typography.Text> },
+          { key: "status", label: "状态", children: (() => {
+            const t = STATUS_TAG[def.status] ?? { tone: "muted" as const, label: def.status };
+            return <StatusDot testId="detail-status" tone={t.tone}>{t.label}</StatusDot>;
+          })() },
           // D295：版本归属要看得见，否则筛选下拉就是一枚「选了也不知道筛走了谁」的钮。
           // 口径同 functionalCaseDetail.tsx:338：没绑版本说「未绑版本」，不画「—」
           // （「—」在这份详情里被读成「这一栏还没有值」，而版本是可以真没绑的）。

@@ -4137,3 +4137,99 @@ describe("D732 接口列表默认 HTTP 协议视图", () => {
     await screen.findAllByTestId("api-row");
   });
 });
+
+// D1043：接口详情抽屉的基础信息对齐 MS 接口编辑页「基础信息」六格。
+// MS 是名称 / 责任人 / 模块 / 状态 / 标签 / 描述（标签、描述我方已有）；我方只读详情
+// 此前只画了版本 / 标签 / 描述——责任人、模块、状态三格没有，读一条接口不知道它归谁、
+// 在哪个模块、什么状态。这里补的是「同一份口径」，不另起一套词表：
+//  · 责任人：owner_name 是后端 join 回填的人名；owner_id 有人但 owner_name 为 null = 账号已删，
+//    必须说「已删除 <前 8 位>」而不是画「—」（同列表 D79 的账）。
+//  · 模块：moduleName 是父层用同一棵树算好的 map；查不到 = 模块已回收 →「已回收模块」，不画裸 uuid。
+//  · 状态：STATUS_TAG + StatusDot，与列表「接口状态」列同一份词表。
+describe("D1043 详情抽屉基础信息：责任人 / 模块 / 状态", () => {
+  function node(id: string, name: string, children: ModNode[] = []): ModNode {
+    return { id, parent_id: null, name, sort: 0, status: "normal", count: 0, children };
+  }
+  /** 树与定义同屏：树非空才钉得死「查不到 → 已回收模块」这个语义（空 map 也会碰出回落文案）。 */
+  function mockDetail(items: ApiDef[]): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/api-modules")
+        ? { tree: [node("m-a", "订单域"), node("m-b", "结算域")], recycled: [] }
+        : url.includes("/api-definitions")
+          ? { items, next_cursor: null, total: items.length }
+          : { items: [], next_cursor: null, scopes: {} };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  /** 按行锁点开那条接口的详情：同页可能有多条（三条口径各一条），findByTestId 会「found multiple」。 */
+  async function openDetail(id: string): Promise<HTMLElement> {
+    await screen.findAllByTestId("api-row");
+    const tr = document.querySelector<HTMLElement>('tr[data-row-key="' + id + '"]');
+    expect(tr).not.toBeNull();
+    const link = tr!.querySelector<HTMLElement>('[data-testid="api-row"]');
+    expect(link).not.toBeNull();
+    fireEvent.click(link as HTMLElement);
+    const drawer = await screen.findByTestId("api-detail-drawer");
+    expect(drawer.textContent).toContain("定义");
+    return drawer;
+  }
+
+  it("责任人：owner_name 画名字；owner_id 为 null 画「—」；owner_id 在但名字查不到 →「已删除 <前8位>」", async () => {
+    mockDetail([
+      def({ id: "d1", name: "有人管", owner_id: "u1", owner_name: "王五" }),
+      def({ id: "d2", name: "没人管", owner_id: null, owner_name: null }),
+      def({ id: "d3", name: "账号已删", owner_id: "u-deleted-0123456789", owner_name: null }),
+    ]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    // 三条同屏（def id 即 rowKey）：逐个点开，抽屉同一时刻只挂一份 DetailBody——
+    // 所以每开下一条前先关掉上一个（点抽屉关闭钮不如直接重渲：cleanup 后再 render 最干净）。
+    let drawer = await openDetail("d1");
+    expect(within(drawer).getByTestId("detail-owner").textContent).toBe("王五");
+    expect(drawer.textContent).not.toContain("u1");
+    cleanup();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    drawer = await openDetail("d2");
+    expect(within(drawer).getByTestId("detail-owner").textContent).toBe("—");
+    cleanup();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    drawer = await openDetail("d3");
+    // 不画成「—」（那是「没填」），也不画全 UUID；与列表列口径一致：已删除 + 前 8 位
+    expect(within(drawer).getByTestId("detail-owner").textContent).toBe("已删除 u-delete");
+  });
+
+  it("模块：树里命中画模块名；module_id 为空画「—」；查不到 →「已回收模块」，不画裸 id", async () => {
+    mockDetail([
+      def({ id: "d1", name: "有模块", module_id: "m-b" }),
+      def({ id: "d2", name: "未分类", module_id: null }),
+      def({ id: "d3", name: "孤儿", module_id: "m-zombie" }),
+    ]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const drawer = await openDetail("d1");
+    // within 抽屉：侧栏树也有「结算域」，必须锁在抽屉内才不是假绿
+    expect(within(drawer).getByTestId("detail-module").textContent).toBe("结算域");
+    expect(within(drawer).getByTestId("detail-module").textContent).not.toContain("m-b");
+    // 关掉抽屉（Drawer 的 × / 取消）后换下一条：直接 cleanup 重渲，避免依赖抽屉关闭按钮锚点
+    cleanup();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect(within(await openDetail("d2")).getByTestId("detail-module").textContent).toBe("—");
+    cleanup();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect(within(await openDetail("d3")).getByTestId("detail-module").textContent).toBe("已回收模块");
+  });
+
+  it("状态：complete →「完整」、draft →「草稿」，与列表状态列同一份词表（StatusDot 点+字）", async () => {
+    mockDetail([def({ id: "d1", name: "完整接口", status: "complete" })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const drawer = await openDetail("d1");
+    const dot = within(drawer).getByTestId("detail-status");
+    expect(dot.textContent).toBe("完整");
+    expect(dot.className).toContain("tp-dot--ok");
+    cleanup();
+    mockDetail([def({ id: "d1", name: "草稿接口", status: "draft" })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const dd = within(await openDetail("d1")).getByTestId("detail-status");
+    expect(dd.textContent).toBe("草稿");
+    expect(dd.className).toContain("tp-dot--warn");
+  });
+});
