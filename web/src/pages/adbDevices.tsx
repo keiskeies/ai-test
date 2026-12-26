@@ -1466,14 +1466,25 @@ function DevicesWall() {
           回收站不是筛选（裁定 B），不塞 CTA。快捷搜索/高级条件命中而状态档仍「全部」时
           补一句「当前筛选下没有设备」——这是原 ternary 没有的档，用全站统一口径家族，
           不是改写既有句子。 */}
+          {/* D1161：空态对齐 MS 的空态版式（实测 MS 站点没有设备管理页，按它的表格空态
+              「居中一块、一句话」的产品口径）：标题只留一句话，细节（为什么空、接下来
+              能做什么）进 EmptyState 的 desc，不再把 adb 命令与配置名堆进标题/脚注。
+              data-testid、「回收站是空的」「当前筛选下没有设备」这些口径句一字未动。 */}
           <EmptyState testId="adb-device-empty"
             variant={!shownRecycled && emptyIsFiltered ? "filtered" : "first"}
             title={
             shownRecycled ? "回收站是空的"
-              : filter !== "全部" ? `「${filter}」这一档没有设备（换「全部」或换个筛看看）`
+              : filter !== "全部" ? `「${filter}」这一档没有设备`
               : emptyIsFiltered ? "当前筛选下没有设备"
-              : canCreate ? "还没有设备。点「添加设备」输入 ip:port——添加会真的 adb connect 验证，连不上不入库并原样回显 adb 输出。"
-                : "还没有设备（你没有添加权限）。"
+              : "还没有设备"
+          }
+            desc={
+            shownRecycled ? undefined
+              : filter !== "全部" ? "换「全部」或换个筛看看。"
+              : emptyIsFiltered ? "换个关键词或清掉筛选看看。"
+              : canCreate
+                ? "点「添加设备」输入 ip:port——添加会真的 adb connect 验证，连不上不入库并原样回显 adb 输出。若设备一直「尚无心跳」，也可能是服务端没有配置 adb 或心跳任务还没跑过。"
+                : "你没有添加设备的权限。若设备一直「尚无心跳」，也可能是服务端没有配置 adb 或心跳任务还没跑过。"
           }
             primary={shownRecycled ? undefined : emptyIsFiltered ? (
               <Button size="small" data-testid="adb-device-empty-clear"
@@ -1486,15 +1497,6 @@ function DevicesWall() {
                 添加设备
               </Button>
             ) : undefined} />
-          {/* D180：整条空态（含这段脚注）与回收模板同源——都读 shownRecycled。本渲染树里
-              空态可见时 loading 已落且 loadError 已清空，两flag 事实上等值；选 shownRecycled
-              是为了让「回收文案只认到货数据」这条不变式在本文件内可一眼审计。 */}
-          {!shownRecycled && filter === "全部" && (
-            <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ textAlign: "center", marginBottom: 0 }}>
-              若列表曾正常但设备一直「尚无心跳」，可能是后端未配置 adb 可执行（TP_ADB_PATH）或心跳未跑——
-              空列表不等于一切正常，点添加试一次就能看到 adb 的原话。
-            </Typography.Paragraph>
-          )}
         </div>
       )}
       {rows.length > 0 && (
