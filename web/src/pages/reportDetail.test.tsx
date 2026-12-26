@@ -1516,6 +1516,21 @@ describe("ADB 报告的右栏分流（D154：回执上屏、空编辑器消失�
     fireEvent.click(screen.getAllByTestId("report-step-row").find((r) => r.getAttribute("data-key") === "d2")!);
     await waitFor(() => expect((screen.getByTestId("report-rerun") as HTMLButtonElement).disabled).toBe(true));
   });
+
+  // D1053：ADB 汇总行与命令行都没有 HTTP 真数据 → 页签整组不出（含正对照，防「一律隐藏」）
+  it("D1053 汇总行与命令行都不渲染 report-step-tabs", async () => {
+    mockBackend(ADB_REPORT, { case: ADB_DETAIL, d2: ADB_CMD_DETAIL });
+    renderPage();
+    await screen.findByTestId("report-cmd-message");
+    expect(screen.queryByTestId("report-step-tabs")).toBeNull();
+    fireEvent.click(screen.getAllByTestId("report-step-row").find((r) => r.getAttribute("data-key") === "d2")!);
+    await waitFor(() => expect((screen.getByTestId("report-rerun") as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.queryByTestId("report-step-tabs")).toBeNull();
+    cleanup();
+    mockBackend(REPORT);
+    renderPage();
+    await screen.findByTestId("report-step-tabs");
+  });
 });
 
 // HTTP 断言表（report-assert-mark）与日志区（report-detail-logs）：
@@ -2384,5 +2399,148 @@ describe("D871 报告概览指标（照 MS MetricChart：成功断言 / 请求 /
     expect(screen.getByTestId("report-metric-assertions").textContent).toContain("0 / 0");
     // 新载荷里 request_method/url 都在但为 null：采到了「无请求」→ 计 0
     expect(screen.getByTestId("report-metric-requests").textContent).toContain("0");
+  });
+});
+
+// D1053：HTTP 步明细按 MS 报告页的页签顺序分块 —— 响应体 / 响应头 / 断言 / 提取 / 请求内容。
+// 钉三件：①五页签逐字逐序，默认响应体；②断言行与提取行分家（同住 detail.assertions 的两种行
+// 不许在「断言」页混着打 ✓）；③外置替身只展示 head 并明说「不是全文」，不拿 2KB 冒充整份响应。
+describe("D1053 步骤详情页签（响应体 / 响应头 / 断言 / 提取 / 请求内容）", () => {
+  const RESPONSE = {
+    status: 500, headers: { "content-type": "application/json", "x-trace": "t-77" },
+    elapsed_ms: 12, body_size: 20, truncated: false, body: "{\"detail\":\"boom\"}",
+  };
+  const EXTRACT_OK = {
+    type: "extract", scope: "extract", var: "tok", from: "last_response",
+    path: "$.token", expr: "token=(\\w+)", expr_type: "regex",
+    expected: "从 last_response 取 tok", actual: "abc", value: "abc", passed: true, error: null,
+  };
+  const EXTRACT_FAIL = {
+    type: "extract", scope: "extract", var: "uid", from: "last_response",
+    path: "$.uid", expr: "$.uid", expected: "从 last_response 取 uid",
+    actual: null, value: null, passed: false, error: "JSONPath 未命中：$.uid",
+  };
+  // handlers.py `_extract_step`：请求没收到响应时落的说明行 —— **没有 passed 键**。
+  const EXTRACT_SKIP = {
+    type: "extract", scope: "extract", var: "", from: "", path: "",
+    expected: "按用例声明提取 N 个变量", actual: null, error: null,
+  };
+  const TABS_STEP = {
+    ...STEP_DETAIL,
+    detail: {
+      request: { method: "GET", url: "https://x.test/u" },
+      response: RESPONSE,
+      assertions: [
+        { type: "status_code", passed: true, expected: 200, actual: 500, scope: "common" },
+        { type: "json_path_equals", passed: false, expected: "OK", actual: "FAIL", path: "$.msg" },
+        EXTRACT_OK, EXTRACT_FAIL, EXTRACT_SKIP,
+      ],
+      logs: ["step post start"], error: null,
+    },
+  };
+
+  function tabLabels(tabs: HTMLElement) {
+    return within(tabs).getAllByRole("tab").map((t) => t.textContent);
+  }
+  function activeTabName(tabs: HTMLElement) {
+    return tabs.querySelector(".ant-tabs-tab-active")?.textContent ?? null;
+  }
+
+  it("五个页签逐字逐序：响应体 / 响应头 / 断言 / 提取 / 请求内容；默认停在响应体，点页签切得动", async () => {
+    mockBackend(REPORT, { post: TABS_STEP });
+    renderPage();
+    const tabs = await screen.findByTestId("report-step-tabs");
+    expect(tabLabels(tabs)).toEqual(["响应体", "响应头", "断言", "提取", "请求内容"]);
+    expect(activeTabName(tabs)).toBe("响应体");
+    fireEvent.click(within(tabs).getByRole("tab", { name: "响应头" }));
+    await waitFor(() => expect(activeTabName(tabs)).toBe("响应头"));
+    fireEvent.click(within(tabs).getByRole("tab", { name: "请求内容" }));
+    await waitFor(() => expect(activeTabName(tabs)).toBe("请求内容"));
+    // 未切页签时内容也在（forceRender）：不事先点一遍也能读全
+    expect(screen.getByTestId("report-response-headers").textContent).toContain("x-trace: t-77");
+  });
+
+  it("响应体只放正文、响应头单独一页：正文给全串，头逐行；请求内容在最后一页且仍是两份 JSON 编辑器", async () => {
+    mockBackend(REPORT, { post: TABS_STEP });
+    renderPage();
+    await screen.findByTestId("report-step-tabs");
+    const editors = screen.getAllByTestId("mock-monaco");
+    expect(editors).toHaveLength(2); // 响应体 + 请求内容，没有第三份响应整包
+    expect((editors[0] as HTMLTextAreaElement).value).toBe("{\"detail\":\"boom\"}");
+    expect((editors[1] as HTMLTextAreaElement).value).toContain("\"method\": \"GET\"");
+    // 响应整包（status/headers/elapsed...）不再塞进响应体编辑器
+    expect((editors[0] as HTMLTextAreaElement).value).not.toContain("elapsed_ms");
+    const headers = screen.getByTestId("report-response-headers").textContent ?? "";
+    expect(headers).toContain("content-type: application/json");
+    expect(headers).toContain("x-trace: t-77");
+    expect(within(screen.getByTestId("report-step-tabs")).getByText("HTTP 500")).not.toBeNull();
+  });
+
+  it("断言页只剩断言行：场景级 Tag 与 ✓/✗ 仍挂在各自行；提取行（含缺 passed 的未执行行）整组搬到提取页", async () => {
+    mockBackend(REPORT, { post: TABS_STEP });
+    renderPage();
+    await screen.findByTestId("report-step-tabs");
+    const assertRows = screen.getAllByTestId("report-assert-row");
+    expect(assertRows).toHaveLength(2); // 5 行 assertions 里 3 行 extract 不上断言表
+    const statusRow = within(assertRows.find((r) => (r.textContent ?? "").includes("status_code"))!);
+    expect(statusRow.getByTestId("report-assert-scope").textContent).toBe("场景级");
+    expect(statusRow.getByTestId("report-assert-mark").textContent).toBe("✓");
+    expect(assertRows.some((r) => (r.textContent ?? "").includes("extract"))).toBe(false);
+
+    const extractRows = screen.getAllByTestId("report-extract-row");
+    expect(extractRows).toHaveLength(3);
+    const okRow = within(extractRows[0]);
+    expect(okRow.getByText("${tok}")).not.toBeNull();
+    expect(okRow.getByTestId("report-extract-mark").textContent).toBe("✓");
+    expect(okRow.getByText("token=(\\w+)")).not.toBeNull();
+    expect(okRow.getByText(/正则/)).not.toBeNull(); // expr_type=regex 走 EXTRACT_EXPR_TYPES 的中文
+    expect(okRow.getByText("abc")).not.toBeNull();
+    const failRow = within(extractRows[1]);
+    expect(failRow.getByTestId("report-extract-mark").textContent).toBe("✗");
+    expect(failRow.getByTestId("report-extract-error").textContent).toContain("JSONPath 未命中");
+    // 没有 passed 键 = 没执行：不演成 ✓，也不打 ✗ 冒充提取器失败
+    const skipRow = within(extractRows[2]);
+    expect(skipRow.queryByText("✓")).toBeNull();
+    expect(skipRow.queryByText("✗")).toBeNull();
+    expect(skipRow.getByTestId("report-extract-mark").textContent).toBe("未执行");
+    expect(skipRow.getByText("（无变量名）")).not.toBeNull();
+  });
+
+  it("空态诚实：没有响应/断言/提取时逐页说「本次没有…」，不摆空表", async () => {
+    mockBackend(REPORT); // STEP_DETAIL: response=null, assertions=[]
+    renderPage();
+    const tabs = await screen.findByTestId("report-step-tabs");
+    expect(tabs.textContent).toContain("本次没有响应体");
+    expect(tabs.textContent).toContain("本次没有响应头");
+    expect(tabs.textContent).toContain("本次没有断言");
+    expect(tabs.textContent).toContain("本次没有提取变量");
+    expect(screen.queryAllByTestId("report-assert-row")).toHaveLength(0);
+    expect(screen.queryAllByTestId("report-extract-row")).toHaveLength(0);
+  });
+
+  it("外置响应：只展示 head +「已外置」+ 总字节 + 有鉴权下载入口，编辑器只剩请求一份", async () => {
+    const offloaded = {
+      ...STEP_DETAIL,
+      detail: {
+        ...STEP_DETAIL.detail,
+        response: { status: 200, headers: { "content-type": "application/json" }, elapsed_ms: 5,
+          body_size: 65432, truncated: true,
+          body: { _ref: "r1/post-body.json", truncated: true, bytes: 65432, head: "{\"detail\":\"开" } },
+      },
+    };
+    mockBackend(REPORT, { post: offloaded });
+    renderPage();
+    await screen.findByTestId("report-step-tabs");
+    const tabs = screen.getByTestId("report-step-tabs");
+    expect(tabs.textContent).toContain("已外置");
+    expect(tabs.textContent).toContain("65432");
+    const head = screen.getByTestId("report-response-offload-head");
+    expect(head.textContent).toBe("{\"detail\":\"开");
+    expect(tabs.textContent).toContain("不是全文");
+    // 原整包 {"_ref":...} 不再走响应体 JSON 编辑器：只剩请求内容一份
+    expect(screen.getAllByTestId("mock-monaco")).toHaveLength(1);
+    const link = screen.getByTestId("report-artifact-link");
+    expect(link.textContent).toBe("下载响应原文");
+    expect(link.getAttribute("href")).toBeNull();
   });
 });

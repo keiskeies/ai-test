@@ -13,7 +13,7 @@
 //     代价在 UI 运行上明说（③钉它不许撒到 API/场景报告上）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Card, Descriptions, Radio, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Descriptions, Radio, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { BugOutlined, CloseOutlined, DownloadOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -29,6 +29,7 @@ import { sceneApi } from "../api/scene";
 import { failureApi, type FlakyOut } from "../api/failure";
 import { buildRunPilotDraft } from "../agent/runPilotContext";
 import CodeEditor from "../components/CodeEditor";
+import { EXTRACT_EXPR_TYPES } from "../api/req";
 import DebugPanel from "../api/DebugPanel";
 import { fmtTime } from "../shared/timefmt";
 import { STEP_STATUSES, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
@@ -64,6 +65,9 @@ interface AssertRow {
   // R88：公共断言的求值行合进步骤明细，scope="common" 标记「这条来自场景级门」——
   // 处置动作不同（改场景 vs 改这一步），所以必须看得见来源，但不能另起一张卡。
   scope?: string;
+  // D1053：提取证据行与断言行同住在 detail.assertions（shared/extract._row / h_extract）。
+  // 把它们拆到「提取」页签后，这些键就是两类行的判据与回显来源；老断言行没有这些键。
+  path?: string; var?: string; expr?: unknown; value?: unknown; from?: string; expr_type?: string;
 }
 
 /** step detail 的 detail 列在 UI/ADB 步上的扩展形状（_execute_ui_run / h_ui_case / h_adb_case 落的键）。 */
@@ -79,6 +83,54 @@ interface StepDetailExtra {
   message?: string | null;
   // adb_case 汇总行：跑在哪台/什么模式——mode="dump" = 没起 uiautomator2 会话的降级（T6「降级看得见」）。
   mode?: string | null; device?: string | null;
+}
+
+/** HTTP 步 detail.response 的整包形状（handlers.py `_response_view`：六键，body 是正文字符串）。 */
+interface StepResponseView {
+  status?: number | null; headers?: Record<string, unknown> | null;
+  elapsed_ms?: number | null; body_size?: number | null;
+  truncated?: boolean | null; body?: unknown;
+}
+
+/** detail.response 缺失/老形状时回 null —— 不拿 `{}` 冒充「有一份响应」。 */
+function asResponseView(v: unknown): StepResponseView | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as StepResponseView) : null;
+}
+
+/** offload_detail 的外置替身（artifacts.py `_marker`）：truncated + head，不是正文全文。 */
+function isOffloadMarker(v: unknown): v is { _ref?: string; truncated: true; bytes?: number; head: string } {
+  return !!v && typeof v === "object" && !Array.isArray(v)
+    && (v as { truncated?: unknown }).truncated === true
+    && typeof (v as { head?: unknown }).head === "string";
+}
+
+/** 响应头渲染：正常是 {小写名: 值} 字典；坏的/数组形状也逐行把原文说出来。 */
+function headerLinesOf(headers: unknown): string[] {
+  if (Array.isArray(headers)) {
+    return headers.map((h) => Array.isArray(h) ? h.map(String).join(": ") : String(h));
+  }
+  if (!headers || typeof headers !== "object") return [];
+  return Object.entries(headers as Record<string, unknown>)
+    .map(([k, v]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v)));
+}
+
+/** 提取证据行与断言同住 detail.assertions（shared/extract._row / h_extract）：按 D356 的行
+ *  形状认出来（type/scope=extract，或 D356 腿 B 的 var/expr/value 三键），给「提取」页签。 */
+function isExtractRow(r: AssertRow): boolean {
+  return r.type === "extract" || r.scope === "extract" || "var" in r || "expr" in r || "value" in r;
+}
+function extractExprText(r: AssertRow): string {
+  const e = r.expr ?? r.path ?? "";
+  return typeof e === "string" ? e : JSON.stringify(e);
+}
+function extractValueText(v: unknown): string {
+  if (typeof v === "string") return v;
+  return JSON.stringify(v ?? null);
+}
+/** 表达式类型的中文标签：吃 req.ts 的 EXTRACT_EXPR_TYPES（与编辑器同一份来源），
+ *  查不到就原样出原码——不编中文（词表纪律）。from 是数据原码（last_response/header/status），不是界面词表。 */
+function extractExprLabel(v: string): string {
+  return EXTRACT_EXPR_TYPES.find((s) => s.value === v)?.label ?? v;
 }
 
 /** 步骤详情请求的四态：没选 / 在取 / 取到了 / 取失败。
@@ -1410,48 +1462,167 @@ function Detail() {
                     ))}
                   </div>
                 )}
-                {!isCaseSummary && asserts.length > 0 && (
-                  <Table<AssertRow> size="small" rowKey={(_, i) => String(i)} pagination={false}
-                    dataSource={asserts}
-                    columns={[
-                      { title: "项", dataIndex: "type", width: 110,
-                        render: (v: string | undefined, r: AssertRow) => (
-                          <Space size={4}>
-                            <span>{v ?? "?"}</span>
-                            {r.scope === "common" && (
-                              <Tag color="purple" style={{ marginInlineEnd: 0 }}
-                                data-testid="report-assert-scope">场景级</Tag>
+                {/* D1053：HTTP 步的明细按 MS 报告页的页签顺序分块 —— 响应体 / 响应头 / 断言 / 提取 /
+                    请求内容。原先断言表、请求、响应三块竖着堆在同一列，整段响应体要滚很久才看见；
+                    这里只换分组方式，内容与诚实口径不动：
+                    · 响应体只放正文（detail.response.body；status/耗时/字节数做副行），响应头单独一页；
+                    · 断言与提取同住在 detail.assertions，提取行（type/scope=extract 或带 var/expr/value）
+                      拆到「提取」页 —— 否则「断言」页拿 ✓ 给提取行打标，读起来像还有一条断言；
+                    · 请求内容仍是整份 detail.request；UI/ADB 步没有 HTTP 真数据，整块照旧 hideHttp 不渲染。
+                    forceRender：切页签不卸载 Monaco（重建会丢滚动位置/选区）；同样让「没打开页签就先不渲染」
+                    的假缺失不会出现在本页。 */}
+                {!hideHttp && (() => {
+                  const response = asResponseView(detail?.response);
+                  const body = response?.body;
+                  const offloaded = isOffloadMarker(body);
+                  // 外置替身只有 head（artifacts.py 的 2KB 开头），当全文展示就是改证据；单独说清。
+                  const bodyText = offloaded ? body.head
+                    : typeof body === "string" ? body
+                    : body == null ? "" : JSON.stringify(body, null, 2);
+                  const hasBody = offloaded || (typeof body === "string" ? body !== "" : body != null);
+                  const headerLines = headerLinesOf(response?.headers);
+                  const plainAsserts = asserts.filter((r) => !isExtractRow(r));
+                  const extractRows = asserts.filter(isExtractRow);
+                  return (
+                    <Tabs size="small" data-testid="report-step-tabs" tabBarStyle={{ marginBottom: 8 }}
+                      items={[
+                        { key: "body", label: "响应体", forceRender: true, children: (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            {response && (response.status != null || response.elapsed_ms != null || response.body_size != null) && (
+                              <Space size={6} wrap>
+                                {response.status != null && <Tag style={{ marginInlineEnd: 0 }}>HTTP {response.status}</Tag>}
+                                {response.elapsed_ms != null && (
+                                  <Typography.Text className="tp-text-sm" type="secondary">{response.elapsed_ms}ms</Typography.Text>)}
+                                {response.body_size != null && (
+                                  <Typography.Text className="tp-text-sm" type="secondary">{response.body_size} 字节</Typography.Text>)}
+                              </Space>
                             )}
-                          </Space>) },
-                      { title: "预期", dataIndex: "expected", ellipsis: true,
-                        render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
-                      { title: "实际", dataIndex: "actual", ellipsis: true,
-                        render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
-                      { title: "", dataIndex: "passed", width: 36, render: (v: boolean) => (
-                        <Typography.Text data-testid="report-assert-mark" type={v ? "success" : "danger"}>
-                          {v ? "✓" : "✗"}
-                        </Typography.Text>) },
-                    ]}
-                    rowClassName={() => "assert-row"}
-                    components={{ body: { row: (p: React.HTMLAttributes<HTMLTableRowElement>) => (
-                      <tr {...p} data-testid="report-assert-row" />) } }} />
-                )}
-                {/* HTTP 请求/响应只属于 HTTP 步：UI 步的 detail 里没有这两样真数据，
-                    摆一个空 JSON 编辑器就是装样子（纪律 1），分流后整块不渲染。 */}
-                {!hideHttp && (
-                  <div>
-                    <Typography.Text className="tp-text-sm" type="secondary">请求</Typography.Text>
-                    <CodeEditor readOnly height={152} language="json"
-                      value={JSON.stringify(detail?.request ?? {}, null, 2)} />
-                  </div>
-                )}
-                {!hideHttp && (
-                  <div>
-                    <Typography.Text className="tp-text-sm" type="secondary">响应</Typography.Text>
-                    <CodeEditor readOnly height={160} language="json"
-                      value={JSON.stringify(detail?.response ?? null, null, 2)} />
-                  </div>
-                )}
+                            {offloaded ? (
+                              <>
+                                <Space size={6} wrap>
+                                  <Tag color="gold" style={{ marginInlineEnd: 0 }} data-testid="report-response-offload">已外置</Tag>
+                                  <Typography.Text className="tp-text-sm" type="secondary">共 {body.bytes ?? "?"} 字节</Typography.Text>
+                                </Space>
+                                <pre className="tp-mono tp-text-sm" data-testid="report-response-offload-head"
+                                  style={{ margin: 0, background: "var(--tp-bg-layout)", padding: 8,
+                                    borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap" }}>{body.head}</pre>
+                                <Typography.Text className="tp-text-sm" type="secondary">
+                                  响应正文过大，已外置为文件；以上只是开头 {body.head.length} 字符，不是全文。
+                                </Typography.Text>
+                                {body._ref && (
+                                  <ArtifactLink runId={id!} pid={pid}
+                                    name={body._ref.split("/").pop() ?? body._ref} label="下载响应原文" />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <CodeEditor readOnly height={160} language="json" value={bodyText} />
+                                {!hasBody && (
+                                  <Typography.Text className="tp-text-sm" type="secondary">
+                                    {response ? "本次响应体为空" : "本次没有响应体"}
+                                  </Typography.Text>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        ) },
+                        { key: "headers", label: "响应头", forceRender: true, children: (
+                          headerLines.length === 0 ? (
+                            <Typography.Text className="tp-text-sm" type="secondary">本次没有响应头</Typography.Text>
+                          ) : (
+                            <pre className="tp-mono tp-text-sm" data-testid="report-response-headers"
+                              style={{ margin: 0, background: "var(--tp-bg-layout)", padding: 8,
+                                borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap" }}>{headerLines.join("\n")}</pre>
+                          )
+                        ) },
+                        { key: "assert", label: "断言", forceRender: true, children: (
+                          plainAsserts.length === 0 ? (
+                            <Typography.Text className="tp-text-sm" type="secondary">本次没有断言</Typography.Text>
+                          ) : (
+                            <Table<AssertRow> size="small" rowKey={(_, i) => String(i)} pagination={false}
+                              dataSource={plainAsserts}
+                              columns={[
+                                { title: "项", dataIndex: "type", width: 110,
+                                  render: (v: string | undefined, r: AssertRow) => (
+                                    // D1053：420px 卡里「status_code + 场景级」原先在同一行溢出压到「预期」列；
+                                    // wrap 后放不下就换行，不再遮挡相邻格（宽度 110 维持原值，测试锚点不动）。
+                                    <Space size={4} wrap>
+                                      <span>{v ?? "?"}</span>
+                                      {r.scope === "common" && (
+                                        <Tag color="purple" style={{ marginInlineEnd: 0 }}
+                                          data-testid="report-assert-scope">场景级</Tag>
+                                      )}
+                                    </Space>) },
+                                { title: "预期", dataIndex: "expected", ellipsis: true,
+                                  render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
+                                { title: "实际", dataIndex: "actual", ellipsis: true,
+                                  render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
+                                { title: "", dataIndex: "passed", width: 36, render: (v: boolean) => (
+                                  <Typography.Text data-testid="report-assert-mark" type={v ? "success" : "danger"}>
+                                    {v ? "✓" : "✗"}
+                                  </Typography.Text>) },
+                              ]}
+                              rowClassName={() => "assert-row"}
+                              components={{ body: { row: (p: React.HTMLAttributes<HTMLTableRowElement>) => (
+                                <tr {...p} data-testid="report-assert-row" />) } }} />
+                          )
+                        ) },
+                        { key: "extract", label: "提取", forceRender: true, children: (
+                          extractRows.length === 0 ? (
+                            <Typography.Text className="tp-text-sm" type="secondary">本次没有提取变量</Typography.Text>
+                          ) : extractRows.map((r, i) => {
+                            // 三态分开：缺 passed 键的行是「声明了提取器但请求没收到响应、没执行」，
+                            // 既不是成功也不是提取失败（handlers.py _extract_step 的说明行）。
+                            const state = r.passed === true ? "ok" : r.passed === false ? "fail" : "skip";
+                            return (
+                              <div key={i} data-testid="report-extract-row"
+                                style={{ padding: "6px 0", borderBottom: "1px dashed var(--tp-split)" }}>
+                                <Space size={6} wrap>
+                                  <Typography.Text strong className="tp-mono">
+                                    {r.var ? "${" + r.var + "}" : "（无变量名）"}</Typography.Text>
+                                  {r.from && (
+                                    <Typography.Text className="tp-text-xs" type="secondary">
+                                      来源 <span className="tp-mono">{r.from}</span></Typography.Text>
+                                  )}
+                                  {r.expr_type && r.from === "last_response" && (
+                                    <Typography.Text className="tp-text-xs" type="secondary">
+                                      {extractExprLabel(r.expr_type)}</Typography.Text>
+                                  )}
+                                  <Typography.Text data-testid="report-extract-mark"
+                                    type={state === "ok" ? "success" : state === "fail" ? "danger" : undefined}>
+                                    {state === "ok" ? "✓" : state === "fail" ? "✗" : "未执行"}
+                                  </Typography.Text>
+                                </Space>
+                                <div className="tp-text-sm">
+                                  <Typography.Text type="secondary">表达式 </Typography.Text>
+                                  <span className="tp-mono">{extractExprText(r)}</span>
+                                </div>
+                                {state !== "skip" && (
+                                  <div className="tp-text-sm">
+                                    <Typography.Text type="secondary">取值 </Typography.Text>
+                                    <span className="tp-mono">{extractValueText(r.value ?? r.actual)}</span>
+                                  </div>
+                                )}
+                                {r.error && (
+                                  <Typography.Text className="tp-text-sm" type="danger"
+                                    data-testid="report-extract-error">{r.error}</Typography.Text>
+                                )}
+                                {state === "skip" && !r.error && (
+                                  <Typography.Text className="tp-text-sm" type="secondary">
+                                    这一行没有判定结果，既不算成功也不算失败。
+                                  </Typography.Text>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) },
+                        { key: "request", label: "请求内容", forceRender: true, children: (
+                          <CodeEditor readOnly height={152} language="json"
+                            value={JSON.stringify(detail?.request ?? {}, null, 2)} />
+                        ) },
+                      ]} />
+                  );
+                })()}
                 {logs.length > 0 && (
                   <div>
                     <Typography.Text className="tp-text-sm" type="secondary">日志</Typography.Text>
