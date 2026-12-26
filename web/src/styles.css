@@ -3768,3 +3768,14 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
   font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* D1143：功能用例列表左树改可拖拽分栏（ui/ResizableSplit），左槽不再是 antd Col，
+   而 .tp-fill .ant-col > .ant-card 的满高规则（1285）不会再命中——照原口径补一条
+   只作用于 tp-tree-page：左树卡最高与列齐、卡体内部自己滚，不把页面顶出滚动条。
+   1440 展开态分栏宽 1248：原 288 定宽占 23%，所以默认 23%；窄屏（≤1200）仍走
+   MasterDetailRow + 抽屉入口，非拖拽分支。 */
+.tp-tree-page .tp-fill-side > .ant-card { max-height: 100%; overflow: auto; }
+/* 手柄本身 tabIndex=0（可键盘调宽），组件内联写了 outline:none；焦点环改用内阴影，别让键盘用户看不到焦点。 */
+.tp-tree-page [data-testid="fc-columns-handle"]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--tp-primary-600);
+}

@@ -15,8 +15,11 @@ window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 // 导出会走 downloadBlob：jsdom 没有 createObjectURL/revokeObjectURL，桩掉（同 api.test.tsx）。
 URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
 URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+// D1143：分栏手柄 pointerdown 会调 setPointerCapture，jsdom 没有这个方法（同 ResizableSplit.test）。
+HTMLElement.prototype.setPointerCapture = vi.fn();
 
 import FunctionalCasesPage from "./functionalCases";
+import { persistedUiKey } from "../ui/usePersistedUiState";
 import { resetGlobalVersion, useGlobalVersion } from "../shared/globalVersion";
 import { primeProjectApp, resetProjectApps, useProjectApps } from "../shared/projectApps";
 
@@ -2225,5 +2228,89 @@ describe("D1065 抽屉步骤行插入 / 复制 / 删除", () => {
     fireEvent.click(screen.getByTestId("fc-step-del-1"));
     await waitFor(() => expect(screen.queryByTestId("fc-step-desc-1")).toBeNull());
     expect((screen.getByTestId("fc-step-del-0") as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// ── D1143：功能用例列表左树可拖拽分栏（ui/ResizableSplit，默认 23%）────────────────
+describe("D1143 功能用例列表左树可拖拽分栏", () => {
+  const SPLIT_KEY = "functional-cases.split";
+  /** 给分栏壳一个可测量的宽度（jsdom 没有排版引擎，getBoundingClientRect 恒为 0）。 */
+  function withWidth(width = 1000): HTMLElement {
+    const root = screen.getByTestId("fc-columns");
+    Object.defineProperty(root, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width, height: 400, top: 0, left: 0, right: width, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }),
+    });
+    return root;
+  }
+  const handle = (): HTMLElement => screen.getByTestId("fc-columns-handle");
+  const leftWrap = (): HTMLElement => screen.getByTestId("fc-columns").firstElementChild as HTMLElement;
+  const stored = (): string | null => localStorage.getItem(persistedUiKey(SPLIT_KEY, PROJECT.id));
+
+  it("桌面默认 23%：左树与右栏同在两槽里，手柄 role=separator 且 aria 五件齐", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.getByTestId("fc-columns")).toBeTruthy();
+    expect(screen.getByTestId("fc-tree-aside")).toBeTruthy();
+    expect(screen.getByTestId("fc-tree-aside").closest(".ant-col")).toBeNull();
+    expect(leftWrap().style.flex).toBe("0 0 23%");
+    const h = handle();
+    expect(h.getAttribute("role")).toBe("separator");
+    expect(h.getAttribute("tabindex")).toBe("0");
+    expect(h.getAttribute("aria-orientation")).toBe("vertical");
+    expect(h.getAttribute("aria-valuemin")).toBe("20");
+    expect(h.getAttribute("aria-valuemax")).toBe("80");
+    expect(h.getAttribute("aria-valuenow")).toBe("23");
+    expect(h.getAttribute("aria-valuetext")).toBe("23%");
+  });
+
+  it("拖到 33%：拖动中只改 draft 不落盘，pointerup 才写偏好；抬后移动不再改宽", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    withWidth(1000);
+    fireEvent.pointerDown(handle(), { clientX: 300, pointerId: 1 });
+    fireEvent.pointerMove(handle(), { clientX: 400, pointerId: 1 });
+    expect(leftWrap().style.flex).toBe("0 0 33%");
+    expect(handle().getAttribute("aria-valuenow")).toBe("33");
+    expect(stored()).toBeNull();
+    fireEvent.pointerUp(handle(), { clientX: 400, pointerId: 1 });
+    expect(JSON.parse(stored()!).value).toBe(33);
+    fireEvent.pointerMove(handle(), { clientX: 900, pointerId: 1 });
+    expect(leftWrap().style.flex).toBe("0 0 33%");
+    // 左树与右表仍在：改的是宽度，不是把哪一列卸载掉
+    expect(screen.getByTestId("fc-tree-aside")).toBeTruthy();
+    expect(screen.getByText("登录成功")).toBeTruthy();
+  });
+
+  it("键盘 ArrowRight 23→28 并落盘，双击复位回 23", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.keyDown(handle(), { key: "ArrowRight" });
+    expect(leftWrap().style.flex).toBe("0 0 28%");
+    expect(JSON.parse(stored()!).value).toBe(28);
+    fireEvent.doubleClick(handle());
+    expect(leftWrap().style.flex).toBe("0 0 23%");
+  });
+
+  it("存过的 40% 会读回来；项目隔离（同 key 另一项目不串）", async () => {
+    localStorage.setItem(persistedUiKey(SPLIT_KEY, PROJECT.id), JSON.stringify({ v: 1, value: 40 }));
+    localStorage.setItem(persistedUiKey(SPLIT_KEY, "other-project"), JSON.stringify({ v: 1, value: 70 }));
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(leftWrap().style.flex).toBe("0 0 40%");
+  });
+
+  it("脑图全屏时不分栏（没有 fc-columns 与左树），退出全屏回来还有分栏", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
+    await waitFor(() => expect(screen.getByTestId("minder-case-c1")).toBeTruthy());
+    expect(screen.getByTestId("fc-columns")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("fc-mind-full"));
+    await waitFor(() => expect(screen.queryByTestId("fc-columns")).toBeNull());
+    expect(screen.queryByTestId("fc-tree-aside")).toBeNull();
+    fireEvent.click(screen.getByTestId("fc-mind-full"));
+    await waitFor(() => expect(screen.getByTestId("fc-columns")).toBeTruthy());
+    expect(screen.getByTestId("fc-tree-aside")).toBeTruthy();
   });
 });

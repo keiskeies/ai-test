@@ -36,6 +36,7 @@ import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { MasterDetailRow } from "../ui/MasterDetail";
+import ResizableSplit from "../ui/ResizableSplit";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
 // G16：脑图的第二种看法（只读骨架 + 就地编步骤），组件自持取数与权限判定。
@@ -1686,22 +1687,9 @@ function CasesList() {
   //（scrollX.contract 的现算口径，同 api.tsx 的 apiScrollX）。名称列不写 width：
   // table-layout: fixed 下它吃掉其余列之外的全部盈余，下限只是保底。
   const fcScrollX = columnsScrollX(fcColumns, SELECT_COL_WIDTH_SCOPE, FC_NAME_FLOOR);
-  return (
-    <div className="tp-fill tp-tree-page">
-      <MasterDetailRow
-        sideWidth={narrow ? 120 : 288}
-        sideStyle={narrow ? { marginBottom: 8 } : undefined}
-        side={showMind && mindFull ? undefined : narrow ? (
-          <>
-            <Button data-testid="fc-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
-            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
-              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
-              {treeNode}
-            </Drawer>
-          </>
-        ) : treeNode}
-      >
-        {/* D733：右列（口径同 api.tsx）——视图分段在右列顶、左树右侧，下面才是列表/脑图。 */}
+  // D1143：右栏 JSX 提成常量，桌面分支坐进 ResizableSplit 的 right 槽（窄屏仍走 MasterDetailRow）。
+  // D733：右列（口径同 api.tsx）——视图分段在右列顶、左树右侧，下面才是列表/脑图。
+  const rightNode = (
         <div className="tp-tree-right">
         {/* 视图切换条：与 MS 的页签同位（右栏顶端、左树右侧），不跟筛选条混在一起——
             切到脑图时筛选条会收起（脑图不吃列表条件），切回来还在。
@@ -2321,7 +2309,44 @@ function CasesList() {
           objectName={refsRow?.name} />
 
         </div>
-      </MasterDetailRow>
+  );
+
+  return (
+    <div className="tp-fill tp-tree-page">
+      {narrow ? (
+        <MasterDetailRow
+          sideWidth={120}
+          sideStyle={{ marginBottom: 8 }}
+          side={showMind && mindFull ? undefined : (
+            <>
+              <Button data-testid="fc-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+              <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+                open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+                {treeNode}
+              </Drawer>
+            </>
+          )}
+        >
+          {rightNode}
+        </MasterDetailRow>
+      ) : showMind && mindFull ? (
+        rightNode
+      ) : (
+        // D1143：桌面左树改成可拖拽分栏（与详情页同一枚 ui/ResizableSplit）。
+        // 默认 23%：原定宽 288 在 1440 展开态的分栏宽 1248 里占 23.1%（288/1248），
+        // 拖宽后右表跟着变宽；拖窄到 20% 下限仍留 200px+ 给模块树。
+        <ResizableSplit
+          testId="fc-columns"
+          handleTestId="fc-columns-handle"
+          storageKey="functional-cases.split"
+          projectId={pid}
+          defaultPercent={23}
+          label="调整模块树与用例列表宽度"
+          style={{ flex: "1 1 auto", minHeight: 0 }}
+          left={<div className="tp-fill-side" style={{ height: "100%" }}>{treeNode}</div>}
+          right={<div className="tp-fill-body tp-fill-side" style={{ height: "100%" }}>{rightNode}</div>}
+        />
+      )}
     </div>
   );
 }
