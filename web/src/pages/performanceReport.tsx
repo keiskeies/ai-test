@@ -691,7 +691,11 @@ function Detail() {
 
   return (
     <div className="tp-fill-stack" data-testid="perf-report-detail">
-      <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0" }}>
+      {/* D1094：窄档（1024 展开侧栏剩 832px）里这一行塞不下「左组 592 + 右组 513」，
+          原来不折行的 flex 把标题压成 7 行（62px 宽）。D1094 让两组各自成行、标题不折字：
+          flexWrap + 8px gap + alignItems:center，标题 whiteSpace:nowrap。量过 8 档（1440/1280/
+          1152/1024 × 侧栏 0/1）：1024 展开头部 142→88、标题 7 行→1 行，其余档均无横向溢出。 */}
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", columnGap: 8, rowGap: 8, padding: "8px 0" }}>
         <Space>
           {/* L-4：按钮文案跟着去处走。写「返回列表」而去处其实是「性能用例」，
               等于让人以为它会带回自己来时那一页 —— 它不会（详见 backTarget）。
@@ -705,7 +709,7 @@ function Detail() {
                 : back === "/workbench/focus" ? "返回我关注的"
                   : back === "/workbench/todo" ? "返回我的待办" : "返回性能用例"}
           </Button>
-          <Typography.Text strong>{report ? report.case_name + " · 执行报告" : "性能执行报告"}</Typography.Text>
+          <Typography.Text strong data-testid="perf-report-title" style={{ whiteSpace: "nowrap" }}>{report ? report.case_name + " · 执行报告" : "性能执行报告"}</Typography.Text>
           {report && (() => {
             const m = STATUS_META[report.status] ?? { color: "default", label: report.status };
             return <Tag color={m.color} data-testid="perf-report-status">{m.label}</Tag>;

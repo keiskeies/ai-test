@@ -209,6 +209,22 @@ describe("性能报告详情：数字直读、不编造", () => {
     expect(document.body.textContent).toContain("1.66");
   });
 
+  it("D1094 头部窄档可折行：两组各自成行、标题不折字", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    // 1024 展开侧栏时「左组 592 + 右组 513」塞不进 832px 的行：不折行的 flex 会把
+    // 标题挤成 7 行（62px 宽）。这只靠 jsdom 量不出来，钉住的是那段内联样式的意图，
+    // 8 档的实测数字记在 performanceReport.tsx D1094 注释里。
+    const head = screen.getByTestId("perf-report-detail").firstElementChild as HTMLElement;
+    expect(head.style.flexWrap).toBe("wrap");
+    expect(head.style.alignItems).toBe("center");
+    expect(head.style.rowGap).toBe("8px");
+    const title = screen.getByTestId("perf-report-title");
+    expect(title.style.whiteSpace).toBe("nowrap");
+    expect(title.textContent).toContain("下单压测 · 执行报告");
+  });
+
   it("采样表与柱状图共用 time_series：两条采样 → 两根柱 + 「第 2s」行", async () => {
     mockReport();
     renderPage();
