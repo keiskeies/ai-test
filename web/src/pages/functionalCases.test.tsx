@@ -645,9 +645,11 @@ describe("功能用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["编号", "用例名称", "评审结果", "标签", "所属模块", "更新时间", "创建人", "创建时间",
-      "用例描述", "执行结果", "责任人", "用例等级", "用例状态", "用例类型", "执行方式", "版本", "自定义字段",
-      "更新人"]);
+    // D1141：MS 实测表头第一列叫「ID」；全量列序里「版本」排在「执行结果」后、责任人前，
+    // 本地扩展的四列压到 MS 十四列之后（列设置里仍可勾回）。
+    expect(labels).toEqual(["ID", "用例名称", "评审结果", "标签", "所属模块", "更新时间", "创建人", "创建时间",
+      "用例描述", "执行结果", "版本", "责任人", "用例等级", "用例状态", "用例类型", "执行方式",
+      "自定义字段", "更新人"]);
     fireEvent.click(boxes[labels.indexOf("自定义字段")]);
     await waitFor(() => expect(thead()).not.toContain("自定义字段"));
     expect(thead()).toContain("用例等级");

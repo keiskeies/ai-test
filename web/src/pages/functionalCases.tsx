@@ -106,13 +106,17 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 
 // D219：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站独有的
 // 「恢复/彻底删除」操作列不进清单——它跟着视图走，不跟着偏好走。
+// D1141：列清单/顺序/文案对齐 MeterSphere 功能用例（线上 #/track/case/all 实测表头）：
+// ID / 用例名称 / 评审结果 / 标签 / 所属模块 / 更新时间 / 创建人 / 创建时间 / 用例描述 /
+// 执行结果 / 版本 / 责任人 / 用例等级 / 用例状态；本地扩展的用例类型/执行方式/自定义字段/
+// 更新人统一压在这十四列之后（列设置里仍可勾回，不影响首屏）。
 // D711：列清单/顺序/文案对齐 MeterSphere 功能用例 15 列（AUDIT-DOM.md:60）。
 // 缺的四列「创建人/创建时间/用例描述/用例等级」补进来（前三列默认收起，
 // 「用例等级」是原「优先级」的 MS 叫法）；多出的用案类型/执行方式/版本/
 // 自定义字段/更新人仍留在列设置里、默认收起。首屏可见 = 编号/用例名称/
 // 用例等级/用例状态/责任人/更新时间 6 个数据列 + 勾选 + 操作 = 8 格。
 const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
-  { key: "num", label: "编号" },
+  { key: "num", label: "ID" }, // D1141：MS 表头就叫「ID」
   { key: "name", label: "用例名称" },
   { key: "review", label: "评审结果", defaultHidden: true },
   { key: "tags", label: "标签", defaultHidden: true },
@@ -122,12 +126,13 @@ const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
   { key: "ctime", label: "创建时间", defaultHidden: true },
   { key: "desc", label: "用例描述", defaultHidden: true },
   { key: "exec", label: "执行结果", defaultHidden: true },
+  // D1141：MS 全量列序里「版本」在「执行结果」之后、「责任人」之前。
+  { key: "version", label: "版本", defaultHidden: true },
   { key: "owner", label: "责任人" },
   { key: "prio", label: "用例等级" },
   { key: "case_status", label: "用例状态" },
   { key: "case_type", label: "用例类型", defaultHidden: true },
   { key: "method", label: "执行方式", defaultHidden: true },
-  { key: "version", label: "版本", defaultHidden: true },
   { key: "custom", label: "自定义字段", defaultHidden: true },
   { key: "updby", label: "更新人", defaultHidden: true },
 ];
@@ -1591,6 +1596,11 @@ function CasesList() {
           <StatusDot tone={toneOfTagColor(m.color)}
             testId={"fc-exec-" + r.id}>{m.label}</StatusDot></Tooltip>;
       } },
+    // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
+    { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
+      r.version_name
+        ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
+        : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
     // D281：责任人（空 = 还没定人，画「—」；不拿创建人冒充）
     ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 80, render: (_: unknown, r: CaseRow) => (
       <span data-testid={"fc-owner-" + r.id}>{r.owner_name ?? "—"}</span>) }]),
@@ -1615,11 +1625,6 @@ function CasesList() {
         ? <Tag data-testid={"fc-method-" + r.id}>
             {(METHOD_OPTIONS.find((o) => o.value === r.method)?.label ?? r.method)}</Tag>
         : <Typography.Text type="secondary" data-testid={"fc-method-" + r.id}>—</Typography.Text>) },
-    // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
-    { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
-      r.version_name
-        ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
-        : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
     { title: "自定义字段", key: "custom", width: 220, defaultHidden: true, render: (_, r) => (
       <Typography.Text className="tp-text-sm">{customText(r)}</Typography.Text>) },
     { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_, r) => r.updated_by_name ?? "—" },
