@@ -307,6 +307,10 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
     return () => { dead = true; };
   }, [pid, runId, nonce]);
 
+  // D1056：同 D1054 口径——报告重命名后详情也要读 title，不然列表是 new、抽屉标题与分享
+  // 弹窗仍是 subject_name 快照，改完名像没改。title 是纯展示叠加层（run_record 的
+  // subject_name 快照仍逐字可追溯），空串/纯空白才回落快照名；用例链接那格是对象名，不动。
+  const reportName = detail ? (detail.title?.trim() || detail.subject_name) : "报告详情";
   const subjectType = detail?.subject_type ?? UI_CASE;
   const isScenario = subjectType === "ui_scenario";
   const stopPerm = isScenario ? "ui:scenario:run" : "ui:case:run";
@@ -395,7 +399,7 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
   ];
 
   return (
-    <DrawerShell open destroyOnHidden title={detail?.subject_name ?? "报告详情"}
+    <DrawerShell open destroyOnHidden title={reportName}
       onClose={onClose} data-testid="ui-report-drawer"
       footer={detail ? (
         <Space size={8}>
@@ -408,7 +412,7 @@ function ReportDrawer({ pid, runId, perms, onClose }: {
             /* D688：UI 报告的公开分享。targetType="ui_report"（后端 share 模块单列这一类，
                payload 带命令级明细，与本页 ReportDrawer 同口径）。无 share:link:create 不渲染。 */
             <ShareButton projectId={pid} targetType="ui_report" targetId={detail.id}
-              title={detail.subject_name} />
+              title={reportName} />
           )}
         </Space>
       ) : undefined}>

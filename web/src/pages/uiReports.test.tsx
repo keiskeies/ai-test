@@ -600,3 +600,50 @@ describe("D834 UI 报告列表补创建时间/结束时间列", () => {
     expect(within(rows[1]).getByTestId("ui-report-col-created").textContent).toBe("2026-11-16 09:59:00");
   });
 });
+
+// D1056：同 D1054 口径——uiReports 详情抽屉标题与分享弹窗标题也读 title（重命名）。
+// 之前列表已读 title ?? subject_name，点开抽屉标题却仍是 subject_name 快照，改完名像没改。
+describe("D1056 UI 报告抽屉标题跟随重命名（title ?? subject_name）", () => {
+  /** 分享按钮打开会拉 /share-links?...；在 mockBackend 外套一层只答这一条。 */
+  function allowShareList(): void {
+    const inner = global.fetch as unknown as (i: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/share-links?")) return deepResp({ items: [] });
+      return inner(input, init);
+    }));
+  }
+
+  it("有 title：抽屉标题显示重命名名，不是 subject_name 快照", async () => {
+    mockBackend({ detail: { title: "支付回归·重命名" } });
+    renderPage();
+    await openDrawer();
+    await waitFor(() => expect(document.querySelector(".tp-shell-title")?.textContent)
+      .toBe("支付回归·重命名"));
+    expect(document.querySelector(".tp-shell-title")?.textContent).not.toBe("登录后下单成功");
+    // 对象名快照在数据里没被改写：变的是展示叠加层，不是 run_record。
+    expect(screen.getByTestId("ui-report-drawer").textContent).toContain("登录后下单成功");
+  });
+
+  it("title 为 null / 缺省 / 纯空白都回落 subject_name 快照名", async () => {
+    for (const title of [null, undefined, "   "]) {
+      cleanup();
+      mockBackend({ detail: { title } });
+      renderPage();
+      await openDrawer();
+      await waitFor(() => expect(document.querySelector(".tp-shell-title")?.textContent)
+        .toBe("登录后下单成功"));
+    }
+  });
+
+  it("分享弹窗标题跟随重命名名，不再是快照名", async () => {
+    mockBackend({ detail: { title: "支付回归·重命名" } });
+    allowShareList();
+    renderPage();
+    await openDrawer();
+    fireEvent.click(await screen.findByTestId("share-open"));
+    await waitFor(() => expect(document.querySelector(".ant-modal-title")?.textContent)
+      .toBe("分享：支付回归·重命名"));
+    expect(screen.queryByText("分享：登录后下单成功")).toBeNull();
+  });
+});
