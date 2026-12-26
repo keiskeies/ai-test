@@ -3663,3 +3663,67 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
   width: 24px; height: 24px; margin-left: 6px; border-radius: 50%;
   background: var(--tp-primary-600); color: var(--tp-bg-container);
   font-size: var(--tp-fs-xs); line-height: 1; font-variant-numeric: tabular-nums; vertical-align: middle; }
+
+/* D1101：文件管理对齐 MS FileMetadataList 的列表 / 缩略图两视图切换。
+   两枚图标钮并排成一小组（aria-pressed 表达选中），选中态用轻底主色而不是实心 primary——
+   同屏只有一个实心主按钮（§11.6.6），视图切换不该抢「添加文件」的主位。 */
+.tp-fileview-switch { display: inline-flex; align-items: center; gap: 4px; }
+.tp-fileview-switch .ant-btn { min-width: 30px; }
+.tp-fileview-btn--active.ant-btn { background: var(--tp-primary-50); border-color: var(--tp-primary-600); color: var(--tp-primary-600); }
+.tp-fileview-btn--active.ant-btn:hover { background: var(--tp-primary-50); border-color: var(--tp-primary-600); color: var(--tp-primary-600); }
+/* 缩略图墙：列数跟容器宽走（同 .tp-wall 的口径，不按视口断点）。
+   168 是「类型字 + 两行文件名」的自然宽下限：1440 档右卡正文 1066 → 5 列（5×168+4×12=888）；
+   1280 档正文 ~724 → 3 列（3×168+2×12=528，4 列要 708 仍可 V；auto-fill 自己算）。
+   .tp-panel-body 给了 flex/overflow/padding，这里换成网格并让行顶对齐、靠上铺。 */
+.tp-filegrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  align-content: start;
+  gap: var(--tp-gap-md);
+}
+.tp-filegrid-state { grid-column: 1 / -1; display: flex; justify-content: center; padding: 24px 0; }
+/* 文件卡：按钮本体（整卡可点 → 打开详情抽屉）。不许用裸 hex，颜色全走 token。 */
+.tp-filecard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--tp-border-strong);
+  border-radius: var(--tp-radius-lg);
+  background: var(--tp-bg-container);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+}
+.tp-filecard:hover { border-color: var(--tp-primary-400); box-shadow: var(--tp-shadow-s1); }
+.tp-filecard:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: 2px; }
+/* 类型占位块（MS 缩略图的位置）：不发图片字节请求，用 MIME 尾段大字当封面。 */
+.tp-filecard__art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 112px;
+  background: var(--tp-primary-50);
+  border-bottom: 1px solid var(--tp-split);
+  color: var(--tp-primary-600);
+}
+.tp-filecard__type { font-size: var(--tp-fs-xxl); font-weight: 700; letter-spacing: .04em; line-height: 1; }
+.tp-filecard__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 12px; }
+.tp-filecard__name {
+  font-size: var(--tp-fs-base);
+  font-weight: 600;
+  color: var(--tp-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tp-filecard__sub { font-size: var(--tp-fs-xs); color: var(--tp-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* D1095：性能用例编辑从弹窗改整页。操作条的「取消 · 保存 · 保存并执行」沿用
+   .tp-shell-footer 的右对齐语言（主按钮最右）——在整页 bar 里要自己靠右推。 */
+.tp-editor-page__bar .tp-shell-footer { margin-left: auto; }
+/* 四页签正文：Tabs 自带 nav 下沿与内容贴边，正文左右留一档页边距才不像表格贴框；
+   外层 .tp-fill-body 让 tabpane 吃满操作条以下剩余高度并内部滚动（styles.css:1426-1432）。 */
+.tp-perf-editor__body { padding: 0 var(--tp-gap-md) var(--tp-gap-md); min-height: 0; }

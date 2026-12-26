@@ -20,7 +20,7 @@ import {
   CircleCheck, CircleHelp, CirclePlus, CircleStop, CircleX, ClipboardList, Clock, Code2, Copy,
   CornerDownRight, Database, Download, FileJson, FileText, Filter, FlaskConical, Folder, FolderOpen,
   FolderTree, GanttChart, Gauge, Hash, Hourglass, IdCard, Inbox, Info, Layers, LayoutDashboard, LayoutList,
-  Lightbulb, ListChecks, ListFilter, ListTree, Loader2, Lock, Menu, Monitor, Moon,
+  LayoutGrid, Lightbulb, ListChecks, ListFilter, ListTree, Loader2, Lock, Menu, Monitor, Moon,
   MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Play, Plug, Plus, RefreshCw, RotateCcw,
   RotateCw, Save, Search, Send, Server, Settings, Shield, Smartphone, Sparkles, SquarePen,
   Star, Sun, Table2, Terminal, Trash2, TriangleAlert, Unlock, Upload, User, Users, Wifi, Workflow,
@@ -115,6 +115,8 @@ export const TableOutlined = make(Table2, "TableOutlined");
 export const CodeOutlined = make(Code2, "CodeOutlined");
 export const TerminalOutlined = make(Terminal, "TerminalOutlined");
 export const UnorderedListOutlined = make(ListTree, "UnorderedListOutlined");
+/** D1101：文件管理的缩略图（卡片）视图。 */
+export const LayoutGridOutlined = make(LayoutGrid, "LayoutGridOutlined");
 export const OrderedListOutlined = make(ListChecks, "OrderedListOutlined");
 export const FilterListOutlined = make(ListFilter, "FilterListOutlined");
 

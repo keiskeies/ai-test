@@ -8,8 +8,8 @@ import DrawerShell from "../ui/DrawerShell";
 import MasterDetailRow from "../ui/MasterDetail";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
-  DeleteOutlined, DownloadOutlined, EditOutlined, FileTextOutlined, PlusOutlined,
-  ReloadOutlined, UndoOutlined, UserOutlined,
+  DeleteOutlined, DownloadOutlined, EditOutlined, FileTextOutlined, LayoutGridOutlined, PlusOutlined,
+  ReloadOutlined, UndoOutlined, UnorderedListOutlined, UserOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -195,6 +195,8 @@ export function FilesList() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
+  // D1101：列表 / 缩略图两种画法共用同一份 rows、筛选与页码（切换不重新取数）。
+  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [shownRecycled, setShownRecycled] = useState(false);
   const [rows, setRows] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -758,6 +760,47 @@ export function FilesList() {
     </Card>
   );
 
+  // D1101：文件页对齐 MeterSphere FileMetadataList 的两视图切换。两种画法共用同一份
+  // rows / 筛选 / 页码，切换只是换壳、不重新取数；默认仍是列表（既有的 10 列与列偏好原样生效）。
+  // 空态只有一套文案与主行动：列表走 locale.emptyText，网格放在 .tp-filegrid 里。
+  const emptyNode = loadError ? (
+    <EmptyState variant="error" title="文件列表没取到" desc="以上方的失败提示为准。"
+      primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+  ) : (
+    // D417（规范 §8）：空态自带主行动。目录是**位置**不是筛选（标题说的是「这个目录」），
+    // 所以不进 isFiltered；关键词与高级条件才是把行挡掉的把手。上传复用隐藏 input
+    // 的同一个把手（inputRef.current?.click()），不另起第二条上传路径。
+    <EmptyState variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+      title={shownRecycled ? "回收站是空的"
+        : isFiltered ? "当前筛选下这个目录没有文件"
+          : canUpload ? "这个目录还没有文件" : "这个目录还没有文件（你没有上传权限）"}
+      primary={shownRecycled ? undefined
+        : isFiltered ? (
+          <Button size="small" data-testid="file-empty-clear"
+            onClick={() => { setKeyword(""); setAdvFilter(emptyFilter()); setCurrent(1); }}>
+            清除筛选
+          </Button>
+        ) : canUpload ? (
+          <Button type="primary" icon={<PlusOutlined />} loading={uploading}
+            data-testid="file-upload-empty"
+            onClick={() => inputRef.current?.click()}>添加文件</Button>
+        ) : undefined} />
+  );
+
+  // 卡底脚注（页码 + 口径小字）：列表挂 AdminTable 的 cardFooter，网格自己用 .tp-panel-foot
+  // 包同样一份内容——两视图的卡底同高、同分页器，不另写一套页码。
+  const cardFoot = (
+    <div className="tp-cardfoot">
+      <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+        {loadError ? "本次列表加载失败，本行计数不作数" : ""}
+        {shownRecycled ? " · 回收站视图" : ""}
+        文件按内容去重；附件与仓库共用同一份字节
+      </Typography.Text>
+      <ListPager current={current} pageSize={pageSize} total={total}
+        onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
+    </div>
+  );
+
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：左 = 目录树卡（288，与右卡等高），
        右 = 一张面板卡（工具栏 + 表 + 卡底页码）。此前左树是裸 div、右栏两条工具栏上下叠，
@@ -794,6 +837,22 @@ export function FilesList() {
                 onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
             )}
             extra={(<>
+              {/* D1101：列表 / 缩略图两视图切换（MS 文件管理的两枚图标钮）。同一份 rows 与页码，
+                  切换只是换壳；用 aria-pressed 表达选中态，不新增第二颗 primary 实心按钮。 */}
+              <span className="tp-fileview-switch" role="group" aria-label="文件视图切换">
+                <Tooltip title="列表视图">
+                  <Button data-testid="files-view-list" aria-label="列表视图"
+                    aria-pressed={viewMode === "list"}
+                    className={viewMode === "list" ? "tp-fileview-btn--active" : undefined}
+                    icon={<UnorderedListOutlined />} onClick={() => setViewMode("list")} />
+                </Tooltip>
+                <Tooltip title="缩略图视图">
+                  <Button data-testid="files-view-grid" aria-label="缩略图视图"
+                    aria-pressed={viewMode === "grid"}
+                    className={viewMode === "grid" ? "tp-fileview-btn--active" : undefined}
+                    icon={<LayoutGridOutlined />} onClick={() => setViewMode("grid")} />
+                </Tooltip>
+              </span>
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 onClick={() => { void load(); void loadTree(); }} /></Tooltip>
               {/* D924：我的文件开关已挪到左树第一行（file-tree-mine）；此处不再留第二枚。 */}
@@ -824,47 +883,46 @@ export function FilesList() {
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="文件列表加载失败"
             description={loadError} />}
         </>)}>
+        {viewMode === "list" ? (
         <AdminTable<FileEntry> rowKey="id" loading={loading} dataSource={rows} pagination={false}
           dragSort={canUpdate && !inRecycled && rows.length > 1
             ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "file" } : undefined}
           batchMenu={batchMenu}
           rowSelection={sel.rowSelection}
-          locale={{ emptyText: loadError ? (
-            <EmptyState variant="error" title="文件列表没取到" desc="以上方的失败提示为准。"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : (
-            // D417（规范 §8）：空态自带主行动。目录是**位置**不是筛选（标题说的是「这个目录」），
-            // 所以不进 isFiltered；关键词与高级条件才是把行挡掉的把手。上传复用隐藏 input
-            // 的同一个把手（inputRef.current?.click()），不另起第二条上传路径。
-            <EmptyState variant={!shownRecycled && isFiltered ? "filtered" : "first"}
-              title={shownRecycled ? "回收站是空的"
-                : isFiltered ? "当前筛选下这个目录没有文件"
-                  : canUpload ? "这个目录还没有文件" : "这个目录还没有文件（你没有上传权限）"}
-              primary={shownRecycled ? undefined
-                : isFiltered ? (
-                  <Button size="small" data-testid="file-empty-clear"
-                    onClick={() => { setKeyword(""); setAdvFilter(emptyFilter()); setCurrent(1); }}>
-                    清除筛选
-                  </Button>
-                ) : canUpload ? (
-                  <Button type="primary" icon={<PlusOutlined />} loading={uploading}
-                    data-testid="file-upload-empty"
-                    onClick={() => inputRef.current?.click()}>添加文件</Button>
-                ) : undefined} />
-          ) }}
+          locale={{ emptyText: emptyNode }}
           columns={applyColumnPrefs(cols, colPref)}
-          cardFooter={(
-            <div className="tp-cardfoot">
-              <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
-                {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-                {shownRecycled ? " · 回收站视图" : ""}
-                文件按内容去重；附件与仓库共用同一份字节
-              </Typography.Text>
-              <ListPager current={current} pageSize={pageSize} total={total}
-                onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
-            </div>
-          )}
+          cardFooter={cardFoot}
         />
+        ) : (
+          <>
+            <div className="tp-panel-body tp-filegrid" data-testid="file-grid">
+              {rows.length === 0 ? (
+                loading ? <div className="tp-filegrid-state"><span role="status" aria-live="polite"
+                  aria-label="加载中">加载中…</span></div>
+                  : <div className="tp-filegrid-state">{emptyNode}</div>
+              ) : rows.map((r) => {
+                // D1101：MS 缩略图卡 = 类型占位块 + 文件名；不拉图片字节，不让整墙图片请求拖慢列表。
+                // 类型字用 MIME 尾段（png/docx/json），与列表的「文件类型」列同一口径。
+                const typeLabel = (r.blob.mime.split("/").pop() || "file").toUpperCase();
+                const folder = r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类";
+                return (
+                  <button key={r.id} type="button" className="tp-filecard"
+                    data-testid={`file-card-${r.id}`} aria-label={`查看 ${r.name} 的详情`}
+                    onClick={() => void openDetail(r)}>
+                    <span className="tp-filecard__art" aria-hidden>
+                      <span className="tp-filecard__type">{typeLabel}</span>
+                    </span>
+                    <span className="tp-filecard__body">
+                      <span className="tp-filecard__name" title={r.name}>{r.name}</span>
+                      <span className="tp-filecard__sub">{folder} · {fmtSize(r.blob.size)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="tp-panel-foot">{cardFoot}</div>
+          </>
+        )}
         </ListPanel>
       </MasterDetailRow>
 
