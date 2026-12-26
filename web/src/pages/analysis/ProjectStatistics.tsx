@@ -160,8 +160,12 @@ export default function ProjectStatistics({
         <Alert type="warning" showIcon data-testid="an-ps-init-failed" style={{ marginBottom: 12 }}
           message="筛选候选项未加载（本次请求失败）：创建人/维护人/优先级下拉为空，不影响已有报表查看。" />
       ) : null}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={6}>
+      {/* D1172：本行是 6/18 两栏，横向 gutter 的 -8px 负边距同样把整行撑宽（1440 折叠 tp-pane
+          1354>1362）。改成 gutter 横向 0 + gap token，不再有负边距；列宽改成 calc 抵掉列距，
+          两块卡可见宽与改前逐像素一致（1440 折叠：左 326.5 / 间隙 16 / 右 1011.5），
+          小于 lg 仍按 xs=24 满宽堆叠（竖向行距 16 不变）。 */}
+      <Row gutter={[0, 16]} style={{ gap: "var(--tp-metric-col-gap)" }}>
+        <Col xs={24} lg={{ flex: "0 0 calc(25% - 12px)" }} style={{ minWidth: 0 }}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Card size="small" title="项目统计报表" data-testid="an-ps-cards">
               <Space direction="vertical" size={8} style={{ width: "100%" }}>
@@ -254,7 +258,9 @@ export default function ProjectStatistics({
           </Space>
         </Col>
 
-        <Col xs={24} lg={18}>
+        {/* D1172：右栏原来靠 lg=18 的 75% 含 8px 内边距凑出来（75%×(W+16)−16=0.75W−4）；
+            现在列距由 Row 的 gap 给，右栏 flex 吃掉剩余（0.75W−4），minWidth:0 防止内部宽表把栏撑破。 */}
+        <Col xs={24} lg={{ flex: "1 1 0" }} style={{ minWidth: 0 }}>
           {matchingLoaded ? (
             <Alert type="info" showIcon style={{ marginBottom: 12 }} data-testid="an-ps-opened"
               message={"正在查看历史报表「" + matchingLoaded.name + "」"

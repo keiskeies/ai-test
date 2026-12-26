@@ -201,8 +201,11 @@ function ReportEditorModal({
               <Input style={{ marginTop: 4 }} data-testid="an-er-name" maxLength={30}
                 value={name} placeholder="最多 30 个字符" onChange={(e) => setName(e.target.value)} />
             </div>
-            <Row gutter={12}>
-              <Col span={12}>
+            {/* D1172：与项目统计同型：gutter 12 的 -6px 负边距把 Row 撑到 764，超出父 Space（752）6px。
+                横向 gutter 改 0、列距交给 gap token（12）；两列改用 calc(50% - 6px) 抵掉半列距，
+                可见列宽与改前一致（370），顺带消掉这 6px 内部横向溢出。 */}
+            <Row gutter={0} style={{ gap: "var(--tp-gap-sm)" }}>
+              <Col span={12} style={{ flex: "0 0 calc(50% - 6px)" }}>
                 <Typography.Text strong>收件人</Typography.Text>
                 <Select mode="tags" style={{ width: "100%", marginTop: 4 }}
                   data-testid="an-er-addressee" value={addressee}
@@ -217,7 +220,7 @@ function ReportEditorModal({
                     onChange={(v) => addGroupEmails(String(v))} />
                 ) : null}
               </Col>
-              <Col span={12}>
+              <Col span={12} style={{ flex: "0 0 calc(50% - 6px)" }}>
                 <Typography.Text strong>抄送</Typography.Text>
                 <Select mode="tags" style={{ width: "100%", marginTop: 4 }}
                   data-testid="an-er-duplicated" value={duplicated}
