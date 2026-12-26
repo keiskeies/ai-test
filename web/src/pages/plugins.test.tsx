@@ -118,4 +118,24 @@ describe("插件管理独立页", () => {
     expect(toggle.disabled).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
+
+  // D1190：插件管理页表头对齐 MS #/setting/plugin（.table-title 高 40、18px/700、搜索宽 240）。
+  it("D1190 表头：标题独占一行 18px/700，工具条另起一行且搜索在右", async () => {
+    signIn(PROJECT_READ);
+    render(<MemoryRouter><PluginsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("platform-plugins")).toBeTruthy());
+    const head = screen.getByTestId("plugin-head");
+    const title = screen.getByTestId("plugin-head-title");
+    const toolbar = screen.getByTestId("plugin-head-toolbar");
+    expect(head.contains(title)).toBe(true);
+    expect(head.contains(toolbar)).toBe(true);
+    expect(title.style.fontSize).toBe("18px");
+    expect(title.style.fontWeight).toBe("700");
+    expect(title.style.lineHeight).toBe("20.7px");
+    // 标题所在行里没有任何按钮与搜索框——它们是下一行的事。
+    expect(title.parentElement!.querySelector("button")).toBeNull();
+    expect(title.parentElement!.querySelector("input")).toBeNull();
+    expect(toolbar.style.justifyContent).toBe("space-between");
+    expect(toolbar.querySelector("input")).not.toBeNull();
+  });
 });

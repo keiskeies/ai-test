@@ -617,17 +617,31 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
 
   return (
     <section data-testid="platform-plugins">
-      <Space style={{ marginBottom: 8 }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>插件登记</Typography.Title>
-        {canCreate && (
-          <Button size="small" icon={<PlusOutlined />} data-testid="plugin-new"
-            onClick={() => setModal({ editing: null })}>登记插件</Button>
-        )}
-        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
-          onClick={() => void load()} /></Tooltip>
-        <Input.Search allowClear placeholder="插件名称" style={{ width: 200 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
-      </Space>
+      {/* D1190：对齐 MS 设置页表头（#/setting/plugin 实测 .table-title 高 40、18px/700、行高 20.7px；
+          动作钮在左、搜索框宽 240 靠右另起一行）——与本轮 D1114 服务集成页同一形状；
+          此前标题还是 antd h5 的 16px，且标题/按钮/搜索挤在同一条 Space 里，比同站设置页小一号。 */}
+      <div data-testid="plugin-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="plugin-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            插件登记
+          </Typography.Title>
+        </div>
+        <div data-testid="plugin-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <Space wrap size={8}>
+            {canCreate && (
+              <Button size="small" icon={<PlusOutlined />} data-testid="plugin-new"
+                onClick={() => setModal({ editing: null })}>登记插件</Button>
+            )}
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void load()} /></Tooltip>
+          </Space>
+          {/* 搜索框 240：与 MS 插件管理页的搜索同宽（实测 240×32）。 */}
+          <Input.Search allowClear placeholder="插件名称" style={{ width: 240 }} value={kw}
+            onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        </div>
+      </div>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         {noteText}
       </Typography.Paragraph>
@@ -704,17 +718,28 @@ export function SystemPluginsSection({ perms }: { perms: string[] }) {
 
   return (
     <section data-testid="system-platform-plugins">
-      <Space style={{ marginBottom: 8 }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>系统级插件登记</Typography.Title>
-        {canCreate && (
-          <Button size="small" icon={<PlusOutlined />} data-testid="sys-plugin-new"
-            onClick={() => setModal({ editing: null })}>登记系统插件</Button>
-        )}
-        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
-          onClick={() => void load()} /></Tooltip>
-        <Input.Search allowClear placeholder="插件名称" style={{ width: 200 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
-      </Space>
+      {/* D1190：系统级插件与项目级同用 MS 表头形状（标题独占 40px 行、18px/700，工具条另起一行）。 */}
+      <div data-testid="sys-plugin-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="sys-plugin-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            系统级插件登记
+          </Typography.Title>
+        </div>
+        <div data-testid="sys-plugin-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <Space wrap size={8}>
+            {canCreate && (
+              <Button size="small" icon={<PlusOutlined />} data-testid="sys-plugin-new"
+                onClick={() => setModal({ editing: null })}>登记系统插件</Button>
+            )}
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void load()} /></Tooltip>
+          </Space>
+          <Input.Search allowClear placeholder="插件名称" style={{ width: 240 }} value={kw}
+            onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        </div>
+      </div>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         {noteText}
       </Typography.Paragraph>
