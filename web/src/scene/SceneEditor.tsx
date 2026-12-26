@@ -6,10 +6,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Modal, Select, Space, Spin, Splitter, Tooltip, Typography, message,
+  Alert, Button, Dropdown, Modal, Select, Space, Spin, Splitter, Tooltip, Typography, message,
 } from "antd";
+import type { MenuProps } from "antd";
 import {
-  ArrowLeftOutlined, BugOutlined, HistoryOutlined, RedoOutlined, SaveOutlined, StopOutlined,
+  ArrowLeftOutlined, BugOutlined, MoreOutlined, RedoOutlined, SaveOutlined, StopOutlined,
   UndoOutlined,
 } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -343,6 +344,23 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
     return <Spin style={{ display: "block", margin: "20vh auto" }} data-testid="scene-editor-loading" />;
   }
 
+  // D1211：1440 下实测 18 个控件的工具栏总宽 1541px，容器只有 1248px，主操作「保存/调试/执行」
+  // 被挤到第二行（工具栏高 70）。对齐 MS 场景编辑器的一行工具条：把四个只读/低频的
+  // 次级动作（变更历史/调试历史/全屏/设置）收进行尾的「更多」菜单，余下控件仍是一级入口。
+  // 菜单项里保留原 data-testid（原先挂在 Button 上），e2e 与单测的查询口径不变。
+  const sceneMoreItems: MenuProps["items"] = [
+    { key: "history", label: <span data-testid="scene-history">变更历史</span> },
+    ...(canRunRead ? [{ key: "debug-history", label: <span data-testid="scene-debug-history">调试历史</span> }] : []),
+    { key: "fullscreen", label: <span data-testid="scene-fullscreen">{fullscreen ? "退出全屏" : "全屏编辑"}</span> },
+    { key: "settings", label: <span data-testid="scene-settings">设置</span> },
+  ];
+  const onSceneMoreClick: MenuProps["onClick"] = ({ key }) => {
+    if (key === "history") setHistoryOpen(true);
+    else if (key === "debug-history") setDebugHistOpen(true);
+    else if (key === "fullscreen") setFullscreen((v) => !v);
+    else if (key === "settings") setSettingsOpen(true);
+  };
+
   return (
     // .tp-fill 的扣减（topbar 56 + pagePad 16×2 = 88px）走 token 体系；
     // min-height 覆写回 560：画布 + 右栏 + 底部面板的最低可用高度比通用 480 更高
@@ -374,25 +392,22 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         }} />}
         <Space size={0} style={{ border: "1px solid var(--tp-border)", borderRadius: 6, overflow: "hidden" }}>
           <Button data-testid="scene-mode-canvas" size="small"
+            autoInsertSpace={false}
             type={mode === "canvas" ? "primary" : "text"}
             onClick={() => setMode("canvas")}>画布</Button>
           <Button data-testid="scene-mode-list" size="small"
+            autoInsertSpace={false}
             type={mode === "list" ? "primary" : "text"}
             onClick={() => setMode("list")}>列表</Button>
         </Space>
-        <Button data-testid="scene-history" icon={<HistoryOutlined />}
-          title="查看谁在什么时候改了什么（只读）"
-          onClick={() => setHistoryOpen(true)}>变更历史</Button>
-        {canRunRead && (
-          <Button data-testid="scene-debug-history" title="本场景最近的调试运行"
-            onClick={() => setDebugHistOpen(true)}>调试历史</Button>
-        )}
-        <Button data-testid="scene-fullscreen" title={fullscreen ? "退出全屏" : "全屏编辑"}
-          onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</Button>
-        <Button data-testid="scene-settings" title="失败即停 / 执行超时 / 可见性 / 共享 Cookie"
-          onClick={() => setSettingsOpen(true)}>设置</Button>
+        <Tooltip title="更多：变更历史 / 调试历史 / 全屏编辑 / 设置">
+          <Dropdown menu={{ items: sceneMoreItems, onClick: onSceneMoreClick }} trigger={["click"]} placement="bottomLeft">
+            <Button data-testid="scene-more" aria-label="更多场景操作" icon={<MoreOutlined />} />
+          </Dropdown>
+        </Tooltip>
         <Tooltip title={rightCollapsed ? "展开属性面板" : "收起属性面板，画布更宽"}>
           <Button data-testid="scene-toggle-props" size="small" type={rightCollapsed ? "text" : "default"}
+            autoInsertSpace={false}
             onClick={() => setRightCollapsed((v) => !v)}>属性</Button>
         </Tooltip>
         <Select data-testid="scene-env" allowClear style={{ minWidth: 140 }} disabled={readOnly}
@@ -449,6 +464,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         <Button data-testid="scene-run"
           title={dirty ? "执行跑已保存的场景：先保存（Ctrl+S）" : "执行已保存的场景（进度见运行抽屉）"}
           disabled={runPhase === "running" || runPhase === "starting"}
+          autoInsertSpace={false}
           onClick={() => void startRun("manual", api)}>执行</Button>
         </>)}
         {runPhase === "running" && (

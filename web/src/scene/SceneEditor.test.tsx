@@ -632,3 +632,19 @@ describe("W3 编辑器快捷键", () => {
     expect(useSceneStore.getState().run.runId).toBe("r1");
   });
 });
+
+describe("D1211 场景工具条次级动作收进「更多」", () => {
+  it("首屏只留主操作，更多菜单里才有变更历史/调试历史/全屏/设置，点设置能开 modal", async () => {
+    await mount();
+    // 收起后，这四件不再直接把 1440 的工具栏挤成两行（真浏览器量的结论见提交说明）。
+    for (const t of ["scene-history", "scene-debug-history", "scene-fullscreen", "scene-settings"])
+      expect(screen.queryByTestId(t), t).toBeNull();
+    fireEvent.click(screen.getByTestId("scene-more"));
+    const menu = await screen.findByTestId("scene-settings");
+    expect(menu.textContent).toBe("设置");
+    for (const t of ["scene-history", "scene-debug-history", "scene-fullscreen", "scene-settings"])
+      expect(screen.getByTestId(t), t).toBeTruthy();
+    fireEvent.click(menu);
+    await waitFor(() => expect(screen.getByTestId("scene-settings-modal")).toBeTruthy());
+  });
+});
