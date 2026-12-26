@@ -49,11 +49,11 @@ import { ApiErr } from "../api/client";
 import { uiSuiteApi, type UiSuiteRow } from "../api/uiSuite";
 import { fmtTime } from "../shared/timefmt";
 import { rowSelBatch } from "../ui/batchMenu";
-import { useRowSelect } from "../ui/useRowSelect";
+import { useRowSelect, SELECT_COL_WIDTH } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { ColumnsType } from "antd/es/table";
 import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
 
 type Row = UiSuiteRow;
 
@@ -67,6 +67,12 @@ const UI_SUITE_COL_CHOICES: ColumnChoice[] = [
   { key: "sort", label: "排序" },
   { key: "upd", label: "更新时间" },
 ];
+// D1241：描述列是唯一柔性列（无数值 width）。1024 展开时本页表容器实测 830，其余列
+// （勾选 72 + 名称 220 + 用例数 96 + 排序 72 + 更新时间 132 + 操作 200 = 792）占完后只剩
+// 38px，描述被压成竖排。给描述列一个 160 地板：表宽 792 + 160 = 952，多出的 122 走
+// .ant-table-content 横向滚动（取舍同 uiCases F-14：宁可横滚，也不把字压到不可读）。
+// 1152 容器实测 958 → 描述拿到 166 原样；1280/1440 的余量（294/454）照旧全给描述。
+const UI_SUITE_DESC_FLOOR = 160;
 
 /** 新建 / 编辑弹窗的两种打开态共用一个 state：new 无初值，edit 带整行。 */
 type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
@@ -490,6 +496,12 @@ function SuitesWorkbench() {
                 return <RowActions testId="ui-suite-row-actions" operators={ops} items={items} />;
               } },
   ];
+  // D1241：表宽现算 = 可见列声明宽 + 勾选列 72 + 描述列地板 160（尺子同 uiCases:1212）。
+  // 走 AdminTable 的 --tp-table-min CSS 保底（tableMinWidth + styles.css:1251 的
+  // min-width），不用官方 scroll.x —— AdminTable 文件头写明 scroll.x 在 jsdom 下会多
+  // 渲染一套表头，把「正常列表不许出现删除时间」这类负断言打挂（实测）。
+  const shownSuiteCols = applyColumnPrefs(suiteCols, colPref);
+  const suiteMinWidth = columnsScrollX(shownSuiteCols, SELECT_COL_WIDTH, UI_SUITE_DESC_FLOOR);
 
   return (
     <>
@@ -558,7 +570,8 @@ function SuitesWorkbench() {
                   onClick={openNew}>新建套件</Button>
               ) : undefined} />
           ) }}
-          columns={applyColumnPrefs(suiteCols, colPref)}
+          columns={shownSuiteCols}
+          tableMinWidth={suiteMinWidth}
         />
         <div className="tp-panel-foot">
           <Typography.Text type="secondary" className="tp-text-sm">

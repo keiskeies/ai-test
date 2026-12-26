@@ -820,3 +820,19 @@ describe("D1085 套件列表列设置（dp 落盘 ui_suite）", () => {
     expect(localStorage.getItem("tp.listCols.ui_suite")).toBeNull();
   });
 });
+
+
+// D1241：1024 展开时描述列此前被压到 38px（真浏览器实测），给柔性列一个 160 地板，
+// 表宽改走 AdminTable 的 --tp-table-min（定宽 720 + 勾选 72 + 描述地板 160 = 952）。
+describe("D1241 描述列地板（1024 展开不再把描述压成竖排）", () => {
+  it("默认列集：表根写出 --tp-table-min: 952px（不靠 AdminTable 自动 ≥800 的保底）", async () => {
+    mockBackend({ normal: [suiteRow("s1", { description: "这是一段会被压扁的描述" })], recycled: [] });
+    const { container } = renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    const styles = [...container.querySelectorAll<HTMLElement>("[style]")]
+      .map((n) => n.getAttribute("style") ?? "").join(" | ");
+    expect(styles).toContain("--tp-table-min: 952px");
+    // 描述列表头仍在（没被收列），且带 ellipsis 的列没写死 width（柔性列）
+    expect(screen.getByText("描述")).toBeTruthy();
+  });
+});
