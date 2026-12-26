@@ -620,7 +620,8 @@ describe("performanceCases F-16 报告数列 / 保存并执行", () => {
     renderPage();
     await openEdit();
     const runBtn = screen.getByTestId("perf-save-run");
-    // 尺寸语言：ModalShell 的 footer 主按钮最右（ui/ModalShell.tsx:10 §3.4 那句）。
+    // 尺寸语言沿用 ModalShell footer 的同一套：操作条（.tp-shell-footer）主按钮最右
+    // （ui/ModalShell.tsx:10 §3.4 那句；D1095 整页后类名不动，故仍能按它取容器）。
     // 拿 footer 容器里最后一个元素当「最右」的证据，不靠 CSS 断言（jsdom 不排版）；
     // 三枚都在同一个 fragment 里平铺，所以 lastElementChild 就是最右那一枚。
     const footer = runBtn.closest(".tp-shell-footer") as HTMLElement;
@@ -682,6 +683,34 @@ describe("performanceCases F-16 报告数列 / 保存并执行", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     expect(calls.some((c) => c.url.includes("/performance-cases/c1/run")),
       "保存没成就跑，跑的是库里那份旧配置").toBe(false);
+  });
+
+  // D1095：编辑从弹窗改整页态。钉三件事：①它是页内的一块（不是弹窗、不留遮罩层）；
+  // ②打开它列表让位（同一时刻只画一块）；③取消后列表原样回来（没有卡在弹窗里）。
+  // 四页签与三枚按钮的既有断言已在上面逐条覆盖，这里不再重复那套字段清单。
+  it("D1095 编辑是整页态：页内 .tp-editor-page 出现、列表让位、不是弹窗", async () => {
+    mockRows([{ ...CASE, id: "c1", name: "压测首页" }]);
+    renderPage();
+    await openEdit();
+    const page = screen.getByTestId("perf-editor-page");
+    expect(page.closest("[data-testid=\"page-performance-cases\"]"),
+      "编辑块必须在页面主体里，不是挂在 body 的弹窗门户").not.toBeNull();
+    expect(screen.queryByRole("dialog"), "编辑不该再是 role=dialog 的弹窗").toBeNull();
+    expect(document.querySelector(".ant-modal-wrap"), "弹窗遮罩层不该存在").toBeNull();
+    // 列表让位：工具栏/搜索/行都不在 DOM 里（不是被遮住，是另一块内容）。
+    expect(screen.queryByTestId("perf-new")).toBeNull();
+    expect(screen.queryByTestId("perf-search")).toBeNull();
+    expect(screen.queryByTestId("perf-row")).toBeNull();
+    // 四页签 + 操作条三枚都还在。
+    expect(screen.getByTestId("perf-edit-tabs")).not.toBeNull();
+    expect(screen.getByTestId("perf-cancel")).not.toBeNull();
+    expect(screen.getByTestId("perf-save")).not.toBeNull();
+    expect(screen.getByTestId("perf-save-run")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("perf-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("perf-editor-page")).toBeNull());
+    expect(screen.getByTestId("perf-new")).not.toBeNull();
+    expect(screen.getByTestId("perf-search")).not.toBeNull();
+    expect(screen.queryByTestId("perf-form-name")).toBeNull();
   });
 });
 

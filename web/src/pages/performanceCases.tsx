@@ -75,7 +75,6 @@ import EnvSelect from "../api/EnvPanel";
 // D600：环境筛选要画环境下拉；环境行类型与报告页同源（api.ts 的 EnvRow）。
 import type { EnvRow, Page } from "../api/api";
 import { get } from "../api/client";
-import ModalShell from "../ui/ModalShell";
 // G07：新建的四来源页签（手动/转换/场景/JMX）。组件自带取数与权限判定，本页只管开关与刷新。
 import PerfCreateTabs from "./performance/PerfCreateTabs";
 // D599：压测预估图（并发-时间曲线 + 总请求量预估）。meanAvgMs 也从这里拿（纯函数）。
@@ -1005,6 +1004,8 @@ function Workbench() {
        此前工具栏是一组右对齐的裸按钮浮在页面底色上，表卡里又冒出 ProTable 自带的
        刷新/密度/设置三枚图标（options.setting）——同一条「版本/新建/刷新」被画了两遍。 */
     <div className="tp-fill tp-fill-body" data-testid="perf-workbench">
+      {/* D1095：编辑是整页态，列表让位（同一时刻只画一块；关掉编辑回来列表仍在原处）。 */}
+      {editing === null && (
       <ListPanel toolbar={(<>
       {failed && <Alert type="error" showIcon style={{ marginBottom: 12 }}
         message={error ?? FAILURE_TEXT} />}
@@ -1152,34 +1153,36 @@ function Workbench() {
         )}
       />
       </ListPanel>
+      )}
 
-      <ModalShell open={editing !== null} title="编辑性能用例"
-        size="lg" destroyOnHidden
-        onCancel={() => setEditing(null)}
-        // F-16 ②「保存并执行」：改用自定义 footer（ModalShell 的 footer 给了就渲染进
-        // .tp-shell-footer，见 ui/ModalShell.tsx:102），代价是 okText / confirmLoading /
-        // okButtonProps 三件都不再生效 —— saving 与 runningId 两股 in-flight 全部手工接到
-        // 按钮上（下面 loading/disabled 两处），否则保存途中还能再点一次 = 两次 PATCH。
-        // 尺寸语言按 ModalShell 文件头 §3.4：footer 右对齐、**主按钮最右**，所以顺序是
-        // 取消 · 保存 · 保存并执行（最右那枚才是这一页的主操作 = 调一档、重测一次）。
-        // 三枚的 loading 都吃同一个 saving：照 functionalCases.tsx:340-361 那条先例
-        // （三条出口共用同一条提交路径，也共用同一个 busy），不区分「是按下哪一枚开始在转」
-        // ——那是多一个 state 换一点装饰，还会让两条路径的忙碌形状不一致。
-        footer={(<>
-          <Button data-testid="perf-cancel" onClick={() => setEditing(null)}>取消</Button>
-          <Button data-testid="perf-save" loading={saving} disabled={runningId !== null}
-            onClick={() => void save("close")}>保存</Button>
-          {/* 缺 performance:case:run 时整枚不进 DOM —— 本仓口径：无权限的入口不渲染，
-              不置灰（置灰是一扇按不动的门，用户只能猜为什么）。行首那个「运行」同一把尺
-              （见上面 allCols 的 ops 列 canRun ? ... : undefined）。 */}
-          {canRun && (
-            <Button type="primary" data-testid="perf-save-run" loading={saving}
-              disabled={runningId !== null} onClick={() => void save("run")}>
-              保存并执行
-            </Button>
-          )}
-        </>)}
-      >
+      {/* D1095：编辑由弹窗改整页态（对齐 MeterSphere 的性能用例编辑页）——列表让位，
+          顶部一条操作条（标题 + 取消/保存/保存并执行），下面四页签吃满整页剩余高度。 */}
+      {editing !== null && (
+        <div className="tp-editor-page" data-testid="perf-editor-page">
+          {/* F-16 ②「保存并执行」：三枚按钮仍平铺在 .tp-shell-footer 里（主按钮最右），
+              沿用弹窗时代的右对齐语言；saving 与 runningId 两股 in-flight 全部手工接到
+              按钮上（下面 loading/disabled 两处），否则保存途中还能再点一次 = 两次 PATCH。
+              三枚的 loading 都吃同一个 saving：照 functionalCases.tsx:340-361 那条先例
+              （三条出口共用同一条提交路径，也共用同一个 busy），不区分「是按下哪一枚开始在转」
+              ——那是多一个 state 换一点装饰，还会让两条路径的忙碌形状不一致。 */}
+          <div className="tp-editor-page__bar">
+            <span className="tp-shell-title">编辑性能用例</span>
+            <div className="tp-shell-footer" data-testid="perf-editor-actions">
+              <Button data-testid="perf-cancel" onClick={() => setEditing(null)}>取消</Button>
+              <Button data-testid="perf-save" loading={saving} disabled={runningId !== null}
+                onClick={() => void save("close")}>保存</Button>
+              {/* 缺 performance:case:run 时整枚不进 DOM —— 本仓口径：无权限的入口不渲染，
+                  不置灰（置灰是一扇按不动的门，用户只能猜为什么）。行首那个「运行」同一把尺
+                  （见上面 allCols 的 ops 列 canRun ? ... : undefined）。 */}
+              {canRun && (
+                <Button type="primary" data-testid="perf-save-run" loading={saving}
+                  disabled={runningId !== null} onClick={() => void save("run")}>
+                  保存并执行
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="tp-fill-body tp-perf-editor__body">
         <Tabs activeKey={editTab} onChange={setEditTab} data-testid="perf-edit-tabs"
           items={[
             {
@@ -1306,7 +1309,9 @@ function Workbench() {
               ),
             },
           ]} />
-      </ModalShell>
+          </div>
+        </div>
+      )}
 
       {/* G07：新建的四来源页签。手动/JMX 建完关窗刷列表；转换/场景留窗看 discarded 回显
           （那两条是"批量转 + 哪些被丢掉"，窗一关用户就看不见丢了什么、为什么丢）。 */}
