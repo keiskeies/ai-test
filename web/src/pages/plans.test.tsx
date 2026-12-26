@@ -29,7 +29,7 @@
 //    清键演「从没设过」——两边都要钉，否则只改一边就把「面板与表头不一致」放过去。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -338,7 +338,7 @@ describe("权限门", () => {
     expect(calls.some((c) => c.url.includes("/plans?"))).toBe(false);
   });
 
-  it("READONLY（*:read）：读得到表；新建/编辑/归档/删除都不在 DOM；挂稳后列表 GET 恰好一条（D127 绊线）", async () => {
+  it("READONLY（*:read）：读得到表；新建/编辑/删除/查看报告/星标都不在 DOM；挂稳后列表 GET 恰好一条（D127 绊线）", async () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend();
     renderPage();
@@ -352,14 +352,15 @@ describe("权限门", () => {
     expect(screen.queryByTestId("plans-run-p1")).toBeNull();
     expect(screen.queryByTestId("plans-edit-p1")).toBeNull();
     expect(screen.queryByTestId("plans-copy-p1")).toBeNull(); // D208：复制与新建同门（:create）
-    expect(screen.queryByTestId("plans-archive-p1")).toBeNull(); // :manage 缺位 → 不渲染（非禁用）
     expect(screen.queryByTestId("plans-remove-p1")).toBeNull();
+    expect(screen.queryByTestId("plans-report-p1")).toBeNull(); // D1070：查看报告是 READ+EDIT 门
+    expect(screen.queryByTestId("plans-follow-p1")).toBeNull(); // D231：关注是 :update 写门
     // 正对照：不是整块操作列/入口没了——只读的「打开」锚点仍在，写钮的缺席由权限而非渲染缺失造成。
     expect(screen.getByTestId("plans-open-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-table")).not.toBeNull();
   });
 
-  it("持 * 的人：新建/执行/编辑/复制/删除圆形都在；定时任务/归档在 ⋯；已归档行执行/编辑置灰且无归档把手", async () => {
+  it("持 * 的人：新建/执行/编辑/复制/查看报告圆形都在；星标在圆钮后、⋯ 前；⋯ 里只有定时任务与删除；已归档行执行/编辑置灰", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(shownPlanRows()).toEqual(["p1", "p2"]));
@@ -369,17 +370,22 @@ describe("权限门", () => {
     expect(screen.getByTestId("plans-run-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-edit-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-copy-p1")).not.toBeNull(); // D208
-    expect(screen.getByTestId("plans-remove-p1")).not.toBeNull();
-    await openRowMenu(0, "plans-archive-p1");
+    expect(screen.getByTestId("plans-report-p1")).not.toBeNull(); // D1070
+    expect(screen.getByTestId("plans-follow-p1")).not.toBeNull(); // D1070：从名称列挪来
+    // D1070：删除离开常驻位——未展开菜单时不在 DOM，展开后与定时任务一起出现。
+    expect(screen.queryByTestId("plans-remove-p1")).toBeNull();
+    await openRowMenu(0, "plans-remove-p1");
     expect(screen.getByTestId("plans-schedule-p1")).not.toBeNull();
-    expect(screen.getByTestId("plans-archive-p1")).not.toBeNull();
-    // p2 已归档：执行/编辑置灰（MS 规则），归档项不进菜单（后端对已归档再归档 409），
-    // 复制/删除照在（归档 ≠ 只读，后端 DELETE 不拦归档件）。
+    expect(screen.getByTestId("plans-remove-p1")).not.toBeNull();
+    // D1070：MS 列表的 ⋯ 只有删除与定时任务——归档已移出列表（批量归档与详情页把手仍在）。
+    expect(screen.queryByTestId("plans-archive-p1")).toBeNull();
+    // p2 已归档：执行/编辑置灰（MS 规则），复制/查看报告照在（归档 ≠ 只读）。
     expect(screen.getByTestId("plans-run-p2").hasAttribute("disabled")).toBe(true);
     expect(screen.getByTestId("plans-edit-p2").hasAttribute("disabled")).toBe(true);
     await openRowMenu(1, "plans-schedule-p2");
     expect(screen.queryByTestId("plans-archive-p2")).toBeNull();
     expect(screen.getByTestId("plans-remove-p2")).not.toBeNull();
+    expect(screen.getByTestId("plans-report-p2")).not.toBeNull();
   });
 });
 
@@ -693,6 +699,27 @@ describe("行渲染（只画后端答过的问题）", () => {
     await waitFor(() => expect(screen.getByTestId("detail-probe")).not.toBeNull());
   });
 
+  it("D1070 查看报告：圆形在、点了真导航到 /plans/:id?tab=reports（计划详情的报告页签）", async () => {
+    function LocProbe() {
+      const loc = useLocation();
+      return <div data-testid="detail-probe">{loc.pathname + loc.search}</div>;
+    }
+    mockBackend();
+    render(
+      <MemoryRouter initialEntries={["/plans"]}>
+        <Routes>
+          <Route path="/plans" element={<PlansPage />} />
+          <Route path="/plans/:id" element={<LocProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(shownPlanRows()).toEqual(["p1", "p2"]));
+    expect(screen.getByTestId("plans-report-p1").getAttribute("aria-label")).toBe("查看报告");
+    fireEvent.click(screen.getByTestId("plans-report-p1"));
+    await waitFor(() => expect(screen.getByTestId("detail-probe").textContent)
+      .toBe("/plans/p1?tab=reports"));
+  });
+
   it("展示态来自**一次批量摘要**：一页一次 /plan-status-batch，不逐行拉 /status（D275）", async () => {
     mockBackend();
     await renderSettled();
@@ -890,30 +917,23 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
 });
 
 describe("归档 / 删除（终态与级联都是后端口径，按钮只按权限位出现）", () => {
-  it("归档：确认文案说终态无反归档；POST /plans/p1/archive body 恰好 {project_id}；行翻成已归档", async () => {
+  it("D1070 归档移出列表 ⋯：菜单里只有定时任务与删除（批量归档与详情页把手仍在）", async () => {
     mockBackend();
     renderPage();
-    await openRowMenu(0, "plans-archive-p1");
-    fireEvent.click(screen.getByTestId("plans-archive-p1"));
-    const okBtn = await screen.findByTestId("plans-archive-ok");
-    expect(document.body.textContent).toContain("没有反归档入口"); // 确认框与后端行为一致
-    fireEvent.click(okBtn);
-    await waitFor(() => expect(calls.some(
-      (c) => c.method === "POST" && c.url.endsWith("/plans/p1/archive"))).toBe(true));
-    const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/archive"))!;
-    expect(c.body).toEqual({ project_id: "p1" });
-    // 响应行（archived:true）落表：p1 的徽标翻「已归档」
-    await waitFor(() => expect(
-      screen.getAllByTestId("plans-archived-tag").map((n) => n.textContent)).toEqual(["已归档", "已归档"]));
-    // 且 p1 的归档项从菜单里消失（终态）。菜单项在展开的浮层里，重开一次才断得到当前这一版。
     await openRowMenu(0, "plans-remove-p1");
     expect(screen.queryByTestId("plans-archive-p1")).toBeNull();
+    expect(screen.getByTestId("plans-schedule-p1")).not.toBeNull();
+    const menu = screen.getByTestId("plans-remove-p1").closest("[role=menu]")
+      ?? screen.getByTestId("plans-remove-p1").closest(".ant-dropdown-menu");
+    expect([...menu!.querySelectorAll(".ant-dropdown-menu-item")].map((n) => (n.textContent ?? "").trim()))
+      .toEqual(["定时任务", "删除"]);
   });
 
   it("删除：DELETE 带 JSON body {project_id}（后端从 body 读）；行下桌", async () => {
     mockBackend();
     renderPage();
-    fireEvent.click(await screen.findByTestId("plans-remove-p1"));
+    await openRowMenu(0, "plans-remove-p1");
+    fireEvent.click(screen.getByTestId("plans-remove-p1"));
     fireEvent.click(await screen.findByTestId("plans-delete-ok"));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/plans/p1"))).toBe(true));
     const c = calls.find((x) => x.method === "DELETE")!;

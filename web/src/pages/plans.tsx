@@ -20,7 +20,7 @@ import { Alert, Button, Card, Input, Progress, Radio, Select, Space, Switch, Tag
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
-import { CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ChartOutlined, CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
@@ -496,6 +496,9 @@ function PlansPanel() {
   const canManage = can(perms, "testplan:plan:manage");
   // 单行执行权限位（后端 plan_execute 收 testplan:plan:execute，与批量执行同尺）。
   const canExecute = can(perms, "testplan:plan:execute");
+  // D1070：MS 计划列表「查看报告」入口（simpleOperators 的 view_report，READ+EDIT）。
+  // 本地落到计划详情的报告页签（?tab=reports 深链），报告本体仍按 report:read 分流。
+  const canReportRead = can(perms, "testplan:report:read");
 
   // 行入口：6b 已落地 /plans/:id（app.tsx 真路由），名称恢复为链接——当初不挂链接的
   // 唯一原因是 catch-all 会把人弹回工作台，那条前提已随 6b 路由消失（⑬ 同批翻）。
@@ -1084,17 +1087,6 @@ function PlansPanel() {
           <a data-testid={"plans-row-" + r.id} onClick={() => nav("/plans/" + r.id)}>
             <span data-testid={"plans-open-" + r.id}>{v}</span>
           </a>
-          {/* D231：关注星。关注是写副作用（后端 testplan:plan:update），缺位不渲染；
-              followed 来自列表行的现查结果（plan_list 批量 IN 查询），不在前端存第二份。 */}
-          {canUpdate && (
-            <Button type="text" size="small" disabled={busyId === r.id}
-              data-testid={"plans-follow-" + r.id} data-followed={String(!!r.followed)}
-              aria-label={r.followed ? "取消关注" : "关注"} title={r.followed ? "取消关注" : "关注"}
-              onClick={(e) => { e.stopPropagation(); void toggleFollow(r); }}
-              icon={<StarOutlined
-                fill={r.followed ? "currentColor" : "none"}
-                style={{ color: r.followed ? tpv.func.warning : tpv.text[3] }} />} />
-          )}
         </span>
       ) },
     { title: "描述", dataIndex: "description", key: "description", ellipsis: true, width: 220,
@@ -1306,11 +1298,12 @@ function PlansPanel() {
           onChange={(v) => void setManualStatusOf(r, (v as string | undefined) ?? null)}
         />
       ) },
-    // 2026-12-20：对位 MeterSphere 计划列表操作列（operator-width="220px"）——
-    // 行内圆形图标：运行（蓝，:execute，MS i18n「运行」）/编辑（:update）/复制（:create）+
-    // ⋯ 菜单（定时任务 :schedule:task:create、归档 :manage）。原主操作「打开」移到计划名
-    // 链接（plans-open-<id> 锚点保留在同一目标 /plans/:id 上）。缺位按权限**不渲染**；
-    // 已归档行沿用 MS：执行/编辑置灰、定时任务项置灰、归档项不摆（终态），复制/删除照在。
+    // D1070：再对位 MeterSphere 计划列表操作列（operator-width="220px"）——
+    // 常驻圆形：运行（蓝，:execute）/编辑（:update）/复制（:create）/查看报告
+    // （READ+EDIT，MS simpleOperators 的 view_report），其后是 D231 的关注星（trail），
+    // ⋯ 里只剩 MS 的两项：删除（:delete）与定时任务（:schedule:task:create）。
+    // 归档不在列表菜单（MS 列表无归档项）：批量归档与详情页的归档把手仍在。
+    // 缺位按权限**不渲染**；已归档行沿用 MS：执行/编辑置灰、定时任务项置灰，复制照在。
     { title: "操作", key: "ops", width: 220, fixed: "right",
       render: (_: unknown, row: PlanRow) => {
         const ops: RowOperatorItem[] = [
@@ -1329,10 +1322,10 @@ function PlansPanel() {
             testId: "plans-copy-" + row.id, disabled: busyId === row.id,
             onClick: () => void copyOne(row),
           }] : []),
-          ...(canDelete ? [{
-            key: "del", label: "删除", icon: <DeleteOutlined />, tone: "danger" as const,
-            testId: "plans-remove-" + row.id, disabled: busyId === row.id,
-            onClick: () => removeOne(row),
+          ...(canUpdate && canReportRead ? [{
+            key: "report", label: "查看报告", icon: <ChartOutlined />, tone: "primary" as const,
+            testId: "plans-report-" + row.id,
+            onClick: () => nav("/plans/" + row.id + "?tab=reports"),
           }] : []),
         ];
         const items = [
@@ -1342,14 +1335,25 @@ function PlansPanel() {
             key: "schedule", label: "定时任务", testId: "plans-schedule-" + row.id,
             disabled: row.archived, onClick: () => setScheduleRow(row),
           }] : []),
-          /* 归档项只对未归档行进菜单：归档是终态（后端 409 拒重复归档），对已归档行
-             摆把手就是引人点一个必失败的假门。 */
-          ...(canManage && !row.archived ? [{
-            key: "archive", label: "归档", testId: "plans-archive-" + row.id,
-            disabled: busyId === row.id, onClick: () => archiveOne(row),
+          // D1070：删除从常驻红圆钮收进 ⋯（MS opt-behind 的 delete），危险项置底加分隔线。
+          ...(canDelete ? [{
+            key: "del", label: "删除", danger: true, separatorBefore: true,
+            testId: "plans-remove-" + row.id, disabled: busyId === row.id,
+            onClick: () => removeOne(row),
           }] : []),
         ];
-        return <RowActions testId="plans-row-actions" operators={ops} items={items} />;
+        // D231 关注星：写副作用（后端 testplan:plan:update），缺位不渲染；followed 来自
+        // 列表行现查结果。D1070 起从名称列挪到操作列 trail（MS opt-behind 的位置）。
+        const star = canUpdate ? (
+          <Button key="follow" type="text" size="small" disabled={busyId === row.id}
+            data-testid={"plans-follow-" + row.id} data-followed={String(!!row.followed)}
+            aria-label={row.followed ? "取消关注" : "关注"} title={row.followed ? "取消关注" : "关注"}
+            onClick={(e) => { e.stopPropagation(); void toggleFollow(row); }}
+            icon={<StarOutlined
+              fill={row.followed ? "currentColor" : "none"}
+              style={{ color: row.followed ? tpv.func.warning : tpv.text[3] }} />} />
+        ) : undefined;
+        return <RowActions testId="plans-row-actions" operators={ops} trail={star} items={items} />;
       } },
   ];
 

@@ -39,7 +39,7 @@
 // 分母、执行回执、关注计数），留下才是对的。页签与页体之间只有两个接口：
 // refreshToken（页头刷新/执行计划后 +1）与 onStatusChanged（写动作改了分母 → 状态卡重取）。
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Modal, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import { ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -77,6 +77,9 @@ import { SkeletonDetail } from "../ui/Skeleton";
 function Detail() {
   const { id } = useParams();
   const nav = useNavigate();
+  // D1070：计划列表「查看报告」入口带 ?tab=reports 进来。页签改受控：key 只认本页
+  // 真实渲染的页签，非法/缺省一律回落 links（旧书签不把页面钉在空页签上）。
+  const [sp, setSp] = useSearchParams();
   const { project, user } = useAuth();
   const projectId = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
@@ -117,6 +120,15 @@ function Detail() {
   // 这是页签与页体之间唯一的「请重取」通道——传函数就等于把页签的取数又搬回页体。
   const [refreshToken, setRefreshToken] = useState(0);
   const bumpRefresh = useCallback(() => setRefreshToken((n) => n + 1), []);
+  const tabKeys = ["links", ...PLAN_TYPE_TABS.map((t) => "case-" + t.type),
+    ...(minderOn ? ["minder"] : []), "bugs", "reports", "summary", "comments"];
+  const tabParam = sp.get("tab") ?? "";
+  const activeTab = tabKeys.includes(tabParam) ? tabParam : "links";
+  const switchTab = (k: string): void => {
+    const next = new URLSearchParams(sp);
+    if (k === "links") next.delete("tab"); else next.set("tab", k);
+    setSp(next, { replace: true });
+  };
 
   const loadPlan = useCallback(async (): Promise<void> => {
     if (!id) return;
@@ -331,6 +343,8 @@ function Detail() {
           「切到报告」多一次白屏，且会把「没有权限」的说明条藏起来。 */}
       <Tabs
         data-testid="plan-detail-tabs"
+        activeKey={activeTab}
+        onChange={switchTab}
         items={[
           {
             key: "links",

@@ -48,13 +48,16 @@ export interface RowActionsProps {
   primary?: { label: ReactNode; onClick: () => void; disabled?: boolean; testId?: string };
   /** 行内常驻圆形图标按钮（位于 ⋯ 之前）。 */
   operators?: RowOperatorItem[];
+  /** 尾随插槽：位于 operators 之后、⋯ 之前。计划列表的「星标」就是 MS 的 opt-behind
+   *  形态——它是写动作（:update 门），不是文字主操作，也不该挤进名称列。 */
+  trail?: ReactNode;
   items?: RowActionItem[];
   testId?: string;
   /** 紧凑模式：28 高（默认），用于 40/48 行高的表格。 */
   compact?: boolean;
 }
 
-export default function RowActions({ primary, operators = [], items = [], testId, compact = true }: RowActionsProps) {
+export default function RowActions({ primary, operators = [], trail, items = [], testId, compact = true }: RowActionsProps) {
   const menuItems: MenuProps["items"] = [];
   items.forEach((it) => {
     if (it.separatorBefore) menuItems.push({ type: "divider", key: `div-${it.key}` });
@@ -93,6 +96,7 @@ export default function RowActions({ primary, operators = [], items = [], testId
           ))}
         </span>
       ) : null}
+      {trail ? <span className="tp-rowactions-trail">{trail}</span> : null}
       {items.length > 0 ? (
         <Dropdown menu={{ items: menuItems, onClick }} trigger={["click"]} placement="bottomRight">
           <Button type="text" size="small" icon={<MoreHorizontal size={18} strokeWidth={1.75} />}

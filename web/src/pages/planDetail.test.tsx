@@ -1961,6 +1961,24 @@ describe("D298 页签容器（关联用例 / 计划缺陷 / 计划报告）", ()
   });
 });
 
+describe("D1070 计划列表「查看报告」深链 ?tab=reports", () => {
+  it("带 ?tab=reports 进页 → 报告页签激活；点回关联用例 → tab 参数摘掉、默认页激活", async () => {
+    renderPage("/plans/p1?tab=reports");
+    await waitFor(() => expect(screen.getByTestId("plan-detail-reports")).toBeTruthy());
+    expect(screen.getByTestId("plan-detail-reports").closest(".ant-tabs-tabpane-active")).toBeTruthy();
+    expect(screen.getByTestId("plan-detail-links").closest(".ant-tabs-tabpane-active")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("plan-detail-tabs")).getByTestId("plan-tab-links"));
+    await waitFor(() => expect(
+      screen.getByTestId("plan-detail-links").closest(".ant-tabs-tabpane-active")).toBeTruthy());
+  });
+
+  it("非法 tab 值回落默认页（不钉在空页签上）", async () => {
+    renderPage("/plans/p1?tab=nope");
+    await waitFor(() => expect(screen.getByTestId("plan-detail-links")).toBeTruthy());
+    expect(screen.getByTestId("plan-detail-links").closest(".ant-tabs-tabpane-active")).toBeTruthy();
+  });
+});
+
 describe("D300 关联用例按类型看（后端过滤，不是本地分组）", () => {
   it("七格里六个类型都在，角标来自 /status；点「场景用例」请求带 subject_type，空态说清是这一类没有", async () => {
     mockBackend();
