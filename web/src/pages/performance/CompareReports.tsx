@@ -7,9 +7,10 @@
 //
 // 口径与旧 CompareModal 逐字一致：两份报告属于不同用例时明说「指标差异可能来自请求内容/配置」，
 // 同用例才画「差异来自执行时刻的配置/环境」；不伪造任何指标，缺参/同报告直接给错误空态。
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Alert, Card, Spin, Table, Typography } from "antd";
+import { Alert, Card, Collapse, Spin, Table, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { perfApi } from "../../api/performance";
 import type { PerfRun } from "../../api/performance";
 import { useAuth } from "../../auth/store";
@@ -31,6 +32,115 @@ export const STATUS: Record<string, { color: string; label: string }> = {
 // D603：对比曲线带 echarts，只在真正渲染对比视图时按需加载。
 const CompareCharts = lazy(() => import("./CompareCharts"));
 
+/** D1090：MS OverviewCompareCard 的一行一份报告形状 —— 8 列逐字照抄 MS 列名：
+ *  名称 / 创建时间 / Max Users / Avg.Transactions / Errors / Avg.Response Time /
+ *  90% Response Time / Avg.Bandwidth。MS 的列值是字符串，这里每格都带单位或百分比：
+ *  - Max Users ← 本站 concurrency（并发数，MS 同卡单位 VU）
+ *  - Avg.Transactions ← 本站 rps（本站报告列表的「TPS」列就是同一个字段，同单位 TPS）
+ *  - Errors ← error_rate（后端 err/total，已含 failed+error）；总请求为 0 时画 — 不画 0%
+ *  - Avg.Response Time / 90% Response Time ← avg_ms / p90_ms 换算成秒（与列表「响应(s)」
+ *    同一把 (v/1000).toFixed(3) 的尺，MS 这两格也是秒）
+ *  - Avg.Bandwidth ← 本站没有汇总带宽字段（PerfRun 上无带宽；逐秒 samples.response_bytes
+ *    存量全是 null），这里固定画 NO_DATA「—」；**不画 0**，也不拿请求数凑一个假带宽。 */
+const BW_NO_DATA_NOTE = "带宽汇总尚未采集";
+
+function secondsText(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return NO_DATA;
+  return (ms / 1000).toFixed(3) + " s";
+}
+
+/** 表头是 MS 英文原词，词间在窄档会折行；只在词界（空格）折，不能把 Transactions /
+ *  Response / Bandwidth 从词中间砍断（1024 实测曾出现 Avg.Transacti/ons）。
+ *  `<wbr/>` 给浏览器一个**可断**点，宽档仍是一整行。 */
+function head(part: string, rest?: React.ReactNode) {
+  return rest ? <span>{part}<wbr />{rest}</span> : <span>{part}</span>;
+}
+
+function overviewColumns(dense: boolean): ColumnsType<PerfRun> {
+  const cols: ColumnsType<PerfRun> = [
+    // 柔性列：吃掉容器剩余宽度（同报告列表「用例」列，宽度不写死）。窄档给地板 140，
+    // 放不下的长用例名走 ellipsis（title 仍给全名），不会把行撑成两行。
+    { title: "名称", key: "name", width: dense ? 140 : undefined, ellipsis: true,
+      render: (_: unknown, r: PerfRun) => r.name ?? r.case_name },
+    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: dense ? 122 : 156,
+      render: (v: string | null | undefined) => fmtTime(v, { seconds: !dense }) ?? NO_DATA },
+    { title: "Max Users", dataIndex: "concurrency", key: "concurrency", width: dense ? 68 : 88 },
+    { title: head("Avg.", "Transactions"), dataIndex: "rps", key: "rps", width: dense ? 104 : 120,
+      render: (v: number) => v.toFixed(1) },
+    { title: "Errors", dataIndex: "error_rate", key: "error_rate", width: dense ? 70 : 72,
+      render: (v: number, r: PerfRun) => (r.total_requests > 0 ? (v * 100).toFixed(2) + "%" : NO_DATA) },
+    { title: head("Avg.", "Response Time"), dataIndex: "avg_ms", key: "avg_ms", width: dense ? 100 : 130,
+      render: (v: number) => secondsText(v) },
+    { title: head("90% ", "Response Time"), dataIndex: "p90_ms", key: "p90_ms", width: dense ? 104 : 134,
+      render: (v: number) => secondsText(v) },
+    { title: head("Avg.", "Bandwidth"), key: "bandwidth", width: dense ? 96 : 112,
+      render: () => <span title={BW_NO_DATA_NOTE}>{NO_DATA}</span> },
+  ];
+  if (!dense) return cols;
+  // 1024 展开实测：antd small 表默认 12px/12px 内边距把内容区压到 80px，
+  // "Avg.Transactions" 的 Transactions（77px）与 "Avg.Bandwidth" 的 Bandwidth 被从词
+  // 中间折行（Avg.Transacti/ons）。窄档把表头左右内边距收到 8px，多回 8px 内容宽，
+  // <wbr/> 才落在词界上。数据格内边距不动。
+  return cols.map((c) => ({
+    ...c,
+    onHeaderCell: () => ({ style: { paddingLeft: 8, paddingRight: 8 } }),
+  }));
+}
+
+/** D1090：Overview 卡 = MS 的 8 列一行一报告；原来「指标为行」的补充指标表收进
+ *  默认收起的「更多指标（本站补充）」折叠区（这些是 TP 自有列，MS Overview 没有），
+ *  既保留原有可读信息，又不让首屏再多一张表。
+ *  窄档判据看**本卡表容器自身宽度**（不看 window）：弹窗与独立页共用本体，两处容器
+ *  宽度不同；useNarrowColumns 只看窗口会在 840 弹窗里误判成宽档。
+ *  两支列宽账（真浏览器实测，见 D1090 提交说明）：宽档固定列合计 812 + 名称柔性；
+ *  窄档固定列 664 + 名称 140 = 804 ≤ 1024 展开时 .ant-table-content 的 806。 */
+function OverviewCard({ reports }: { reports: PerfRun[] }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  // jsdom 无 ResizeObserver → 保持宽档（与 useNarrowColumns 的 matchMedia 桩口径一致），
+  // 测试里看到的就是 1440 桌面列集。
+  const [dense, setDense] = useState(false);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    // 1090 = 宽档固定列 812 + 名称至少 278 的阈值；实测 1280 折叠 1168 起为宽档，
+    // 1062（1280 展开）以下进窄档。
+    const apply = () => setDense(el.clientWidth < 1090);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <Card size="small" title="Overview" data-testid="perf-compare-overview-card">
+      <div ref={wrapRef}>
+        <Table size="small" rowKey="id" pagination={false} data-testid="perf-compare-table"
+          dataSource={reports} columns={overviewColumns(dense)}
+          onRow={(r) => ({ "data-testid": "perf-compare-overview-row", "data-run-id": r.id } as React.HTMLAttributes<HTMLTableRowElement> & { "data-run-id": string })} />
+      </div>
+      <Typography.Text type="secondary" className="tp-text-xs" data-testid="perf-compare-overview-note"
+        style={{ display: "block", marginTop: 8 }}>
+        单位与口径：Max Users = 并发（VU）· Avg.Transactions = TPS（本站 rps）· Errors = 失败+错误占比 ·
+        Response Time 两列为秒（由毫秒换算）· Avg.Bandwidth：{BW_NO_DATA_NOTE}，画 — 不画 0。
+      </Typography.Text>
+      <Collapse size="small" ghost style={{ marginTop: 8 }} data-testid="perf-compare-extra-metrics"
+        items={[{
+          key: "more",
+          label: <span className="tp-text-sm">更多指标（本站补充）</span>,
+          children: (
+            <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-extra-table"
+              dataSource={METRICS.map(([label]) => ({ metric: label }))}
+              columns={[
+                { title: "指标", dataIndex: "metric", width: 150 },
+                { title: reports[0].name ?? reports[0].case_name, key: "a",
+                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[0]) },
+                { title: reports[1].name ?? reports[1].case_name, key: "b",
+                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[1]) },
+              ]} />
+          ),
+        }]} />
+    </Card>
+  );
+}
 /** 对比指标表的行定义：标签 + 取值函数（与旧 CompareModal 逐项一致）。 */
 const METRICS: Array<[string, (r: PerfRun) => string]> = [
   ["结果", (r) => STATUS[r.status]?.label ?? r.status],
@@ -106,20 +216,10 @@ export function CompareReportsBody({ leftId, rightId, projectId }: {
               同用例对比：两份报告属于同一用例「{reports[0].case_name}」，差异来自执行时刻的配置/环境
             </Typography.Text>
           )}
-          {/* D1011：MS 对比页是三张卡（Overview / Load / Response Time）。这里把既有并排
-              指标表收进 Overview 卡，指标口径与 testid 一字未改；两张图各自的卡见
-              CompareCharts 的 cards 开关（对比页与列表「对比」弹窗共用本体内，两处同卡）。 */}
-          <Card size="small" title="Overview" data-testid="perf-compare-overview-card">
-            <Table size="small" rowKey="metric" pagination={false} data-testid="perf-compare-table"
-              dataSource={METRICS.map(([label]) => ({ metric: label }))}
-              columns={[
-                { title: "指标", dataIndex: "metric", width: 150 },
-                { title: reports[0].name ?? reports[0].case_name, key: "a",
-                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[0]) },
-                { title: reports[1].name ?? reports[1].case_name, key: "b",
-                  render: (_: unknown, row) => METRICS.find(([label]) => label === row.metric)?.[1](reports[1]) },
-              ]} />
-          </Card>
+          {/* D1090：MS 对比页是三张卡（Overview / Load / Response Time）。Overview 卡按
+              MS OverviewCompareCard 换成 8 列一行一份报告；原来的指标为行表收进同一张卡里
+              默认收起的「更多指标（本站补充）」。两张图各自的卡见 CompareCharts 的 cards 开关。 */}
+          <OverviewCard reports={reports} />
           <div style={{ marginTop: 16 }}>
             <Suspense fallback={<Spin style={{ display: "block", margin: "24px auto" }} />}>
               <CompareCharts cards

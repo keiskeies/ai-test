@@ -231,7 +231,10 @@ function CompareModal({ runIds, projectId, onClose }: {
   onClose: () => void;
 }) {
   return (
-    <ModalShell open title="性能报告对比" size="lg" footer={null} onCancel={onClose}>
+    // D1090：Overview 对齐 MS 八列后，840 的 lg 弹窗里 .ant-table-content 只有 726（实测），
+    // 八列最小账 804 仍横溢。本弹窗的重头是并排对比 + 叠加时间轴，属于 ModalShell 注释里
+    // 「左右分栏的宽弹窗」同类：升到 xl 960（实测内容宽 846 ≥ 804，横溢 0）。
+    <ModalShell open title="性能报告对比" size="xl" footer={null} onCancel={onClose}>
       <CompareReportsBody leftId={runIds[0] ?? ""} rightId={runIds[1] ?? ""} projectId={projectId} />
     </ModalShell>
   );
