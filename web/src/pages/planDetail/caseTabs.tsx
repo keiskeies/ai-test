@@ -33,6 +33,8 @@ import { EchoBlock, ENV_INHERIT, FuncResultCell, LinkResultCell, shortId,
 import { FuncExecModal } from "./execModal";
 import { FunctionalExecDrawer } from "./functionalExecDrawer";
 import { FunctionalHistoryDrawer } from "./historyDrawer";
+import MinderTab from "./minderTab";
+import { useAppEnabled } from "../../shared/projectApps";
 
 /** 后端 PLAN_CASE_TYPE_TABS（schemas.py）的前端镜像：type = MS 页签词表（URL 参数），
  *  subjectType = 本仓词表（画标签用）；label 是页签文案（UI 文案，不参与对表）。
@@ -77,6 +79,14 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
   const canLinkDelete = can(perms, "testplan:link:delete");
   const canFuncExec = can(perms, "testplan:functional:execute");
   const isFunc = tab.type === "functional";
+  // D1150：功能测试用例页签内自带「列表 / 脑图」分段器（MS 同款）。脑图仍受项目应用开关
+  // minder.enable 管（D318），关掉时这一档整条不画。脑图首开才挂（lazy）——列表视图不该
+  // 为一个没打开的视图付一次 /functional-minder 请求；开过就保活（切回列表 display:none，
+  // 不卸载，回来时展开状态还在，与 functionalCases.tsx 的 D297 口径同一句话）。
+  const minderOn = useAppEnabled(projectId, "minder.enable");
+  const [view, setView] = useState<"list" | "mind">("list");
+  const [mindMounted, setMindMounted] = useState(false);
+  const showMind = isFunc && minderOn && view === "mind";
 
   const [rows, setRows] = useState<PlanLinkRow[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -271,6 +281,24 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
 
   return (
     <SectionCard title={tab.label + "（计划内）"} testId={"plan-detail-cases-" + tab.type}>
+      {/* D1150：MS 的「列表 / 脑图」是功能测试用例页签内的分段器，不是顶栏页签。
+          只有功能页签有脑图；minder.enable 关掉就不画这一条（D318：单档分段是假控件）。 */}
+      {isFunc && minderOn && (
+        <div className="tp-tree-viewbar">
+          <div role="tablist" className="tp-view-seg" data-testid="plan-case-view" aria-label="用例视图">
+            <button type="button" role="tab" aria-selected={!showMind}
+              data-testid="plan-case-view-list"
+              className={"tp-view-seg__btn" + (!showMind ? " tp-view-seg__btn--active" : "")}
+              onClick={() => setView("list")}>列表</button>
+            <button type="button" role="tab" aria-selected={showMind}
+              data-testid="plan-tab-minder"
+              className={"tp-view-seg__btn" + (showMind ? " tp-view-seg__btn--active" : "")}
+              onClick={() => { setView("mind"); setMindMounted(true); }}>脑图</button>
+          </div>
+        </div>
+      )}
+      {/* 列表面板：切到脑图只是 display:none，不卸载——筛选词/页码/勾选都还在。 */}
+      <div style={showMind ? { display: "none" } : undefined}>
       <Space style={{ marginBottom: 8 }} wrap>
         <Input.Search allowClear style={{ width: 260 }} placeholder="按名称过滤（服务端）"
           data-testid={"plan-case-kw-" + tab.type} loading={loading}
@@ -374,6 +402,14 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
       {/* 本页签没拉成员名单（那是「关联用例」节的事）：历史里的执行人画短 id——生码不编名。 */}
       <FunctionalHistoryDrawer target={histTarget} planId={planId} projectId={projectId}
         executorName={(uid) => shortId(uid)} onClose={() => setHistTarget(null)} />
+      </div>
+      {/* 脑图面板：首开才挂载，开过保活（同 functionalCases 的 showMind/mindMounted 两态）。 */}
+      {isFunc && minderOn && mindMounted && (
+        <div data-testid="plan-detail-minder-pane" style={{ display: showMind ? "block" : "none" }}>
+          <MinderTab planId={planId} projectId={projectId} perms={perms}
+            archived={archived} onStatusChanged={onStatusChanged} />
+        </div>
+      )}
     </SectionCard>
   );
 }

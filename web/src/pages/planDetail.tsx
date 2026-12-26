@@ -41,7 +41,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Modal, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
-import { ReloadOutlined, StarOutlined } from "../ui/icons";
+import { DownOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
@@ -49,7 +49,6 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
 import { planApi, type PlanDetail, type PlanStatusOut, type PlanExecuteResult, type PlanRow } from "../api/plan";
-import { useAppEnabled } from "../shared/projectApps";
 import { PLAN_SUBJECT_TYPES } from "../shared/runVocab";
 import { planDisplayMeta } from "./plans";
 import { tpv } from "../theme";
@@ -58,7 +57,6 @@ import { tpv } from "../theme";
 // （linkPicker）、结论历史抽屉（historyDrawer）、状态卡（statusCard）、四个页签（*Tab）。
 import PlanStatusCard from "./planDetail/statusCard";
 import LinksTab from "./planDetail/linksTab";
-import MinderTab from "./planDetail/minderTab";
 import BugsTab from "./planDetail/bugsTab";
 import ReportsTab from "./planDetail/reportsTab";
 import CaseTypeTab, { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
@@ -71,6 +69,21 @@ import { RunConfigModal } from "./planDetail/runConfigModal";
 import { EchoBlock } from "./planDetail/cells";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
+
+// D1150：MS 计划详情顶栏只有这 5 个页签，默认第一个。接口场景是本仓独有的独立类型，
+// 不进顶栏（MS 把场景用例并进接口测试用例里），收进「更多」；文案仍取 PLAN_TYPE_TABS 的
+// label，不在这里重抄一份。
+const TOP_TABS: { key: string; label: string }[] = [
+  ...PLAN_TYPE_TABS.filter((t) => t.type !== "api_scenario").map((t) => ({ key: "case-" + t.type, label: t.label })),
+  { key: "summary", label: "报告统计" },
+];
+const MORE_TABS: { key: string; label: string }[] = [
+  { key: "links", label: "关联用例" },
+  ...PLAN_TYPE_TABS.filter((t) => t.type === "api_scenario").map((t) => ({ key: "case-" + t.type, label: t.label })),
+  { key: "bugs", label: "计划缺陷" },
+  { key: "reports", label: "计划报告" },
+  { key: "comments", label: "评论" },
+];
 
 // ── 页体 ─────────────────────────────────────────────────────────────────────
 
@@ -94,9 +107,6 @@ function Detail() {
   // 缺口②：评论写位 testplan:plan:comment（后端新开位，零迁移生效）。读位复用上面的
   // mayRead（testplan:plan:read）——评论列表与计划详情同一道读门。
   const canComment = can(perms, "testplan:plan:comment");
-  // D342：计划脑图受项目开关管——关掉的项目里连页签都不出。
-  const minderOn = useAppEnabled(projectId, "minder.enable");
-
   // 主读（GET /plans/{id}）的四态：在读 / 读到了 / 403（PermEmpty）/ 404·410（原话）/ 其它失败。
   const [plan, setPlan] = useState<PlanDetail | null>(null);
   // D1076：顶栏计划切换下拉的候选清单与它自己的加载/失败态。异步来时可能还是空——
@@ -125,14 +135,19 @@ function Detail() {
   // 这是页签与页体之间唯一的「请重取」通道——传函数就等于把页签的取数又搬回页体。
   const [refreshToken, setRefreshToken] = useState(0);
   const bumpRefresh = useCallback(() => setRefreshToken((n) => n + 1), []);
+  // D1150：对齐 MS——顶部只摆 5 个页签（4 个用例类型 + 报告统计），默认「功能测试用例」；
+  // 其余入口（关联用例 / 接口场景 / 计划缺陷 / 计划报告 / 评论）收进「更多」下拉，
+  // 一个都不删。功能测试用例的「列表 / 脑图」在页内分段器里（caseTabs.tsx）。
   const tabKeys = ["links", ...PLAN_TYPE_TABS.map((t) => "case-" + t.type),
-    ...(minderOn ? ["minder"] : []), "bugs", "reports", "summary", "comments"];
+    "bugs", "reports", "summary", "comments"];
   const tabParam = sp.get("tab") ?? "";
-  const activeTab = tabKeys.includes(tabParam) ? tabParam : "links";
+  const activeTab = tabKeys.includes(tabParam) ? tabParam : "case-functional";
+  const [moreOpen, setMoreOpen] = useState(false);
   const switchTab = (k: string): void => {
     const next = new URLSearchParams(sp);
-    if (k === "links") next.delete("tab"); else next.set("tab", k);
+    if (k === "case-functional") next.delete("tab"); else next.set("tab", k);
     setSp(next, { replace: true });
+    setMoreOpen(false);
   };
 
   const loadPlan = useCallback(async (): Promise<void> => {
@@ -399,18 +414,79 @@ function Detail() {
       <Typography.Title level={5} style={{ margin: 0 }} data-testid="plan-detail-overview-title">计划概览</Typography.Title>
       <PlanStatusCard plan={plan} status={status} statusError={statusError} displayMeta={dm} />
 
-      {/* D298：MS 的计划详情把「用例 / 缺陷 / 报告」收进页签；本仓原来三张卡纵向堆叠，
-          滚到底才知道下面还有报告。这里只换容器：每个页签里仍是原来那张卡，testid 一个不动。
-          forceRender 让未激活页签也渲染——四份数据本来就是进页就取的，按需渲染只会让
-          「切到报告」多一次白屏，且会把「没有权限」的说明条藏起来。 */}
+      {/* D1150：对齐 MS 的计划详情页签——顶栏只有 5 个（4 个用例类型 + 报告统计），
+          默认「功能测试用例」；其余入口（关联用例 / 接口场景 / 计划缺陷 / 计划报告 / 评论）
+          收进「更多」下拉，一个都不删，原来的 data-testid 一个不动。
+          自绘 tab bar：rc-tabs 的默认 bar 会把 10 个页签排成一长条，把 MS 的主次丢掉。
+          forceRender 仍留给进页就该在的三张原有卡（links/bugs/reports）——它们的数据本来就是
+          进页就取，「切到报告」不该多一次白屏，也会把「没有权限」的说明条藏起来。
+          类型页签仍故意**不加 forceRender**：只有激活的「功能测试用例」进页就取数，
+          其余 4 个等用户点开才挂（进页不许扇出 5 份用户没要的旧快照）。 */}
       <Tabs
         data-testid="plan-detail-tabs"
         activeKey={activeTab}
         onChange={switchTab}
+        renderTabBar={(p) => (
+          <div className="ant-tabs-nav" role="tablist" aria-orientation="horizontal"
+            style={{ position: "relative" }}>
+            <div className="ant-tabs-nav-wrap">
+              <div className="ant-tabs-nav-list">
+                {TOP_TABS.map((t) => {
+                  const active = t.key === activeTab;
+                  return (
+                    <div key={t.key} data-node-key={t.key}
+                      className={"ant-tabs-tab" + (active ? " ant-tabs-tab-active" : "")}
+                      onClick={() => switchTab(t.key)}>
+                      <div role="tab" aria-selected={active}
+                        id={p.id ? p.id + "-tab-" + t.key : undefined}
+                        aria-controls={p.id ? p.id + "-panel-" + t.key : undefined}
+                        tabIndex={active ? 0 : -1}
+                        className="ant-tabs-tab-btn"
+                        style={{ fontSize: "var(--tp-fs-base)",
+                          color: active ? "var(--tp-primary-600)" : "var(--tp-text-2)" }}>
+                        <span data-testid={"plan-tab-" + t.key}>{t.label}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="ant-tabs-extra-content" style={{ position: "relative", marginLeft: 8 }}>
+              <button type="button" data-testid="plan-tab-more" aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 32,
+                  padding: "0 10px", border: "1px solid var(--tp-border)",
+                  borderRadius: "var(--tp-radius-md)", background: "var(--tp-bg-container)",
+                  color: "var(--tp-text-2)", fontSize: "var(--tp-fs-base)", cursor: "pointer",
+                  font: "inherit" }}>
+                更多 <DownOutlined />
+              </button>
+              {/* 菜单常驻 DOM、收起只 display:none：快照/测试用 getByTestId 仍找得到每一项，
+                  点击照常进页（不是靠 hover 的悬浮层）。 */}
+              <div role="menu" data-testid="plan-tab-more-menu"
+                style={{ display: moreOpen ? undefined : "none", position: "absolute",
+                  top: "calc(100% + 4px)", right: 0, zIndex: "var(--tp-z-anchor-menu)",
+                  minWidth: 120, padding: 4, background: "var(--tp-bg-container)",
+                  border: "1px solid var(--tp-border)", borderRadius: "var(--tp-radius-md)",
+                  boxShadow: "var(--tp-shadow-s1)", whiteSpace: "nowrap" }}>
+                {MORE_TABS.map((t) => (
+                  <button key={t.key} type="button" role="menuitem"
+                    data-testid={"plan-tab-" + t.key}
+                    onClick={() => switchTab(t.key)}
+                    style={{ display: "block", width: "100%", textAlign: "left",
+                      padding: "6px 12px", border: 0, background: "transparent",
+                      color: activeTab === t.key ? "var(--tp-primary-600)" : "var(--tp-text-2)",
+                      cursor: "pointer", font: "inherit" }}>{t.label}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
         items={[
           {
             key: "links",
-            label: <span data-testid="plan-tab-links">关联用例</span>,
+            label: "关联用例",
             forceRender: true,
             children: (
               <LinksTab planId={plan.id} projectId={projectId} perms={perms} status={status}
@@ -427,25 +503,16 @@ function Detail() {
              词表外 type 走 422），看处在「关联用例」的类型分段器。 */
           ...PLAN_TYPE_TABS.map((t) => ({
             key: "case-" + t.type,
-            label: <span data-testid={"plan-tab-case-" + t.type}>{t.label}</span>,
+            label: t.label,
             children: (
               <CaseTypeTab tab={t} planId={plan.id} projectId={projectId} perms={perms}
                 status={status} archived={!!plan.archived} refreshToken={refreshToken}
                 onStatusChanged={() => void loadStatus()} />
             ),
           })),
-          ...(minderOn ? [{
-            key: "minder",
-            label: <span data-testid="plan-tab-minder">功能脑图</span>,
-            forceRender: true,
-            children: canLinkRead ? (
-              <MinderTab planId={plan.id} projectId={projectId} perms={perms}
-                archived={!!plan.archived} onStatusChanged={() => void loadStatus()} />
-            ) : null,
-          }] : []),
           {
             key: "bugs",
-            label: <span data-testid="plan-tab-bugs">计划缺陷</span>,
+            label: "计划缺陷",
             forceRender: true,
             children: canLinkRead ? (
               <BugsTab planId={plan.id} projectId={projectId} refreshToken={refreshToken} />
@@ -453,7 +520,7 @@ function Detail() {
           },
           {
             key: "reports",
-            label: <span data-testid="plan-tab-reports">计划报告</span>,
+            label: "计划报告",
             forceRender: true,
             children: (
               <ReportsTab planId={plan.id} projectId={projectId} perms={perms}
@@ -465,7 +532,7 @@ function Detail() {
              （与 reportsTab 的 plan-detail-reports-noread 同款分流）。 */
           {
             key: "summary",
-            label: <span data-testid="plan-tab-summary">报告统计</span>,
+            label: "报告统计",
             children: (
               <SummaryTab planId={plan.id} projectId={projectId} perms={perms}
                 refreshToken={refreshToken} />
@@ -477,7 +544,7 @@ function Detail() {
              编辑/删除/发表钮）。懒挂：评论不是进页就看的，按需取数。 */
           {
             key: "comments",
-            label: <span data-testid="plan-tab-comments">评论</span>,
+            label: "评论",
             children: mayRead ? (
               <div style={{ padding: 16 }}>
                 <PlanComments projectId={projectId} planId={plan.id}
