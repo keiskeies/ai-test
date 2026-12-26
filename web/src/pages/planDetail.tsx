@@ -40,7 +40,7 @@
 // refreshToken（页头刷新/执行计划后 +1）与 onStatusChanged（写动作改了分母 → 状态卡重取）。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Alert, Button, Modal, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Modal, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import { ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -48,7 +48,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
-import { planApi, type PlanDetail, type PlanStatusOut, type PlanExecuteResult } from "../api/plan";
+import { planApi, type PlanDetail, type PlanStatusOut, type PlanExecuteResult, type PlanRow } from "../api/plan";
 import { useAppEnabled } from "../shared/projectApps";
 import { PLAN_SUBJECT_TYPES } from "../shared/runVocab";
 import { planDisplayMeta } from "./plans";
@@ -99,6 +99,11 @@ function Detail() {
 
   // 主读（GET /plans/{id}）的四态：在读 / 读到了 / 403（PermEmpty）/ 404·410（原话）/ 其它失败。
   const [plan, setPlan] = useState<PlanDetail | null>(null);
+  // D1076：顶栏计划切换下拉的候选清单与它自己的加载/失败态。异步来时可能还是空——
+  // 当前计划另由 planOptions 兜底合入，不靠这份清单画当前值。
+  const [planList, setPlanList] = useState<PlanRow[]>([]);
+  const [planListLoading, setPlanListLoading] = useState(false);
+  const [planListFailed, setPlanListFailed] = useState(false);
   // D231：关注钮的忙态（与归档/执行各自独立——互不相干的写动作不共用一个 busy）。
   const [followBusy, setFollowBusy] = useState(false);
   const [planDenied, setPlanDenied] = useState<ApiErr | null>(null);
@@ -144,6 +149,21 @@ function Detail() {
     }
   }, [projectId, id]);
   useEffect(() => { if (mayRead) void loadPlan(); }, [mayRead, loadPlan]);
+
+  // D1076：对齐 MS TestPlanView 的 testPlanListAll——只取第一页 200 条（本仓「下拉取全量」
+  // 的既有口径就是 size: 200，见 functionalCases/PublicLibraryPicker）。超出的其余计划不在
+  // 候选里；当前计划永远在（planOptions 会兜底合入，antd 对不在 options 里的 value 会
+  // 原样显示 id，那就成了拿 id 冒充名字）。读门与主读同一条：无 read 连这条 GET 都不发。
+  useEffect(() => {
+    if (!mayRead) return;
+    let dead = false;
+    setPlanListLoading(true); setPlanListFailed(false);
+    planApi.list({ project_id: projectId, current: 1, size: 200 })
+      .then((r) => { if (!dead) setPlanList(r.items); })
+      .catch(() => { if (!dead) { setPlanList([]); setPlanListFailed(true); } })
+      .finally(() => { if (!dead) setPlanListLoading(false); });
+    return () => { dead = true; };
+  }, [mayRead, projectId]);
 
   const loadStatus = useCallback(async (): Promise<void> => {
     if (!id) return;
@@ -294,10 +314,52 @@ function Detail() {
   // 布尔顶上），不拿 plan 猜一个「未开始」——口径 ① 对态同样成立。
   const dm = status ? planDisplayMeta(status.status) : null;
 
+  // D1076：切换计划 = 换路由（同 MS changePlan 的 $router.push），不是就地重拉。
+  // /plans/:id 在路由表里没有 key，Detail 实例会被复用 → 先把上一个计划的读数清空，
+  // 免得新 id 的 GET 回来之前还挂着旧计划的概览/状态/回执；?tab= 也不带过去（回默认页签）。
+  const switchPlan = (next: string): void => {
+    if (!plan || next === plan.id) return;
+    setPlan(null); setStatus(null);
+    setPlanDenied(null); setNotFoundMsg(null); setLoadError(null); setStatusError(null);
+    setExecResult(null);
+    nav("/plans/" + next);
+  };
+  // D1076：候选 = 清单按后端顺序 + 当前计划（清单没回/失败/当前计划不在清单里时合入）。
+  // 同 id 只留一条，options 的 value 用 id；label 是计划名（当前值才画得出名字）。
+  const inList = planList.some((p) => p.id === plan.id);
+  const planOptions = (inList ? planList : [plan, ...planList])
+    .map((p) => ({ value: p.id, label: p.name }));
+  // 当前计划已合入 → 下拉永远至少有它一个选项，notFoundContent 平时不露脸；真正要说的
+  // 「没取到/只有一份」由下拉尾部那一句说（不画假选项，也不用 antd 默认的 Empty）。
+  const planSwitchHint = planListLoading ? null
+    : planListFailed ? "计划清单没取到，只能看到当前计划"
+      : planList.length === 0 ? "没有别的计划" : null;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <Space style={{ width: "100%", justifyContent: "space-between" }} wrap>
-        <Button data-testid="plan-detail-back" onClick={() => nav("/plans")}>返回计划列表</Button>
+        <Space>
+          <Button data-testid="plan-detail-back" onClick={() => nav("/plans")}>返回计划列表</Button>
+          {/* D1076：MS 计划详情顶栏左侧的 [计划] + SelectMenu（filterable，默认宽 214px）。
+              只补这一个切换入口；右侧关注/刷新/执行/归档原样不动。 */}
+          <Typography.Text type="secondary" className="tp-text-sm"
+            data-testid="plan-detail-switch-label">[计划]</Typography.Text>
+          <Select data-testid="plan-detail-switch" aria-label="切换计划"
+            style={{ width: 214 }} showSearch optionFilterProp="label"
+            value={plan.id} options={planOptions} loading={planListLoading}
+            notFoundContent="没有匹配的计划"
+            dropdownRender={(menu) => (
+              <>
+                {menu}
+                {planSwitchHint && (
+                  <Typography.Text type="secondary" className="tp-text-sm"
+                    style={{ display: "block", padding: "4px 12px 8px" }}
+                    data-testid="plan-detail-switch-hint">{planSwitchHint}</Typography.Text>
+                )}
+              </>
+            )}
+            onChange={switchPlan} />
+        </Space>
         <Space>
           {/* D231：关注（写位 :update；缺位不渲染）。星标由 followed 现查结果驱动，
               计数是详情端点现查的 follower_count——读者没有写位也能看到「N 人关注」。 */}

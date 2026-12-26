@@ -56,9 +56,11 @@
 //    与文案都分家）；缺 :update 编辑钮不渲染；PATCH body 恰好 {project_id, summary,
 //    summary_set:true}（桩扣哨兵，漏发必 422）；成功画**回包**不画草稿、绝不重取
 //    /report-preview（裁定 5）；失败旧值留屏 + 原话错误条。
+ // ㉔ D1076 顶栏计划切换下拉：读门同主读（无 read 零请求）；清单一次 size=200；当前计划
+ //    永远合入（清单空/失败/不含当前计划时也不显 id）；选中别的计划 → 路由 /plans/{id}。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -249,6 +251,10 @@ interface Opts {
   /** R-6-F-1：`enabled_only=true` 那一趟返回空清单。空清单 + 已绑陈旧池 = 空态上那把
    *  「清除资源池绑定」把手唯一的出现条件（runConfigModal.tsx 的 `options.length === 0` 分支）。 */
   poolsEmpty?: boolean;
+  /** D1076：GET /plans? 的候选清单覆盖（缺省 = 当前 p1 + 另一个计划 p2）。 */
+  planList?: Record<string, unknown>[];
+  /** D1076：GET /plans? 503（清单没取到 → 当前计划仍显示、提示只说当前） */
+  planListFail?: boolean;
 }
 
 // R-6：弹窗池清单 fixture（`enabled_only=true` 那一趟的返回；api/platformOps.ts Pool 镜像）。
@@ -291,6 +297,15 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
       // 会被 React 按同一性跳过，无限重取回路就永远测不出。
       json: async () => JSON.parse(JSON.stringify(json)) as unknown,
     }) as unknown as Response;
+    // D1076：计划切换下拉的清单（GET /plans?project_id=…&current=1&size=200）。
+    // 必须独立于 /plans/p1? 那条读：路径不同，用 startsWith("/api/v1/plans?") 区分。
+    if (url.startsWith("/api/v1/plans?") && method === "GET") {
+      if (over.planListFail) {
+        return resp(503, { code: "plan_list_unavailable", message: "计划清单暂不可用", details: {} });
+      }
+      const items = over.planList ?? [plan(), plan({ id: "p2", name: "另一个计划" })];
+      return resp(200, { items, next_cursor: null, total: items.length });
+    }
     if (url.startsWith("/api/v1/plans/p1/status")) {
       if (over.statusFailOnce && !statusFailed) {
         statusFailed = true;
@@ -625,6 +640,8 @@ beforeEach(() => {
   // RowActions 的 ⋯ 菜单挂在 body 上、antd 不销毁展开过的浮层：上一用例开过的菜单会带着
   // plan-report-remove-r1 混进下一用例的「不在 DOM」断言（uiCases.test.tsx 同款对策）。
   document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
+  // D1076：antd Select 的候选浮层也挂在 body 上，展开过的会带着旧选项混进下一用例。
+  document.querySelectorAll(".ant-select-dropdown").forEach((n) => n.remove());
   localStorage.clear();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -2644,5 +2661,114 @@ describe("㉒b G03 资源池占位那格（I-1：后端原话逐字上屏，且�
     expect(BE_POOL_NOTE).not.toContain("无绑定关系");
     // 内部代号不许上屏（用户不认识 R-6 / Task N 这类名字）
     expect(BE_POOL_NOTE).not.toMatch(/R-6|Task \d/);
+  });
+});
+
+// ── ㉔ D1076 顶栏计划切换下拉 ────────────────────────────────────────────────
+/** 切到 p2 之后把详情页卸掉：只验「选中项 → 路由」这一跳，不替 p2 补全套桩。 */
+function SwitchGate() {
+  const { id } = useParams();
+  const loc = useLocation();
+  return (
+    <>
+      <span data-testid="location-probe">{loc.pathname}{loc.search}</span>
+      {id === "p1" ? <PlanDetailPage /> : null}
+    </>
+  );
+}
+function renderSwitch(entry = "/plans/p1"): void {
+  render(
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route path="/plans/:id" element={<SwitchGate />} />
+        <Route path="/plans" element={<div data-testid="list-probe">列表探针</div>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+const visibleOptions = (): string[] => Array.from(
+  document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"),
+).map((n) => n.textContent ?? "");
+
+describe("㉔ D1076 计划详情顶栏计划切换下拉", () => {
+  it("清单只拉一次 size=200；当前值画计划名；选项不重复；选另一条 → /plans/p2 且不重拉 p1", async () => {
+    mockBackend();
+    renderSwitch();
+    await waitFor(() => expect(gets("/plans?").length).toBe(1));
+    await waitFor(() => expect(screen.getByTestId("plan-detail-switch")).not.toBeNull());
+    const listUrl = gets("/plans?")[0].url;
+    const q = new URLSearchParams(listUrl.slice(listUrl.indexOf("?") + 1));
+    expect(q.get("project_id")).toBe("p1");
+    expect(q.get("current")).toBe("1");
+    expect(q.get("size")).toBe("200");
+    // 当前值 = 计划名（不是 id），且标签 [计划] 在场（MS SelectMenu 的 [title]）
+    expect(textOf("plan-detail-switch-label")).toBe("[计划]");
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    openSelectByTestId("plan-detail-switch");
+    await waitFor(() => expect(visibleOptions()).toEqual(["结算回归", "另一个计划"]));
+    await clickOption("另一个计划");
+    await waitFor(() => expect(textOf("location-probe")).toBe("/plans/p2"));
+    // 换计划是换路由，不是就地重拉；p1 的旧读数也不会被带成 p2 的请求
+    expect(gets("/plans?").length).toBe(1);
+    expect(gets("/plans/p2").length).toBe(0);
+  });
+
+  it("清单 503：当前计划名照旧显示，不造假选项；下拉尾部自报没取到，不额外 toast 重试", async () => {
+    mockBackend({ planListFail: true });
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("plan-detail-switch")).not.toBeNull());
+    await waitFor(() => expect(gets("/plans?").length).toBe(1));
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    openSelectByTestId("plan-detail-switch");
+    await waitFor(() => expect(screen.getByTestId("plan-detail-switch-hint").textContent)
+      .toBe("计划清单没取到，只能看到当前计划"));
+    expect(visibleOptions()).toEqual(["结算回归"]);
+    expect(gets("/plans?").length).toBe(1);
+  });
+
+  it("清单为空：当前计划仍合入（有名字可选），提示「没有别的计划」", async () => {
+    mockBackend({ planList: [] });
+    renderSwitch();
+    await waitFor(() => expect(gets("/plans?").length).toBe(1));
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    openSelectByTestId("plan-detail-switch");
+    await waitFor(() => expect(screen.getByTestId("plan-detail-switch-hint").textContent)
+      .toBe("没有别的计划"));
+    expect(visibleOptions()).toEqual(["结算回归"]);
+  });
+
+  it("当前计划不在清单里：合入当前一条（label = plan.name，不拿 id 顶上），其余照列", async () => {
+    mockBackend({ planList: [plan({ id: "p9", name: "远处计划" })] });
+    renderSwitch();
+    await waitFor(() => expect(gets("/plans?").length).toBe(1));
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    expect(textOf("plan-detail-switch")).not.toContain("p1");
+    openSelectByTestId("plan-detail-switch");
+    await waitFor(() => expect(visibleOptions()).toEqual(["结算回归", "远处计划"]));
+    expect(visibleOptions().filter((s) => s === "结算回归")).toHaveLength(1);
+  });
+
+  it("无 read 权限：连计划清单那条 GET 都不发，切换下拉也不渲染（门与主读同一条）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER", my_perms: ["notify:channel:read"] } });
+    mockBackend();
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("plan-detail-no-read")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(0);
+    expect(gets("/plans?")).toHaveLength(0);
+    expect(screen.queryByTestId("plan-detail-switch")).toBeNull();
+  });
+
+  it("showSearch：输入关键字只筛候选，不丢当前值、不发请求", async () => {
+    mockBackend();
+    renderSwitch();
+    await waitFor(() => expect(gets("/plans?").length).toBe(1));
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    openSelectByTestId("plan-detail-switch");
+    const input = screen.getByTestId("plan-detail-switch").querySelector(".ant-select-selection-search-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "另一个" } });
+    await waitFor(() => expect(visibleOptions()).toEqual(["另一个计划"]));
+    await waitFor(() => expect(textOf("plan-detail-switch")).toContain("结算回归"));
+    expect(gets("/plans?").length).toBe(1);
   });
 });
