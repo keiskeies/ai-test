@@ -118,13 +118,18 @@ const ELEMENT_LOG_ACTION: Record<string, string> = {
 
 // D715：列设置面板 = MeterSphere 元素库的 11 个数据列（MS 12 列 = 这 11 列 + 勾选列；
 // 「操作」列不入面板，藏了就没有入口）。「12 列对齐」对的是列清单，不是首屏全摊开——
-// 全摊 1570px，1440 视口表体只有 884px；首屏只留 4 列主干，其余 7 列 defaultHidden
-// 收进「更多列」。defaultHidden 必须与 colsBase 同键那列上的 defaultHidden 同时写
+// 全摊 1570px，1440 视口表体只有 884px；首屏只留主干列，其余收进「更多列」。
+// defaultHidden 必须与 colsBase 同键那列上的 defaultHidden 同时写
 // （checkedKeys 看 CHOICES、applyColumnPrefs 看列对象，单边写就是勾了还不显示的假把手）。
 // 回收站专属的「删除人/删除时间」不进面板——它们只在回收站视图出现，是视图态列而不是
 // 用户可裁的常态列；操作列同理（藏了就没有入口）。
+// D1083：首屏默认列对 MeterSphere 元素库实测表头（ID | 元素名称 | 定位类型 | 元素定位 |
+// 描述 | 所属模块 | 创建人 | 创建时间 | 更新人 | 更新时间 | 操作）——MS 首屏可见的是
+// ID/名称/定位类型/定位/描述/所属模块/创建人，没有「更新时间」。我们此前把 ID 收着、
+// 把更新时间摊在首屏，正好反过来：本轮 ID 进首屏、更新时间改 defaultHidden 收进「更多列」
+// （仍可勾回；用户偏好里已勾可见的照旧生效）。窄档细账见 colsBase 末尾的窄档收列。
 const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
-  { key: "id", label: "ID", defaultHidden: true },
+  { key: "id", label: "ID" },
   { key: "name", label: "元素名称" },
   { key: "locator_type", label: "定位类型" },
   { key: "locator", label: "元素定位" },
@@ -133,7 +138,7 @@ const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
   { key: "creator", label: "创建人", defaultHidden: true },
   { key: "created", label: "创建时间", defaultHidden: true },
   { key: "updby", label: "更新人", defaultHidden: true },
-  { key: "upd", label: "更新时间" },
+  { key: "upd", label: "更新时间", defaultHidden: true },
   { key: "used_by", label: "关联用例数", defaultHidden: true },
 ];
 
@@ -870,7 +875,9 @@ function ElementsWorkbench() {
   const colsBase: NonNullable<AdminTableProps<Row>["columns"]> = [
     // D715：ID 列对齐 MS——完整 id 在 hover title 里，格内只画前 8 位。
     // 宽度依据：8 个等宽字符（13px×0.6≈7.8）≈62 + 内边距 16 ≈ 78 → 取 96。
-    { title: "ID", key: "id", dataIndex: "id", width: 96, defaultHidden: true, render: (v: string) => (
+    // D1083：ID 是 MS 元素库首屏的标识列（实测 MS 表头第二列即 ID），改为默认可见；
+    // 窄档（≤1439）另收——见下方 cols 前的 narrowCols 过滤与宽账。
+    { title: "ID", key: "id", dataIndex: "id", width: 96, render: (v: string) => (
       <Tooltip title={v}>
         <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
           data-testid={"ui-element-id-" + v}>{v.slice(0, 8)}</Typography.Text>
@@ -950,8 +957,10 @@ function ElementsWorkbench() {
     // 同一个 fmtTime**，并排两格永远一模一样——不会让人多知道一件事，只会让人
     // 怀疑其中一格算错了。套件页 uiSuites.tsx:268 早已同口径（L17 记的那处
     // "明知与兄弟页不一致"就是这一处，本轮收口）。
+    // D1083：MS 首屏没有「更新时间」列（实测表头止于「操作」，审计列在列设置里）。
+    // 改为 defaultHidden（同 CHOICES），勾回即显示；回收站视图与窄档照旧整列不渲染。
     ...(shownRecycled || narrowCols ? [] : [
-    { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
+    { title: "更新时间", key: "upd", width: 132, defaultHidden: true, render: (_: unknown, r: Row) => (
       // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
       // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132
       // （场景页 upd 列同值先例 scenes.tsx:1262）；表头「更新时间」4×12=48+16=64 ≤ 132。
@@ -983,7 +992,13 @@ function ElementsWorkbench() {
       return normalRowOps(r);
     } },
   ];
-  const cols = applyColumnPrefs(colsBase, colPref);
+  // D1083：窄档（≤1439）在套用户偏好之前先收「ID」（先例 uiCases.tsx:1203 同序）——
+  // 窄档原本 5 格（勾选 72 + 名称 180 + 类型 80 + 定位 208/224 + 操作 150）已经贴着
+  // 量测到的表体可视宽：1280 展开 782、1024 展开 694。ID 96 进首屏只给 ≥1440：
+  // 宽档 1440 勾选 72 + ID 96 + 名称 180 + 类型 80 + 定位 224 + 操作 150 = 802，
+  // 表体实测 1048（折叠）/942（展开）均装得下；窄档仍是 5 格，宽账不变。
+  const shownCols = narrowCols ? colsBase.filter((c) => c.key !== "id") : colsBase;
+  const cols = applyColumnPrefs(shownCols, colPref);
 
   // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
   const treeNode = (

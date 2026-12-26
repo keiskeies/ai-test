@@ -1489,6 +1489,10 @@ describe("uiElements D220 高级搜索与列设置", () => {
     expect(thead()).toContain("定位类型");
     expect(thead()).toContain("元素定位");
     expect(thead()).toContain("元素名称");
+    // D1083：MS 元素库首屏含 ID、不含「更新时间」明细列——ID 默认可见，更新时间 defaultHidden
+    // （列设置里仍可勾回，标签清单断言在下面）。
+    expect(thead()).toContain("ID");
+    expect(thead()).not.toContain("更新时间");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
@@ -1511,7 +1515,7 @@ describe("uiElements D220 高级搜索与列设置", () => {
 // 实测可视宽 894（版式量测轨 over=70 与合计 964 相减）——964 的表在 1440 就横滚。
 // 2026-12-11 勾选列（72）进表：业务列从 884 让到 808，加勾选列 880 ≤ 894，仍零横滚。
 describe("uiElements D423 列宽：元素定位列拿到最大显式宽度", () => {
-  it("D715 colgroup 钉死：元素定位 224 是全列最大；定位类型 80；默认收起 7 列后不再有 --tp-table-min", async () => {
+  it("D715 colgroup 钉死：元素定位 224 是全列最大；定位类型 80；默认收起后不再有 --tp-table-min", async () => {
     elementServer([element("e1", { locator: "css=#login-form > button.submit" })]);
     renderPage();
     await waitForRows(1);
@@ -1520,17 +1524,18 @@ describe("uiElements D423 列宽：元素定位列拿到最大显式宽度", () 
     // 勾选列进表后本页业务列让宽：名称 200→180、表达式 280→224（左树占 288，
     // 容器只有 884，不让宽就整表横滚 88px——真浏览器量过，见 .tmp/overflow-audit.mjs）。
     // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 150（对位 MS 列表）
-    // D715：defaultHidden 收掉 7 列后，首屏 colgroup = 勾选 72 | 元素名称 180 | 定位类型 80 |
-    // 元素定位 224 | 更新时间 132 | 操作 150（对位 MS 列表）。合计 838 ≤ 1440 档表体 884。
+    // D1083：MS 元素库首屏有 ID、没有「更新时间」——defaultHidden 后的默认 colgroup =
+    // 勾选 72 | ID 96 | 元素名称 180 | 定位类型 80 | 元素定位 224 | 操作 150。
+    // 业务列 96+180+80+224+150 = 730，加勾选列 802 ≤ 1440 档表体实测 1048/942。
     const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
       .map((c) => c.getAttribute("style") ?? "");
     expect(cols.length).toBeGreaterThanOrEqual(6);
     const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
     expect(px(0)).toBe(72);
-    expect(px(1)).toBe(180);
-    expect(px(2)).toBe(80);
-    expect(px(3)).toBe(224);
-    expect(px(4)).toBe(132);
+    expect(px(1)).toBe(96);
+    expect(px(2)).toBe(180);
+    expect(px(3)).toBe(80);
+    expect(px(4)).toBe(224);
     expect(px(5)).toBe(150);
     // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤150 由
     // product.contract.test.ts 全站门兜（MS 元素库 operator-width 150），
@@ -1538,7 +1543,7 @@ describe("uiElements D423 列宽：元素定位列拿到最大显式宽度", () 
     // 勾选列 72 不参与这条判断：它是结构列，不是内容列。
     const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
     expect(Math.max(...widths)).toBe(224);
-    // D715：visible 业务列合计 766 < 800 → AdminTable 不再写 --tp-table-min；
+    // D1083：visible 业务列合计 730 < 800 → AdminTable 不再写 --tp-table-min；
     // 靠 tableLayout="fixed" 让 colgroup 显式宽度生效（不用 scroll.x）。
     const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
       .map((n) => n.getAttribute("style") ?? "").join(" | ");
