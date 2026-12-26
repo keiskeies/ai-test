@@ -1747,15 +1747,21 @@ function ScenesWorkbench() {
             // 它仍是列设置里可勾的选项（SCENARIO_COL_CHOICES 无 defaultHidden）。
             ...(narrowCols ? [] : [{ title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, render: (v: number) => (
               <span data-testid="scene-steps">{v}</span>) }]),
-            { title: (
-              // 这列读的是场景行上的冗余列，它只在终态回写（orchestration.py:268 的 TERMINAL 门），
-              // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「执行结果」
-              // 时读的人会拿它当实时状态（D178 裁 ①：口径改准，不开 start 侧回写）。
-              <Tooltip title="最近一次真执行的终态（不含调试，也不反映正在跑的那次）">执行结果</Tooltip>
-            ), key: "run", width: 96, render: (_, r) => <RunDot status={r.last_run_status} /> },
-            { title: "通过率", key: "pass", width: 88, render: (_, r) => (
-              <span data-testid={"scene-pass-" + r.id}>
-                {r.pass_rate == null ? "—" : ratePct(r.pass_rate)}</span>) },
+            // D1130：≤1200（narrow，侧栏展开时表格容器实测 694）再收这两列——此前 1024 档
+            // 表宽 728 > 694 横向滚动 34px，且「执行结果」「通过率」表头被压成竖排（真浏览器量过）。
+            // 两列同属「最近一次执行」的统计（同 MS 窄屏只留 名称/等级/操作 的取舍），一起收掉后
+            // 名称+状态+勾选+操作 ≈ 623，留 71 余量；列设置里的选项（SCENARIO_COL_CHOICES）不动。
+            ...(narrow ? [] : [
+              { title: (
+                // 这列读的是场景行上的冗余列，它只在终态回写（orchestration.py:268 的 TERMINAL 门），
+                // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「执行结果」
+                // 时读的人会拿它当实时状态（D178 裁 ①：口径改准，不开 start 侧回写）。
+                <Tooltip title="最近一次真执行的终态（不含调试，也不反映正在跑的那次）">执行结果</Tooltip>
+              ), key: "run", width: 96, render: (_: unknown, r: Row) => <RunDot status={r.last_run_status} /> },
+              { title: "通过率", key: "pass", width: 88, render: (_: unknown, r: Row) => (
+                <span data-testid={"scene-pass-" + r.id}>
+                  {r.pass_rate == null ? "—" : ratePct(r.pass_rate)}</span>) },
+            ]),
             // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
             { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_, r) => (
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">

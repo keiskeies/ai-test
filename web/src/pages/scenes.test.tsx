@@ -2973,3 +2973,51 @@ describe("D970 场景行内复制（scene-row-copy）", () => {
     expect(screen.queryByTestId("scene-row-copy")).toBeNull();
   });
 });
+
+// ── D1130：≤1200 窄档再收「执行结果 / 通过率」两列 ─────────────────────────────
+// 1024 展开侧栏时表容器实测 694，原表宽 728 → 横向滚动 34px，两列表头被压成竖排。
+// 窄档只剩 勾选/场景名称/状态/操作 四列（见 web/.tmp/r6-api-auto-probe-scenes-widths.mjs）。
+describe("D1130 场景列表 ≤1200 窄档收执行统计列", () => {
+  const wideMatchMedia = window.matchMedia;
+  function matchNarrow(): void {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)" || q === "(max-width: 1439px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+
+  it("宽档（jsdom 默认 matchMedia=false）：执行结果/通过率在场（阳性对照）", async () => {
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await waitForRows(1);
+    const head = document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(head).toContain("执行结果");
+    expect(head).toContain("通过率");
+  });
+
+  it("≤1200：执行结果/通过率两列退出表头，名称/状态/操作还在；数据行锚点不丢", async () => {
+    // 全局 beforeEach 把列设置写成 hidden:[]（全开）；判默认列集前先恢复默认偏好。
+    localStorage.removeItem("tp.listCols.scenario");
+    matchNarrow();
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await waitForRows(1);
+    const cells = [...document.querySelectorAll(".ant-table-thead th")].map((n) => (n.textContent ?? "").trim());
+    expect(cells).toEqual(["", "场景名称", "状态", "操作"]);
+    expect(screen.queryByTestId("scene-pass-s1")).toBeNull();
+    expect(screen.getByTestId("scene-row-name").textContent).toBe("履约回归");
+    expect(screen.getByTestId("scene-state-s1").textContent).toBe("正常");
+  });
+
+  it("≤1200 仍可从列设置打开「执行结果」列——收的是默认列集不是把选项删掉", async () => {
+    matchNarrow();
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await waitForRows(1);
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const labels = within(panel).getAllByRole("checkbox").map((b) => (b.closest("label")?.textContent ?? "").trim());
+    expect(labels).toContain("执行结果");
+    expect(labels).toContain("通过率");
+  });
+});
