@@ -9,7 +9,7 @@
 //    且删除人渲染的是 updated_by_name（人名），查不到落「—」——绝不渲染 updated_by 那个 UUID；
 // ⑤ 取数失败 ≠ 空：画错误条 + error 空态，绝不画「还没有套件」。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Modal, message } from "antd";
 import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 
@@ -766,5 +766,57 @@ describe("D1080 UI 自动化三页签在套件页也挂在页头", () => {
     expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("aria-current")).toBe("page");
     expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("aria-current")).toBeNull();
     expect(screen.getByTestId("ui-automation-tab-case").getAttribute("aria-current")).toBeNull();
+  });
+});
+
+// D1085：套件页补列设置入口（同 uiScenarios/uiCases 的 useColumnPrefs + ColumnSettingsPopover）。
+// 默认列集不动仍 7 格（勾选 + 名称/描述/用例数/排序/更新时间 + 操作）；偏好落盘键 tp.listCols.ui_suite。
+describe("D1085 套件列表列设置（dp 落盘 ui_suite）", () => {
+  it("工具条有列设置入口；候选 = 5 个正常数据列（操作/回收站两列不入册），默认 5 个数据列全勾", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    for (const t of ["名称", "描述", "用例数", "排序", "更新时间", "操作"]) {
+      expect(thead()).toContain(t);
+    }
+    // 默认列集不动（仍 6 格可见表头 + 勾选列 = 7 格）
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    expect(labels).toEqual(["名称", "描述", "用例数", "排序", "更新时间"]);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+    expect(within(panel).queryByText("操作")).toBeNull();
+  });
+
+  it("勾掉「排序」→ 该列表头即消失，偏落盘 tp.listCols.ui_suite；重挂载仍记得，恢复默认删键", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [] });
+    const first = renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead()).toContain("排序");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes[labels.indexOf("排序")]);
+    await waitFor(() => expect(thead()).not.toContain("排序"));
+    // 只藏点名那一列：其余表头（含操作列）原样不动
+    for (const t of ["名称", "描述", "用例数", "更新时间", "操作"]) expect(thead()).toContain(t);
+    const saved = JSON.parse(localStorage.getItem("tp.listCols.ui_suite") ?? "{}") as { hidden?: string[] };
+    expect(saved.hidden).toContain("sort");
+    expect(saved.hidden).not.toContain("name");
+    // 落盘偏好跨挂载生效（「设置被记住」不是内存态）：重挂载后排序列仍隐藏
+    first.unmount();
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    expect(thead()).not.toContain("排序");
+    expect(thead()).toContain("名称");
+    // 恢复默认：删键 + 排序列回来
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    fireEvent.click(await screen.findByTestId("lt-col-reset"));
+    await waitFor(() => expect(thead()).toContain("排序"));
+    expect(localStorage.getItem("tp.listCols.ui_suite")).toBeNull();
   });
 });

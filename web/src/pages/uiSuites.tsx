@@ -52,8 +52,21 @@ import { rowSelBatch } from "../ui/batchMenu";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { ColumnsType } from "antd/es/table";
+import { useColumnPrefs, ColumnSettingsPopover } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 
 type Row = UiSuiteRow;
+
+// 列设置候选（D1085）：键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
+// 正常视图的 5 个数据列全在册，默认全部可见——列数仍 5 数据 + 勾选 + 操作 = 7 格，默认列集不动。
+// 回收站两列（delby/delat）随视图出现、行操作列（rowactions）随权限走：都 hideInSetting，不入候选（同 uiScenarios）。
+const UI_SUITE_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "desc", label: "描述" },
+  { key: "case_count", label: "用例数" },
+  { key: "sort", label: "排序" },
+  { key: "upd", label: "更新时间" },
+];
 
 /** 新建 / 编辑弹窗的两种打开态共用一个 state：new 无初值，edit 带整行。 */
 type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
@@ -88,6 +101,8 @@ function SuitesWorkbench() {
   // 套件是本地小表（一次全量、无服务端分页），关键词就地过滤即可；
   // 「共 N 个」报的是**当前这一摞**的全量，筛后行不配报「共」。
   const [kw, setKw] = useState("");
+  // D1085：列设置入口（同 uiScenarios/uiCases 的 useColumnPrefs；落盘键 tp.listCols.ui_suite）。
+  const [colPref, setColPref] = useColumnPrefs("ui_suite", UI_SUITE_COL_CHOICES.map((c) => c.key));
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -359,6 +374,123 @@ function SuitesWorkbench() {
     } catch { /* toast 已在 client 弹 */ }
   }
 
+  // D1085：列设置候选/偏好接进表格；列对象本身不动（按偏好过滤/排序的地方在 applyColumnPrefs）。
+  // 显式 ColumnsType<Row> 标注让 render 回调参数获得上下文类型（同 uiScenarios；内联进 applyColumnPrefs 会丢推断）。
+  const suiteCols: Array<ColumnsType<Row>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
+            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
+              <span data-testid="ui-suite-row-name">{v}</span>) },
+            { title: "描述", key: "desc", dataIndex: "description", ellipsis: true,
+              render: (v: string | null) => (v
+                ? <Typography.Text type="secondary" className="tp-text-sm">{v}</Typography.Text>
+                : <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>) },
+            { title: "用例数", key: "case_count", dataIndex: "case_count", width: 96, render: (v: number, r: Row) => (
+              // 口径：组内**未回收**用例数（后端 _suite_out 与 GET /ui-cases?suite_id= 同口径）
+              // G04 ①-a：>0 时这个数本身就是取景器——点它跳 /ui/cases?suite=<id>，
+              // 用例永远只有一份真相（文件头④，禁止在本页内嵌第二张小表）。
+              // 0 时不可点并挂 Tooltip 解释「为什么点不动」；无 ui:case:read 位整格退回
+              // 纯文本（隐藏不是禁用——那扇门本来就不归这个人开）。内层冻结锚点一字未动。
+              // 回收行不给链接：用例页只把正常摞套件当合法落点（uiCases.tsx 拉候选处
+              // 原话「回收的容器不是筛选目标」），从这里跳过去就是一个界面上选不中的筛子。
+              canCaseRead && v > 0 && r.status !== "recycled" ? (
+                <Typography.Link data-testid={"ui-suite-cases-" + r.id} onClick={() => goSuiteCases(r.id)}>
+                  <span data-testid="ui-suite-case-count">{v}</span>
+                </Typography.Link>
+              ) : (
+                <Tooltip title={canCaseRead && v === 0 ? "这个套件里现在没有可见的用例" : undefined}>
+                  <span data-testid="ui-suite-case-count">{v}</span>
+                </Tooltip>
+              )) },
+            { title: "排序", key: "sort", dataIndex: "sort", width: 72 },
+            // §11.4.18 回收站「删除人/删除时间」两列 —— 模板整组读 shownRecycled
+            // （D180：跟数据走），单元格再按 r.status 逐行兜底；口径逐字同
+            // uiElements.tsx:522-543 / uiCases.tsx:602-618。
+            // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
+            // （ui_suite_update 也写它们，suite_services.py:156），标成「删除人」就是说谎；
+            // 只有回收站里每行都是回收过的，最后那次写才恰好是回收本身
+            // （回收落 updated_by 见 suite_services.py:182），「删除人」才名副其实。
+            // 回收站里同时撤掉「更新时间」列：它就是同一条 updated_at、同一 fmtTime，
+            // 并排两列一模一样只会让人怀疑其中一个算错了。元素页曾有这处重复
+            // （L17 记下等 Wave 3 判），本轮已同口径收窄（uiElements.tsx 的 upd 列现在
+            // 也进回收站守卫）——两页这一族口径重新一致，别再把它当漂移"修回去"。
+            ...(shownRecycled ? [
+              { title: "删除人", key: "delby", width: 96, hideInSetting: true, render: (_: unknown, r: Row) => (
+                // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，
+                // 绝不退化成渲染 r.updated_by（那是 UUID，冒充人名的假列）。
+                r.status === "recycled"
+                  ? <span data-testid="ui-suite-recycled-by">{r.updated_by_name ?? "—"}</span>
+                  : <span>—</span>) },
+              { title: "删除时间", key: "delat", width: 132, hideInSetting: true, render: (_: unknown, r: Row) => (
+                // 宽度推导同元素页 D423：值「2026-11-15 11:24」16 字符 tabular-nums
+                // ≈112 + middle 内边距 16 ≈128 → 132；表头 4 字×12=48+16=64 ≤132 整词不折。
+                r.status === "recycled" ? (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-suite-recycled-at">
+                    {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+                  </Typography.Text>) : <span>—</span>) },
+            ] : []),
+            // 正常视图的「最后编辑时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
+            ...(shownRecycled ? [] : [
+              { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+                </Typography.Text>) },
+            ]),
+            // 行操作（对位 MeterSphere 列表操作列）：操作列宽 200、固定右；正常行核心动作
+            // 画成圆形图标（执行这组 / 编辑 / 放入回收站），「查看用例」留在 ⋯；
+            // 回收行只给恢复 + 彻底删除两枚圆形图标。行身份按 r.status 逐行判（D180），
+            // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
+            { title: "操作", key: "rowactions", width: 200, fixed: "right", hideInSetting: true,
+              render: (_: unknown, r) => {
+                if (r.status === "recycled") {
+                  if (!(canUpdate || canDelete)) return null;
+                  const ops: RowOperatorItem[] = [
+                    ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
+                      tone: "primary" as const, testId: "ui-suite-restore",
+                      onClick: () => void restoreOne(r) }] : []),
+                    ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
+                      tone: "danger" as const, testId: "ui-suite-purge",
+                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+                  ];
+                  return <RowActions testId="ui-suite-row-actions" operators={ops} />;
+                }
+                // G04 ③：整块的门扩成 (canUpdate||canDelete||canRun)——**不是**给跳转开缝
+                // （跳转是读轴，本来就归 canCaseRead 管），是执行位本身要能开门：
+                // 项目里可以有"只许跑、不许改套件"的角色，把操作列锁在套件写位后面，
+                // 那种角色连按「入队执行」的地方都找不到。READONLY 仍一个都不进来
+                // （`*:read` 兜不住 ui:case:run），冻结断言「无操作位不渲染行操作」照绿。
+                if (!(canUpdate || canDelete || canRun)) return null;
+                const ops: RowOperatorItem[] = [
+                  // 「执行这组」：跑的是用例，认 ui:case:run（与后端 ctx.require 同位）。
+                  // case_count=0 禁用：case_count 与后端执行名单同谓词同源
+                  // （suite_services.ui_suite_run 注释原话），0 就是"按下也一条都不会入队"。
+                  ...(canRun ? [{
+                    key: "run", label: "执行这组", icon: <PlayCircleOutlined />,
+                    tone: "info" as const, disabled: r.case_count === 0,
+                    testId: "ui-suite-row-run-" + r.id,
+                    onClick: () => confirmRun(r),
+                  }] : []),
+                  ...(canUpdate ? [{ key: "edit", label: "编辑", icon: <EditOutlined />,
+                    tone: "primary" as const, testId: "ui-suite-edit",
+                    onClick: () => openEdit(r) }] : []),
+                  ...(canDelete ? [{ key: "del", label: "放入回收站", icon: <DeleteOutlined />,
+                    tone: "danger" as const, testId: "ui-suite-delete",
+                    onClick: () => void removeOne(r) }] : []),
+                ];
+                // G04 ①-a：「查看用例」留菜单（查看类入口），跳 /ui/cases?suite=<id>
+                // （文件头④：跳转是取景器，不是第二份真相）。无 ui:case:read 整项不传
+                // （隐藏不是禁用）；case_count=0 禁用 + Tooltip 说清「为什么点不动」。
+                const items: RowActionItem[] = [
+                  ...(canCaseRead ? [{ key: "cases",
+                    label: r.case_count === 0
+                      ? <Tooltip title="这个套件里现在没有可见的用例"><span>查看用例</span></Tooltip>
+                      : "查看用例",
+                    disabled: r.case_count === 0,
+                    testId: "ui-suite-row-cases-" + r.id,
+                    onClick: () => goSuiteCases(r.id) }] : []),
+                ];
+                return <RowActions testId="ui-suite-row-actions" operators={ops} items={items} />;
+              } },
+  ];
+
   return (
     <>
       <ListPanel toolbar={(
@@ -366,6 +498,8 @@ function SuitesWorkbench() {
           actions={(<>
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-suite-reload"
               aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            <ColumnSettingsPopover allColumns={UI_SUITE_COL_CHOICES} pref={colPref}
+              onChange={setColPref} />
             {/* 回收站是这一页唯一的视图轴（附加数组同一次取数，见文件头口径①）。 */}
             <Button data-testid="ui-suite-recycled" type={inRecycled ? "primary" : "default"}
               onClick={() => toggleRecycled(!inRecycled)}>
@@ -424,120 +558,7 @@ function SuitesWorkbench() {
                   onClick={openNew}>新建套件</Button>
               ) : undefined} />
           ) }}
-          columns={[
-            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
-              <span data-testid="ui-suite-row-name">{v}</span>) },
-            { title: "描述", key: "desc", dataIndex: "description", ellipsis: true,
-              render: (v: string | null) => (v
-                ? <Typography.Text type="secondary" className="tp-text-sm">{v}</Typography.Text>
-                : <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>) },
-            { title: "用例数", key: "case_count", dataIndex: "case_count", width: 96, render: (v: number, r: Row) => (
-              // 口径：组内**未回收**用例数（后端 _suite_out 与 GET /ui-cases?suite_id= 同口径）
-              // G04 ①-a：>0 时这个数本身就是取景器——点它跳 /ui/cases?suite=<id>，
-              // 用例永远只有一份真相（文件头④，禁止在本页内嵌第二张小表）。
-              // 0 时不可点并挂 Tooltip 解释「为什么点不动」；无 ui:case:read 位整格退回
-              // 纯文本（隐藏不是禁用——那扇门本来就不归这个人开）。内层冻结锚点一字未动。
-              // 回收行不给链接：用例页只把正常摞套件当合法落点（uiCases.tsx 拉候选处
-              // 原话「回收的容器不是筛选目标」），从这里跳过去就是一个界面上选不中的筛子。
-              canCaseRead && v > 0 && r.status !== "recycled" ? (
-                <Typography.Link data-testid={"ui-suite-cases-" + r.id} onClick={() => goSuiteCases(r.id)}>
-                  <span data-testid="ui-suite-case-count">{v}</span>
-                </Typography.Link>
-              ) : (
-                <Tooltip title={canCaseRead && v === 0 ? "这个套件里现在没有可见的用例" : undefined}>
-                  <span data-testid="ui-suite-case-count">{v}</span>
-                </Tooltip>
-              )) },
-            { title: "排序", key: "sort", dataIndex: "sort", width: 72 },
-            // §11.4.18 回收站「删除人/删除时间」两列 —— 模板整组读 shownRecycled
-            // （D180：跟数据走），单元格再按 r.status 逐行兜底；口径逐字同
-            // uiElements.tsx:522-543 / uiCases.tsx:602-618。
-            // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
-            // （ui_suite_update 也写它们，suite_services.py:156），标成「删除人」就是说谎；
-            // 只有回收站里每行都是回收过的，最后那次写才恰好是回收本身
-            // （回收落 updated_by 见 suite_services.py:182），「删除人」才名副其实。
-            // 回收站里同时撤掉「更新时间」列：它就是同一条 updated_at、同一 fmtTime，
-            // 并排两列一模一样只会让人怀疑其中一个算错了。元素页曾有这处重复
-            // （L17 记下等 Wave 3 判），本轮已同口径收窄（uiElements.tsx 的 upd 列现在
-            // 也进回收站守卫）——两页这一族口径重新一致，别再把它当漂移"修回去"。
-            ...(shownRecycled ? [
-              { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
-                // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，
-                // 绝不退化成渲染 r.updated_by（那是 UUID，冒充人名的假列）。
-                r.status === "recycled"
-                  ? <span data-testid="ui-suite-recycled-by">{r.updated_by_name ?? "—"}</span>
-                  : <span>—</span>) },
-              { title: "删除时间", key: "delat", width: 132, render: (_: unknown, r: Row) => (
-                // 宽度推导同元素页 D423：值「2026-11-15 11:24」16 字符 tabular-nums
-                // ≈112 + middle 内边距 16 ≈128 → 132；表头 4 字×12=48+16=64 ≤132 整词不折。
-                r.status === "recycled" ? (
-                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-suite-recycled-at">
-                    {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-                  </Typography.Text>) : <span>—</span>) },
-            ] : []),
-            // 正常视图的「最后编辑时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
-            ...(shownRecycled ? [] : [
-              { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
-                <Typography.Text type="secondary" className="tp-text-sm">
-                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-                </Typography.Text>) },
-            ]),
-            // 行操作（对位 MeterSphere 列表操作列）：操作列宽 200、固定右；正常行核心动作
-            // 画成圆形图标（执行这组 / 编辑 / 放入回收站），「查看用例」留在 ⋯；
-            // 回收行只给恢复 + 彻底删除两枚圆形图标。行身份按 r.status 逐行判（D180），
-            // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
-            { title: "操作", key: "rowactions", width: 200, fixed: "right",
-              render: (_: unknown, r) => {
-                if (r.status === "recycled") {
-                  if (!(canUpdate || canDelete)) return null;
-                  const ops: RowOperatorItem[] = [
-                    ...(canUpdate ? [{ key: "restore", label: "恢复", icon: <UndoOutlined />,
-                      tone: "primary" as const, testId: "ui-suite-restore",
-                      onClick: () => void restoreOne(r) }] : []),
-                    ...(canDelete ? [{ key: "purge", label: "彻底删除", icon: <DeleteOutlined />,
-                      tone: "danger" as const, testId: "ui-suite-purge",
-                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
-                  ];
-                  return <RowActions testId="ui-suite-row-actions" operators={ops} />;
-                }
-                // G04 ③：整块的门扩成 (canUpdate||canDelete||canRun)——**不是**给跳转开缝
-                // （跳转是读轴，本来就归 canCaseRead 管），是执行位本身要能开门：
-                // 项目里可以有"只许跑、不许改套件"的角色，把操作列锁在套件写位后面，
-                // 那种角色连按「入队执行」的地方都找不到。READONLY 仍一个都不进来
-                // （`*:read` 兜不住 ui:case:run），冻结断言「无操作位不渲染行操作」照绿。
-                if (!(canUpdate || canDelete || canRun)) return null;
-                const ops: RowOperatorItem[] = [
-                  // 「执行这组」：跑的是用例，认 ui:case:run（与后端 ctx.require 同位）。
-                  // case_count=0 禁用：case_count 与后端执行名单同谓词同源
-                  // （suite_services.ui_suite_run 注释原话），0 就是"按下也一条都不会入队"。
-                  ...(canRun ? [{
-                    key: "run", label: "执行这组", icon: <PlayCircleOutlined />,
-                    tone: "info" as const, disabled: r.case_count === 0,
-                    testId: "ui-suite-row-run-" + r.id,
-                    onClick: () => confirmRun(r),
-                  }] : []),
-                  ...(canUpdate ? [{ key: "edit", label: "编辑", icon: <EditOutlined />,
-                    tone: "primary" as const, testId: "ui-suite-edit",
-                    onClick: () => openEdit(r) }] : []),
-                  ...(canDelete ? [{ key: "del", label: "放入回收站", icon: <DeleteOutlined />,
-                    tone: "danger" as const, testId: "ui-suite-delete",
-                    onClick: () => void removeOne(r) }] : []),
-                ];
-                // G04 ①-a：「查看用例」留菜单（查看类入口），跳 /ui/cases?suite=<id>
-                // （文件头④：跳转是取景器，不是第二份真相）。无 ui:case:read 整项不传
-                // （隐藏不是禁用）；case_count=0 禁用 + Tooltip 说清「为什么点不动」。
-                const items: RowActionItem[] = [
-                  ...(canCaseRead ? [{ key: "cases",
-                    label: r.case_count === 0
-                      ? <Tooltip title="这个套件里现在没有可见的用例"><span>查看用例</span></Tooltip>
-                      : "查看用例",
-                    disabled: r.case_count === 0,
-                    testId: "ui-suite-row-cases-" + r.id,
-                    onClick: () => goSuiteCases(r.id) }] : []),
-                ];
-                return <RowActions testId="ui-suite-row-actions" operators={ops} items={items} />;
-              } },
-          ]}
+          columns={applyColumnPrefs(suiteCols, colPref)}
         />
         <div className="tp-panel-foot">
           <Typography.Text type="secondary" className="tp-text-sm">
