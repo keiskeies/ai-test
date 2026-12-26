@@ -1,4 +1,4 @@
-﻿// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
+// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
 // 重置密码是「管理员设新密码」而不是「看回旧密码」：后端只存哈希，所以这里必须写清楚
 // 明文不会留在平台上，靠线下转交——不写这句话，管理员会以为系统里有地方能查。
 // D171：编辑弹窗带 name/email/password 三项（user_update 本就收 UserUpdateIn 三字段）；
@@ -519,16 +519,18 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
         extra={(<>
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             loading={loading} onClick={refresh} /></Tooltip>
-          {/* D40 §11.4.22：批量导入与新建同位（system:user:create，门禁在后端 import-preview/commit） */}
+          {/* D1280：对齐 MS #/setting/user 顶部两枚按钮——先「创建用户」、后「导入用户」，
+              两枚都带文字（原导入只有上传图标，靠 Tooltip 才知道是什么）。
+              权限位、data-testid、点击处理器与 D40 接线逐字未动。 */}
           {canCreate && (
-            <Tooltip title="批量导入">
-              <Button icon={<UploadOutlined />} aria-label="批量导入" data-testid="user-batch-import"
-                onClick={() => setImportOpen(true)} />
-            </Tooltip>
+            <Button icon={<PlusOutlined />} data-testid="user-create"
+              onClick={() => { setOpen(true); form.resetFields(); }}>创建用户</Button>
           )}
           {canCreate && (
-            <Button type="primary" icon={<PlusOutlined />} data-testid="user-create"
-              onClick={() => { setOpen(true); form.resetFields(); }}>新建用户</Button>
+            <Tooltip title="导入用户">
+              <Button icon={<UploadOutlined />} aria-label="导入用户" data-testid="user-batch-import"
+                onClick={() => setImportOpen(true)}>导入用户</Button>
+            </Tooltip>
           )}
         </>)} />
       {failed && (
