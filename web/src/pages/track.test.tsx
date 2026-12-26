@@ -328,4 +328,31 @@ describe("测试管理首页统计消费链", () => {
     await waitFor(() => expect(screen.getByTestId("tk-ftop-empty")).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("tk-schedule-empty")).toBeTruthy());
   });
+
+  it("D1142 首页卡片顺序对齐 MS：四卡 → 失败 TOP10 → 用例评审 → 定时任务 → 本地扩展卡", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-ftop-table")).toBeTruthy());
+    // MS 线上 #/track/home 从上到下的顺序（四卡 2×2、全宽三卡）；本地 G13 的六张摘要卡
+    // 一条不删，统一排在 MS 七卡之后（顺序与改动前一致）。
+    const msOrder = ["tk-prio", "tk-relevance", "tk-bug", "tk-owner",
+      "tk-ftop", "tk-reviewlist", "tk-schedule"];
+    const localExtra = ["tk-failed", "tk-coverage", "tk-review", "tk-myreview", "tk-maint", "tk-pass"];
+    for (const id of [...msOrder, ...localExtra]) expect(screen.getByTestId(id)).toBeTruthy();
+    const order = [...msOrder, ...localExtra].map((id) => screen.getByTestId(id));
+    for (let i = 1; i < order.length; i++) {
+      // 前一个节点必须在后一个之前（DOM 文档序），JSX 重排不能靠 CSS order 冒充
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    // 顶部四卡两两同一行：antd Col 的 lg=12 在 jsdom 里仍是原样声明
+    for (const id of ["tk-prio", "tk-relevance", "tk-bug", "tk-owner"]) {
+      const col = screen.getByTestId(id).closest(".ant-col");
+      expect(col?.className).toContain("ant-col-lg-12");
+    }
+    // 全宽三卡是 span=24
+    for (const id of ["tk-ftop", "tk-reviewlist", "tk-schedule"]) {
+      const col = screen.getByTestId(id).closest(".ant-col");
+      expect(col?.className).toContain("ant-col-24");
+    }
+  });
 });
