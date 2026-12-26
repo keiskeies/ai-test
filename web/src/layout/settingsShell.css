@@ -58,6 +58,27 @@
   display: flex; align-items: center; height: 56px; padding: 0 20px;
   font-size: var(--tp-fs-base); line-height: 56px; font-weight: 400; color: var(--tp-text-1);
 }
+/* D1112：MS 的 .el-submenu__title 是 <div> 但带 pointer 光标、hover 背景 rgb(242,235,243)
+   （= --tp-primary-100），点一下折叠/展开 .el-submenu 的 ul。这里用真 <button> 承载：
+   去掉浏览器默认按钮外观，宽度撑满左栏。 */
+.tp-settings-nav--rail .tp-settings-nav-group-toggle {
+  width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left;
+  font-family: inherit; transition: background-color .3s ease, color .3s ease;
+}
+.tp-settings-nav--rail .tp-settings-nav-group-toggle:hover { background: var(--tp-primary-100); }
+/* MS 组图标 18.67px、右距 10px：系统组 fa-address-card 蓝 rgb(90,120,240)、工作空间组 fa-list-alt
+   绿 rgb(68,179,73)。全仓没有同值 Token，各取最近色：--tp-func-processing (#4C86E8) 最近蓝、
+   --tp-domain-adb (#47A861) 最近绿；不为此新造变量。 */
+.tp-settings-nav--rail .tp-settings-nav-group-icon { font-size: 18.67px; margin-right: 10px; flex: 0 0 auto; }
+.tp-settings-nav--rail .tp-settings-nav-group-icon--system { color: var(--tp-func-processing); }
+.tp-settings-nav--rail .tp-settings-nav-group-icon--workspace { color: var(--tp-domain-adb); }
+/* MS 箭头 12px 灰 rgb(144,147,153)（最近 Token --tp-text-4 #8B959F）、贴右；展开时转了 180°。 */
+.tp-settings-nav--rail .tp-settings-nav-group-arrow {
+  margin-left: auto; font-size: 12px; color: var(--tp-text-4); transition: transform .3s ease;
+}
+.tp-settings-nav--rail .tp-settings-nav-group-toggle[aria-expanded="true"] .tp-settings-nav-group-arrow {
+  transform: rotate(180deg);
+}
 .tp-settings-nav--rail .tp-settings-nav-links { display: flex; flex-direction: column; gap: 0; }
 .tp-settings-nav--rail .tp-settings-nav-link {
   display: flex; align-items: center; min-height: 40px; padding: 0 45px 0 40px;

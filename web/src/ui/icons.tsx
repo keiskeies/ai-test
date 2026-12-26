@@ -19,7 +19,7 @@ import {
   CalendarClock, ChartLine, Check, CheckCheck, ChevronDown, ChevronRight, CircleAlert,
   CircleCheck, CircleHelp, CirclePlus, CircleStop, CircleX, ClipboardList, Clock, Code2, Copy,
   CornerDownRight, Database, Download, FileJson, FileText, Filter, FlaskConical, Folder, FolderOpen,
-  FolderTree, GanttChart, Gauge, Hash, Hourglass, Inbox, Info, Layers, LayoutDashboard,
+  FolderTree, GanttChart, Gauge, Hash, Hourglass, IdCard, Inbox, Info, Layers, LayoutDashboard, LayoutList,
   Lightbulb, ListChecks, ListFilter, ListTree, Loader2, Lock, Menu, Monitor, Moon,
   MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Play, Plug, Plus, RefreshCw, RotateCcw,
   RotateCw, Save, Search, Send, Server, Settings, Shield, Smartphone, Sparkles, SquarePen,
@@ -147,6 +147,10 @@ export const ChartOutlined = make(ChartLine, "ChartOutlined");
 export const BoxesOutlined = make(Boxes, "BoxesOutlined");
 export const HashOutlined = make(Hash, "HashOutlined");
 export const LayersOutlined = make(Layers, "LayersOutlined");
+// MS「系统设置」左栏分组标题的两枚图标（fa-address-card / fa-list-alt）的 Lucide 语义替代：
+// 系统 = 身份卡，工作空间 = 列表；调用点只有 pages/systemSettingsNav.tsx。
+export const IdCardOutlined = make(IdCard, "IdCardOutlined");
+export const ListAltOutlined = make(LayoutList, "ListAltOutlined");
 
 // ── 主题 / 骨架 ──
 export const MoonOutlined = make(Moon, "MoonOutlined");

@@ -12,7 +12,9 @@
 //
 // 不用 role="tab"：页内已经有 antd Tabs（systemParameters），再挂一组 tab 会让 getAllByRole("tab")
 // 撞车（与 ui/WorkbenchTabs.tsx 同口径：用 <nav> + aria-current 表达「当前在哪一项」）。
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { DownOutlined, IdCardOutlined, ListAltOutlined } from "../ui/icons";
 
 export type SystemSettingsNavItem = {
   key: string;
@@ -68,10 +70,22 @@ export const SYSTEM_SETTINGS_GROUPS: SystemSettingsNavGroup[] = [
  */
 export type SystemSettingsNavVariant = "rail" | "strip";
 
+// D1112：MS「设置」左栏分组标题带图标 + 可点击折叠（1440 档实测：
+// .el-submenu__title 内 fa-address-card 18.67px 蓝 rgb(90,120,240)、fa-list-alt 绿
+// rgb(68,179,73)，右侧 el-icon-arrow-down 12px rgb(144,147,153)（展开时旋转 180°）；
+// 点标题 li.el-submenu 的 is-opened 摘掉、ul 变 display:none，再点恢复）。
+// 这一条只做 rail 的两组标题（图标/箭头/折叠），链接几何仍是 D1111 的值。
+const GROUP_ICONS: Record<string, { Icon: typeof IdCardOutlined; tone: string }> = {
+  system: { Icon: IdCardOutlined, tone: "tp-settings-nav-group-icon--system" },
+  workspace: { Icon: ListAltOutlined, tone: "tp-settings-nav-group-icon--workspace" },
+};
+
 export default function SystemSettingsNav({ current, variant = "rail" }: {
   current?: string;
   variant?: SystemSettingsNavVariant;
 }) {
+  // 默认两组都展开（与 MS 进页时 is-opened 一致）；只在本地记住本次会话里收了哪组。
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
   return (
     <nav data-testid="system-settings-nav" aria-label="系统设置导航"
       className={"tp-card tp-settings-nav tp-settings-nav--" + variant}>
@@ -84,23 +98,41 @@ export default function SystemSettingsNav({ current, variant = "rail" }: {
         </div>
       ) : null}
       <div className="tp-settings-nav-groups">
-        {SYSTEM_SETTINGS_GROUPS.map((group) => (
-          <section key={group.key} aria-label={group.title}>
-            <div className="tp-side-tab-group">{group.title}</div>
-            <div className="tp-settings-nav-links">
-              {group.items.map((item) => {
-                const on = current === item.key;
-                return (
-                  <Link key={item.key} to={item.to} data-testid={"system-settings-nav-" + item.key}
-                    aria-current={on ? "page" : undefined} title={item.hint}
-                    className="tp-settings-nav-link">
-                    {item.label}
-                  </Link>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+        {SYSTEM_SETTINGS_GROUPS.map((group) => {
+          const g = GROUP_ICONS[group.key];
+          const Icon = g?.Icon;
+          const isClosed = variant === "rail" && closed[group.key] === true;
+          return (
+            <section key={group.key} aria-label={group.title}>
+              {variant === "rail" ? (
+                <button type="button" className="tp-side-tab-group tp-settings-nav-group-toggle"
+                  data-testid={"settings-nav-group-toggle-" + group.key}
+                  aria-expanded={!isClosed}
+                  onClick={() => setClosed((c) => ({ ...c, [group.key]: !c[group.key] }))}>
+                  {Icon ? <Icon aria-hidden="true" className={"tp-settings-nav-group-icon " + (g?.tone ?? "")} /> : null}
+                  <span>{group.title}</span>
+                  <DownOutlined aria-hidden="true" className="tp-settings-nav-group-arrow" />
+                </button>
+              ) : (
+                <div className="tp-side-tab-group">{group.title}</div>
+              )}
+              {isClosed ? null : (
+                <div className="tp-settings-nav-links">
+                  {group.items.map((item) => {
+                    const on = current === item.key;
+                    return (
+                      <Link key={item.key} to={item.to} data-testid={"system-settings-nav-" + item.key}
+                        aria-current={on ? "page" : undefined} title={item.hint}
+                        className="tp-settings-nav-link">
+                        {item.label}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          );
+        })}
       </div>
     </nav>
   );

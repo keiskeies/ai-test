@@ -1,7 +1,7 @@
 // 系统设置分组导航（D719）：两组共 15 项，文案/顺序与 MS 系统设置左栏一致；
 // 链接一律是既有路由（navTargets 契约门另扫），且组件是纯静态——渲染不发任何请求。
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import SystemSettingsNav, { SYSTEM_SETTINGS_GROUPS } from "./systemSettingsNav";
 
@@ -65,5 +65,25 @@ describe("系统设置分组导航（D719）", () => {
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(within(nav).getAllByRole("link")).toHaveLength(15);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("D1112 组标题是带图标与箭头的折叠按钮：默认展开 9+6 项，点一次收本组再点展开", () => {
+    renderNav();
+    const sys = screen.getByTestId("settings-nav-group-toggle-system");
+    const ws = screen.getByTestId("settings-nav-group-toggle-workspace");
+    expect(sys.getAttribute("aria-expanded")).toBe("true");
+    expect(ws.getAttribute("aria-expanded")).toBe("true");
+    // 组标题内的图标与箭头是装饰（aria-hidden），读屏只念组名。
+    expect(sys.querySelectorAll("svg[aria-hidden='true']")).toHaveLength(2);
+    expect(sys.textContent).toBe("系统");
+    expect(ws.textContent).toBe("工作空间");
+    act(() => { sys.click(); });
+    expect(sys.getAttribute("aria-expanded")).toBe("false");
+    expect(ws.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByTestId(/^system-settings-nav-/)).toHaveLength(6);
+    expect(screen.queryByTestId("system-settings-nav-users")).toBeNull();
+    act(() => { sys.click(); });
+    expect(sys.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByTestId(/^system-settings-nav-/)).toHaveLength(15);
   });
 });
