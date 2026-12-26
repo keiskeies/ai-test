@@ -182,9 +182,25 @@ function Detail({ id }: { id: string }) {
   const [colPref, setColPref] = useColumnPrefs("case_review_detail",
     REVIEW_CASE_COL_CHOICES.map((c) => c.key));
   // D880：真浏览器实测 1024 展开态表体 cw=798，桌面默认列集（含名称地板 180）944 ⇒ 溢 40；
-  // 收「更新时间」150 后 824，仍差 26 ⇒ ≤1200 再收「用例等级」120 ⇒ 704。1152 展开 926 = sum、
-  // 1024 折叠 cw=904、1280 两态均零溢。同性能/UI 用例页的窄档先例。
+  // 收「更新时间」150 后 824，仍差 26 ⇒ ≤1200 再收「用例等级」120 ⇒ 704。同性能/UI 用例页的窄档先例。
+  // D1061：这段只按视口断点，1280 展开（表卡内宽 750）仍装不下 704+120；改按容器实宽再收，见下。
   const narrowCaseCols = useNarrowColumns("(max-width: 1200px)");
+  // D1061：视口断点量不到「右列这张表卡有多宽」：同为 1440 视口，侧栏展开 910、收起 1016，
+  // 相差 106（真浏览器 sweep，web/.tmp/r5-review-detail-sweep.mjs）。1280 展开只有 750，
+  // 沿用 1200 断点会按 8 列 974 画而溢 224。故给表卡内宽挂 ResizeObserver，按实测宽收列。
+  // jsdom 量不到（clientWidth=0、无 ResizeObserver）→ null，回退上面的 matchMedia 列集，
+  // 既有宽档 8 列断言不变。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
   // D398：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   const [selAll, setSelAll] = useState(false);
   const [selAllBusy, setSelAllBusy] = useState(false);
@@ -623,9 +639,23 @@ function Detail({ id }: { id: string }) {
       );
     } },
   ];
-  const shownReviewCaseCols = applyColumnPrefs(
-    narrowCaseCols ? reviewCaseCols.filter((c) => c.key !== "upd" && c.key !== "priority") : reviewCaseCols,
-    colPref);
+  // D1061：默认 8 列（勾选 88 + ID 80 + 名称地板 180 + 等级 120 + 评审人 120 + 结果 140 +
+  // 更新时间 150 + 操作 96）合计 974。真浏览器 sweep 的表卡内宽：1440 收起 1016 / 展开 910，
+  // 1280 收起 856 / 展开 750，1152 790，1024 收起 768 / 展开 662。⇒ 按实测宽从低优先级收：
+  // 收「更新时间」150 → 824；再收「用例等级」120 → 704；再收「ID」80 → 624。
+  // 1152/1024 收起本来靠 narrowCaseCols 的 704 装得下；1024 展开只有 662，再收 ID 才零溢。
+  let reviewCaseColsForWidth = narrowCaseCols
+    ? reviewCaseCols.filter((c) => c.key !== "upd" && c.key !== "priority")
+    : reviewCaseCols;
+  if (tableBoxW != null) {
+    for (const k of ["upd", "priority", "num"] as const) {
+      // 量的是用户当前勾选后的真实列集（列设置偏好可隐藏/回显列），不是默认列集。
+      const shown = applyColumnPrefs(reviewCaseColsForWidth, colPref);
+      if (columnsScrollX(shown, SELECT_COL_WIDTH_SCOPE, REVIEW_CASE_NAME_FLOOR) <= tableBoxW) break;
+      reviewCaseColsForWidth = reviewCaseColsForWidth.filter((c) => c.key !== k);
+    }
+  }
+  const shownReviewCaseCols = applyColumnPrefs(reviewCaseColsForWidth, colPref);
   // 表宽现算（scrollX.contract）：可见列声明宽 + 勾选列 88 + 名称列下限 180。
   const reviewCaseScrollX = columnsScrollX(shownReviewCaseCols, SELECT_COL_WIDTH_SCOPE, REVIEW_CASE_NAME_FLOOR);
 
@@ -816,6 +846,7 @@ function Detail({ id }: { id: string }) {
           </>)}
         </Space>
         {!showMind && <BatchMenuProvider value={reviewDetailBatchMenu}>
+        <div ref={setTableBoxEl}>
         <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
           tableLayout="fixed" scroll={{ x: reviewCaseScrollX }}
           rowSelection={{
@@ -849,6 +880,7 @@ function Detail({ id }: { id: string }) {
             </div>
           )}
         />
+        </div>
         </BatchMenuProvider>}
         {showMind && (
           <div data-testid="review-minder">
