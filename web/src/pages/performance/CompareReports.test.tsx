@@ -140,4 +140,40 @@ describe("性能独立对比页", () => {
     expect(response.textContent).toContain("Response Time");
     expect(response.contains(screen.getByTestId("perf-compare-chart-ms"))).toBe(true);
   });
+
+  it("D1090 Overview 对齐 MS 八列，一行一份报告；带宽无汇总画 — 不画 0", async () => {
+    renderPage("/performance-reports/compare?left=r1&right=r2");
+    await screen.findByTestId("perf-compare-table");
+    const table = screen.getByTestId("perf-compare-table");
+    const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent ?? "");
+    expect(headers).toEqual(["名称", "创建时间", "Max Users", "Avg.Transactions", "Errors",
+      "Avg.Response Time", "90% Response Time", "Avg.Bandwidth"]);
+    const rows = screen.getAllByTestId("perf-compare-overview-row");
+    expect(rows.length).toBe(2);
+    // 第一行 = 报告 r1：并发 10 / rps 100.0 / 错误率 0.0166 → 1.66% / 耗时毫秒→秒 / 带宽 —
+    const cells = [...rows[0].querySelectorAll("td")].map((td) => td.textContent ?? "");
+    expect(cells[2]).toBe("10");
+    expect(cells[3]).toBe("100.0");
+    expect(cells[4]).toBe("1.66%");
+    expect(cells[5]).toBe("0.043 s");
+    expect(cells[6]).toBe("0.076 s");
+    expect(cells[7]).toBe("-");
+    // 原「指标为行」的表仍在，但默认收起的 More 里，且 testid 让给八列新表。
+    expect(screen.getByTestId("perf-compare-extra-metrics").textContent).toContain("更多指标（本站补充）");
+    expect(screen.getByTestId("perf-compare-overview-note").textContent).toContain("带宽汇总尚未采集");
+    expect(screen.getByTestId("perf-compare-overview-note").textContent).toContain("不画 0");
+  });
+
+  it("D1090 缺值画 -：并发/耗时缺或 total_requests=0 时 Errors 不是 0%", async () => {
+    REPORT = { r1: run("r1", { concurrency: null as unknown as number, avg_ms: null as unknown as number,
+      p90_ms: null as unknown as number, total_requests: 0, error_rate: 0 }), r2: run("r2") };
+    renderPage("/performance-reports/compare?left=r1&right=r2");
+    await screen.findByTestId("perf-compare-table");
+    const cells = [...screen.getAllByTestId("perf-compare-overview-row")[0].querySelectorAll("td")]
+      .map((td) => td.textContent ?? "");
+    expect(cells[2]).toBe("-");
+    expect(cells[4]).toBe("-");
+    expect(cells[5]).toBe("-");
+    expect(cells[6]).toBe("-");
+  });
 });

@@ -64,7 +64,9 @@ function overviewColumns(dense: boolean): ColumnsType<PerfRun> {
       render: (_: unknown, r: PerfRun) => r.name ?? r.case_name },
     { title: "创建时间", dataIndex: "created_at", key: "created_at", width: dense ? 122 : 156,
       render: (v: string | null | undefined) => fmtTime(v, { seconds: !dense }) ?? NO_DATA },
-    { title: "Max Users", dataIndex: "concurrency", key: "concurrency", width: dense ? 68 : 88 },
+    { title: "Max Users", dataIndex: "concurrency", key: "concurrency", width: dense ? 68 : 88,
+      // 缺并发时走全站 NO_DATA「-」而不是 antd 默认的空串（同页缺值口径一致）。
+      render: (v: number | null | undefined) => (v == null ? NO_DATA : v) },
     { title: head("Avg.", "Transactions"), dataIndex: "rps", key: "rps", width: dense ? 104 : 120,
       render: (v: number) => v.toFixed(1) },
     { title: "Errors", dataIndex: "error_rate", key: "error_rate", width: dense ? 70 : 72,
@@ -120,7 +122,7 @@ function OverviewCard({ reports }: { reports: PerfRun[] }) {
       <Typography.Text type="secondary" className="tp-text-xs" data-testid="perf-compare-overview-note"
         style={{ display: "block", marginTop: 8 }}>
         单位与口径：Max Users = 并发（VU）· Avg.Transactions = TPS（本站 rps）· Errors = 失败+错误占比 ·
-        Response Time 两列为秒（由毫秒换算）· Avg.Bandwidth：{BW_NO_DATA_NOTE}，画 — 不画 0。
+        Response Time 两列为秒（由毫秒换算）· Avg.Bandwidth：{BW_NO_DATA_NOTE}，画 {NO_DATA} 不画 0。
       </Typography.Text>
       <Collapse size="small" ghost style={{ marginTop: 8 }} data-testid="perf-compare-extra-metrics"
         items={[{
