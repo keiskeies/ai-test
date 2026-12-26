@@ -360,17 +360,31 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
 
   return (
     <section data-testid="platform-pools">
-      <Space style={{ marginBottom: 8 }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>资源池</Typography.Title>
-        {canCreate && (
-          <Button size="small" icon={<PlusOutlined />} data-testid="pool-new"
-            onClick={() => setModal({ editing: null })}>新建资源池</Button>
-        )}
-        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
-          onClick={() => void load()} /></Tooltip>
-        <Input.Search allowClear placeholder="资源池名称" style={{ width: 200 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
-      </Space>
+      {/* D1271：对齐 MS 设置页表头（#/setting/testresourcepool 实测标题 18px/700、独占 40px 行；
+          工具条另起一行：左动作组、右搜索 240）。与 D1114 服务集成 / D1190 插件登记同一形状；
+          此前标题还是 antd h5 的 16px，且标题与按钮、搜索挤在同一条 Space 里。 */}
+      <div data-testid="pool-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="pool-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            资源池
+          </Typography.Title>
+        </div>
+        <div data-testid="pool-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <Space wrap size={8}>
+            {canCreate && (
+              <Button size="small" icon={<PlusOutlined />} data-testid="pool-new"
+                onClick={() => setModal({ editing: null })}>新建资源池</Button>
+            )}
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void load()} /></Tooltip>
+          </Space>
+          {/* 搜索框 240：与 MS 设置页的搜索同宽（D1114/D1190 同一依据：实测 .el-input--small width:240px）。 */}
+          <Input.Search allowClear placeholder="资源池名称" style={{ width: 240 }} value={kw}
+            onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        </div>
+      </div>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         容量是登记值：执行仍由单个后台 worker 消费，登记了资源池不等于接上了调度器。
       </Typography.Paragraph>
@@ -431,17 +445,28 @@ export function SystemPoolsSection({ perms }: { perms: string[] }) {
 
   return (
     <section data-testid="system-platform-pools">
-      <Space style={{ marginBottom: 8 }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>系统级资源池</Typography.Title>
-        {canCreate && (
-          <Button size="small" icon={<PlusOutlined />} data-testid="sys-pool-new"
-            onClick={() => setModal({ editing: null })}>新建系统资源池</Button>
-        )}
-        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
-          onClick={() => void load()} /></Tooltip>
-        <Input.Search allowClear placeholder="资源池名称" style={{ width: 200 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
-      </Space>
+      {/* D1271：系统级资源池与项目级同用 MS 表头形状（标题独占 40px 行、18px/700，工具条另起一行）。 */}
+      <div data-testid="sys-pool-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="sys-pool-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            系统级资源池
+          </Typography.Title>
+        </div>
+        <div data-testid="sys-pool-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <Space wrap size={8}>
+            {canCreate && (
+              <Button size="small" icon={<PlusOutlined />} data-testid="sys-pool-new"
+                onClick={() => setModal({ editing: null })}>新建系统资源池</Button>
+            )}
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void load()} /></Tooltip>
+          </Space>
+          <Input.Search allowClear placeholder="资源池名称" style={{ width: 240 }} value={kw}
+            onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        </div>
+      </div>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         系统级资源池是平台层登记项（不属于任何项目）；容量仍是登记值，当前版本执行调度尚未读取系统池。
       </Typography.Paragraph>

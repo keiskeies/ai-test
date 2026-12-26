@@ -311,3 +311,31 @@ describe("0138 系统级资源池 / 插件", () => {
     expect((screen.getByTestId("sys-plugin-toggle-spl1") as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("D1271 资源池表头对齐 MS 设置页", () => {
+  // MS #/setting/testresourcepool 实测表头：标题 18px/700 独占 40px 行，工具条另起一行。
+  for (const c of [
+    { name: "项目资源池", head: "pool-head", title: "pool-head-title", toolbar: "pool-head-toolbar", newBtn: "pool-new" },
+    { name: "系统级资源池", head: "sys-pool-head", title: "sys-pool-head-title", toolbar: "sys-pool-head-toolbar", newBtn: "sys-pool-new" },
+  ]) {
+    it(c.name + "：标题独占一行 18px/700，工具条另起一行且搜索在右", async () => {
+      render(c.head.startsWith("sys-") ? <SystemPoolsSection perms={FULL} /> : <PoolsSection projectId="p1" perms={FULL} />);
+      await waitFor(() => expect(screen.getByTestId(c.head)).toBeTruthy());
+      const head = screen.getByTestId(c.head);
+      const title = screen.getByTestId(c.title);
+      const toolbar = screen.getByTestId(c.toolbar);
+      expect(head.contains(title)).toBe(true);
+      expect(head.contains(toolbar)).toBe(true);
+      expect(title.style.fontSize).toBe("18px");
+      expect(title.style.fontWeight).toBe("700");
+      expect(title.style.lineHeight).toBe("20.7px");
+      // 标题所在行里没有按钮与搜索框——它们是下一行的事。
+      expect(title.parentElement!.querySelector("button")).toBeNull();
+      expect(title.parentElement!.querySelector("input")).toBeNull();
+      expect(toolbar.style.justifyContent).toBe("space-between");
+      expect(toolbar.contains(screen.getByTestId(c.newBtn))).toBe(true);
+      expect(toolbar.querySelector("input")).not.toBeNull();
+    });
+  }
+});
+
