@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Input, Modal, Popover, Select, Space,
-  Tag, Tooltip, Typography, message,
+  Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { DeleteOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
 import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
-import { CASE_STATUS_OPTIONS } from "../api/functional";
+import { CASE_STATUS_OPTIONS, caseStatusLabel } from "../api/functional";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -79,6 +79,8 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
   const [error, setError] = useState<string | null>(null);
   // 就地编辑弹窗（缺口④）：editing 非 null 时打开，表单字段从被编辑行预填。
   const [editing, setEditing] = useState<ItemRow | null>(null);
+  // D1064：只读查看弹窗（MS PublicTestCaseShow 的只读抽屉）：viewing 非 null 时打开。
+  const [viewing, setViewing] = useState<ItemRow | null>(null);
   const [edName, setEdName] = useState("");
   const [edPriority, setEdPriority] = useState("P2");
   const [edStatus, setEdStatus] = useState("prepare");
@@ -261,7 +263,16 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
 
   // 列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
   const itemCols: ColumnsType<ItemRow> = [
-    { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200 },
+    // D1064：用例名称做只读查看入口（MS PublicTestCaseList 的「预览」el-link / operators
+    // 首项 commons.view → PublicTestCaseShow 只读抽屉）。不放操作列：170px 内宽 147px、
+    // 两枚文字按钮 + ⋯ 已占满，第三枚会挤出去（实测）。
+    { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200,
+      render: (v: string, r) => (
+        <Typography.Link data-testid={"pc-view-" + r.id} title={v}
+          onClick={() => setViewing(r)}>
+          {v}
+        </Typography.Link>
+      ) },
     { title: "优先级", dataIndex: "priority", key: "priority", width: 80,
       render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
     { title: "来源项目", dataIndex: "source_project_id", key: "source", width: 180,
@@ -276,8 +287,10 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     {
       title: "操作", key: "op", width: 170,
       // 对位 MeterSphere PublicTestCaseList（operator-width 170px）：文字按钮形态。
-      // 本平台没有独立「查看」快照的 handler，保留原主操作语义——复制与编辑是行内文字按钮；
-      // 移除（危险动作）仍收在 ⋯ 菜单里。无任何动作的行画「—」，不摆禁用按钮。
+      // D1064：操作列只有 170px（内宽约 147px），实测两枚文字按钮 + ⋯ 已占满 147px，
+      // 第三枚文字按钮放不下——所以「查看」做成用例名称链接（见 name 列 render）。
+      // 复制与编辑是行内文字按钮；移除（危险动作）仍收在 ⋯ 菜单里。
+      // 无任何动作的行画「—」，不摆禁用按钮（读侧查看走名称链接，不受此门影响）。
       render: (_, r) => {
         const writeable = canWrite && (canUpdate || canDeleteItem);
         if (!canCopy && !writeable) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -469,6 +482,98 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
                   <Typography.Text type="secondary" data-testid="pc-edit-source">
                     {editing.source_project_id} / {editing.source_case_id.slice(0, 8)}
                     {editing.added_by_name ? " · 加入人 " + editing.added_by_name : ""}
+                  </Typography.Text>
+                </EditorField>
+              </div>
+            )}
+          </ModalShell>
+          {/* D1064：只读查看快照（对位 MS PublicTestCaseShow 只读抽屉 + 列表「预览」链接）。
+              入口在各行「用例名称」链接上（操作列 170px 装不下第三枚文字按钮，实测）。
+              这里不渲染任何 input/textarea，也不发请求；读侧动作，无写权限也能开。 */}
+          <ModalShell
+            open={viewing !== null}
+            title={viewing ? "查看库快照：" + viewing.case_name : "查看库快照"}
+            size="lg"
+            centered
+            destroyOnHidden
+            data-testid="pc-view-modal"
+            onCancel={() => setViewing(null)}
+            footer={<Button data-testid="pc-view-close" onClick={() => setViewing(null)}>关闭</Button>}
+          >
+            {viewing && (
+              <div data-testid="pc-view-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <Typography.Text type="secondary">
+                  这是在加入库时留下的快照：源用例之后改过也不会同步到这里。
+                </Typography.Text>
+                <EditorField label="用例名称">
+                  <Typography.Text data-testid="pc-view-name">{viewing.case_name}</Typography.Text>
+                </EditorField>
+                <Space size={24} wrap>
+                  <EditorField label="优先级">
+                    <Tag color={PRIO_COLOR[viewing.priority] ?? "default"} data-testid="pc-view-priority">
+                      {viewing.priority}
+                    </Tag>
+                  </EditorField>
+                  <EditorField label="用例状态">
+                    <Typography.Text data-testid="pc-view-status">
+                      {caseStatusLabel(viewing.case_status)}
+                    </Typography.Text>
+                  </EditorField>
+                  <EditorField label="标签">
+                    {(viewing.tags ?? []).length > 0 ? (
+                      <Space size={4} wrap data-testid="pc-view-tags">
+                        {(viewing.tags ?? []).map((t) => <Tag key={t}>{t}</Tag>)}
+                      </Space>
+                    ) : (
+                      <Typography.Text type="secondary" data-testid="pc-view-tags">—</Typography.Text>
+                    )}
+                  </EditorField>
+                </Space>
+                <EditorField label="描述">
+                  {viewing.description
+                    ? <Typography.Text data-testid="pc-view-desc">{viewing.description}</Typography.Text>
+                    : <Typography.Text type="secondary" data-testid="pc-view-desc">—</Typography.Text>}
+                </EditorField>
+                <EditorField label="前置条件">
+                  {viewing.precondition
+                    ? <Typography.Text data-testid="pc-view-pre">{viewing.precondition}</Typography.Text>
+                    : <Typography.Text type="secondary" data-testid="pc-view-pre">—</Typography.Text>}
+                </EditorField>
+                <EditorField label="步骤">
+                  {(viewing.steps ?? []).length === 0 ? (
+                    <Typography.Text type="secondary" data-testid="pc-view-steps-empty">
+                      这条快照没有步骤
+                    </Typography.Text>
+                  ) : (
+                    <Table<PublicCaseStep & { key: string }>
+                      size="small" pagination={false} rowKey="key"
+                      className="tp-step-table" data-testid="pc-view-steps"
+                      dataSource={viewing.steps.map((s, i) => ({ ...s, key: String(i) }))}
+                      columns={[
+                        { title: "序号", width: 56,
+                          render: (_: unknown, __: PublicCaseStep, i: number) => i + 1 },
+                        { title: "步骤描述", width: 300,
+                          render: (_: unknown, r: PublicCaseStep, i: number) => (
+                            <span data-testid={"pc-view-step-desc-" + i}>{r.desc || "—"}</span>
+                          ) },
+                        { title: "预期结果",
+                          render: (_: unknown, r: PublicCaseStep, i: number) => (
+                            <span data-testid={"pc-view-step-exp-" + i}>{r.expected || "—"}</span>
+                          ) },
+                      ]}
+                    />
+                  )}
+                </EditorField>
+                <EditorField label="备注">
+                  {viewing.remark
+                    ? <Typography.Text data-testid="pc-view-remark">{viewing.remark}</Typography.Text>
+                    : <Typography.Text type="secondary" data-testid="pc-view-remark">—</Typography.Text>}
+                </EditorField>
+                <EditorField label="来源追踪（只读）">
+                  <Typography.Text type="secondary" data-testid="pc-view-source">
+                    {viewing.source_project_id} / {viewing.source_case_id.slice(0, 8)}
+                    {viewing.added_by_name ? " · 加入人 " + viewing.added_by_name : ""}
+                    {" · 加入时间 " + (fmtTime(viewing.created_at, { seconds: false }) ?? "—")}
                   </Typography.Text>
                 </EditorField>
               </div>

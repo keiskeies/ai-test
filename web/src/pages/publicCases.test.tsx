@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { Modal } from "antd";
+import { ConfigProvider, Modal } from "antd";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -46,6 +46,13 @@ const ITEM = {
   case_status: "prepare", tags: ["回归"], source_project_id: "p1", source_case_id: "c1",
   added_by: "u1", added_by_name: "张三", created_at: "2026-11-23T02:00:00Z",
 };
+// D1064：只读查看弹窗的字段用例要用「有步骤 / 有前置条件」的快照。改整份 ITEM 会牵动
+// 既有编辑用例的预填断言，所以只在这里按字段覆盖；beforeEach → mockBackend 里清空重置。
+let itemOverride: {
+  precondition?: string | null;
+  steps?: { desc: string; expected: string }[];
+  remark?: string | null;
+} | null = null;
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 let addStatus = 201;
@@ -61,6 +68,7 @@ function mockBackend(): void {
   addStatus = 201;
   granted = ["p2"];
   detailCanWrite = true;
+  itemOverride = null;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).replace("/api/v1", "");
     const method = (init?.method ?? "GET").toUpperCase();
@@ -68,7 +76,7 @@ function mockBackend(): void {
     calls.push({ url, method, body });
 
     if (method === "GET" && /^\/public-libraries\/[^/?]+\/items/.test(url)) {
-      return resp(200, { items: [ITEM], total: 1 });
+      return resp(200, { items: [{ ...ITEM, ...(itemOverride ?? {}) }], total: 1 });
     }
     // lib3 是他人 public 库：可读条目但 can_write=false（缺口④读侧门）。
     if (method === "GET" && /^\/public-libraries\/[^/?]+(\?|$)/.test(url)) {
@@ -437,5 +445,91 @@ describe("库快照就地编辑与移除（缺口④）", () => {
     // 读得到（复制是读侧动作，仍画）；但编辑/移除（写侧）不画——归属门在。
     expect(screen.getByTestId("pc-copy-i1")).toBeTruthy();
     expect(screen.queryByTestId("pc-item-ops-i1-more")).toBeNull();
+  });
+});
+
+// ── D1064：库快照只读查看弹窗 ───────────────────────────────────────────────
+describe("D1064 公共用例库快照只读查看", () => {
+  async function openLib1(): Promise<void> {
+    // motion:false —— rc-motion 的 leave 动画在 jsdom 里不完成，destroyOnHidden 的弹窗
+    // 关掉后节点会永远留在 DOM（同 CaseList.test.tsx:84 / ChangePasswordModal.test.tsx:46）。
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter><PublicCasesPage /></MemoryRouter>
+      </ConfigProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-drawer")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("pc-view-i1")).toBeTruthy());
+  }
+
+  it("点用例名称打开只读弹窗：字段全在，且没有任何可编辑控件", async () => {
+    itemOverride = {
+      precondition: "已登录管理员账号",
+      steps: [
+        { desc: "打开登录页", expected: "看到账号密码输入框" },
+        { desc: "输入正确凭据并提交", expected: "跳转到首页" },
+      ],
+      remark: "组内备注",
+    };
+    await openLib1();
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+    expect(screen.getByTestId("pc-view-name").textContent).toContain("登录成功");
+    expect(screen.getByTestId("pc-view-priority").textContent).toContain("P0");
+    expect(screen.getByTestId("pc-view-status").textContent).toContain("准备中");
+    expect(screen.getByTestId("pc-view-tags").textContent).toContain("回归");
+    expect(screen.getByTestId("pc-view-desc").textContent).toContain("原始描述");
+    expect(screen.getByTestId("pc-view-pre").textContent).toContain("已登录管理员账号");
+    expect(screen.getByTestId("pc-view-steps").textContent).toContain("打开登录页");
+    expect(screen.getByTestId("pc-view-step-exp-0").textContent).toContain("看到账号密码输入框");
+    expect(screen.getByTestId("pc-view-step-desc-1").textContent).toContain("输入正确凭据并提交");
+    expect(screen.getByTestId("pc-view-remark").textContent).toContain("组内备注");
+    expect(screen.getByTestId("pc-view-source").textContent).toContain("加入人 张三");
+    // 只读：弹窗里没有 input / textarea / 可编辑下拉。
+    const body = screen.getByTestId("pc-view-body");
+    expect(body.querySelectorAll("input, textarea, .ant-select")).toHaveLength(0);
+  });
+
+  it("空字段画「—」、空步骤写明没有步骤；不出现无把手空态", async () => {
+    await openLib1();
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+    expect(screen.getByTestId("pc-view-pre").textContent).toBe("—");
+    expect(screen.getByTestId("pc-view-remark").textContent).toBe("—");
+    expect(screen.getByTestId("pc-view-steps-empty").textContent).toContain("这条快照没有步骤");
+    expect(document.querySelector(".ant-empty")).toBeNull();
+  });
+
+  it("关闭按钮关掉弹窗（内容卸载）；再点名称能重新打开", async () => {
+    await openLib1();
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-view-close"));
+    await waitFor(() => expect(screen.queryByTestId("pc-view-body")).toBeNull());
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+  });
+
+  it("READONLY 仍能打开只读查看；复制/编辑/⋯ 仍不画（查看是读侧动作）", async () => {
+    useAuth.setState({ project: READONLY });
+    await openLib1();
+    expect(screen.queryByTestId("pc-copy-i1")).toBeNull();
+    expect(screen.queryByTestId("pc-edit-i1")).toBeNull();
+    expect(screen.queryByTestId("pc-item-ops-i1-more")).toBeNull();
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+    expect(screen.getByTestId("pc-view-name").textContent).toContain("登录成功");
+  });
+
+  it("只读查看不发任何写请求（打开与关闭都不打 PATCH/DELETE）", async () => {
+    await openLib1();
+    const before = calls.length;
+    fireEvent.click(screen.getByTestId("pc-view-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-view-body")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-view-close"));
+    await waitFor(() => expect(screen.queryByTestId("pc-view-body")).toBeNull());
+    expect(calls.length).toBe(before);
   });
 });
