@@ -167,8 +167,10 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
 }
 
 // D687：步骤树状态过滤的纯函数（对齐 MS ApiReportDetail 的 errorCode/unExecute v-if 腿）。
-// 命中口径直接读步骤终态：「错误报告」= status==="error"（请求失败），「未执行」= status==="skip"
+// 命中口径直接读步骤终态：「Error」= status==="error"（请求失败），「Pending」= status==="skip"
 // （跳过）。不引入第二套状态词表——STEP_STATUSES 是唯一真相源（shared/runVocab.ts:77-85）。
+// D1052：档名改回 MS ApiReportDetail.vue:28-89 的原文 All / Error / Pending / Console
+// （web/.tmp/r5-aa-ms-detail-tabs.png 实测 1440 屏上就是 All Error Console）。
 export type StepFilter = "all" | "error" | "skip" | "console";
 
 /** 0133：MetricChart 的数据形状（MS MetricChart 的通过/失败/错误/跳过四段）。
@@ -554,10 +556,12 @@ function Detail() {
   const [rerunning, setRerunning] = useState(false);
   const [rerunBatch, setRerunBatch] = useState(false);
   const [pilotBusy, setPilotBusy] = useState(false);
-  // D687：步骤树按状态过滤（对齐 MS ApiReportDetail 的「错误报告 / 未执行」v-if 腿）。
+  // D687：步骤树按状态过滤（对齐 MS ApiReportDetail 的「Error / Pending」v-if 腿）。
   // 诚实口径：本仓步骤没有 error_code/un_execute 这两个 MS 专有列，等价物就是步骤终态——
-  // 「错误报告」= status==="error"（请求失败，STEP_STATUSES 词表），「未执行」= status==="skip"
+  // 「Error」= status==="error"（请求失败，STEP_STATUSES 词表），「Pending」= status==="skip"
   // （跳过）。过滤只作用于左树展示，不动右栏选中态与画布（见下方 filter 的 useEffect 兜底）。
+  // D1052：档名照 MS ApiReportDetail.vue:28-89 原文 All / Error / Pending / Console；
+  // 条件显示（报告里没有该类步就不画）与 P1-12 的 Console 条件仍是本站既有裁定。
   const [stepFilter, setStepFilter] = useState<StepFilter>("all");
   // D422 §4.8.3 消费端（D425 排位依赖的那份读模型）：flaky 推断只在详情页取——
   // 单份报告一次请求；列表侧不拉（⋯ 逐行拉它既贵又会被读成「这一行的稳定性」，D425 §4）。
@@ -1105,13 +1109,14 @@ function Detail() {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
           extra={filterGroupVisible ? (
-            /* D687：错误报告 / 未执行 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
-               报告里没有 error/skip 步时不为它们画钮；P1-12 起有 console 日志时多一档 Console。 */
+            /* D687：Error / Pending 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
+               报告里没有 error/skip 步时不为它们画钮；P1-12 起有 console 日志时多一档 Console。
+               D1052：四个档名照 MS ApiReportDetail.vue:28-89 原文 All / Error / Pending / Console。 */
             <Radio.Group size="small" value={stepFilter} data-testid="report-step-filter"
               onChange={(e) => setStepFilter(e.target.value as StepFilter)}>
-              <Radio.Button value="all">全部</Radio.Button>
-              {hasErrorStep && <Radio.Button value="error">错误报告</Radio.Button>}
-              {hasSkipStep && <Radio.Button value="skip">未执行</Radio.Button>}
+              <Radio.Button value="all">All</Radio.Button>
+              {hasErrorStep && <Radio.Button value="error">Error</Radio.Button>}
+              {hasSkipStep && <Radio.Button value="skip">Pending</Radio.Button>}
               {hasConsole && <Radio.Button value="console">Console</Radio.Button>}
             </Radio.Group>
           ) : undefined}

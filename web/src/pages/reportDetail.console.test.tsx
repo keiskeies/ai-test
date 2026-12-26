@@ -103,9 +103,9 @@ describe("报告详情 P1-12 Console Tab", () => {
     await screen.findByTestId("report-step-filter");
     const group = screen.getByTestId("report-step-filter");
     expect(within(group).getByText("Console")).toBeTruthy();
-    // 只有 console 日志、没有 error/skip 步：错误报告 / 未执行两档仍不画（不造死钮）
-    expect(within(group).queryByText("错误报告")).toBeNull();
-    expect(within(group).queryByText("未执行")).toBeNull();
+    // 只有 console 日志、没有 error/skip 步：Error / Pending 两档仍不画（不造死钮）
+    expect(within(group).queryByText("Error")).toBeNull();
+    expect(within(group).queryByText("Pending")).toBeNull();
 
     fireEvent.click(within(group).getByText("Console"));
     const box = await screen.findByTestId("report-console");
@@ -118,7 +118,7 @@ describe("报告详情 P1-12 Console Tab", () => {
     // 切到 Console 时左栏不再画步骤行
     expect(screen.queryAllByTestId("report-step-row").length).toBe(0);
     // 切回全部 → 步骤树回来
-    fireEvent.click(within(group).getByText("全部"));
+    fireEvent.click(within(group).getByText("All"));
     expect(screen.getAllByTestId("report-step-row").length).toBeGreaterThan(0);
   });
 
