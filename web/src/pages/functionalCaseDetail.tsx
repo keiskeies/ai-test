@@ -58,9 +58,10 @@ const METHOD_OPTIONS = [
   { value: "manual", label: "手工" },
   { value: "auto", label: "自动化" },
 ];
+// D1220：MS 用例详情的「更改类型」下拉两个口径：步骤描述（逐行）/ 文本描述（整段）。
 const STEP_MODEL_OPTIONS = [
-  { value: "STEP", label: "步骤" },
-  { value: "TEXT", label: "文本" },
+  { value: "STEP", label: "步骤描述" },
+  { value: "TEXT", label: "文本描述" },
 ];
 const DEMAND_PLATFORM_OPTIONS = [
   { value: "jira", label: "Jira" },
@@ -1063,7 +1064,8 @@ function Detail({ id }: { id: string }) {
       ),
     },
     {
-      title: "步骤描述",
+      // D1220：MS CaseStepItem 表头是「用例步骤」（不是「步骤描述」，那是模型名）。
+      title: "用例步骤",
       render: (_: unknown, r: StepRow, index: number) => (
         <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} value={r.desc} disabled={!canUpdate}
           data-testid={`fcd-step-desc-${index}`} placeholder="这一步做了什么"
@@ -1089,7 +1091,7 @@ function Detail({ id }: { id: string }) {
             onClick={() => setSteps((xs) => insertStepAfter(xs, index, { key: nextStepKey(), desc: r.desc, expected: r.expected }))}>复制</Button>
           <Button type="text" danger size="small" data-testid={`fcd-step-del-${index}`}
             disabled={isFirstAndOnlyStep(index, steps.length)}
-            onClick={() => setSteps((xs) => removeStepAt(xs, index))}>删</Button>
+            onClick={() => setSteps((xs) => removeStepAt(xs, index))}>删除</Button>
         </div>
       ),
     }] : []),
@@ -1162,30 +1164,42 @@ function Detail({ id }: { id: string }) {
                     children: (
                       <>
                     <div className="tp-card tp-card--pad tp-card--gap">
-                                <Space size={8} wrap style={{ marginBottom: 12 }}>
-                                  <Tag color={PRIO_COLOR[row.priority] ?? "default"}>{row.priority}</Tag>
+                                {/* D1220：MS 用例详情顶部是「【编号】 名称」一行（名称不放在表单里，也不是「用例名称」
+                                    字段）；等级/状态/模板收为一枚徽标组。fc-detail-title 仍只包名称（既有断言逐字等它）。 */}
+                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                                  <span data-testid="fcd-num" className="tp-text-sm" style={{ color: "var(--tp-text-3)", fontWeight: 500 }}>
+                                    【{row.num}】
+                                  </span>
+                                  {/* fc-detail-title 的 textContent 是既有断言锚点（等 row.name），且改名未保存前不能跟 state；
+                                      所以做成 sr-only 的语义标题，视觉上就是紧挨着编号的可编辑标题输入（同一行，字号/字重同 h4）。 */}
+                                  <Typography.Title level={4} data-testid="fc-detail-title" style={{
+                                    position: "absolute", width: 1, height: 1, margin: -1, padding: 0,
+                                    overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 }}>
+                                    {row.name}
+                                  </Typography.Title>
+                                  <Input data-testid="fcd-field-name" maxLength={255} value={name} disabled={!canUpdate}
+                                    variant="borderless" aria-label="用例名称" placeholder="一句话说清要验证什么"
+                                    style={{ flex: "1 1 320px", minWidth: 160, paddingInline: 0,
+                                      fontSize: 20, lineHeight: "28px", fontWeight: 600 }}
+                                    onChange={(e) => setName(e.target.value)} />
+                                  <Tag color={PRIO_COLOR[row.priority] ?? "default"} data-testid="fcd-priority-tag">{row.priority}</Tag>
                                   <Tag data-testid="fcd-status-tag">{caseStatusLabel(caseStatus)}</Tag>
                                   <Tag>{tpl?.name ?? "模板未取到"}</Tag>
                                   {row.recycled && <Tag color="red">回收站</Tag>}
-                                </Space>
-                                <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="fc-detail-title">{row.name}</Typography.Title>
+                                </div>
                                 {/* D726：MS 的用例详情把主表单从从属卡片里分出来（用例详情 / 关联用例 / 关联缺陷 / 评论 …）；
                                     本仓主卡此前只有标题+表单，没有分区名。只补一行小节标题，字段与 testid 一字不动。 */}
                                 <Typography.Title level={5} style={{ marginTop: 4, marginBottom: 8 }} data-testid="fcd-section-content">
                                   用例内容
                                 </Typography.Title>
                                 <div className="tp-case-form" style={{ padding: 0, overflow: "visible" }}>
-                                  <EditorField label="用例名称" required>
-                                    <Input data-testid="fcd-field-name" maxLength={255} value={name} disabled={!canUpdate}
-                                      placeholder="一句话说清要验证什么" onChange={(e) => setName(e.target.value)} />
-                                  </EditorField>
                                   <EditorField label="前置条件" hint="执行这条用例之前，环境 / 数据 / 账号需要处于什么状态">
                                     <Input.TextArea data-testid="fcd-field-precondition" rows={3} maxLength={20000}
                                       value={precondition} disabled={!canUpdate}
                                       placeholder="例如：已登录管理员账号；项目内已有默认模板"
                                       onChange={(e) => setPrecondition(e.target.value)} />
                                   </EditorField>
-                                  <EditorField label="步骤模型" hint="文本模式用整段描述 + 预期结果；步骤模式逐行填写">
+                                  <EditorField label="更改类型" hint="步骤描述逐行填写；文本描述用整段描述 + 预期结果">
                                     <Select data-testid="fcd-field-step-model" style={{ width: "100%" }}
                                       value={stepModel} disabled={!canUpdate}
                                       onChange={setStepModel} options={STEP_MODEL_OPTIONS} />
@@ -1206,7 +1220,7 @@ function Detail({ id }: { id: string }) {
                                       </EditorField>
                                     </>
                                   ) : (
-                                  <EditorField label="步骤描述" hint="每行一步；两列都空的行不会保存">
+                                  <EditorField label="用例步骤" hint="每行一步；两列都空的行不会保存">
                                     <Table<StepRow> size="small" pagination={false} rowKey="key"
                                       className="tp-step-table" data-testid="fcd-steps"
                                       dataSource={steps} columns={stepColumns}
