@@ -78,12 +78,22 @@ function overviewColumns(dense: boolean): ColumnsType<PerfRun> {
     { title: head("Avg.", "Bandwidth"), key: "bandwidth", width: dense ? 96 : 112,
       render: () => <span title={BW_NO_DATA_NOTE}>{NO_DATA}</span> },
   ];
-  if (!dense) return cols;
+  // D1251：1440/1280 宽档同样折行——「创建时间」列 156px，默认数据格左右各 12px 后
+  // 内容区 132px，而带秒的「2026-12-02 17:57:31」天然宽 134.3px → 两行、行高 59px。
+  // 这一列数据格在宽/窄档统一把左右内边距收到 8px（156−16=140 ≥134.3；窄档 122 ≥116.4），
+  // 一行回到 38px。其余列不动。
+  const sized = cols.map((c) => (
+    c.key === "created_at"
+      ? { ...c, onCell: () => ({ style: { paddingLeft: 8, paddingRight: 8 } }) }
+      : c
+  ));
+  if (!dense) return sized;
   // 1024 展开实测：antd small 表默认 12px/12px 内边距把内容区压到 80px，
   // "Avg.Transactions" 的 Transactions（77px）与 "Avg.Bandwidth" 的 Bandwidth 被从词
   // 中间折行（Avg.Transacti/ons）。窄档把表头左右内边距收到 8px，多回 8px 内容宽，
-  // <wbr/> 才落在词界上。数据格内边距不动。
-  return cols.map((c) => ({
+  // <wbr/> 才落在词界上。数据格内边距除创建时间列（见上）外不动。
+  // 窄档创建时间列 138px，收到 8px 后内容区 122px ≥ 116.4px（「2026-12-02 17:57」）。
+  return sized.map((c) => ({
     ...c,
     onHeaderCell: () => ({ style: { paddingLeft: 8, paddingRight: 8 } }),
   }));
