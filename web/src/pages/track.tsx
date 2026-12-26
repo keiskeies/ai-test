@@ -409,17 +409,24 @@ function TrackBody() {
                     一屏里第一眼看到的是两个相框而不是三个数。指标属于「卡内的一组」，
                     按分隔规矩应走底色（.tp-statstrip 的竖线 + 无边框），不再各套一张卡。
                     条要**横跨整张卡**：只占 3/8 宽时右侧空出一大块，竖线又短，读起来像残表。 */}
-                <div className="tp-statstrip" data-testid="tk-bug-strip">
-                  {/* 下钻（L-2）：总数→/defects；未结→/defects?unclosed=1（后端 DefectListIn.unclosed
-                      与 track_bug.unclosed 同一把尺 DEFECT_END_STATUSES）。遗留率/本周新建没有对应
-                      过滤维度，不挂假链接。 */}
-                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total"
-                    to="/defects" />
-                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed"
-                    to="/defects?unclosed=1" />
-                  <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
-                    unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
-                  <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
+                {/* D1134：按这条自身的容器宽换行，不看视口——同样 1024 宽，侧栏展开时条宽 382
+                    四格每格 95.5（内容宽 63）「100.0」+「%」值行要 72，溢出 9px 顶到分隔线；
+                    收起时 435 却装得下，1152/1280/1440 也都原来就够。所以用容器查询把 ≤419 的
+                    那一档退回 2×2（190 最小列，同 tp-statstrip--wrap 口径），其余档原样一行
+                    四格 + 竖线。阈值推导与 8 档实测见 styles.css 的 D1134 注释。 */}
+                <div className="tp-bugstrip">
+                  <div className="tp-statstrip" data-testid="tk-bug-strip">
+                    {/* 下钻（L-2）：总数→/defects；未结→/defects?unclosed=1（后端 DefectListIn.unclosed
+                        与 track_bug.unclosed 同一把尺 DEFECT_END_STATUSES）。遗留率/本周新建没有对应
+                        过滤维度，不挂假链接。 */}
+                    <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total"
+                      to="/defects" />
+                    <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed"
+                      to="/defects?unclosed=1" />
+                    <StatBlock size="md" label="遗留率" value={rateText(bug.residual_rate)}
+                      unit={bug.residual_rate === null ? undefined : "%"} testId="tk-bug-residual" />
+                    <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
+                  </div>
                 </div>
                 {bug.statuses.length > 0 && (
                   <div style={{ display: "flex", gap: "var(--tp-gap-lg)", alignItems: "center",

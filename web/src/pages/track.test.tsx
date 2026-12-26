@@ -6,6 +6,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -354,5 +357,35 @@ describe("测试管理首页统计消费链", () => {
       const col = screen.getByTestId(id).closest(".ant-col");
       expect(col?.className).toContain("ant-col-24");
     }
+  });
+});
+
+describe("D1134 缺陷指标条容器查询换行", () => {
+  it("指标条外面套 tp-bugstrip 容器；条本身仍是原 tp-statstrip，四个值/单位不丢", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-bug-residual")).toBeTruthy());
+    const strip = screen.getByTestId("tk-bug-strip");
+    expect(strip.className).toBe("tp-statstrip");
+    expect(strip.parentElement?.className).toBe("tp-bugstrip");
+    expect(strip.querySelectorAll(".tp-stat-valuerow").length).toBe(4);
+    const residual = screen.getByTestId("tk-bug-residual");
+    expect(residual.textContent).toContain("41.7");
+    expect(residual.textContent).toContain("%");
+    // 4 个值都在同一张条里，不因换行丢数
+    for (const id of ["tk-bug-total", "tk-bug-unclosed", "tk-bug-residual", "tk-bug-week"]) {
+      expect(screen.getByTestId(id)).toBeTruthy();
+    }
+  });
+
+  it("styles.css：tp-bugstrip 是 inline-size 容器；≤419 才退 2 列并去掉内 padding / 竖线（D1134 实测推导）", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "styles.css"), "utf8");
+    expect(css).toContain(".tp-bugstrip { container-type: inline-size; }");
+    expect(css).toMatch(/@container \(max-width: 419px\) \{[\s\S]*?\.tp-bugstrip \.tp-statstrip \{\s*grid-auto-flow: row;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);\s*row-gap: var\(--tp-gap-md\);/);
+    // 换行档去内 padding、去竖线，与 tp-statstrip--wrap 同一口径
+    expect(css).toMatch(/\.tp-bugstrip \.tp-statstrip > \* \{ padding-inline: 0; \}/);
+    expect(css).toMatch(/\.tp-bugstrip \.tp-statstrip > \* \+ \* \{ border-inline-start: 0; \}/);
+    // 宽档原样：通用 .tp-statstrip 仍是一行竖线版式（不能被 D1134 改掉）
+    expect(css).toContain(".tp-statstrip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }");
   });
 });

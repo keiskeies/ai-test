@@ -967,6 +967,24 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
   .tp-statstrip > * { padding-inline: 0; }
   .tp-statstrip > * + * { border-inline-start: 0; }
 }
+/* D1134：测试管理首页「测试计划遗留缺陷统计」的四格指标条按**自身容器宽**换行（不是视口）。
+   1024 宽侧栏展开时条宽 382 → 4 列每格 95.5，中间两格扣 --tp-gap-md 两侧 padding 后内容宽 63.5；
+   「100.0」20px tabular-nums + gap 2 + 「%」14px 的 .tp-stat-valuerow 实测要 72，溢出 9px，
+   % 顶到下一格的分隔线。阈值从这条溢出反推：中间格内容宽 = 条宽/4 − 2×16 ≥ 72 ⇒ 条宽 ≥ 416；
+   取整到 420 留余量，所以 ≤419 才换行。同视口 1024 收起侧栏后条宽 435 原本就够（中间格 75.75 ≥ 72），
+   1152/1280/1440 八档也都够，所以只让 <420 这一档退成 2×2，其余档保持一行四格 + 竖线，
+   不跟着「≤1200 就换」一起误伤。2 列每格 190+，与 .tp-statstrip--wrap 的 minmax(190px,1fr) 同口径；
+   换行后去内 padding、去竖线（同 D922 的理由），行距用 --tp-gap-md。container-type: inline-size
+   同 D1170 的 .tp-perfstat（容器查询只作用于后代，故容器套在指标条外层、不套在条本身上）。 */
+.tp-bugstrip { container-type: inline-size; }
+@container (max-width: 419px) {
+  .tp-bugstrip .tp-statstrip {
+    grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: var(--tp-gap-md);
+  }
+  .tp-bugstrip .tp-statstrip > * { padding-inline: 0; }
+  .tp-bugstrip .tp-statstrip > * + * { border-inline-start: 0; }
+}
 /* 2026-12-05 撤回「给主从页左卡刷导航底」这条（业主：为何两个模块的背景色不一致）。
    撤回的理由是量出来的，不是审美偏好：
    ① 浅色下 inset #F3F5F7 比页面底 #F1F4F6 **还亮**（1.01），它和页面底几乎同值，
