@@ -286,7 +286,12 @@ function HomeBody() {
                             )}
                           </span>
                           {narrowCols && (
-                            <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+                            // D1250：1024 展开侧栏时名称列 190px，而这行「创建 2026-12-02 17:57 · 系统管理员」
+                            // 天然宽 197.4px（实测把 white-space 改回 nowrap 量得），原本折成两行、行高 67px；
+                            // 关掉折行后单行 18px、行高 49px，省略后 title 留全量，与上一行名称链接同一把尺。
+                            <Typography.Text type="secondary" className="tp-text-sm"
+                              style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                              title={"创建 " + created + " · " + createdBy}>
                               {"创建 "}
                               <span data-testid={"perf-home-rc-created-" + it.id}>{created}</span>
                               {" · "}
