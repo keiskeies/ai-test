@@ -1,4 +1,4 @@
-﻿// 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
+// 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
 // 让用户一格一格敲等于逼他放弃数据驱动。解析在前端（csv.ts），后端只认结构。
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -25,6 +25,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 
 // 粘贴示例：TSV（Excel 复制出来就是 Tab 分隔），首行是列名
 const PASTE_SAMPLE = ["order_id\tstatus", "1\tPAID", "2\tNEW"].join("\n");
@@ -55,6 +56,11 @@ function DatasetsWorkbench() {
   const [saving, setSaving] = useState(false);
   // D223：高级搜索条件 + 列偏好（键 dataset，与后端 view_type 同字）。
   // 条件是列表的 WHERE，与右侧编辑器无关：改条件只重拉左列，不碰正在编辑的内容。
+  // D1131：≤1200（narrow）左栏 440→420，把 20px 还给右编辑器。
+  // 真浏览器 1024 展开实测：左栏 440 时右卡工具栏被挤成 3 行（112px、「关闭」单独掉一行），
+  // 420 时回到 2 行（72px）；左栏自己的 ListToolbar 仍是 64px 不折行、名称单元格仍是单行（49px）。
+  // 430 实测已回到 3 行（112），420 是仍能保住两行的上限；再窄（≤390）名称会折成两行（61px）。
+  const narrow = useNarrowLayout();
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("dataset", DATASET_COL_CHOICES.map((c) => c.key));
   // 勾选列全站统一（2026-12-11）：resetKey 只收筛选，不收页码（本页无页码，留作口径统一）。
@@ -252,7 +258,7 @@ function DatasetsWorkbench() {
     <div className="tp-fill">
     <Row gutter={0} wrap={false}
         style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-      <Col flex="440px" className="tp-fill-body tp-fill-side">
+      <Col flex={narrow ? "420px" : "440px"} className="tp-fill-body tp-fill-side">
         {/* 工具栏进左卡：它筛的就是这张列表（视图 / 高级搜索 / 列设置 + 新建）。
             左卡 440（可用 416）：视图 118（compact）+ 已存 32 + 高级搜索 ~108 + 列设置 32
             + 新建 72 + 6 个 8px 间距 ≈ 410——一行放得下，不会把列设置单独挤到第二行

@@ -9,7 +9,7 @@
 // 第二十三轮补四处「文案 > 代码」差集钉：列表取失败不报 0（failed 态，仿 reports.tsx）、
 // 2000 行封顶进 toast/预览（PasteResult.capped）、删除气泡按 used_by 分叉（后端必 409）、
 // 重复列名的真实后果是「保存被拦下」而不是「后者覆盖前者」。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigProvider } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -570,5 +570,38 @@ describe("D-4(b)：只读角色的网格与工具条（能看不能改、无保�
     await waitFor(() => expect(screen.getByTestId("ds-editor")).not.toBeNull());
     expect(screen.getByText("还没有列：这个数据集还没有内容，你当前没有编辑权限")).not.toBeNull();
     expect(screen.queryByText("还没有列：点「粘贴表格」从 Excel/CSV 贴进来（首行=列名），或者手动加列")).toBeNull();
+  });
+});
+
+// ── D1131：≤1200 窄档左栏 440→420，把 20px 还给右编辑器 ─────────────────────────
+// 1024 展开侧栏时右卡工具栏 440 宽会挤成 3 行、「关闭」掉到第三行；420 时回到 2 行。
+// 像素账见 web/.tmp/r6-api-auto-measure-datasets-baseline.mjs（改前/改后两组）。
+describe("D1131 数据集页窄档左栏 420", () => {
+  const wideMatchMedia = window.matchMedia;
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+
+  it("宽档（jsdom 默认 matchMedia=false）：左栏仍是 440（阳性对照，不动 1440/1280 版式）", async () => {
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    const first = document.querySelector(".ant-row > .ant-col") as HTMLElement;
+    expect(first.style.flex).toBe("0 0 440px");
+  });
+
+  it("≤1200：左栏变 420，右栏把多出的 20px 吃掉；列表行与 ds-editor 锚点不动", async () => {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    const first = document.querySelector(".ant-row > .ant-col") as HTMLElement;
+    expect(first.style.flex).toBe("0 0 420px");
+    fireEvent.click(screen.getByTestId("ds-row"));
+    await waitFor(() => expect(screen.getByTestId("ds-editor")).not.toBeNull());
+    expect(screen.getByTestId("ds-name")).toBeTruthy();
   });
 });
