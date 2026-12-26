@@ -99,4 +99,19 @@ describe("DeviceSelect（画布/调试共用，D168）", () => {
     render(<DeviceSelect devices={DEVICES} value={null} onChange={vi.fn()} disabled />);
     expect(screen.getByTestId("case-device").className).toContain("ant-select-disabled");
   });
+
+  it("notFoundContent 可覆写（D1088 宿主按加载三态给空态话术）；不传仍是原默认", () => {
+    render(<DeviceSelect devices={[]} value={null} onChange={vi.fn()}
+      notFoundContent="项目里的设备都不在线——到设备页连接后再选" />);
+    openDropdown("case-device");
+    const empty = document.querySelector(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-empty-description, .ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-empty");
+    expect(empty?.textContent).toBe("项目里的设备都不在线——到设备页连接后再选");
+    cleanup();
+    render(<DeviceSelect devices={[]} value={null} onChange={vi.fn()} />);
+    openDropdown("case-device");
+    const dflt = document.querySelector(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-empty-description, .ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-empty");
+    expect(dflt?.textContent).toBe("设备管理里先添加（会真的 adb connect 验证）");
+  });
 });

@@ -77,6 +77,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const [policy, setPolicy] = useState<DevPolicy>("any");
   const [deviceSerial, setDeviceSerial] = useState<string | null>(null);
   const [devices, setDevices] = useState<{ serial: string; name: string; online: boolean }[]>([]);
+  // D1088（UX §13.49 :2849/:2851）：设备清单的加载状态。只有「拉到了、且一台在线的都没有」
+  // 才说「没有在线设备」；没拉到是另一句话（不能把加载失败说成项目里没设备）。
+  const [devicesLoaded, setDevicesLoaded] = useState(false);
+  const [devicesLoadFailed, setDevicesLoadFailed] = useState(false);
   const [savedJson, setSavedJson] = useState("");
   const [saveIssues, setSaveIssues] = useState<StepIssue[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -109,6 +113,28 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   );
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+
+  // D1088：设备下拉**只列在线设备**（onlineDevices）。devices 仍留全量——「设备未登记」
+  // 要区分「没登记」与「登记了但离线」，后者不是未登记，不能因为过滤掉就错贴橙标。
+  const onlineDevices = useMemo(() => devices.filter((d) => d.online), [devices]);
+  const offlineDeviceSelected = policy === "pinned" && deviceSerial !== null
+    && devices.some((d) => d.serial === deviceSerial && !d.online);
+  // 无在线设备 → 执行禁用并写原因（UX 原话：没有在线设备，执行前先在设备页连接）。
+  // 加载中不禁用（避免首帧闪禁）；清单没拉到 ≠ 没有在线设备，给「没取到」的独立说法。
+  const runBlockedReason = devicesLoaded && onlineDevices.length === 0
+    ? (devicesLoadFailed
+      ? "设备清单没取到，没法确认在线设备——刷新重试，或到设备页看看"
+      : "没有在线设备，执行前先在设备页连接")
+    : null;
+  // D1088：过滤后候选为空时，不能再借 DeviceSelect 的默认「项目里还没有设备 / 先添加」
+  // （有设备但全离线，说「还没有」就是反向撒谎）——按加载三态换更贴切的空态话术。
+  const devicePlaceholder = !devicesLoaded ? "设备加载中…"
+    : devicesLoadFailed ? "设备清单没取到"
+      : devices.length > 0 && onlineDevices.length === 0 ? "没有在线设备" : undefined;
+  const deviceEmptyText = !devicesLoaded ? "正在加载设备清单…"
+    : devicesLoadFailed ? "设备清单没取到——刷新重试，或到设备页看看"
+      : devices.length > 0 && onlineDevices.length === 0 ? "项目里的设备都不在线——到设备页连接后再选"
+        : undefined;
 
   useEffect(() => {
     if (isNew) {
@@ -154,17 +180,30 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     })();
   }, [pid]);
 
-  // 设备候选（迷你卡片语义按 §11.5.5 收窄成下拉：offline 也列出——存期不校验存在性，
-  // 但「离线」如实标出来；拉不到就空列表 + 空态，不假装有设备）
+  // 设备候选（D1088，UX §13.49 :2849/:2851）：下拉只列在线设备；全量留在 devices 里
+  // 供「设备未登记」判定（登记了但离线 ≠ 未登记）。加载结果三态：取到 / 没取到 /
+  // 取到但空或全离线——后两者禁执行，但原因分开说；拉不到不假装有设备。
   useEffect(() => {
+    let alive = true;
+    setDevices([]);
+    setDevicesLoaded(false);
+    setDevicesLoadFailed(false);
     void (async () => {
       try {
         const r = await adbApi.listDevices({ project_id: pid, size: 200 });
+        if (!alive) return;
         setDevices(r.items.map((d) => ({
           serial: d.serial, name: d.name, online: d.last_state?.online === true,
         })));
-      } catch { /* 空下拉 + 「还没有设备」空态，client 已 toast */ }
+      } catch {
+        if (!alive) return;
+        setDevices([]);
+        setDevicesLoadFailed(true);
+      } finally {
+        if (alive) setDevicesLoaded(true);
+      }
     })();
+    return () => { alive = false; };
   }, [pid]);
 
   // 场景引用（详情面板的只读事实；拉不到不装「没有引用」，显示重试入口）
@@ -290,6 +329,9 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       message.warning("有未保存修改：先保存再执行（正式执行跑的是库里已保存的步骤）");
       return;
     }
+    // D1088：按钮已按「无在线设备」禁用；这里再兜一道（禁用态万一被绕过/键盘触发），
+    // 不把请求发给后端去换一句「默认设备不在可用设备里」。
+    if (runBlockedReason !== null) { message.warning(runBlockedReason); return; }
     setEnqueuing(true);
     try {
       const r = await adbCaseApi.runCase(pid, caseId);
@@ -299,7 +341,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       nav("/runs?run=" + r.run_id);
     } catch { /* 503 broker 不可达等：client 已 toast 原话 */ }
     finally { setEnqueuing(false); }
-  }, [isNew, pid, caseId, nav, policy, meta]);
+  }, [isNew, pid, caseId, nav, policy, meta, runBlockedReason]);
 
   if (loading) return <SkeletonDetail rows={4} />;
   if (forbidden) {
@@ -350,16 +392,25 @@ function Editor({ caseId }: { caseId: string | "new" }) {
             const p = v as DevPolicy;
             setPolicy(p);
             if (p === "any") setDeviceSerial(null);
-            else if (deviceSerial === null && devices.length > 0) setDeviceSerial(devices[0].serial);
+            // D1088：自动预选也只能选在线的那一台（离线的不在候选里）
+            else if (deviceSerial === null && onlineDevices.length > 0) setDeviceSerial(onlineDevices[0].serial);
           }} />
         {policy === "pinned" && (
-          <DeviceSelect devices={devices} value={deviceSerial} disabled={!canUpdate}
+          <DeviceSelect devices={onlineDevices} value={deviceSerial} disabled={!canUpdate}
+            placeholder={devicePlaceholder} notFoundContent={deviceEmptyText}
             onChange={setDeviceSerial} />
         )}
         {policy === "pinned" && deviceSerial !== null
           && !devices.some((d) => d.serial === deviceSerial) && (
           <Tooltip title="库里存的 serial 在当前设备清单里没有——能存（存期不校验），但执行时会如实报「默认设备不在可用设备里」">
             <Tag color="orange" data-testid="adb-case-device-unbound">设备未登记</Tag>
+          </Tooltip>
+        )}
+        {/* D1088：库里锁的这台已登记但当前离线——下拉里没有它（只列在线），得说清楚值为何
+            只剩 raw serial，不是被吞了；执行前先在设备页把它连上，或换一台在线设备。 */}
+        {offlineDeviceSelected && (
+          <Tooltip title="这台设备已登记但当前离线：设备下拉只列在线设备，所以候选里没有它。执行前先在设备页把它连上，或换一台在线设备。">
+            <Tag color="orange" data-testid="adb-case-device-offline">设备离线</Tag>
           </Tooltip>
         )}
         {/* D302：可见性（后端真按它拦行，见 shared/visibility.py） */}
@@ -389,12 +440,20 @@ function Editor({ caseId }: { caseId: string | "new" }) {
           </Tooltip>
         )}
         {canRun && (
-          <Tooltip title={(policy === "pinned"
+          <Tooltip title={runBlockedReason ?? ((policy === "pinned"
             ? "正式执行（投后台 run；这台设备占用会 FIFO 排队，位次记在运行事件里——当前界面未展示）"
             : "正式执行（投后台 run；任一空闲不排队：占用时自动换空闲设备，全忙则轮询等待）")
-            + "；跑的是已保存的步骤，有未保存修改先保存再执行"}>
-            <Button data-testid="adb-case-run" loading={enqueuing} onClick={() => void enqueueRun()}>执行</Button>
+            + "；跑的是已保存的步骤，有未保存修改先保存再执行")}>
+            {/* D1088：无在线设备禁用执行；disabled 的 antd Button 不触发 hover，包一层 span
+                让 tooltip 仍可读（同 shared/SavePlanAction 既定写法）。 */}
+            <span style={{ display: "inline-block" }}>
+              <Button data-testid="adb-case-run" disabled={runBlockedReason !== null}
+                loading={enqueuing} onClick={() => void enqueueRun()}>执行</Button>
+            </span>
           </Tooltip>
+        )}
+        {canRun && runBlockedReason !== null && (
+          <Typography.Text type="danger" data-testid="adb-case-run-blocked">{runBlockedReason}</Typography.Text>
         )}
       </Space>
 

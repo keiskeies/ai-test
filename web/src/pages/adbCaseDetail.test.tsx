@@ -8,7 +8,7 @@
 // ④ modeBadge 三态（u2/dump/null）——降级不可见是纪律 1 违例，措辞在这里钉。
 // Monaco（shell 的 cmd 编辑器）mock 成占位，同 StepParams.test.tsx 的分工。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -58,7 +58,10 @@ interface MockState { patched: unknown[]; debugBody?: unknown; runBody?: unknown
 function mockBackend(
   state: MockState,
   opts: { caseRow?: AdbCaseOut; debugFail?: string; caseGetFail?: boolean;
-    caseGetStatus?: number; refs?: AdbCaseReferencesOut } = {},
+    caseGetStatus?: number; refs?: AdbCaseReferencesOut;
+    /** D1088：设备清单腿（默认仍是一台在线的小米13，既有用例不动）。 */
+    devices?: { serial: string; name: string; online: boolean }[];
+    devicesFail?: boolean } = {},
 ) {
   const caseRow = opts.caseRow ?? CASE;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -114,11 +117,17 @@ function mockBackend(
       }], recycled: [] }) } as unknown as Response;
     }
     if (url.includes("/adb-devices?")) {
+      if (opts.devicesFail) {
+        return { ok: false, status: 500, json: async () => ({
+          code: "internal_error", message: "演示 500", details: null,
+        }) } as unknown as Response;
+      }
+      const devs = opts.devices ?? [{ serial: "192.168.1.21:5555", name: "小米13", online: true }];
       return { ok: true, status: 200, json: async () => ({
-        items: [{ id: "d1", project_id: "p1", name: "小米13", serial: "192.168.1.21:5555",
-          connect_type: "wifi", wifi_addr: "192.168.1.21", enabled: true,
-          last_state: { model: "小米 13", online: true }, owner_id: null, project_public: true,
-          status: "normal", updated_by: null, created_at: null, updated_at: null, occupied_by: null }],
+        items: devs.map((d, i) => ({ id: "d" + (i + 1), project_id: "p1", name: d.name,
+          serial: d.serial, connect_type: "wifi", wifi_addr: d.serial.split(":")[0], enabled: true,
+          last_state: { model: d.name, online: d.online }, owner_id: null, project_public: true,
+          status: "normal", updated_by: null, created_at: null, updated_at: null, occupied_by: null })),
         next_cursor: null,
       }) } as unknown as Response;
     }
@@ -704,5 +713,97 @@ describe("D1087 执行前未保存守卫", () => {
     expect(warn).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByTestId("landed-runs")).not.toBeNull());
     warn.mockRestore();
+  });
+});
+
+// ── D1088：设备下拉只列在线设备；无在线设备时执行禁用并写原因（UX §13.49 :2849/:2851）──
+// 钉四件事：
+// ① 下拉候选只有 online 的（离线那台连名字都不该出现在候选里）；
+// ② 全部离线 / 一台都没有 → 执行 disabled + 可见原因逐字 UX 原话，点了也不发 run；
+// ③ 「设备未登记」与「登记了但离线」是两件事：后者不是未登记，标签别贴错；
+// ④ 清单没取到（500）不是「没有在线设备」，原因照实说，不嫁祸给设备页。
+const ONLINE_DEV = { serial: "192.168.1.21:5555", name: "小米13", online: true };
+const OFFLINE_DEV = { serial: "10.0.0.9:5555", name: "中台平板", online: false };
+const UX_BLOCKED = "没有在线设备，执行前先在设备页连接";
+
+function visibleOptions(): HTMLElement[] {
+  return Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")) as HTMLElement[];
+}
+
+describe("D1088 在线设备过滤与无在线设备禁用", () => {
+  it("项目里一台设备都没有：执行禁用 + 原因逐字 UX 原话，点了也不发 run、不跳转", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { devices: [] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run-blocked")).not.toBeNull());
+    expect(screen.getByTestId("adb-case-run-blocked").textContent).toBe(UX_BLOCKED);
+    const run = screen.getByTestId("adb-case-run") as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    fireEvent.click(run);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(state.runBody).toBeUndefined();
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
+  });
+
+  it("设备都在但全离线：同样禁用并写原因（不是「项目里还没有设备」）", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { devices: [OFFLINE_DEV] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run-blocked")).not.toBeNull());
+    expect(screen.getByTestId("adb-case-run-blocked").textContent).toBe(UX_BLOCKED);
+    expect((screen.getByTestId("adb-case-run") as HTMLButtonElement).disabled).toBe(true);
+    // 有设备但全离线：不能把候选空态说成「项目里还没有设备」（反向撒谎）
+    expect(document.body.textContent).not.toContain("项目里还没有设备");
+    fireEvent.click(screen.getByText("指定设备"));
+    await waitFor(() => expect(screen.getByTestId("case-device")).not.toBeNull());
+    expect(screen.getByTestId("case-device").textContent).toContain("没有在线设备");
+    expect(state.runBody).toBeUndefined();
+  });
+
+  it("下拉只列在线设备：离线那台不进候选，预选也只预选在线的那台", async () => {
+    const state: MockState = { patched: [] };
+    // 离线那台排前面：要钉「预选第一台在线」而不是「数组第一台」
+    mockBackend(state, { devices: [OFFLINE_DEV, ONLINE_DEV] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    // 等设备清单回包落地（防抖：不等就可能踩到 devicesLoaded=false 的加载窗口）
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.click(screen.getByText("指定设备"));
+    await waitFor(() => expect(screen.getByTestId("case-device")).not.toBeNull());
+    const root = screen.getByTestId("case-device");
+    expect(root.textContent).toContain("小米13");
+    expect(root.textContent).not.toContain("中台平板");
+    fireEvent.mouseDown((root.querySelector(".ant-select-selector") ?? root) as HTMLElement);
+    await waitFor(() => expect(visibleOptions()).toHaveLength(1));
+    expect(visibleOptions().map((o) => o.textContent)).toEqual(["小米13（192.168.1.21:5555）"]);
+    expect(visibleOptions()[0].textContent).not.toContain("离线");
+    // 有在线设备：执行不禁用，也不写禁用原因
+    expect((screen.getByTestId("adb-case-run") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("adb-case-run-blocked")).toBeNull();
+  });
+
+  it("库里锁的设备已登记但离线：不误贴「设备未登记」，改贴「设备离线」；执行仍禁用", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { caseRow: { ...CASE, default_device: OFFLINE_DEV.serial }, devices: [OFFLINE_DEV] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run-blocked")).not.toBeNull());
+    expect(screen.queryByTestId("adb-case-device-unbound")).toBeNull();
+    expect(screen.getByTestId("adb-case-device-offline").textContent).toBe("设备离线");
+    expect(screen.getByTestId("case-device").textContent).toContain(OFFLINE_DEV.serial);
+    expect((screen.getByTestId("adb-case-run") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("adb-case-run-blocked").textContent).toBe(UX_BLOCKED);
+  });
+
+  it("设备清单没取到（500）：原因照实说「没取到」，不谎称「没有在线设备」", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { devicesFail: true });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run-blocked")).not.toBeNull());
+    const reason = screen.getByTestId("adb-case-run-blocked").textContent ?? "";
+    expect(reason).toContain("设备清单没取到");
+    expect(reason).not.toContain("没有在线设备");
+    expect((screen.getByTestId("adb-case-run") as HTMLButtonElement).disabled).toBe(true);
+    expect(state.runBody).toBeUndefined();
   });
 });
