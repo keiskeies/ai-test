@@ -215,8 +215,8 @@ export const reviewApi = {
               filter?: string;
               /** D291：标签精确筛选（后端 FIND_IN_SET）。 */
               tag?: string;
-              current: number; size: number }) =>
-    get<ReviewPage>("/case-reviews" + qs(q)),
+              current: number; size: number }, opts?: { silent?: boolean }) =>
+    get<ReviewPage>("/case-reviews" + qs(q), opts),
   create: (body: { project_id: string; module_id?: string | null; name: string; description?: string | null;
                    pass_rule?: string; tags?: string[]; start_at?: string | null; end_at?: string | null;
                    case_ids?: string[]; reviewer_ids?: string[] }) =>

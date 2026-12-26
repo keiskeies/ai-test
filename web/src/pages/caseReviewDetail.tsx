@@ -20,7 +20,7 @@ import { functionalApi, type CaseRow, type FunctionalModuleNode, type MinderCase
 import {
   ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, REVIEW_STAGE_META, REVIEW_STAGE_OPTIONS, reviewApi,
   type ReviewCaseRow, type ReviewDistribution, type ReviewMinderCase, type ReviewMinderNode, type ReviewMinderTree,
-  type ReviewModuleNode, type ReviewReport, type ReviewResultRow,
+  type ReviewModuleNode, type ReviewReport, type ReviewResultRow, type ReviewRow,
 } from "../api/review";
 import { useAppEnabled } from "../shared/projectApps";
 import CaseMindmap from "../api/CaseMindmap";
@@ -157,6 +157,11 @@ function Detail({ id }: { id: string }) {
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  // D1140：顶栏评审切换下拉的候选清单与它自己的加载/失败态。清单是异步来的；
+  // 当前评审另由 options 兜底合入，不靠这份清单画当前值。
+  const [reviewList, setReviewList] = useState<ReviewRow[]>([]);
+  const [reviewListLoading, setReviewListLoading] = useState(false);
+  const [reviewListFailed, setReviewListFailed] = useState(false);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState<number | null>(null);
@@ -256,6 +261,19 @@ function Detail({ id }: { id: string }) {
     } finally { setLoading(false); }
   }, [buildListQuery, filterSig, pid, id, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
+
+  // D1140：对齐 MS 评审详情顶栏的 [评审] + SelectMenu（filterable）。同一项目下取第一页
+  // 200 条（本仓「下拉取全量」的既有口径就是 size: 200，见 D1076 planDetail）。清单失败
+  // 不 toast（silent），由下拉尾部自报。当前评审永远合入 options，不拿 id 冒充名字。
+  useEffect(() => {
+    let dead = false;
+    setReviewListLoading(true); setReviewListFailed(false);
+    reviewApi.list({ project_id: pid, current: 1, size: 200 }, { silent: true })
+      .then((r) => { if (!dead) setReviewList(r.items); })
+      .catch(() => { if (!dead) { setReviewList([]); setReviewListFailed(true); } })
+      .finally(() => { if (!dead) setReviewListLoading(false); });
+    return () => { dead = true; };
+  }, [pid]);
 
   // ── D398：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -677,8 +695,51 @@ function Detail({ id }: { id: string }) {
     </Card>
   );
 
+  // D1140：切换评审 = 换路由（同 MS $router.push），不是就地重拉。 /reviews/:id 在
+  // 路由表里没有 key，Detail 实例会被复用 → 先把上一个评审的读数/筛选/勾选清空，
+  // 免得新 id 的 GET 回来之前还挂着旧评审的合计、用例行与选中集。
+  const switchReview = (next: string): void => {
+    if (!review || next === review.id) return;
+    setLoading(true); setReview(null); setRows([]); setTotal(null); setErr(null);
+    setSelected([]); setSelAll(false); selAllRef.current = false;
+    setResultFilter(undefined); setTodoOnly(false); setKeyword(""); setKwDraft("");
+    setModuleFilter(undefined); setSortBy("sort"); setSortOrder("asc"); setCurrent(1);
+    nav("/reviews/" + next);
+  };
+  // D1140：候选 = 清单按后端顺序 + 当前评审（清单没回/失败/不含当前时合入）。
+  // 同 id 只留一条；label 是评审名（当前值才画得出名字）。
+  const reviewInList = reviewList.some((r) => r.id === review.id);
+  const reviewSwitchOptions = (reviewInList ? reviewList : [review, ...reviewList])
+    .map((r) => ({ value: r.id, label: r.name }));
+  // 当前评审已合入 → 下拉至少一个选项；真正要说的「没取到/只有一份」由尾部这一句说。
+  const reviewSwitchHint = reviewListLoading ? null
+    : reviewListFailed ? "评审清单没取到，只能看到当前评审"
+      : reviewList.length === 0 ? "没有别的评审" : null;
+
   return (
     <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
+      {/* D1140：MS 评审详情顶栏左侧的 [评审] + SelectMenu（filterable，默认宽 214px）。
+          右侧关注/开始评审/编辑/阶段/报告/工作台/返回/刷新原样不动。 */}
+      <Space>
+        <Typography.Text type="secondary" className="tp-text-sm"
+          data-testid="review-detail-switch-label">[评审]</Typography.Text>
+        <Select data-testid="review-detail-switch" aria-label="切换评审"
+          style={{ width: 214 }} showSearch optionFilterProp="label"
+          value={review.id} options={reviewSwitchOptions} loading={reviewListLoading}
+          notFoundContent="没有匹配的评审"
+          dropdownRender={(menu) => (
+            <>
+              {menu}
+              {reviewSwitchHint && (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  style={{ display: "block", padding: "4px 12px 8px" }}
+                  data-testid="review-detail-switch-hint">{reviewSwitchHint}</Typography.Text>
+              )}
+            </>
+          )}
+          onChange={switchReview} />
+      </Space>
+      {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
       {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
           回执是服务端现查的人数，不乐观翻转（D334 口径）。 */}
       {canUpdate && (

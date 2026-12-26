@@ -5,7 +5,7 @@
 //   - 批量通过一键直提；批量不通过必须先有意见（无意见时提交钮禁用）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -61,7 +61,11 @@ function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
 
-function mockBackend(over: { distribution?: ReviewDistribution; cases?: ReviewCaseRow[] } = {}): void {
+function mockBackend(over: { distribution?: ReviewDistribution; cases?: ReviewCaseRow[];
+  /** D1140：GET /case-reviews? 的候选清单覆盖（缺省 = 当前 r1 + 另一条 r2）。 */
+  reviewList?: Record<string, unknown>[];
+  /** D1140：GET /case-reviews? 503（清单没取到 → 当前评审仍显示、提示只说当前）。 */
+  reviewListFail?: boolean } = {}): void {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -71,6 +75,15 @@ function mockBackend(over: { distribution?: ReviewDistribution; cases?: ReviewCa
 
     if (url.includes("/projects/p1/members")) {
       return resp(200, { items: [{ user_id: "u2", account: "li", name: "李四" }] });
+    }
+    // D1140：评审切换下拉的清单（GET /case-reviews?project_id=…&current=1&size=200）。
+    // 路径必须与 /case-reviews/r1/… 区分开：这条 URL 的问号紧跟在 /case-reviews 后面。
+    if (/\/case-reviews\?/.test(url) && method === "GET") {
+      if (over.reviewListFail) {
+        return resp(503, { code: "review_list_unavailable", message: "评审清单暂不可用", details: {} });
+      }
+      const items = over.reviewList ?? [dist(), { ...dist(), id: "r2", name: "另一条评审" }];
+      return resp(200, { items, total: items.length });
     }
     if (/\/case-reviews\/r1\/distribution/.test(url) && method === "GET") {
       return resp(200, over.distribution ?? dist());
@@ -139,7 +152,11 @@ async function openBatchMenu(): Promise<void> {
   await screen.findByTestId("review-detail-batch-bar");
 }
 
-beforeEach(() => { mockBackend(); });
+beforeEach(() => {
+  // D1140：antd Select 的候选浮层挂在 body 上，展开过的会带着旧选项混进下一用例。
+  document.querySelectorAll(".ant-select-dropdown").forEach((n) => n.remove());
+  mockBackend();
+});
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("1.6 评审人结果分布", () => {
@@ -330,5 +347,106 @@ describe("D880 评审详情主表列", () => {
     }
     await waitFor(() => expect(headerLabels()).toContain("创建时间"));
     expect(document.body.textContent).not.toContain("undefined");
+  });
+});
+
+// ── D1140 评审详情顶栏评审切换下拉（对齐 MS SelectMenu）───────────────────────
+/** 切到 r2 之后把详情页卸掉：只验「选中项 → 路由」这一跳，不替 r2 补全套桩。 */
+function SwitchGate() {
+  const { id } = useParams();
+  const loc = useLocation();
+  return (
+    <>
+      <span data-testid="location-probe">{loc.pathname}{loc.search}</span>
+      {id === "r1" ? <CaseReviewDetailPage /> : null}
+    </>
+  );
+}
+function renderSwitch(): void {
+  useAuth.setState({
+    user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+    project: PROJECT, ready: true,
+  });
+  render(
+    <MemoryRouter initialEntries={["/reviews/r1"]}>
+      <Routes><Route path="/reviews/:id" element={<SwitchGate />} /></Routes>
+    </MemoryRouter>,
+  );
+}
+function openSwitchSelect(): void {
+  const trigger = screen.getByTestId("review-detail-switch").querySelector(".ant-select-selector") as HTMLElement;
+  fireEvent.mouseDown(trigger);
+}
+const visibleOptions = (): string[] => Array.from(
+  document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"),
+).map((n) => n.textContent ?? "");
+async function clickOption(text: string): Promise<void> {
+  const opt = await screen.findByText(text, {
+    selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
+  });
+  fireEvent.click(opt);
+}
+
+describe("D1140 评审详情顶栏评审切换下拉", () => {
+  it("清单只拉一次 size=200；当前值画评审名；选另一条 → /reviews/r2 且不重拉 r1", async () => {
+    mockBackend();
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("review-detail-title").textContent).toContain("初评"));
+    const listUrl = calls.filter((c) => c.method === "GET" && /\/case-reviews\?/.test(c.url))[0].url;
+    const q = new URLSearchParams(listUrl.slice(listUrl.indexOf("?") + 1));
+    expect(q.get("project_id")).toBe("p1");
+    expect(q.get("current")).toBe("1");
+    expect(q.get("size")).toBe("200");
+    expect(screen.getByTestId("review-detail-switch-label").textContent).toBe("[评审]");
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评"));
+    openSwitchSelect();
+    await waitFor(() => expect(visibleOptions()).toEqual(["初评", "另一条评审"]));
+    await clickOption("另一条评审");
+    await waitFor(() => expect(screen.getByTestId("location-probe").textContent).toBe("/reviews/r2"));
+    expect(calls.filter((c) => c.method === "GET" && /\/case-reviews\?/.test(c.url)).length).toBe(1);
+    expect(calls.some((c) => c.url.includes("/case-reviews/r2/"))).toBe(false);
+  });
+
+  it("清单 503：当前评审名照旧显示，不造假选项；下拉尾部自报没取到，不额外 toast 重试", async () => {
+    mockBackend({ reviewListFail: true });
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("review-detail-title").textContent).toContain("初评"));
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评"));
+    openSwitchSelect();
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch-hint").textContent)
+      .toBe("评审清单没取到，只能看到当前评审"));
+    expect(visibleOptions()).toEqual(["初评"]);
+    expect(calls.filter((c) => c.method === "GET" && /\/case-reviews\?/.test(c.url)).length).toBe(1);
+  });
+
+  it("清单为空：当前评审仍合入（有名字可选），提示「没有别的评审」", async () => {
+    mockBackend({ reviewList: [] });
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评"));
+    openSwitchSelect();
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch-hint").textContent)
+      .toBe("没有别的评审"));
+    expect(visibleOptions()).toEqual(["初评"]);
+  });
+
+  it("当前评审不在清单里：合入当前一条（label = review.name，不拿 id 顶上），其余照列", async () => {
+    mockBackend({ reviewList: [{ ...dist(), id: "r9", name: "远处评审" }] });
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评"));
+    expect(screen.getByTestId("review-detail-switch").textContent).not.toContain("r1");
+    openSwitchSelect();
+    await waitFor(() => expect(visibleOptions()).toEqual(["初评", "远处评审"]));
+  });
+
+  it("showSearch：输入关键字只筛候选，不丢当前值、不发请求", async () => {
+    mockBackend();
+    renderSwitch();
+    await waitFor(() => expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评"));
+    openSwitchSelect();
+    const input = screen.getByTestId("review-detail-switch").querySelector(".ant-select-selection-search-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "另一条" } });
+    await waitFor(() => expect(visibleOptions()).toEqual(["另一条评审"]));
+    expect(screen.getByTestId("review-detail-switch").textContent).toContain("初评");
+    expect(calls.filter((c) => c.method === "GET" && /\/case-reviews\?/.test(c.url)).length).toBe(1);
   });
 });
