@@ -330,7 +330,9 @@ function AnalysisWorkbench() {
 
   return (
     <div data-testid="page-analysis-body">
-      <Row gutter={[16, 16]}>
+      {/* D1171：本行全是 span=24 的通栏卡，横向 gutter 的 -8px 负边距会把整列撑宽 8px
+          （1440 折叠 tp-pane 1354>1362）；横向留 0，竖向行距照旧 16。下面桶卡行有多列，别一起改。 */}
+      <Row gutter={[0, 16]}>
         <Col span={24}>
           <Card size="small" title="用例趋势" data-testid="an-trend"
             extra={(
