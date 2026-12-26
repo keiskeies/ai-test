@@ -9,7 +9,7 @@
 //    回收站入口是它的历史欠账，这里不做「跟孪生一样缺」的辩护——有端点就诚实给入口。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Drawer, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Drawer, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -76,7 +76,13 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 // 「删除人/删除时间/操作」不进清单——它们跟着视图走，不跟着偏好走。
 // 2026-12-03 交互规范 §7：首屏 ≤8 列（含勾选列与操作列）。「负责人/更新时间」是 P2 元信息，
 // 默认收进「更多列」（列设置勾得回来）；「默认设备」不动——它是本页的执行策略本体（文件头①）。
+// D1086：对位 MS「指令」表首列 ID（原先列表不画机器标识，只能靠名称认行）。
+// ID 不是 defaultHidden——≥1440 首屏默认显示，≤1439 由下面 narrowCols 收掉（同 D1084 uiScenarios）。
+// 另补「步骤数」「创建时间」两个列设置候选（defaultHidden，默认不进首屏）；
+// 「创建人」不补：AdbCase 模型没有 created_by（backend/app/modules/adb_test/models.py:92-118），
+// 不拿 owner_id / updated_by 冒充创建人（口径同 apiHome.tsx:533-556）。
 const ADB_COL_CHOICES: ColumnChoice[] = [
+  { key: "id", label: "ID" },
   { key: "name", label: "名称" },
   { key: "prio", label: "优先级" },
   { key: "dev", label: "默认设备" },
@@ -84,6 +90,8 @@ const ADB_COL_CHOICES: ColumnChoice[] = [
   { key: "last", label: "最近结果" },
   { key: "owner", label: "负责人", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
+  { key: "step", label: "步骤数", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
 ];
 
 // adb 运行的 error 全来自「没跑成」（debug_services.py _run_status:275-289 / _finish_error
@@ -479,6 +487,13 @@ function CasesList() {
   // F-14：列数组从 JSX 里提出来（同 uiCases.tsx / api.tsx:1247 的做法），**不是为了复用**，
   // 是因为列宽保底必须按**已过列设置的可见列**现算。列对象本身一字未改。
   const adbAllCols: NonNullable<AdminTableProps<Row>["columns"]> = [
+    // D1086：MS「指令」表首列「ID」。短显 8 位 + 全文 tooltip（同 D1084 uiScenarios:867 的画法/宽 100）。
+    // 首列且宽 100 会多占 100——≤1439 由下方 narrowCols 收掉，宽账见 adbMinWidth 旁。
+    { title: "ID", key: "id", width: 100, render: (_: unknown, r: Row) => (
+      <Tooltip title={r.id}>
+        <Typography.Text className="tp-text-sm" type="secondary"
+          data-testid={"adb-case-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
+      </Tooltip>) },
     { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (
       <Typography.Link data-testid="adb-case-row-name" onClick={() => nav("/adb/cases/" + r.id)}>
         {v}
@@ -510,6 +525,16 @@ function CasesList() {
       <span>{ownerLabel(r.owner_id, members)}</span>) },
     // defaultHidden 由模板默认给（= 本站原行为，与清单里那条对齐）。
     assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 150 }),
+    // D1086：列设置候选补「步骤数」「创建时间」，默认隐藏（不进首屏）。
+    // 步骤数取后端冗余计数 step_count（列表已回，不 N+1）；宽 80 同 uiCases.tsx:1086。
+    { title: "步骤数", key: "step", width: 80, defaultHidden: true, render: (_, r) => (
+      <span data-testid={"adb-case-steps-" + r.id}>{r.step_count ?? 0}</span>) },
+    // 创建时间：created_at 可为 null（旧数据）→ 落「—」不编；换算走 fmtTime（UTC 存 / 上海显示，不画秒），
+    // 宽 150 沿用 uiScenarios.tsx:936「创建时间」列。
+    { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_: unknown, r: Row) => (
+      <Typography.Text className="tp-text-sm" type="secondary" data-testid={"adb-case-created-" + r.id}>
+        {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
     ...(shownRecycled
       ? [
         // §11.4.18 回收站「删除人/删除时间」。语义（为什么只许在这里出现）：同一份
@@ -575,16 +600,22 @@ function CasesList() {
   // 真浏览器实测 1024 展开态（侧栏展开）表体 cw=694、表宽 782 → 溢 88；收这一列后 672 ≤ 694 零溢。
   // 1280/1152 展开态 782/822 与折叠 888/928 本就零溢，保持原列集。product.contract.test.ts
   // 的 NARROW_PAIRS 已按 uiCases/performanceCases 的 ⊇ 先例把 adbCases 加进 NARROW_SUPERSET。
+  // D1086：窄档再加收 ID(100) + 两个新 defaultHidden 列（step/created）—— 与清单口径一致
+  // （⊇：defaultHidden 的列窄屏必须也收；ID 是 ≤1439 额外收的那列，同 D1084 uiScenarios:1030）。
+  // 宽账：≥1440 默认 = 勾选88 + ID100 + 名称地板180 + 优先级80 + 设备150 + 启用78 + 最近110 + 操作96
+  //   = 882；1440 展开态 cc=942、折叠 1048 ⇒ 零溢。1280/1152/1024 两态 cc ≤928 < 882 ⇒ 收 ID 回 782，
+  //   ≤1200 再收最近结果回 672（1280/1152 两态 782/822/888/928 与 1024 两态 694/800 全数零溢）。
   const adbShownCols = narrowCols
-    ? adbAllCols.filter((c) => c.key !== "owner" && c.key !== "upd"
+    ? adbAllCols.filter((c) => c.key !== "owner" && c.key !== "upd" && c.key !== "step" && c.key !== "created" && c.key !== "id"
       && (!narrow || c.key !== "last"))
     : adbAllCols;
   const adbColumns = applyColumnPrefs(adbShownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
-  //   定宽列全开 = 优先级80 + 默认设备150 + 启用78 + 最近结果110 + 负责人110 + 更新时间150
-  //              + 操作96 = **774** —— 差 26px 凑不满 800 ⇒ 自动保底**从来没生效过**
-  //   （台账 D15 记本站「524」是默认视图那档：774 − 110 − 150 = 514，同样 < 800）。
-  //   ⇒ 症状与 UI 站同源：w1024 实测名称列被压到 36px、文字竖排、tableOverflow=0。
+  //   定宽列全开 = ID100 + 优先级80 + 默认设备150 + 启用78 + 最近结果110 + 负责人110 + 更新时间150
+  //              + 步骤数80 + 创建时间150 + 操作96 = **1104**（D1086 加了 ID 100 与两列 defaultHidden）
+  //   但默认首屏只开 ID/prio/dev/enabled/last/ops = 定宽 100+80+150+78+110+96 = **614**，仍 <800
+  //   ⇒ 自动保底默认不生效，本站照旧显式传 adbMinWidth（见下）。
+  //   （旧账：774 − 110 − 150 = 514 那档曾让 w1024 名称列被压到 36px、文字竖排、tableOverflow=0。）
   // 所以本站显式传保底：可见定宽列 + 勾选列 88（SELECT_COL_WIDTH_SCOPE）+ 名称地板 180。
   // 180 的依据：w1024 档接口页收列后实测名称列 180 可读（web/.tmp/f14-geom.json），
   // 与本站容器（实测 468）同一量级；取接口页的 220 会在默认视图凭空推出 200px+ 滚动。

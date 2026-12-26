@@ -1,4 +1,4 @@
-﻿// ADB 用例列表页（§11.5.5）的组件测试（1D T9）。手法与 adbDevices.test.tsx 同款：
+// ADB 用例列表页（§11.5.5）的组件测试（1D T9）。手法与 adbDevices.test.tsx 同款：
 // fetch 全 mock 到 client 的 fetch 层、useAuth.setState 注项目/权限。
 // 钉四件最容易坏的事：
 // ① 「默认设备」列的两态（serial 原文 / 「任一空闲」）——执行策略不显示 = 用户不知道会打到哪台机器；
@@ -312,10 +312,39 @@ describe("ADB 用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "优先级", "默认设备", "启用", "最近结果", "负责人", "更新时间"]);
+    // D1086：候选补了 ID（第 1 列）、步骤数、创建时间（后两列 defaultHidden，顺序 = ADB_COL_CHOICES）。
+    expect(labels).toEqual(["ID", "名称", "优先级", "默认设备", "启用", "最近结果", "负责人", "更新时间", "步骤数", "创建时间"]);
     fireEvent.click(boxes[labels.indexOf("默认设备")]);
     await waitFor(() => expect(thead()).not.toContain("默认设备"));
     expect(thead()).toContain("启用");
+  });
+
+  // D1086：宽档（jsdom 的 matchMedia 桩恒 false ⇒ 看到的就是 ≥1440 列集）首屏补 ID 第 1 列；
+  // 「步骤数」「创建时间」是列设置候选、默认隐藏（不设偏好时走 applyColumnPrefs 的 defaultHidden 分支）。
+  it("D1086 首屏默认有 ID 第 1 列；步骤数/创建时间默认隐藏，可在列设置里勾回来", async () => {
+    localStorage.clear();
+    mockBackend({ normal: [adbCase({ step_count: 2, created_at: "2026-11-15T09:08:07+08:00" })], recycled: [] });
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead()).toContain("ID");
+    expect(thead()).not.toContain("步骤数");
+    expect(thead()).not.toContain("创建时间");
+    const idCell = screen.getByTestId("adb-case-id-c1");
+    expect(idCell.textContent).toBe("c1"); // id "c1" 只 2 位 → slice(0,8) 原样
+    // ID 是首列：表头第一个数据列（勾选列是 .ant-table-selection-column，不算）
+    const firstTh = document.querySelector(".ant-table-thead th:not(.ant-table-selection-column)");
+    expect(firstTh?.textContent).toContain("ID");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes[labels.indexOf("步骤数")]);
+    await waitFor(() => expect(thead()).toContain("步骤数"));
+    expect(screen.getByTestId("adb-case-steps-c1").textContent).toBe("2");
+    fireEvent.click(boxes[labels.indexOf("创建时间")]);
+    await waitFor(() => expect(thead()).toContain("创建时间"));
+    expect(screen.getByTestId("adb-case-created-c1").textContent).toBe("2026-11-15 09:08");
   });
 });
 
