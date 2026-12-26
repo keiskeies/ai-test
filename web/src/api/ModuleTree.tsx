@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Dropdown, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
-  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, DownOutlined, EditOutlined, FolderClosedOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, BoxesOutlined, DeleteOutlined, DownOutlined, EditOutlined, FolderClosedOutlined,
   MoreOutlined, PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
 } from "../ui/icons";
 import { patch, post } from "../api/client";
@@ -101,6 +101,12 @@ interface Props {
    *  默认关——只有后端真有 /sort 与业务确需的两棵树（UI 模块树）打开，老调用方零变化。 */
   allowMove?: boolean;
   allowSort?: boolean;
+  // D1062：功能用例左树顶部的「公共用例库 (N)」入口（对齐 MS TestCaseNodeTree 的
+  // module-public-button）。只有传了 onPublic 的调用方才画——老调用方一字不改。
+  // 计数由父页给（它才知道公共库列表的 total）；拿不到/未取到传 null，不画数字。
+  publicLabel?: string;
+  publicCount?: number | null;
+  onPublic?: () => void;
 }
 
 /** 树内按父级找兄弟（排序用）：返回兄弟数组与命中下标；找不到 = null。 */
@@ -475,6 +481,17 @@ export default function ModuleTree(p: Props) {
 
       {/* D732：去掉「接口模块」分区标签——MS 顶栏下面直接就是「回收站」行，
           多一行标题只把树往下顶。回收站以下就是目录本体，层级靠行本身读。 */}
+      {p.onPublic && (
+        <button type="button" className="tp-modtree-recycled tp-modtree-public"
+          data-testid="module-public-cases" onClick={() => p.onPublic?.()}>
+          <span className="tp-modtree-folder"><BoxesOutlined /></span>
+          <strong className="tp-modtree-name">{p.publicLabel ?? "公共用例库"}</strong>
+          {p.publicCount === null || p.publicCount === undefined ? null : (
+            <Tag className="tp-modtree-count" data-testid="module-public-count"
+              style={{ marginInlineEnd: 0 }}>{`(${p.publicCount})`}</Tag>
+          )}
+        </button>
+      )}
       {p.canManage && (
         <button type="button" className="tp-modtree-recycled" data-testid="module-recycled-toggle"
           aria-label={p.inRecycled ? "退出回收站" : "回收站"}

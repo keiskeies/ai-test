@@ -870,3 +870,46 @@ async function clickMenuText(text: string): Promise<void> {
   fireEvent.click(item);
   await new Promise((r) => setTimeout(r, 30));
 }
+
+// ── D1062：可选的「公共用例库 (N)」入口（MS module-public-button 的复用面） ──
+describe("D1062 公共用例库入口（onPublic/publicCount）", () => {
+  it("传 onPublic 才画：文案可改、计数带括号、点击回调一次", () => {
+    mockBackend();
+    const onPublic = vi.fn();
+    renderTree({ onPublic, publicCount: 3 });
+    const row = screen.getByTestId("module-public-cases");
+    expect(row.textContent).toContain("公共用例库");
+    expect(screen.getByTestId("module-public-count").textContent).toBe("(3)");
+    fireEvent.click(row);
+    expect(onPublic).toHaveBeenCalledTimes(1);
+    // 收件箱那枚旧入口还在，而且新行在它之前（搜索条下第一行）
+    const recycled = screen.getByTestId("module-recycled-toggle");
+    expect(row.compareDocumentPosition(recycled) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("老调用方不传 onPublic：一个节点都不多（零变化）", () => {
+    mockBackend();
+    const { container } = renderTree();
+    expect(screen.queryByTestId("module-public-cases")).toBeNull();
+    expect(container.textContent).not.toContain("公共用例库");
+  });
+
+  it("publicCount 为 null/undefined 不画数字（不把「不知道」画成 0）", () => {
+    mockBackend();
+    renderTree({ onPublic: vi.fn(), publicCount: null });
+    expect(screen.getByTestId("module-public-cases")).toBeTruthy();
+    expect(screen.queryByTestId("module-public-count")).toBeNull();
+    expect(document.querySelector(".tp-modtree-public .tp-modtree-count")).toBeNull();
+    cleanup();
+    renderTree({ onPublic: vi.fn(), publicCount: undefined });
+    expect(screen.queryByTestId("module-public-count")).toBeNull();
+  });
+
+  it("入口不受 canManage 影响（回收站那枚才吃管理位）", () => {
+    mockBackend();
+    renderTree({ onPublic: vi.fn(), publicCount: 0, canManage: false });
+    expect(screen.getByTestId("module-public-cases")).toBeTruthy();
+    expect(screen.getByTestId("module-public-count").textContent).toBe("(0)");
+    expect(screen.queryByTestId("module-recycled-toggle")).toBeNull();
+  });
+});

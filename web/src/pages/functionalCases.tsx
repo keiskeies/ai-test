@@ -635,6 +635,10 @@ function CasesList() {
   const canModuleDelete = can(perms, "functional:module:delete");
   // F-2：加入公共库写的是**公共用例库**那个域，位名不是 functional:*。
   const canAddPublicCase = can(perms, "publiccase:item:add");
+  // D1062：左树顶部「公共用例库 (N)」入口。MS 靠 x-pack license 才画 ModulePublicButton；
+  // TP 没有 license，按自有口径用读位（没有 publiccase:library:read 的人进 /public-cases
+  // 也只有 403，入口不渲染；MOUNT 时也不发那发注定 403 的取数请求）。
+  const canReadPublicCase = can(perms, "publiccase:library:read");
   // D318：项目应用开关 minder.enable 管脑图入口（默认关）。取不到按开，见 shared/projectApps.ts。
   const minderOn = useAppEnabled(pid, "minder.enable");
 
@@ -723,7 +727,7 @@ function CasesList() {
     FUNCTIONAL_COL_CHOICES.map((c) => c.key));
   useEffect(() => registerCommandActions([
     ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "创建用例", run: openNewForm }] : []),
-    { id: "fc-refresh", label: "刷新用例列表", run: () => { void reload(); void loadTree(); } },
+    { id: "fc-refresh", label: "刷新用例列表", run: () => { void reload(); void loadTree(); void loadPublicTotal(); } },
     ...(!inRecycled ? [{ id: "fc-export", label: "导出当前结果", run: () => void exportCases() }] : []),
     // openNewForm 不进依赖：它只调 setState（三个 setter 都恒定），所以每次渲染的那一份
     // 行为完全相同——把它加进去等于让命令面板每次渲染重注册一遍（原有写法就是这个形状）。
@@ -836,6 +840,20 @@ function CasesList() {
     }
   }, [pid, inRecycled]);
   useEffect(() => { void loadTree(); }, [loadTree]);
+  // D1062：「公共用例库 (N)」的 N。TP 的公共库按「库」组织（不是 MS 的模块树），
+  // 所以 N = 当前项目可见的库总数（列表 total）；只取 size=1 拿 total，不拉行。
+  // 拿不到（权限/网络）静默置 null → 入口照在、不画数字：这不是功能用例页的故障，
+  // 不该弹 toast、更不能把「不知道」画成 0。无读位连请求都不发。
+  const [publicTotal, setPublicTotal] = useState<number | null>(null);
+  const loadPublicTotal = useCallback(async () => {
+    if (!canReadPublicCase) { setPublicTotal(null); return; }
+    try {
+      const r = await get<{ total: number | null }>("/public-libraries?project_id=" +
+        encodeURIComponent(pid) + "&current=1&size=1", { silent: true });
+      setPublicTotal(r.total ?? null);
+    } catch { setPublicTotal(null); }
+  }, [pid, canReadPublicCase]);
+  useEffect(() => { void loadPublicTotal(); }, [loadPublicTotal]);
   // D295：版本筛选的候选（一份共用，见 shared/versionOptions；关掉/无权限 → 空 → 筛选不出现）
   const versionOpts = useVersionOptionsFetch(pid);
   useEffect(() => {
@@ -1473,6 +1491,9 @@ function CasesList() {
         canManage={canModuleDelete} canCreate={canModuleCreate}
         apiBase="/functional-modules" allLabel="全部用例" noun="用例"
           totalCount={total}
+        // D1062：顶部「公共用例库 (N)」——点击去 workspace 级库列表。
+        publicCount={publicTotal}
+        onPublic={canReadPublicCase ? () => nav("/public-cases") : undefined}
         loadError={treeError}
         countTip="徽标是该模块直属的用例数（不含子模块）"
         deleteHint="模块下还有子模块或用例时会被拒绝（409）；请先移走或回收它们。" />
@@ -1793,7 +1814,7 @@ function CasesList() {
               {/* 右段 = 影响数据的动作。2026-12-03：可见控件收到 7 个——统计/模板/导入导出
                   全部进「更多」菜单（工具栏可见控件 ≤8，一屏一个 primary）。 */}
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-                data-testid="fc-reload" onClick={() => { void reload(); void loadTree(); }} /></Tooltip>
+                data-testid="fc-reload" onClick={() => { void reload(); void loadTree(); void loadPublicTotal(); }} /></Tooltip>
               <Dropdown trigger={["click"]} menu={{
                 items: [
                   { key: "stats", label: <span data-testid="fc-stats">统计</span> },

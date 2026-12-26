@@ -1,7 +1,7 @@
 // 功能用例页（D193）组件测试：列表/模块树/新建 body/删除/只读门。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -2092,5 +2092,68 @@ describe("F-2 新建后添加到公共用例库", () => {
     const empty = await screen.findByTestId("plp-empty");
     expect(empty.textContent).toContain("没有你能加入的公共用例库");
     expect(screen.getByTestId("plp-goto-libraries")).toBeTruthy();
+  });
+});
+
+// ── D1062：功能用例左树顶部「公共用例库 (N)」入口 ───────────────────────────
+// 对齐 MS TestCaseNodeTree 的 module-public-button（搜索条下、树之上）；TP 没有
+// x-pack license，门用 publiccase:library:read 读位。N = /public-libraries 的 total。
+describe("D1062 公共用例库入口", () => {
+  it("左树顶部画「公共用例库 (2)」，在回收站行之前，只取 total（size=1）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const entry = await screen.findByTestId("module-public-cases");
+    expect(entry.textContent).toContain("公共用例库");
+    expect(screen.getByTestId("module-public-count").textContent).toBe("(2)");
+    const q = calls.find((c) => c.method === "GET" && c.url.includes("/public-libraries?"))!;
+    expect(q).toBeTruthy();
+    expect(qsOf(q.url).get("project_id")).toBe("p1");
+    expect(qsOf(q.url).get("size")).toBe("1");
+    const recycled = screen.getByTestId("module-recycled-toggle");
+    expect(entry.compareDocumentPosition(recycled) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("点击入口跳 /public-cases", async () => {
+    render(
+      <MemoryRouter initialEntries={["/functional/cases"]}>
+        <Routes>
+          <Route path="/functional/cases" element={<FunctionalCasesPage />} />
+          <Route path="/public-cases" element={<div data-testid="stub-public-cases" />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByTestId("module-public-cases"));
+    expect(await screen.findByTestId("stub-public-cases")).toBeTruthy();
+  });
+
+  it("取到 0 画 (0)——不是不画数字；取失败静默不画数字、不弹选库框的 toast", async () => {
+    libMode = "none";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect((await screen.findByTestId("module-public-count")).textContent).toBe("(0)");
+    cleanup();
+    libMode = "fail";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const entry = await screen.findByTestId("module-public-cases");
+    expect(entry).toBeTruthy();
+    expect(screen.queryByTestId("module-public-count")).toBeNull();
+    expect(document.body.textContent ?? "").not.toContain("公共库列表挂了");
+  });
+
+  it("没有 publiccase:library:read：入口不渲染，也不发计数请求", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["functional:*", "file:*", "review:*"] }, ready: true });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("module-public-cases")).toBeNull();
+    expect(calls.some((c) => c.url.includes("/public-libraries?"))).toBe(false);
+  });
+
+  it("READONLY 的通配 *:read 能读到入口（不是写位门槛）", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(await screen.findByTestId("module-public-cases")).toBeTruthy();
   });
 });

@@ -656,6 +656,8 @@ describe("functionalCases.tsx 行菜单「查看引用」", () => {
       if (url.includes("/saved-views")) return resp([]);
       if (url.includes("/members")) return resp({ items: [], next_cursor: null });
       if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      // D1062：功能用例左树顶部「公共用例库 (N)」的计数请求（只取 total）。
+      if (url.includes("/public-libraries?") && method === "GET") return resp({ items: [], total: 0 });
       reqs.push({ url, method, body });
       throw new Error("未 mock 的请求: " + method + " " + url);
     }) as unknown as typeof fetch;
