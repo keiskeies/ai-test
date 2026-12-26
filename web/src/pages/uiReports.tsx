@@ -73,23 +73,31 @@ function daysAgoIso(days: number): string {
 // 列设置面板的 label 跟着列头改：面板写「用例」而表头写「名称」就是同一张表两套叫法。
 const COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
-  // D722：对齐 MeterSphere 2.10 UI 测试→测试报告列集：名称 / 报告类型 / 创建人 / 创建时间 /
-  // 结束时间 / 触发方式 / 状态 / 操作（+全选）。「报告类型」「结束时间」是本页新增列，
-  // 默认收起守住首屏 ≤8 列（当前 6 数据列 + 勾选 72 + 操作 150 = 8）；列设置里可勾回。
-  { key: "reportType", label: "报告类型", defaultHidden: true },
+  // D1081：列序对齐 MeterSphere 2.10 UI 测试→测试报告表头：名称 / 报告类型 / 创建人 /
+  // 创建时间 / 结束时间 / 触发方式 / 状态 / 操作（+全选）。「报告类型」与接口报告
+  // D1051 同批：MS 首屏第二根具名列就是它，本站不再默认收起；为守首屏 ≤8
+  // （6 数据列 + 勾选 + 操作），把上一轮默认可见的「开始时间」168 收回列设置
+  //（MS 的 UI 报告没有「开始时间」列，只有创建时间 / 结束时间）。
+  { key: "reportType", label: "报告类型" },
+  { key: "creator", label: "创建人" },
+  // D834：MS 的「创建时间」「结束时间」两列，默认收起，列设置里可勾回。
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "finish", label: "结束时间", defaultHidden: true },
   { key: "trigger", label: "触发方式" },
   { key: "status", label: "状态" },
   { key: "pass", label: "通过率" },
   { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境", defaultHidden: true },
-  { key: "creator", label: "创建人" },
-  // D834：模板 time 槽喂 started_at、列头「开始时间」；created_at / finished_at 由本页
-  // 自己补的两列走（后端 report_list 已透传）。两列默认收起守住首屏 ≤8 列，列设置可勾回。
-  { key: "time", label: "开始时间" },
-  { key: "created", label: "创建时间", defaultHidden: true },
-  { key: "finish", label: "结束时间", defaultHidden: true },
+  // D834：模板 time 槽喂 started_at、列头「开始时间」；D1081 起默认收起（MS 无此列）。
+  { key: "time", label: "开始时间", defaultHidden: true },
 ];
 const COL_KEYS = COL_CHOICES.map((c) => c.key);
+
+/** D1081：整表列序（含本页自备列与 ops）——与 COL_CHOICES 同一份名单，对齐 MS UI 报告
+ *  表头 名称→报告类型→创建人→创建时间→结束时间→触发方式→状态→…→操作。手法同 reports.tsx
+ *  D822 的 REPORT_COL_ORDER：模板列先拼、再按名单 sort，模板自己的 ORDER 只管模板列之间
+ *  的相对次序。未列入名单的列（理论上没有）indexOf=-1 排到最后，不丢列。 */
+const REPORT_COL_ORDER = [...COL_KEYS, "ops"];
 
 /** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
  *  时间格喂 started_at，所以模板列头是「开始时间」；D834 起列表响应另带
@@ -135,8 +143,9 @@ const NAME_FLOOR = 220;
 // D722：模板 `ui` 站 AXES.reportType=false（reportColumns.tsx:163），不产出「报告类型」列；
 // 本页在页内就地补列（不动模板，模板的轴判据是四站共用的一份）。取值只能看行的 subject_type
 // （列表出参没有 report_type 全名），所以用共享词表 SUBJECT_TYPES 翻译；查不到原样出码，不编。
+// D1081：MS UI 报告首屏第二根具名列就是它 —— 默认可见（同接口报告 D1051 的判决）。
 const REPORT_TYPE_COLUMN: ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean } = {
-  title: "报告类型", key: "reportType", dataIndex: "subject_type", width: 96, defaultHidden: true,
+  title: "报告类型", key: "reportType", dataIndex: "subject_type", width: 96,
   render: (v: string | undefined) => {
     const label = v ? SUBJECT_TYPES[v]?.label : undefined;
     return <span data-testid="ui-report-col-reportType">{label ?? (v ?? "—")}</span>;
@@ -753,7 +762,7 @@ function UiReportsWorkbench() {
     });
   }
 
-  const allCols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = [
+  const colsUnordered: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = [
     // F-7：模板出六列（名称 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），本页留环境 + 执行人。
     // 这一站接线的两条实收益：**结果列从 <Tag> 换成模板的 StatusDot**（与中心站同控件，
     // 消掉「同一个结果两种控件」的分裂），以及**触发列从此带锚点**（旧 Tag 没有 data-testid）。
@@ -808,11 +817,13 @@ function UiReportsWorkbench() {
         ? { dataIndex: EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey] } : {}),
       // 耗时默认收起：模板返回全列、不替页面藏列（`ui/reportColumns.tsx:15-17`），
       // 收它在本页做；与 COL_CHOICES 的 defaultHidden 同一口径，两处必须一起改。
-      ...(c.key === "elapsed" ? { defaultHidden: true } : {}),
-    }))
-    // D722：报告类型紧跟在名称之后（MS 的列序），默认收起；flatMap 只负责插位。
-    // 不进模板：模板 AXES.ui.reportType=false（reportColumns.tsx:163），四站轴判据是共享一份的。
-    .flatMap((c) => (c.key === "name" ? [c, REPORT_TYPE_COLUMN] : [c])),
+      // D1081：开始时间（模板 time 槽）同批改默认收起 —— applyColumnPrefs 无偏好时
+      // 只认列上的 defaultHidden，所以这里与 COL_CHOICES 两处都要写。
+      ...(c.key === "elapsed" || c.key === "time" ? { defaultHidden: true } : {}),
+    })),
+    // D722：报告类型不进模板（AXES.ui.reportType=false）；D1081 起与其它页内列一样由
+    // 下面的 REPORT_COL_ORDER 排位，不再靠 flatMap 插位。
+    REPORT_TYPE_COLUMN,
     // D707：环境也默认收起（默认 9 列 > 8、1280 溢 82）；列设置里仍可勾回。
     { title: "环境", dataIndex: "env_name", key: "env", width: 104, defaultHidden: true,
       render: (v: string | null) => v ?? "-" },
@@ -822,18 +833,20 @@ function UiReportsWorkbench() {
     CREATED_COLUMN,
     FINISH_COLUMN,
   ];
-  // D788：窄屏（≤1439）再收一列「创建人」104 —— 真浏览器实测（侧栏展开）1280 容器 1086、
-  // 定宽合计 1090 溢 4；1152 容器 958、溢 48（侧栏默认折叠下 1064 不溢，但展开态仍溢）。
-  // 收 creator 后 986：1280 余 100，1152 余 28。宽档 1440（8 列 / 1246）不动，仍是 MS 首屏列。
-  //
-  // D835：D834 起 time 槽的列头是「开始时间」（168 宽，默认可见）。fresh 真浏览器实测
-  // （web/.tmp/r2ui-geom-fresh.json，两态×四档）：1024 展开（容器 830）定宽列 904 > 830，
-  // 定宽 = 触发 96 + 状态 104 + 通过率 92 + 开始时间 168 + 操作 150 = 610，+ 勾选 72 +
-  // 名称地板 220 = 902，差 72。≤1439（narrowCols）再收「开始时间」168 ⇒ 734：1280 两态、
-  // 1152 两态、1024 折叠（936）全过；1024 展开 830 ≥ 734 也过。宽档 1440 的 7 列不动。
+  // D1081：整表列序 = REPORT_COL_ORDER（与 COL_CHOICES 同名单 + ops）。MS UI 报告表头
+  // 名称→报告类型→创建人→创建时间→结束时间→触发方式→状态→…→操作；不再依赖
+  // 「模板 ORDER + 追加列 + ops fixed:right 被 antd 挪到末尾」那种巧合的排列。
+  const allCols = colsUnordered.slice().sort(
+    (a, b) => REPORT_COL_ORDER.indexOf(String(a.key)) - REPORT_COL_ORDER.indexOf(String(b.key)));
+  // D1081：默认可见集的定宽账（D1051 接口报告的同一把尺）——
+  // 报告类型 96 + 创建人 104 + 触发 96 + 状态 104 + 通过率 92 + 操作 150 = 642，
+  // + 勾选列 72 + 名称地板 220 = 934。1440 折叠 1352 / 展开 1246 都 ≥934（8 列）。
+  // ≤1439 窄档（D788 先收「创建人」104，D835 的「开始时间」168 现在本来默认收起）：
+  // 定宽 538 + 72 + 220 = 830 ⇒ 1280 两态（1192/1086）、1152 两态（1064/958）都过；
+  // 1024 折叠 936 过；1024 展开 830 与定宽合计**正好相等**（实测若溢一像素就再收一列）。
   // 先收列、再 applyColumnPrefs：窄屏是布局判决（同 reports.tsx D813 的先例），不是偏好。
   const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "creator" && c.key !== "time")
+    ? allCols.filter((c) => c.key !== "creator")
     : allCols;
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs(
     shownCols, colPref);

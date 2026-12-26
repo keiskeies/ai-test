@@ -544,8 +544,10 @@ describe("2026-12 报告闭环", () => {
 // D834：后端 report_list 本轮补出的 created_at / finished_at 必须真上屏 —— 列头名不能再
 // 用「创建时间」谎称那一格是 started_at（模板 time 槽 = 「开始时间」），真的创建/结束时间
 // 是默认收起的两个新列，勾回后画 fmtTime 的东八区时刻，null 走 NO_DATA。
+// D1081：列序与默认可见集对齐 MS UI 报告表头 —— 报告类型回默认可见，开始时间改默认收起；
+// 表头序 = 名称 / 报告类型 / 创建人 / 创建时间 / 结束时间 / 触发方式 / 状态 / 通过率 / 操作。
 describe("D834 UI 报告列表补创建时间/结束时间列", () => {
-  it("默认只显示开始时间；勾回创建时间/结束时间后画东八区时刻，finished_at null 画「-」", async () => {
+  it("默认显示报告类型、收起开始时间；勾回创建时间/结束时间后画东八区时刻，finished_at null 画「-」", async () => {
     localStorage.clear();
     mockBackend({
       items: [
@@ -568,16 +570,22 @@ describe("D834 UI 报告列表补创建时间/结束时间列", () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByTestId("ui-reports-row").length).toBe(2));
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("开始时间");
+    // D1081：默认可见 6 根数据列 = 名称 / 报告类型 / 创建人 / 触发方式 / 状态 / 通过率。
+    expect(thead()).toContain("报告类型");
+    expect(thead()).not.toContain("开始时间");
     expect(thead()).not.toContain("创建时间");
     expect(thead()).not.toContain("结束时间");
+    // D1081：表头序 = MS UI 报告列序（词表只认「名称/报告类型/创建人/…/操作」，去掉勾选空头）。
+    const heads = screen.getAllByRole("columnheader").map((n) => (n.textContent ?? "").trim()).filter(Boolean);
+    expect(heads).toEqual(["名称", "报告类型", "创建人", "触发方式", "状态", "通过率", "操作"]);
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    // D1081：列设置面板与表头同一份 MS 列序（含 ops 之前的全部可勾列）。
     expect(labels).toEqual([
-      "名称", "报告类型", "触发方式", "状态", "通过率", "耗时", "环境", "创建人",
-      "开始时间", "创建时间", "结束时间",
+      "名称", "报告类型", "创建人", "创建时间", "结束时间", "触发方式", "状态", "通过率",
+      "耗时", "环境", "开始时间",
     ]);
     fireEvent.click(boxes[labels.indexOf("创建时间")]);
     await waitFor(() => expect(thead()).toContain("创建时间"));
