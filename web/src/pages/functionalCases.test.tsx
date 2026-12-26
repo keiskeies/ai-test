@@ -1674,8 +1674,12 @@ describe("D289 用例表单", () => {
     expect((screen.getByTestId("fc-step-desc-0") as HTMLTextAreaElement).value).toBe("点登录");
 
     fireEvent.change(screen.getByTestId("fc-field-precondition"), { target: { value: "" } });
+    // D1065：首行且唯一行时删除禁用（同 MS）。先加一行、再删掉原来那一行，
+    // 剩下的空行两列都空 → 不进请求体（steps 仍是 []）。
+    expect((screen.getByTestId("fc-step-del-0") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("fc-step-add"));
     fireEvent.click(screen.getByTestId("fc-step-del-0"));
-    await waitFor(() => expect(screen.queryByTestId("fc-step-desc-0")).toBeNull());
+    await waitFor(() => expect((screen.getByTestId("fc-step-desc-0") as HTMLTextAreaElement).value).toBe(""));
     fireEvent.click(screen.getByTestId("fc-save"));
 
     await waitFor(() => {
@@ -2155,5 +2159,69 @@ describe("D1062 公共用例库入口", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     expect(await screen.findByTestId("module-public-cases")).toBeTruthy();
+  });
+});
+
+// ── D1065：抽屉步骤表的「插入 / 复制 / 删除」──────────────────────────────
+// 对齐 MS TestCaseStepItem：三枚图标钮，插/复都落在当前行之后，复制带两列内容，
+// 删除只在「第 1 行且全表只剩这一行」时禁用。
+describe("D1065 抽屉步骤行插入 / 复制 / 删除", () => {
+  async function openEdit(): Promise<void> {
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openRowMenu(0);
+    fireEvent.click(screen.getAllByTestId("fc-edit")[0]);
+    await waitFor(() => expect(screen.getByTestId("fc-form-side")).toBeTruthy());
+  }
+
+  it("编辑回显：唯一一行时删除禁用，插入/复制可用", async () => {
+    renderPage();
+    await openEdit();
+    expect((screen.getByTestId("fc-step-del-0") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("fc-step-insert-0") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("fc-step-copy-0") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("插入：在当前行之后插一条空行并重排序号；空行不进 PATCH", async () => {
+    renderPage();
+    await openEdit();
+    fireEvent.click(screen.getByTestId("fc-step-insert-0"));
+    expect((screen.getByTestId("fc-step-desc-1") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByTestId("fc-step-expected-1") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByTestId("fc-step-desc-0") as HTMLTextAreaElement).value).toBe("点登录");
+    // 插入后两枚删除钮都可点（首行已有「不是唯一」的同行）
+    expect((screen.getByTestId("fc-step-del-0") as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId("fc-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((c) => c.method === "PATCH")!.body as { steps: { desc: string; expected: string }[]; steps_set: boolean };
+    expect(body.steps_set).toBe(true);
+    expect(body.steps).toEqual([{ desc: "点登录", expected: "进入首页" }]);
+  });
+
+  it("复制：新行带原行两列内容，改副本不动原件，PATCH 顺序正确", async () => {
+    renderPage();
+    await openEdit();
+    fireEvent.click(screen.getByTestId("fc-step-copy-0"));
+    expect((screen.getByTestId("fc-step-desc-1") as HTMLTextAreaElement).value).toBe("点登录");
+    expect((screen.getByTestId("fc-step-expected-1") as HTMLTextAreaElement).value).toBe("进入首页");
+    expect((screen.getByTestId("fc-step-desc-0") as HTMLTextAreaElement).value).toBe("点登录");
+
+    fireEvent.change(screen.getByTestId("fc-step-desc-1"), { target: { value: "点登录（副本）" } });
+    fireEvent.click(screen.getByTestId("fc-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((c) => c.method === "PATCH")!.body as { steps: { desc: string; expected: string }[] };
+    expect(body.steps).toEqual([
+      { desc: "点登录", expected: "进入首页" },
+      { desc: "点登录（副本）", expected: "进入首页" },
+    ]);
+  });
+
+  it("删除：删掉第二行后只剩首行，删除钮回到禁用", async () => {
+    renderPage();
+    await openEdit();
+    fireEvent.click(screen.getByTestId("fc-step-copy-0"));
+    fireEvent.click(screen.getByTestId("fc-step-del-1"));
+    await waitFor(() => expect(screen.queryByTestId("fc-step-desc-1")).toBeNull());
+    expect((screen.getByTestId("fc-step-del-0") as HTMLButtonElement).disabled).toBe(true);
   });
 });

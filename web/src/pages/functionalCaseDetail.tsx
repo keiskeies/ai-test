@@ -11,6 +11,8 @@
 // 本刀所有权内，见开发波次派发 §一。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
+// D1065：步骤行的插入/复制/删除内核（与新建编辑抽屉共用一份，语义对齐 MS）。
+import { insertStepAfter, isFirstAndOnlyStep, removeStepAt } from "../shared/caseStepOps";
 import {
   Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tabs, Tag, Typography, message,
 } from "antd";
@@ -1076,11 +1078,19 @@ function Detail({ id }: { id: string }) {
           onChange={(e) => patchStep(r.key, { expected: e.target.value })} />
       ),
     },
+    // D1065：与 MS 详情页 CaseStepItem 同形——文字链接「插入 / 复制 / 删」，插在当前行之后。
     ...(canUpdate ? [{
-      title: "", width: 44,
+      title: "", width: 150,
       render: (_: unknown, r: StepRow, index: number) => (
-        <Button type="text" danger size="small" data-testid={`fcd-step-del-${index}`}
-          onClick={() => setSteps((xs) => xs.filter((x) => x.key !== r.key))}>删</Button>
+        <div style={{ display: "flex", gap: 4, whiteSpace: "nowrap" }}>
+          <Button type="text" size="small" data-testid={`fcd-step-insert-${index}`}
+            onClick={() => setSteps((xs) => insertStepAfter(xs, index, { key: nextStepKey(), desc: "", expected: "" }))}>插入</Button>
+          <Button type="text" size="small" data-testid={`fcd-step-copy-${index}`}
+            onClick={() => setSteps((xs) => insertStepAfter(xs, index, { key: nextStepKey(), desc: r.desc, expected: r.expected }))}>复制</Button>
+          <Button type="text" danger size="small" data-testid={`fcd-step-del-${index}`}
+            disabled={isFirstAndOnlyStep(index, steps.length)}
+            onClick={() => setSteps((xs) => removeStepAt(xs, index))}>删</Button>
+        </div>
       ),
     }] : []),
   ];

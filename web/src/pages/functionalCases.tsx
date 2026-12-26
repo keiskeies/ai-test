@@ -5,10 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
+// D1065：步骤行的插入/复制/删除内核（与详情页共用一份，语义对齐 MS）。
+import { insertStepAfter, isFirstAndOnlyStep, removeStepAt } from "../shared/caseStepOps";
 import { Alert, Button, Card, Checkbox, Drawer, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { InputRef } from "antd";
 import {
-  ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
+  CopyOutlined, DeleteOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -413,11 +415,23 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPu
           onChange={(e) => patchStep(row.key, { expected: e.target.value })} />
       ),
     },
+    // D1065：与 MS 编辑表 TestCaseStepItem 同形——圆形图标钮 插入(plus) / 复制(copy) / 删除(trash)。
+    // 用图标而非三枚文字：窄屏抽屉的步骤表只有 ~295px 宽，文字会再吃掉两列输入的地方。
     {
-      title: "", width: 44,
+      title: "", width: 104,
       render: (_: unknown, row: StepRow, index: number) => (
-        <Button type="text" danger size="small" data-testid={`fc-step-del-${index}`}
-          onClick={() => setSteps((xs) => xs.filter((x) => x.key !== row.key))}>删</Button>
+        <div style={{ display: "flex", gap: 4, whiteSpace: "nowrap" }}>
+          <Button type="primary" shape="circle" size="small" title="插入" aria-label="插入"
+            icon={<PlusOutlined />} data-testid={`fc-step-insert-${index}`}
+            onClick={() => setSteps((xs) => insertStepAfter(xs, index, { key: nextStepKey(), desc: "", expected: "" }))} />
+          <Button shape="circle" size="small" title="复制" aria-label="复制"
+            icon={<CopyOutlined />} data-testid={`fc-step-copy-${index}`}
+            onClick={() => setSteps((xs) => insertStepAfter(xs, index, { key: nextStepKey(), desc: row.desc, expected: row.expected }))} />
+          <Button danger shape="circle" size="small" title="删除" aria-label="删除"
+            icon={<DeleteOutlined />} data-testid={`fc-step-del-${index}`}
+            disabled={isFirstAndOnlyStep(index, steps.length)}
+            onClick={() => setSteps((xs) => removeStepAt(xs, index))} />
+        </div>
       ),
     },
   ];

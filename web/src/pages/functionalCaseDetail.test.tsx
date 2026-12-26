@@ -894,3 +894,75 @@ describe("D1063 六页签计数角标", () => {
     expect((await screen.findByTestId("fcd-defects")).textContent).toContain("关联缺陷（0）");
   });
 });
+
+// ── D1065：步骤行的「插入 / 复制 / 删除」────────────────────────────────────
+// 对齐 MS CaseStepItem：插/复都是**当前行之后**；复制带两列内容；删除只在
+// 「第 1 行且全表只剩这一行」时禁用。序号由数组位置渲染，插删后自动重排。
+describe("D1065 步骤行插入 / 复制 / 删除", () => {
+  it("插入：在当前行之后插一条空行，序号重排，空行不提交", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-step-insert-0"));
+    expect((screen.getByTestId("fcd-step-desc-1") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByTestId("fcd-step-expected-1") as HTMLTextAreaElement).value).toBe("");
+    // 原第二行顺延成第 3 行
+    expect((screen.getByTestId("fcd-step-desc-2") as HTMLTextAreaElement).value).toBe("填入正确凭据并提交");
+    expect(screen.getByTestId("fcd-step-no-0").textContent).toBe("1");
+    expect(screen.getByTestId("fcd-step-no-1").textContent).toBe("2");
+    expect(screen.getByTestId("fcd-step-no-2").textContent).toBe("3");
+
+    fireEvent.click(screen.getByTestId("fc-detail-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((c) => c.method === "PATCH")!.body as { steps: { desc: string; expected: string }[] };
+    expect(body.steps).toEqual([
+      { desc: "打开登录页", expected: "看到账号密码框" },
+      { desc: "填入正确凭据并提交", expected: "跳转到首页" },
+    ]);
+  });
+
+  it("复制：把当前行的两列内容带到新行，改副本不动原件，保存按行序提交", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-step-copy-0"));
+    expect((screen.getByTestId("fcd-step-desc-1") as HTMLTextAreaElement).value).toBe("打开登录页");
+    expect((screen.getByTestId("fcd-step-expected-1") as HTMLTextAreaElement).value).toBe("看到账号密码框");
+    // 原件没被改
+    expect((screen.getByTestId("fcd-step-desc-0") as HTMLTextAreaElement).value).toBe("打开登录页");
+    // 原来的第二行顺延
+    expect((screen.getByTestId("fcd-step-desc-2") as HTMLTextAreaElement).value).toBe("填入正确凭据并提交");
+
+    fireEvent.change(screen.getByTestId("fcd-step-desc-1"), { target: { value: "复制的第一步" } });
+    fireEvent.click(screen.getByTestId("fc-detail-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((c) => c.method === "PATCH")!.body as { steps: { desc: string; expected: string }[] };
+    expect(body.steps).toEqual([
+      { desc: "打开登录页", expected: "看到账号密码框" },
+      { desc: "复制的第一步", expected: "看到账号密码框" },
+      { desc: "填入正确凭据并提交", expected: "跳转到首页" },
+    ]);
+  });
+
+  it("删除：首行且唯一行时禁用；有第二行时首行可删；只剩一行后重新禁用", async () => {
+    renderPage();
+    await settle();
+    // 两行时首行可以删（不是「首行不许删」）
+    expect((screen.getByTestId("fcd-step-del-0") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("fcd-step-del-1"));
+    await waitFor(() => expect(screen.queryByTestId("fcd-step-desc-1")).toBeNull());
+    expect((screen.getByTestId("fcd-step-del-0") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("fcd-step-desc-0") as HTMLTextAreaElement).value).toBe("打开登录页");
+
+    // 再加一行 → 首行又能删了
+    fireEvent.click(screen.getByTestId("fcd-step-add"));
+    expect((screen.getByTestId("fcd-step-del-0") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("只读项目：三枚操作都不渲染", async () => {
+    useAuth.setState({ project: READONLY, ready: true });
+    renderPage();
+    await settle();
+    expect(screen.queryByTestId("fcd-step-insert-0")).toBeNull();
+    expect(screen.queryByTestId("fcd-step-copy-0")).toBeNull();
+    expect(screen.queryByTestId("fcd-step-del-0")).toBeNull();
+  });
+});
