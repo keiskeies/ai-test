@@ -269,6 +269,14 @@ describe("环境列 render（v ?? NO_DATA）的两个分支", () => {
     }) as unknown as typeof fetch;
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    // D1051：「环境」改为默认收起（第 6 格让回 MS 的「报告类型」），这一格 render 仍要钉——
+    // 先到列设置里把「环境」勾回来，再「读表头 → 按 index 取 td」两段都不变。
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panelEnv = await screen.findByTestId("lt-col-panel");
+    const envBoxes = within(panelEnv).getAllByRole("checkbox") as HTMLInputElement[];
+    const envLabels = envBoxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(envBoxes[envLabels.indexOf("环境")]);
+    await waitFor(() => expect(screen.getAllByRole("columnheader").map((n) => n.textContent)).toContain("环境"));
     const headers = screen.getAllByRole("columnheader").map((n) => n.textContent);
     const envIdx = headers.indexOf("环境");
     expect(envIdx).toBeGreaterThan(-1); // 守卫：列没了 indexOf=-1、下面 cells 全 undefined，两句都成恒真
@@ -428,21 +436,22 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     });
   });
 
-  it("列设置勾掉「环境」只藏那一列（其余表头原样）", async () => {
+  it("列设置勾掉「报告类型」只藏那一列（其余表头原样）", async () => {
     localStorage.clear();
     mockD215();
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(urls.length).toBe(1));
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("环境");
+    // D1051：报告类型是默认可见的第 6 个数据列（MS 首屏第二列）。
+    expect(thead()).toContain("报告类型");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     // D822：面板列序与表头同一份（MS 列序），词表同步改「状态 / 创建人」。
     expect(labels).toEqual(["名称", "报告类型", "创建人", "创建时间", "结束时间", "触发方式", "状态", "通过率", "步骤", "耗时", "环境", "开始时间"]);
-    fireEvent.click(boxes[labels.indexOf("环境")]);
-    await waitFor(() => expect(thead()).not.toContain("环境"));
+    fireEvent.click(boxes[labels.indexOf("报告类型")]);
+    await waitFor(() => expect(thead()).not.toContain("报告类型"));
     expect(thead()).toContain("通过率");
   });
 
@@ -451,10 +460,11 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
   // F-7 接线后模板多给的「报告类型」也在同一批 defaultHidden 里（reports.tsx:221），
   // 所以下面这根全等尺量到的是三根收起列 —— 列设置面板列的、与表头不画的，必须是同一批。
   // D813：又补了两根「创建时间 / 结束时间」（默认收起，列设置可勾回）。
-  // D822：列集对齐 MS 列序后，12 个数据列只留 6 个默认可见（名称/创建人/触发方式/状态/
-  // 通过率/环境），其余六列收起：报告类型 / 创建时间 / 结束时间 / 步骤 / 耗时 / **开始时间**
-  //（「开始时间」新进 defaultHidden，六根收起 ⇒ 勾选 + 6 + 操作 = 8 格，守 ≤8 硬门）。
-  it("默认收起报告类型/创建时间/结束时间/步骤/耗时/开始时间六列，列设置面板里仍能勾回", async () => {
+  // D822：列集对齐 MS 列序后，12 个数据列只留 6 个默认可见。D1051：第 6 个默认可见列从
+  // 「环境」换回 MS 首屏第二列「报告类型」⇒ 可见 名称/报告类型/创建人/触发方式/状态/通过率，
+  // 收起六列：创建时间 / 结束时间 / 步骤 / 耗时 / 环境 / **开始时间**
+  //（「环境」新进 defaultHidden，六根收起 ⇒ 勾选 + 6 + 操作 = 8 格，守 ≤8 硬门）。
+  it("默认收起创建时间/结束时间/步骤/耗时/环境/开始时间六列，列设置面板里仍能勾回", async () => {
     localStorage.clear();
     mockD215();
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
@@ -464,7 +474,8 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     expect(thead()).not.toContain("步骤");
     expect(thead()).not.toContain("耗时");
     expect(thead()).not.toContain("开始时间");
-    expect(thead()).not.toContain("报告类型");
+    expect(thead()).toContain("报告类型"); // D1051：MS 首屏第二列回归默认可见
+    expect(thead()).not.toContain("环境");
     expect(thead()).not.toContain("创建时间");
     expect(thead()).not.toContain("结束时间");
     expect(thead()).toContain("创建人");
@@ -475,7 +486,7 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["名称", "报告类型", "创建人", "创建时间", "结束时间", "触发方式", "状态", "通过率", "步骤", "耗时", "环境", "开始时间"]);
     const unchecked = boxes.filter((b) => !b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(unchecked).toEqual(["报告类型", "创建时间", "结束时间", "步骤", "耗时", "开始时间"]);
+    expect(unchecked).toEqual(["创建时间", "结束时间", "步骤", "耗时", "环境", "开始时间"]);
     fireEvent.click(boxes[labels.indexOf("步骤")]);
     await waitFor(() => expect(thead()).toContain("步骤"));
     expect(thead()).toContain("通过率"); // 只放开被点的那一列

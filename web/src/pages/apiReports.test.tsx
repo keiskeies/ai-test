@@ -132,7 +132,8 @@ describe("接口测试报告页 · D-6 权限门三腿", () => {
       .map((n) => (n.textContent ?? "").trim());
     // 勾选列 th 没有文字（只有 checkbox），所以全量数组是 8 个槽：空 + 6 数据列 + 操作。
     expect(ths).toHaveLength(8);
-    expect(ths.filter(Boolean)).toEqual(["名称", "创建人", "触发方式", "状态", "通过率", "环境", "操作"]);
+    // D1051：第 6 个默认可见数据列从「环境」换回 MS 首屏第二列「报告类型」（环境改默认收起）。
+    expect(ths.filter(Boolean)).toEqual(["名称", "报告类型", "创建人", "触发方式", "状态", "通过率", "操作"]);
   });
 
   it("D758/D822：「场景 / 用例」切换在列表工具栏左上角（lead），默认选「场景」，点「用例」把请求换成 api_case", async () => {
