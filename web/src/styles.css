@@ -1348,11 +1348,14 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
   padding: 12px;
   flex: 0 0 auto;
 }
+/* D1210：脚注左注原为单行省略。api-cases 的真口径注文 603px，而左格在 1440 只有 452px
+   （三列 grid 的右空格等宽让它天然只有一半），四档实测全被裁；nowrap 把「与接口管理页同尺」
+   这类限定语截在半句，读起来像另一份口径。注文改允许折行（短注仍单行，不涨高度），
+   页码格 auto 与右空格 1fr 不动，页码仍精确居中。 */
 .tp-list-footer-note {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 /* 卡片墙版的面板（设备管理）：卡体就是滚动区，墙在里面铺开。
    2026-11-26 二次统一——此前工具栏 / 墙 / 脚注是三个各自贴着页面底色的块，

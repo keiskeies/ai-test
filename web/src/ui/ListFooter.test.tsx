@@ -25,6 +25,20 @@ afterEach(() => {
     .forEach((n) => n.remove());
 });
 
+// D1210：脚注左注曾被单行省略裁掉半句（api-cases 口径注 603px，左格 1440 只有 452）。
+// 这是真 CSS 约定，jsdom 量不了宽度，只能钉住 .tp-list-footer-note 不再 nowrap，必须允许折行。
+describe("ListFooter：长注不裁（D1210）", () => {
+  it(".tp-list-footer-note 允许折行，不再 white-space: nowrap 单行省略", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const css = fs.readFileSync(path.resolve(__dirname, "../styles.css"), "utf8");
+    const rule = css.match(/\.tp-list-footer-note \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toContain("min-width: 0");
+    expect(rule).toContain("white-space: normal");
+    expect(rule).not.toContain("text-overflow: ellipsis");
+  });
+});
+
 describe("ListFooter：左注恒占位 + total 透传", () => {
   it("note 有注文：落进 .tp-list-footer-note 且页码在场", () => {
     const onPage = vi.fn(); const onPageSize = vi.fn();
