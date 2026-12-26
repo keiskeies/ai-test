@@ -335,7 +335,9 @@ export default function WorkbenchTodoPage() {
           >
           <Card size="small" className="tp-listpanel">
             {/* D710：列表 / 仪表盘是同一份 /workbench-todos 的两种画法，不另起请求。 */}
-            <div style={{ padding: "12px 16px 0", display: "flex", justifyContent: "flex-end" }}>
+            {/* D1182：对齐 MS 待办页——视图切换（列表/仪表盘）在内容区左上、屏前左侧起线，
+                此前贴右；只改对齐，Segmented 与三个 testid 原样保留。 */}
+            <div data-testid="todos-view-bar" style={{ padding: "12px 16px 0", display: "flex", justifyContent: "flex-start" }}>
               <Segmented size="small" data-testid="todos-view-switch" value={view}
                 onChange={(v) => setView(v as TodoView)}
                 options={[
