@@ -29,7 +29,10 @@ export default defineConfig({
   // 再用 `-j 3` 实跑一次证明互不污染 —— 没跑过就没有依据，所以这里保持 1。
   // D1189：已按此落地四个文件（layoutParity / layoutOptimization / sceneList / overlays）
   // 挂 parallel，`-j 1` 与 `-j 3` 各实跑一次都绿；默认仍然串行，只有命令行给 `-j N`
-  // 才并发（auth / p2FilterPushdown / p2Home 三条共用全局面或全局计数，没挂 parallel）。
+  // 才并发（auth 改全局登录态，仍串行）。
+  // D1290：p2FilterPushdown / p2Home 逐条复核过 —— 两条都只读写自己 seedProject 建的项目
+  // （项目名带时间戳、报表定义/定时任务按 project_id 建了又删），没有任何全局计数断言，
+  // 按同一判据补挂 parallel；`-j 1` 与 `-j 3` 各实跑一次都绿。
   workers: 1,
   reporter: [["list"]],
   // dist/ 必须是带夹具页的构建（e2e/globalSetup.mjs 说人话报错，而不是让 editor.spec 超时）

@@ -14,6 +14,11 @@
 import { test, expect } from "@playwright/test";
 import { seedProject, asUser } from "./helpers.mjs";
 
+// D1290：本条只读写自己 seedProject 建的项目（项目名带时间戳），不读全局计数、不碰全局配置。
+// 按 playwright.config.ts workers 的判据（读写行全在自己项目内 + 无全局计数）挂 parallel；
+// workers 默认仍 1，只有显式 -j N 才并发（-j1 / -j3 各实跑过）。
+test.describe.configure({ mode: "parallel" });
+
 /** 抓一次 list 请求的 query，返回解析后的参数表。 */
 async function captureListQuery(page, pathPart, action) {
   const seen = [];

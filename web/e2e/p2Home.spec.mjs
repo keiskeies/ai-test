@@ -12,6 +12,11 @@
 import { test, expect } from "@playwright/test";
 import { seedProject, asUser } from "./helpers.mjs";
 
+// D1290：本条只读写自己 seedProject 建的项目（项目名带时间戳），不读全局计数、不碰全局配置。
+// 按 playwright.config.ts workers 的判据（读写行全在自己项目内 + 无全局计数）挂 parallel；
+// workers 默认仍 1，只有显式 -j N 才并发（-j1 / -j3 各实跑过）。
+test.describe.configure({ mode: "parallel" });
+
 test("接口首页定时任务段随建随变，性能首页两块最近列表在，报表打印件不谎称 PDF", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { token, projectId } = await seedProject(page, "p2-home");
