@@ -1058,7 +1058,8 @@ function Detail({ id }: { id: string }) {
 
   const stepColumns = [
     {
-      title: "序号", width: 56,
+      // D1221：MS CaseStepItem 的序号列宽 107px（本地此前 56px 偏窄，序号和「用例步骤」挤在一起）。
+      title: "序号", width: 107,
       render: (_: unknown, __: StepRow, index: number) => (
         <Typography.Text type="secondary" data-testid={`fcd-step-no-${index}`}>{index + 1}</Typography.Text>
       ),
@@ -1082,7 +1083,8 @@ function Detail({ id }: { id: string }) {
     },
     // D1065：与 MS 详情页 CaseStepItem 同形——文字链接「插入 / 复制 / 删」，插在当前行之后。
     ...(canUpdate ? [{
-      title: "", width: 150,
+      // D1221：MS CaseStepItem 第四列有「操作」表头（本地此前是空表头，读起来像凭空多一列按钮）。
+      title: "操作", width: 150,
       render: (_: unknown, r: StepRow, index: number) => (
         <div style={{ display: "flex", gap: 4, whiteSpace: "nowrap" }}>
           <Button type="text" size="small" data-testid={`fcd-step-insert-${index}`}
