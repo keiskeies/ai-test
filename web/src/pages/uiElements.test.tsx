@@ -320,7 +320,10 @@ describe("回收站两列（§11.4.18）", () => {
     // fmtTime，两格永远同值只会让人怀疑其中一格算错了（套件页早已同口径，本轮元素页跟上）。
     // 列设置面板里的「更新时间」勾选项不算——面板要点 lt-cols 才出现，这里没点。
     expect(screen.queryByText("更新时间"), "回收站里同值两列并排").toBeNull();
-    expect(screen.getByText("删除时间")).not.toBeNull();
+    // D1160：有 scroll.x 后 rc-table 会多画一行隐藏的 measure 行，同一表头文字出现两份——
+    // 这里只认 .ant-table-thead 里的表头格（与「表头列确实在」的语义一致）。
+    expect(Array.from(document.querySelectorAll(".ant-table-thead th")).some(
+      (th) => (th.textContent ?? "").includes("删除时间"))).toBe(true);
   });
 
   it("正常列表不许出现这两列（同字段在正常行上是最后编辑人，标成删除人即说谎）", async () => {
@@ -1524,19 +1527,23 @@ describe("uiElements D423 列宽：元素定位列拿到最大显式宽度", () 
     // 勾选列进表后本页业务列让宽：名称 200→180、表达式 280→224（左树占 288，
     // 容器只有 884，不让宽就整表横滚 88px——真浏览器量过，见 .tmp/overflow-audit.mjs）。
     // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 150（对位 MS 列表）
-    // D1083：MS 元素库首屏有 ID、没有「更新时间」——defaultHidden 后的默认 colgroup =
-    // 勾选 72 | ID 96 | 元素名称 180 | 定位类型 80 | 元素定位 224 | 操作 150。
-    // 业务列 96+180+80+224+150 = 730，加勾选列 802 ≤ 1440 档表体实测 1048/942。
+    // D1160：MS 元素库首屏有 ID、有描述与所属模块、没有「更新时间」——defaultHidden 后的
+    // 默认 colgroup = 勾选 72 | ID 96 | 元素名称 180 | 定位类型 80 | 元素定位 224 |
+    // 描述 160 | 所属模块 120 | 操作 150。业务列合计 1082，加勾选列 1154；
+    // jsdom 量不到容器宽（tableBoxW=null）所以不触发按容器收列，渲染的是全列。
+    // 真浏览器里按表卡实测宽从低优先级收列（D1160 的 ResizeObserver 循环）。
     const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
       .map((c) => c.getAttribute("style") ?? "");
-    expect(cols.length).toBeGreaterThanOrEqual(6);
+    expect(cols.length).toBeGreaterThanOrEqual(8);
     const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
     expect(px(0)).toBe(72);
     expect(px(1)).toBe(96);
     expect(px(2)).toBe(180);
     expect(px(3)).toBe(80);
     expect(px(4)).toBe(224);
-    expect(px(5)).toBe(150);
+    expect(px(5)).toBe(160);
+    expect(px(6)).toBe(120);
+    expect(px(7)).toBe(150);
     // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤150 由
     // product.contract.test.ts 全站门兜（MS 元素库 operator-width 150），
     // 这里钉「最宽 = 元素定位」这一条本页独有的。

@@ -29,7 +29,7 @@ import {
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, runEach } from "../shared/batchRun";
 // P0-1 导入导出：落盘与选文件复用 api/ImportWizard 的两件**通用**手法（不复制第二份，
 // 与 uiCases.tsx 同一来源；那组件的 step 0 六协议源在 UI 域没有对应物，不复用整只向导）。
@@ -61,7 +61,7 @@ import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import type { components } from "../api/schema";
 import ModalShell from "../ui/ModalShell";
@@ -133,8 +133,8 @@ const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "元素名称" },
   { key: "locator_type", label: "定位类型" },
   { key: "locator", label: "元素定位" },
-  { key: "comment", label: "描述", defaultHidden: true },
-  { key: "module", label: "所属模块", defaultHidden: true },
+  { key: "comment", label: "描述" },
+  { key: "module", label: "所属模块" },
   { key: "creator", label: "创建人", defaultHidden: true },
   { key: "created", label: "创建时间", defaultHidden: true },
   { key: "updby", label: "更新人", defaultHidden: true },
@@ -197,6 +197,21 @@ function ElementsWorkbench() {
   // D733：≤1200px 左树收成抽屉入口（口径同 api / scenes / functionalCases）。
   const narrow = useNarrowLayout();
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
+  // D1160：描述/所属模块回到首屏后，列宽合计 1082 大于多数实测容器（最宽 1440 折叠 1048），
+  // 只按视口断点收列罩不住同视口下侧栏展开/收起相差 106 的两张表卡。改按表卡容器实测宽
+  // 从低优先级列逐列收（先例 D1061 caseReviewDetail.tsx:193-208）。jsdom 量不到
+  // （clientWidth=0、无 ResizeObserver）→ null，回退上面的视口列集，既有宽档断言不变。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
   // 三类筛选（模块/已提交关键词/回收站开关）只有 patchFilters 这一个写入口，「回第 1 页」
   // 钉在唯一入口处——停在第 7 页改筛选，落的是新条件下无关的切片甚至空页
   // （listPagination.tsx 注释③同款 hazard）；各 setState 漏接一个回页没人拦得住。
@@ -935,9 +950,9 @@ function ElementsWorkbench() {
       <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
         ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
     // D715：以下 6 列是 MS 元素库有、本页原先没有的——全部 defaultHidden（首屏只留主干）。
-    { title: "描述", key: "comment", dataIndex: "comment", width: 160, defaultHidden: true, render: (v?: string) => (
+    { title: "描述", key: "comment", dataIndex: "comment", width: 160, render: (v?: string) => (
       v?.trim() ? <span data-testid="ui-element-comment">{v}</span> : "—") },
-    { title: "所属模块", key: "module", width: 120, defaultHidden: true, render: (_: unknown, r: Row) => {
+    { title: "所属模块", key: "module", width: 120, render: (_: unknown, r: Row) => {
       if (!r.module_id) return "未分类";
       return moduleName.get(r.module_id) ?? "—";
     } },
@@ -997,8 +1012,25 @@ function ElementsWorkbench() {
   // 量测到的表体可视宽：1280 展开 782、1024 展开 694。ID 96 进首屏只给 ≥1440：
   // 宽档 1440 勾选 72 + ID 96 + 名称 180 + 类型 80 + 定位 224 + 操作 150 = 802，
   // 表体实测 1048（折叠）/942（展开）均装得下；窄档仍是 5 格，宽账不变。
-  const shownCols = narrowCols ? colsBase.filter((c) => c.key !== "id") : colsBase;
+  // D1160：先按视口收（窄档不收 ID），再按表卡实测宽从低优先级收「所属模块」「描述」：
+  //   全列 1082 → 收所属模块 120 = 962（1440 折叠 1048、1280 折叠 888 装得下）
+  //   → 再收描述 160 = 802（1440 展开 942）；窄档（无 ID、定位 208）986 → 866 → 706；
+  //   1024 展开（narrow 定位 208）706 仍 > 694 → 继续收定位 208 ——
+  //   实际最后一档由下面的循环按当前显示列实宽判定，不写死档位。
+  //   「关联用例数」自 D1083 默认收起、本就不在首屏，不参与这条收列链。
+  let colsForWidth = narrowCols ? colsBase.filter((c) => c.key !== "id") : colsBase;
+  if (tableBoxW != null) {
+    for (const k of ["module", "comment", "locator"] as const) {
+      const shownNow = applyColumnPrefs(colsForWidth, colPref);
+      if (columnsScrollX(shownNow, SELECT_COL_WIDTH, 0) <= tableBoxW) break;
+      colsForWidth = colsForWidth.filter((c) => c.key !== k);
+    }
+  }
+  const shownCols = colsForWidth;
   const cols = applyColumnPrefs(shownCols, colPref);
+  // 表宽现算（同 D1061 的 scrollX 口径）：可见列声明宽 + 勾选列 72。不再靠 --tp-table-min
+  // 的静态保底把表撑出容器——那正是 D1160 恢复两列后 8 档全部横溢 36–414 的成因。
+  const uiElementScrollX = columnsScrollX(cols, SELECT_COL_WIDTH, 0);
 
   // D733：左树抽成变量——桌面放 288 列，窄屏放 Drawer，同一份配置。
   const treeNode = (
@@ -1159,6 +1191,10 @@ function ElementsWorkbench() {
               「全量导出」同一条后端腿，只是带上勾选的 id——条数只认回执 exported，不拿
               pickedRows.length 冒充。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
               逐条把元素名交给同一个 purge 接口（后端仍按 confirm_name 硬校验），不静默硬删。 */}
+          {/* D1160：表卡容器实测宽（ResizeObserver）——给 .tp-tablecard 的 flex 链补一环，
+              与 caseReviewDetail.tsx:910 的包裹同形；inline 是为了让这层本身参与满高链。 */}
+          <div ref={setTableBoxEl}
+            style={{ flex: "1 1 auto", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
           <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
             dragSort={canUpdate && !shownRecycled && rows.length > 1
               ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
@@ -1225,7 +1261,13 @@ function ElementsWorkbench() {
             // --tp-table-min 不再写；auto layout 会把 224 的元素定位列按比例摊薄（D423 老病）。
             // fixed 让 colgroup 的显式 width 真生效（同 adbDiscover.tsx / api.tsx）。
             tableLayout="fixed"
+            // D1160：表宽改现算（可见列 + 勾选列 72，按容器实测宽逐列收过之后）。
+            // 不再让 AdminTable 按列宽合计写 --tp-table-min：那个静态保底正是恢复两列后
+            // 8 档横溢 36–414 的来源（D715 时合计 802<800 才没触发）。
+            scroll={{ x: uiElementScrollX }}
+            tableMinWidth={0}
           />
+          </div>
           {/* D47-b 步5d：共享页码分页器。total 缺键（响应没带 total）时 ListPager 整块不渲染；
               「共 N 条」从此只有服务端这一张嘴——旧脚注拿本地 visible.length / rows.length
               现攒「共」的日子随本地过滤一起退役了。
