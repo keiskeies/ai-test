@@ -156,9 +156,9 @@ function ApiHomeBody() {
       )}
 
       {data && (
-        <>
+        <div className="tp-apihome-grid">
           {/* ── counts：数字与列表默认视图同源；口径（*_note）逐格上屏，不藏 tooltip（D10）── */}
-          <Card size="small" title="接口数量统计" data-testid="apihome-counts" style={{ marginBottom: 12 }}
+          <Card size="small" title="接口数量统计" data-testid="apihome-counts" className="tp-apihome-card tp-apihome-order-0" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               与各自列表页默认视图同源（口径见下）
             </Typography.Text>}>
@@ -168,6 +168,32 @@ function ApiHomeBody() {
                 无权限的格不给 to：接口用例格缺 api:case:read 时 data.cases===null，场景格缺
                 scenario:read 时 data.scenarios===null——那种格画「—」也不画把手（本仓口径：
                 无权限的入口不渲染，不是点了没反应）。 */}
+            {/* D1202：对齐 MS 首页的量版 —— 左卡顶部是「环形图 + 协议图例」的大数字区。
+                总环取接口定义总数（口径与 def-count 同一份 data.definitions，不另算）。 */}
+            <div className="tp-apihome-hero">
+              <div className="tp-apihome-donut" data-testid="apihome-def-donut" role="img"
+                aria-label={"接口定义 " + data.definitions}>
+                <svg viewBox="0 0 120 120" aria-hidden focusable="false">
+                  <circle className="tp-apihome-donut-track" cx="60" cy="60" r="48" />
+                  <circle className="tp-apihome-donut-ring" cx="60" cy="60" r="48" />
+                </svg>
+                <div className="tp-apihome-donut-center">
+                  <span>接口数量</span>
+                  <strong>{data.definitions}</strong>
+                </div>
+              </div>
+              {data.deep && data.deep.definition_protocols.length > 0 && (
+                <ul className="tp-apihome-legend">
+                  {data.deep.definition_protocols.map((p, i) => (
+                    <li key={p.protocol} data-testid={"apihome-donut-proto-" + p.protocol}>
+                      <i className={"tp-apihome-dot tp-apihome-dot--" + (i % 4)} aria-hidden />
+                      <span className="tp-apihome-legend-name">{p.protocol}</span>
+                      <b>{p.definitions}</b>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             <div className="tp-statstrip" data-testid="apihome-counts-strip">
               <StatBlock size="md" label="接口定义" value={data.definitions} testId="apihome-def-count"
                 to={versionId ? undefined : homeDrillHref("api_def")} />
@@ -208,7 +234,7 @@ function ApiHomeBody() {
           </Card>
 
           {/* ── P1-10 仪表盘：覆盖率 / 完成率（分母为 0 或缺权限位一律画「—」，不画 0%）── */}
-          <Card size="small" title="接口覆盖率与完成率" data-testid="apihome-dashboard" style={{ marginBottom: 12 }}
+          <Card size="small" title="接口覆盖率与完成率" data-testid="apihome-dashboard" className="tp-apihome-wide tp-apihome-order-4" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               {versionId ? "按所选版本口径" : "全部版本口径"}
             </Typography.Text>}>
@@ -256,13 +282,13 @@ function ApiHomeBody() {
               {/* D723：MS 把「接口用例」与「场景用例」分成两张卡，各自给「数量统计」标题。 */}
               <div data-testid="apihome-deep-stats">
                 <Card size="small" title="接口用例数量统计" data-testid="apihome-deep-case-stats"
-                  style={{ marginBottom: 12 }}>
+                  className="tp-apihome-card tp-apihome-order-1" style={{ marginBottom: 12 }}>
                   <EntityStatsBlock prefix="apihome-case" label="接口用例"
                     s={data.deep.case_stats}
                     to={versionId ? undefined : homeDrillHref("api_case")} />
                 </Card>
                 <Card size="small" title="场景用例数量统计" data-testid="apihome-deep-scenario-stats"
-                  style={{ marginBottom: 12 }}>
+                  className="tp-apihome-card tp-apihome-order-2" style={{ marginBottom: 12 }}>
                   <EntityStatsBlock prefix="apihome-scenario" label="场景"
                     s={data.deep.scenario_stats}
                     to={versionId ? undefined : homeDrillHref("scenario")} />
@@ -270,7 +296,7 @@ function ApiHomeBody() {
               </div>
 
               <Card size="small" title="场景定时任务数量统计" data-testid="apihome-deep-schedule"
-                style={{ marginBottom: 12 }}>
+                className="tp-apihome-card tp-apihome-order-3" style={{ marginBottom: 12 }}>
                 {(() => {
                   const s = data.deep.scenario_schedule;
                   const d = degradeText(false, s.state);
@@ -306,7 +332,7 @@ function ApiHomeBody() {
               </Card>
 
               <Card size="small" title="接口定义状态与协议分布" data-testid="apihome-deep-breakdown"
-                style={{ marginBottom: 12 }}>
+                className="tp-apihome-wide tp-apihome-order-5" style={{ marginBottom: 12 }}>
                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
                   <div data-testid="apihome-deep-statuses">
                     <Typography.Text strong className="tp-text-sm">按状态</Typography.Text>
@@ -389,7 +415,7 @@ function ApiHomeBody() {
           )}
 
           {/* ── recent：窗口内更新的接口定义（更新时间降序是这一格的专属尺，见后端注释）── */}
-          <Card size="small" title="过去7天有更新的接口" data-testid="apihome-recent" style={{ marginBottom: 12 }}
+          <Card size="small" title="过去7天有更新的接口" data-testid="apihome-recent" className="tp-apihome-wide tp-apihome-order-6" style={{ marginBottom: 12 }}
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               近 {data.recent.days} 天内有更新、且与你可见的接口定义
             </Typography.Text>}>
@@ -449,7 +475,7 @@ function ApiHomeBody() {
           </Card>
 
           {/* ── fail rate：窗口内 api_case 非 debug 运行；分母口径（note）进正文不藏 tooltip ── */}
-          <Card size="small" title="窗口内失败率" data-testid="apihome-failrate"
+          <Card size="small" title="窗口内失败率" data-testid="apihome-failrate" className="tp-apihome-wide tp-apihome-order-7"
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               近 {data.fail_rate.window_days} 天 · 接口用例运行（不含调试）
             </Typography.Text>}>
@@ -493,7 +519,7 @@ function ApiHomeBody() {
           {!data.schedules ? (
             /* 老响应 / 老缓存里没有这一段：**画「没取到」，不崩整页**。见 api/apiHome.ts 的
                schedules 注释 —— 一张新卡片打崩整页，比少一张卡糟得多。 */
-            <Card size="small" title="运行中的定时任务" data-testid="apihome-schedules">
+            <Card size="small" title="运行中的定时任务" data-testid="apihome-schedules" className="tp-apihome-wide tp-apihome-order-8">
               <Typography.Text type="secondary" className="tp-text-sm"
                 data-testid="apihome-schedules-missing">
                 这一段没有取到
@@ -501,6 +527,7 @@ function ApiHomeBody() {
             </Card>
           ) : (
           <Card size="small" title="运行中的定时任务" data-testid="apihome-schedules"
+            className="tp-apihome-wide tp-apihome-order-8"
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               {/* 「已启用」不是「运行中」：Beat 每轮读 enabled 行现算 crontab，
                   行本身没有 running 态。把配置态说成运行态是撒谎。 */}
@@ -570,7 +597,7 @@ function ApiHomeBody() {
             })()}
           </Card>
           )}
-        </>
+        </div>
       )}
 
 

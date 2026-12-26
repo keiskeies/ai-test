@@ -3833,3 +3833,56 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
 .tp-tree-page [data-testid="fc-columns-handle"]:focus-visible {
   box-shadow: inset 0 0 0 2px var(--tp-primary-600);
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   D1202 接口测试首页对齐 MS 的两列 dashboard：
+   MS 线上量到 1440 下 2 列，每张卡 666px、卡间距 16px：左列是
+   接口数量统计(含环形图+协议图例) / 场景用例数量统计 / 状态与协议分布，
+   右列是接口用例数量统计 / 场景定时任务数量统计。这里用 CSS Grid 把数字卡
+   排回左右两列；order 只改视觉顺序，DOM 顺序、testid 与口径句一字不动。
+   宽卡（覆盖/分布/最近更新/失败率/定时任务）仍横跨整行；≤1100 回落单列。
+   ══════════════════════════════════════════════════════════════════════════ */
+.tp-apihome-grid { display: flex; flex-direction: column; }
+/* 原来的「接口用例 / 场景用例」两张卡包在一个 testid 壳里（老响应判空用），
+   在网格里要把它摊平，让两张卡各占一列，否则整个壳只占一列。 */
+.tp-apihome-grid > [data-testid="apihome-deep-stats"] { display: contents; }
+@media (min-width: 1101px) {
+  .tp-apihome-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* 同一行两张卡等高（MS 线上左右两列成对等高），不设 start 否则右卡下面空一块。 */
+    column-gap: 16px; align-items: stretch;
+  }
+  .tp-apihome-grid > .tp-apihome-wide { grid-column: 1 / -1; }
+  .tp-apihome-grid > .tp-apihome-order-0 { order: 0; }
+  .tp-apihome-grid > .tp-apihome-order-1 { order: 1; }
+  .tp-apihome-grid > .tp-apihome-order-2 { order: 2; }
+  .tp-apihome-grid > .tp-apihome-order-3 { order: 3; }
+  .tp-apihome-grid > .tp-apihome-order-4 { order: 4; }
+  .tp-apihome-grid > .tp-apihome-order-5 { order: 5; }
+  .tp-apihome-grid > .tp-apihome-order-6 { order: 6; }
+  .tp-apihome-grid > .tp-apihome-order-7 { order: 7; }
+  .tp-apihome-grid > .tp-apihome-order-8 { order: 8; }
+}
+/* 环形图区块：照 MS 的 160px 环 + 右侧协议图例。环只描品牌色一圈，
+   不做分段扇区：协议/状态的明细在下面那张宽卡里有原样清单。 */
+.tp-apihome-hero { display: flex; align-items: center; gap: 40px; padding: 8px 0 20px; }
+.tp-apihome-donut { position: relative; width: 160px; height: 160px; flex: 0 0 160px; }
+.tp-apihome-donut svg { width: 100%; height: 100%; display: block; }
+.tp-apihome-donut-track { fill: none; stroke: var(--tp-split); stroke-width: 14; }
+.tp-apihome-donut-ring { fill: none; stroke: var(--tp-primary-500); stroke-width: 14; stroke-linecap: round; }
+.tp-apihome-donut-center {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; pointer-events: none;
+}
+.tp-apihome-donut-center span { font-size: var(--tp-fs-sm); color: var(--tp-text-3); }
+.tp-apihome-donut-center strong { font-size: 30px; line-height: 36px; font-weight: 400; color: var(--tp-text-1); }
+.tp-apihome-legend { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-width: 0; }
+.tp-apihome-legend li { display: flex; align-items: center; gap: 8px; padding: 3px 0; max-width: 320px; }
+.tp-apihome-legend-name { color: var(--tp-text-2); font-size: var(--tp-fs-sm); text-transform: uppercase; }
+.tp-apihome-legend b { margin-left: auto; font-weight: 400; color: var(--tp-text-1); }
+.tp-apihome-dot { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; display: inline-block; }
+.tp-apihome-dot--0 { background: var(--tp-primary-500); }
+.tp-apihome-dot--1 { background: var(--tp-func-warning); }
+.tp-apihome-dot--2 { background: var(--tp-func-success); }
+.tp-apihome-dot--3 { background: var(--tp-func-processing); }
+
