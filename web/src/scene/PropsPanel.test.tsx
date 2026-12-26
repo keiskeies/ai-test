@@ -835,3 +835,45 @@ describe("W5 场景级分段折叠", () => {
     localStorage.clear();
   });
 });
+
+// ── D1132：≤1439 窄档下只对三处定宽控件放开换行/收缩，宽档形态原样 ───────────────
+// 1024 展开实测（属性栏 172px）：变量管理钮 210、定时跳转钮 161、执行超时输入 160 + 说明
+// 把属性栏 scrollWidth 顶到 222（横向滚动）；1280 展开属性栏 228px、变量管理钮所在 Space
+// 只有 204 也超 6px。用 useNarrowColumns 的 (max-width: 1439px) 判窄，jsdom 桩恒 false
+// → 宽档默认走原样分支；窄档测试自己临时换成 matches: q === "(max-width: 1439px)"。
+describe("D1132 场景属性栏窄档放开定宽控件换行", () => {
+  const wideMatchMedia = window.matchMedia;
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+  const narrowMm = ((q: string) => ({
+    matches: q === "(max-width: 1439px)",
+    media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+
+  it("宽档（jsdom 默认 matchMedia=false）：三个控件都不带窄档换行样式（阳性对照）", async () => {
+    seed({ scenario: { id: "s1", name: "下单回归", version: 3, priority: "P0" } as never });
+    renderPanel();
+    expect(screen.getByTestId("scene-vars-manage").style.whiteSpace).toBe("");
+    expect(screen.getByTestId("scene-max-runtime").style.maxWidth).toBe("");
+    await waitFor(() => expect(screen.getByTestId("cron-bind-goto")).toBeTruthy());
+    expect(screen.getByTestId("cron-bind-goto").style.whiteSpace).toBe("");
+  });
+
+  it("窄档（matches 1439）：变量管理钮/定时跳转钮允许换行，超时输入 maxWidth 100%", async () => {
+    window.matchMedia = narrowMm;
+    seed({ scenario: { id: "s1", name: "下单回归", version: 3, priority: "P0" } as never });
+    renderPanel();
+    const vars = screen.getByTestId("scene-vars-manage");
+    expect(vars.style.whiteSpace).toBe("normal");
+    expect(vars.style.maxWidth).toBe("100%");
+    expect(vars.style.height).toBe("auto");
+    const runtime = screen.getByTestId("scene-max-runtime");
+    expect(runtime.style.maxWidth).toBe("100%");
+    expect(runtime.style.width).toBe("160px");
+    await waitFor(() => expect(screen.getByTestId("cron-bind-goto")).toBeTruthy());
+    const goto = screen.getByTestId("cron-bind-goto");
+    expect(goto.style.whiteSpace).toBe("normal");
+    expect(goto.style.maxWidth).toBe("100%");
+  });
+});

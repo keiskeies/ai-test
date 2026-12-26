@@ -406,3 +406,33 @@ describe("D338 资产树的子场景清单", () => {
     expect(h).not.toContain("「可引用的其它场景」里没有名字含「查无此项」的（项目里有 1 条");
   });
 });
+
+// ── D1132：≤1200 窄档下「逻辑控件」按钮允许收缩/换行，宽档 24px 单行原样 ───────────
+// 1024 展开实测资产树 140px："+ WebSocket 请求" 137px 顶出树容器（scrollWidth 145）。
+describe("D1132 资产树窄档逻辑控件按钮换行", () => {
+  const wideMatchMedia = window.matchMedia;
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+
+  it("宽档（jsdom 默认 matchMedia=false）：逻辑控件按钮不带窄档换行样式（阳性对照）", () => {
+    renderTree();
+    const ws = screen.getByTestId("logic-add-ws_request");
+    expect(ws.style.whiteSpace).toBe("");
+    expect(ws.style.maxWidth).toBe("");
+  });
+
+  it("窄档（matches 1200）：逻辑控件按钮允许换行，仍可点 addStep", () => {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    renderTree();
+    const ws = screen.getByTestId("logic-add-ws_request");
+    expect(ws.style.whiteSpace).toBe("normal");
+    expect(ws.style.maxWidth).toBe("100%");
+    expect(ws.style.height).toBe("auto");
+    fireEvent.click(ws);
+    expect(addStep).toHaveBeenCalledWith("ws_request", null);
+  });
+});

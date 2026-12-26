@@ -7,6 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { Alert, Button, Input, InputNumber, Segmented, Select, Space, Spin, Switch, Tabs, Typography, message } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useNavigate } from "react-router-dom";
 import { ASSERT_COMPARATORS, ASSERT_TYPES } from "../api/req";
 import type { ExtractorRow, SceneAssertion } from "../api/req";
@@ -125,6 +126,9 @@ const DEFAULT_MAX_RUNTIME_MS = 1_800_000;
  * 权限位与后端同尺：列表跟 schedule:task:read 走，改绑跟 schedule:task:update 走。
  */
 function CronBindSection() {
+  // D1132：≤1439 时属性栏被 Splitter 的 22% 默认比例压窄（1280 展开 228、1024 展开 172），
+  // 这个 210px 的定宽按钮在 1280 就顶出右边界（sw 210 / cw 204）。窄档才放开换行。
+  const narrow = useNarrowColumns();
   const scenarioId = useSceneStore((s) => s.scenarioId);
   const projectId = useSceneStore((s) => s.projectId);
   const { project, user } = useAuth();
@@ -196,7 +200,8 @@ function CronBindSection() {
               </Typography.Text>
             </div>
           ))}
-          <Button size="small" data-testid="cron-bind-goto" onClick={() => nav("/schedules")}>
+          <Button size="small" data-testid="cron-bind-goto" onClick={() => nav("/schedules")}
+            style={narrow ? { maxWidth: "100%", whiteSpace: "normal", height: "auto", lineHeight: 1.4 } : undefined}>
             去定时任务页新建/编辑
           </Button>
           {mayUpdate && others.length > 0 && (
@@ -307,6 +312,11 @@ function ScenarioPanel() {
   const [openSections, setOpenSections] = usePersistedUiState<string[]>(
     "scene.scenarioSections." + (scenario?.id ?? "_none"), SECTIONS.map(([k]) => k), { projectId },
   );
+  // D1132：≤1439 窄档下只对三处定宽元素放行收缩/换行（1024 展开实测属性栏 172px：
+  // 变量管理钮 210、定时跳转钮 161、执行超时输入 160 + 说明 70 都会顶出右边界 222px 滚动；
+  // 1280 展开属性栏 228px、变量管理钮所在 Space 只有 204，也超 6px）。
+  // 宽档（≥1440）style 一律 undefined，原样不动。
+  const narrow = useNarrowColumns();
   const sectionOpen = (k: string) => openSections.includes(k);
   const toggleSection = (k: string) => setOpenSections((prev) =>
     prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]);
@@ -459,7 +469,8 @@ function ScenarioPanel() {
       {sectionHead("vars", "场景变量")}
       <div style={{ display: sectionOpen("vars") ? undefined : "none" }}>
       <Space size={6} style={{ marginBottom: 6, flexWrap: "wrap" }}>
-        <Button size="small" data-testid="scene-vars-manage" onClick={() => setVarsOpen(true)}>
+        <Button size="small" data-testid="scene-vars-manage" onClick={() => setVarsOpen(true)}
+          style={narrow ? { maxWidth: "100%", whiteSpace: "normal", height: "auto", lineHeight: 1.4 } : undefined}>
           变量管理（变量/请求头/CSV）
         </Button>
         {Object.keys(draftHeaders).length > 0 && (
@@ -612,7 +623,8 @@ function ScenarioPanel() {
       {sectionHead("timeout", "执行超时（ms）")}
       <div style={{ display: sectionOpen("timeout") ? undefined : "none" }}>
       <div style={{ margin: "8px 0 12px" }}>
-        <Input data-testid="scene-max-runtime" size="small" style={{ width: 160 }} disabled={readOnly}
+        <Input data-testid="scene-max-runtime" size="small"
+          style={narrow ? { width: 160, maxWidth: "100%" } : { width: 160 }} disabled={readOnly}
           placeholder={String(DEFAULT_MAX_RUNTIME_MS)}
           value={maxRuntimeMs === null ? "" : String(maxRuntimeMs)}
           onChange={(e) => {

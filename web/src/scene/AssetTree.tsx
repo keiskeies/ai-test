@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { Button, Input, Tag, Tooltip, Typography } from "antd";
 import { SearchOutlined } from "../ui/icons";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { DND_KIND, DND_NAME, DND_REF } from "./Canvas";
 import { labelOf, type Kind } from "./stepTypes";
 import { useSceneStore, type AssetsFailureSlot } from "./store";
@@ -14,6 +15,10 @@ import { useSceneStore, type AssetsFailureSlot } from "./store";
 const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "dubbo_request", "transaction", "customize", "jdbc_pre", "jdbc_post", "jsr223_pre", "jsr223_post"];
 
 export default function AssetTree() {
+  // D1132：≤1200 且侧栏展开时资产树 140px（1024 实测），「+ WebSocket 请求」137px 的按钮
+  // 会顶出 140px 的树容器（scrollWidth 145）。窄档只对逻辑控件按钮放开 maxWidth/换行，
+  // 宽档（1440 树 215px、1280 186px）保持 24px 单行原样。
+  const narrow = useNarrowLayout();
   const cases = useSceneStore((s) => s.cases);
   const uiCases = useSceneStore((s) => s.uiCases);
   const adbCases = useSceneStore((s) => s.adbCases);
@@ -116,6 +121,7 @@ export default function AssetTree() {
           {LOGIC_KINDS.map((k) => (
             <Tooltip key={k} title="点击加到选中节点之后；或拖到画布节点上">
               <Button size="small" data-testid={"logic-add-" + k}
+                style={narrow ? { maxWidth: "100%", whiteSpace: "normal", height: "auto", lineHeight: 1.4 } : undefined}
                 draggable
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DND_KIND, k);
