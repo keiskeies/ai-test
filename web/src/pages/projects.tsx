@@ -569,7 +569,7 @@ export default function ProjectsPage() {
 
   return (
     <div data-testid="page-projects" className="tp-fill-stack">
-      <PageHead title="项目列表"
+      <PageHead title="项目管理"
         desc="跨项目管理：归档 = 只读开关，回收站 = 软删可恢复；列表按创建时间倒序，一次取一页，所以页脚写「已取到 N 条」而不是「共 N 条」。" />
       <div className="tp-fill tp-fill-body">
         <ListPanel
@@ -579,7 +579,7 @@ export default function ProjectsPage() {
               actions={(
                 <div style={{ display: "flex", gap: "var(--tp-gap-sm)" }}>
                   <Button icon={<RestOutlined />} data-testid="projects-recycle-btn" onClick={() => setRecycleOpen(true)}>回收站</Button>
-                  <Button type="primary" icon={<PlusOutlined />} data-testid="projects-create-btn" onClick={() => setCreateOpen(true)}>新建项目</Button>
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="projects-create-btn" onClick={() => setCreateOpen(true)}>创建项目</Button>
                 </div>
               )}>
               <Input allowClear data-testid="projects-keyword" style={{ width: 220 }}
