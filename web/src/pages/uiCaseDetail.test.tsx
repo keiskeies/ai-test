@@ -3,10 +3,11 @@
 // 文件头 :13 写明口径「无 ui:case:update → 保存/调试/新建/行操作一个都不渲染（隐藏不是禁用）」。
 // 三条钉：READONLY 下 [保存]/[调试]/[+ 添加命令] 都不在 DOM、名称框 disabled；
 // PROJECT_ADMIN 下都在；换显式 my_perms（update 有 debug 无）只让保存回来——跟位走不跟 role 走。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { message } from "antd";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, RouterProvider, createMemoryRouter, useLocation }
+  from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -18,6 +19,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import UiCaseDetailPage from "./uiCaseDetail";
+import { resetShellTabs, tabHasUnsaved } from "../layout/shellTabsStore";
 import { useAuth } from "../auth/store";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
@@ -146,6 +148,12 @@ function renderPage(entry = "/ui/cases/c1") {
   );
 }
 
+// D1240：data router（createMemoryRouter）导航时 new Request(url, {signal}) 会撞
+// undici 的 AbortSignal instanceof 校验；路由表零 loader，换成不校验 signal 的桩即可
+// （同 functionalCaseDetail.test.tsx:29-34 的先例）。
+class ShimRequest { url: string; constructor(url: string) { this.url = url; } }
+vi.stubGlobal("Request", ShimRequest);
+
 function RunsLand() {
   const loc = useLocation();
   return <div data-testid="landed-runs" data-search={loc.search} />;
@@ -153,6 +161,7 @@ function RunsLand() {
 
 beforeEach(() => {
   cleanup();
+  resetShellTabs();
   localStorage.clear();
   // antd message 是树外 portal，cleanup 收不到；残留 toast 会污染「屏上不许出现 X」的负断言。
   message.destroy();
@@ -161,6 +170,7 @@ beforeEach(() => {
     project: PROJECT, ready: true,
   });
 });
+afterEach(() => { resetShellTabs(); });
 
 describe("uiCaseDetail 权限门（update/debug 隐藏不是禁用）", () => {
   it("READONLY：保存/调试/执行/添加命令都不在 DOM，名称框 disabled，环境成只读文案", async () => {
@@ -1048,5 +1058,62 @@ describe("D901 步骤展开区的高级设置四页签 + 追加页面（缺失�
     await screen.findByTestId("ui-case-adv");
     expect(screen.queryByTestId("ui-case-adv-append-page")).toBeNull();
     expect(screen.getByTestId("ui-case-adv-tabs")).not.toBeNull();
+  });
+});
+
+// ── D1240：UI 用例详情补「返回列表」与未保存离开确认 ───────────────────────
+function renderDataRouter(entry = "/ui/cases/c1") {
+  const router = createMemoryRouter([
+    { path: "/ui/cases", element: <div data-testid="ui-list-stub" /> },
+    { path: "/ui/cases/:id", element: <UiCaseDetailPage /> },
+    { path: "/runs", element: <RunsLand /> },
+  ], { initialEntries: [entry] });
+  return render(<RouterProvider router={router} />);
+}
+
+describe("D1240 返回列表 + 未保存离开确认", () => {
+  it("干净时点「返回列表」直接回列表页", async () => {
+    mockBackend();
+    renderDataRouter();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    const back = screen.getByTestId("ui-case-back");
+    expect(back.textContent).toContain("返回列表");
+    fireEvent.click(back);
+    await waitFor(() => expect(screen.getByTestId("ui-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("ui-case-leave-guard-modal")).toBeNull();
+  });
+
+  it("脏态点返回被拦：留下=原页且改动还在；再点返回→放弃→真离开", async () => {
+    mockBackend();
+    renderDataRouter();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "要丢的 UI 改动" } });
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent).toContain("有未保存修改"));
+    expect(tabHasUnsaved("/ui/cases/c1")).toBe(true);
+    fireEvent.click(screen.getByTestId("ui-case-back"));
+    await screen.findByTestId("ui-case-leave-guard-modal");
+    expect((screen.getByTestId("case-name") as HTMLInputElement).value).toBe("要丢的 UI 改动");
+    fireEvent.click(screen.getByTestId("ui-case-leave-stay"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent).toContain("有未保存修改"));
+    expect(screen.queryByTestId("ui-list-stub")).toBeNull();
+    fireEvent.click(screen.getByTestId("ui-case-back"));
+    await screen.findByTestId("ui-case-leave-guard-modal");
+    fireEvent.click(screen.getByTestId("ui-case-leave-go"));
+    await waitFor(() => expect(screen.getByTestId("ui-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("case-name")).toBeNull();
+  });
+
+  it("保存后脏态清掉：再点返回不再弹确认", async () => {
+    mockBackend();
+    renderDataRouter();
+    const sw = await waitFor(() => screen.getByTestId("ui-case-enabled"));
+    fireEvent.click(sw);
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent).toContain("有未保存修改"));
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent).not.toContain("有未保存修改"));
+    expect(tabHasUnsaved("/ui/cases/c1")).toBe(false);
+    fireEvent.click(screen.getByTestId("ui-case-back"));
+    await waitFor(() => expect(screen.getByTestId("ui-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("ui-case-leave-guard-modal")).toBeNull();
   });
 });

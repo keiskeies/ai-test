@@ -7,9 +7,10 @@
 // ③ 权限隐藏不是禁用：无 adb:case:update / adb:case:run 时保存/调试/执行不渲染；
 // ④ modeBadge 三态（u2/dump/null）——降级不可见是纪律 1 违例，措辞在这里钉。
 // Monaco（shell 的 cmd 编辑器）mock 成占位，同 StepParams.test.tsx 的分工。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, RouterProvider, createMemoryRouter, useLocation }
+  from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -28,7 +29,14 @@ vi.mock("../components/CodeEditor", () => ({
   ),
 }));
 
+// D1240：data router（createMemoryRouter）导航时 new Request(url, {signal}) 会撞
+// undici 的 AbortSignal instanceof 校验；路由表零 loader，换成不校验 signal 的桩即可
+// （同 functionalCaseDetail.test.tsx:29-34 的先例）。
+class ShimRequest { url: string; constructor(url: string) { this.url = url; } }
+vi.stubGlobal("Request", ShimRequest);
+
 import AdbCaseDetailPage from "./adbCaseDetail";
+import { resetShellTabs, tabHasUnsaved } from "../layout/shellTabsStore";
 import { usePageMeta } from "../layout/pageMeta";
 import { message } from "antd";
 import { modeBadge } from "../adb/AdbDebugPanel";
@@ -155,6 +163,7 @@ function RunsLand() {
 
 beforeEach(() => {
   cleanup();
+  resetShellTabs();
   // antd message 挂在 React 树外的 portal 上，cleanup 管不到：默认 3s 的 toast 会漂进
   // 后一条测试的 body.textContent，污染「屏上不许出现 X」这类负断言（D136 的 toast
   // 两腿全靠这类断言分家）。
@@ -164,6 +173,7 @@ beforeEach(() => {
     project: PROJECT, ready: true,
   });
 });
+afterEach(() => { resetShellTabs(); });
 
 describe("modeBadge（降级要说人话，T6 交接的可见性）", () => {
   it("u2=绿控件树会话；dump=橙降级（慢但判定同一份）；null=不叠徽标", () => {
@@ -805,5 +815,65 @@ describe("D1088 在线设备过滤与无在线设备禁用", () => {
     expect(reason).not.toContain("没有在线设备");
     expect((screen.getByTestId("adb-case-run") as HTMLButtonElement).disabled).toBe(true);
     expect(state.runBody).toBeUndefined();
+  });
+});
+
+// ── D1240：ADB 用例详情补「返回列表」与未保存离开确认 ──────────────────────
+// 此前两页都没有返回入口（只能靠页签/面包屑），改到一半点走还静默丢改动。
+// 这里钉：返回列表在；脏态点返回被拦（留下=回原页、放弃=真跳列表）；页签守卫同步。
+function renderDataRouter(entry = "/adb/cases/c1") {
+  const router = createMemoryRouter([
+    { path: "/adb/cases", element: <div data-testid="adb-list-stub" /> },
+    { path: "/adb/cases/:id", element: <AdbCaseDetailPage /> },
+  ], { initialEntries: [entry] });
+  return render(<RouterProvider router={router} />);
+}
+
+describe("D1240 返回列表 + 未保存离开确认", () => {
+  it("干净时点「返回列表」直接回列表页", async () => {
+    mockBackend({ patched: [] });
+    renderDataRouter();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    const back = screen.getByTestId("adb-case-back");
+    expect(back.textContent).toContain("返回列表");
+    fireEvent.click(back);
+    await waitFor(() => expect(screen.getByTestId("adb-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("adb-case-leave-guard-modal")).toBeNull();
+  });
+
+  it("脏态点返回被拦：留下=原页且改动还在；再点返回→放弃→真离开", async () => {
+    mockBackend({ patched: [] });
+    renderDataRouter();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "要丢的 ADB 改动" } });
+    await waitFor(() => expect(screen.getByTestId("adb-case-save").textContent).toContain("有未保存修改"));
+    // 页签关闭守卫同步注册：路径上是脏的
+    expect(tabHasUnsaved("/adb/cases/c1")).toBe(true);
+    fireEvent.click(screen.getByTestId("adb-case-back"));
+    await screen.findByTestId("adb-case-leave-guard-modal");
+    // 还在原页、改动没丢
+    expect((screen.getByTestId("case-name") as HTMLInputElement).value).toBe("要丢的 ADB 改动");
+    fireEvent.click(screen.getByTestId("adb-case-leave-stay"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-save").textContent).toContain("有未保存修改"));
+    expect(screen.queryByTestId("adb-list-stub")).toBeNull();
+    // 再点返回 → 放弃 → 路由真的走了（列表 stub 出现，详情页卸载）
+    fireEvent.click(screen.getByTestId("adb-case-back"));
+    await screen.findByTestId("adb-case-leave-guard-modal");
+    fireEvent.click(screen.getByTestId("adb-case-leave-go"));
+    await waitFor(() => expect(screen.getByTestId("adb-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("case-name")).toBeNull();
+  });
+
+  it("保存后脏态清掉：再点返回不再弹确认", async () => {
+    mockBackend({ patched: [] });
+    renderDataRouter();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "保存掉就不脏" } });
+    fireEvent.click(screen.getByTestId("adb-case-save"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-save").textContent).not.toContain("有未保存修改"));
+    expect(tabHasUnsaved("/adb/cases/c1")).toBe(false);
+    fireEvent.click(screen.getByTestId("adb-case-back"));
+    await waitFor(() => expect(screen.getByTestId("adb-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("adb-case-leave-guard-modal")).toBeNull();
   });
 });

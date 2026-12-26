@@ -42,6 +42,8 @@ import {
 } from "../adb/commands";
 import type { AdbDebugResult } from "../api/adbCase";
 import { SkeletonDetail } from "../ui/Skeleton";
+import { ArrowLeftOutlined } from "../ui/icons";
+import LeaveGuard from "../ui/LeaveGuard";
 
 const PRIO_OPTIONS = ["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p }));
 
@@ -113,6 +115,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   );
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  // 页面自己发起的跳转（新建保存后 replace）不算「离开」，设这一位让 useBlocker 放行。
+  const allowNavRef = useRef(false);
+  // 新建保存后 caseId 变 → 收回放行位（同上，Editor 不卸载）。
+  useEffect(() => { allowNavRef.current = false; }, [caseId]);
 
   // D1088：设备下拉**只列在线设备**（onlineDevices）。devices 仍留全量——「设备未登记」
   // 要区分「没登记」与「登记了但离线」，后者不是未登记，不能因为过滤掉就错贴橙标。
@@ -247,6 +253,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         setSavedJson(JSON.stringify({ name: name.trim(), priority, policy, deviceSerial: dev,
           steps, projectPublic, moduleId, enabled }));
         message.success("用例已创建");
+        allowNavRef.current = true;
         nav("/adb/cases/" + c.id, { replace: true });
         return true;
       }
@@ -480,7 +487,8 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
 
       {/* D838：与 uiCaseDetail 同款（MS 顶部「步骤总数: N」）。数草稿、不读 step_count。 */}
-      <div data-testid="adb-case-step-count" style={{ marginTop: 8 }}>
+      <div data-testid="adb-case-step-count" className="tp-card tp-cardfoot-strip"
+        style={{ marginTop: 8 }}>
         <Typography.Text type="secondary" className="tp-text-sm">步骤总数：{steps.length}</Typography.Text>
       </div>
 
@@ -519,6 +527,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         <AdbDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
           error={dbgError} note={dbgNote} onClose={() => setDbgOpen(false)} />
       )}
+
+      {/* D1240：未保存修改离开确认（返回列表 / 浏览器后退 / 关页签）。 */}
+      <LeaveGuard dirty={dirty} tabPath={"/adb/cases/" + caseId} prefix="adb-case"
+        allowNavRef={allowNavRef} />
     </div>
   );
 }
@@ -526,8 +538,11 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 export default function AdbCaseDetailPage() {
   const { project } = useAuth();
   const { id } = useParams();
+  const nav = useNavigate();
   return (
-    <DetailPage testId="page-adb-case-detail" title="ADB 用例详情" className="">
+    <DetailPage testId="page-adb-case-detail" title="ADB 用例详情" className=""
+      actions={<Button data-testid="adb-case-back" icon={<ArrowLeftOutlined />}
+        onClick={() => nav("/adb/cases")}>返回列表</Button>}>
       <ProjectGate>{project ? <Editor caseId={id ?? "new"} /> : null}</ProjectGate>
     </DetailPage>
   );

@@ -37,6 +37,8 @@ import { fmtTime } from "../shared/timefmt";
 import { flatten, toModNode } from "../shared/moduleTree";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScenePanel from "./ui/ScenePanel";
+import { ArrowLeftOutlined } from "../ui/icons";
+import LeaveGuard from "../ui/LeaveGuard";
 
 const PRIO_OPTIONS = ["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p }));
 
@@ -118,6 +120,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   );
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  // 页面自己发起的跳转（新建保存后 replace、执行后跳 /runs）不算「离开」：
+  // 设上这一位让 useBlocker 放行，避免 dirty 还没从闭包里收回时被自己的跳转拦下。
+  const allowNavRef = useRef(false);
+  // 新建保存后 replace 到 /ui/cases/<新 id>，同一条路由下 Editor 不卸载：caseId 一变
+  // 就把放行位收回，否则之后编辑再点返回列表会被自己的放行位跳过确认。
+  useEffect(() => { allowNavRef.current = false; }, [caseId]);
 
   useEffect(() => {
     if (isNew) {
@@ -213,6 +221,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         });
         setSavedJson(JSON.stringify({ name: name.trim(), priority, envId, steps, projectPublic, moduleId, enabled }));
         message.success("用例已创建");
+        allowNavRef.current = true;
         nav("/ui/cases/" + c.id, { replace: true });
         return true;
       }
@@ -294,6 +303,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       }
       const r = await uiApi.runCase(pid, caseId);
       message.success("已入队，结果在运行记录（run " + r.run_id.slice(0, 8) + "）");
+      allowNavRef.current = true;
       nav("/runs?run=" + r.run_id);
     } catch { /* 503 broker 不可达 / 409 停用等：client 已 toast 后端原话 */ }
     finally { setRunning(false); }
@@ -424,8 +434,8 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       {/* D838/D900：MS 场景编辑页顶部统计条「步骤总数: N | 场景变量: N」。数的是当前
           草稿（屏幕上的步骤/未保存的变量行），不是库里的 step_count——不然改一步后数字是假的。
           两个计数各自一枚 testid：D838 的 ui-case-step-count 文案逐字冻结（只含步骤数）。 */}
-      <div data-testid="ui-case-stat-bar" style={{ marginTop: 8, display: "flex",
-        gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+      <div data-testid="ui-case-stat-bar" className="tp-card tp-cardfoot-strip"
+        style={{ marginTop: 8, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
         <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-step-count">{"步骤总数：" + steps.length}</Typography.Text>
         <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-vars-count">{"场景变量：" + varCount}</Typography.Text>
       </div>
@@ -476,6 +486,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
           error={dbgError} note={dbgNote} onClose={() => setDbgOpen(false)} />
       )}
+
+      {/* D1240：未保存修改离开确认（返回列表 / 浏览器后退 / 关页签）。 */}
+      <LeaveGuard dirty={dirty} tabPath={"/ui/cases/" + caseId} prefix="ui-case"
+        allowNavRef={allowNavRef} />
     </div>
   );
 }
@@ -483,11 +497,14 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 export default function UiCaseDetailPage() {
   const { project } = useAuth();
   const { id } = useParams();
+  const nav = useNavigate();
   return (
     // 父级链路（page 容器 → ProjectGate 片段）带 true minHeight:0，让子级 flex:1 有高度可用
     <DetailPage testId="page-ui-case-detail" className="" title="UI 用例详情"
       /* 面包屑的父级（UI 测试 / UI 用例）由路由前缀推出来，页面只报自己的名字。 */
       desc="按顺序执行命令；保存写回 steps_set，调试跑的是已保存的序列（有未保存修改会先代存并说明）。"
+      actions={<Button data-testid="ui-case-back" icon={<ArrowLeftOutlined />}
+        onClick={() => nav("/ui/cases")}>返回列表</Button>}
       style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
       <ProjectGate>{project ? <Editor caseId={id ?? "new"} /> : null}</ProjectGate>
     </DetailPage>
