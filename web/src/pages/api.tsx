@@ -2337,8 +2337,18 @@ function ApiWorkbench() {
               <Dropdown trigger={["click"]} menu={{
                 items: [
                   ...(canCreate ? [{ key: "import", label: <span data-testid="api-import">导入</span> }] : []),
-                  ...(canRead ? [{ key: "export", label: <span data-testid="api-export">全量导出</span> }] : []),
-                  ...(canRead ? [{ key: "export-jmx", label: <span data-testid="api-export-jmx">全量导出 JMX</span> }] : []),
+                  // D1045：导出收成子菜单，形状对齐 MS 接口定义页「更多操作」→「导出」→
+                  // 「导出 MeterSphere 格式 / 导出 Swagger3.0 格式」。本仓后端只有 OpenAPI3
+                  // （= MS 的 Swagger3.0 格式，POST /api-export）与 JMeter JMX（POST /api-jmx-export）
+                  // 两个导出口，没有 MS 格式导出端点——只列真能工作的两种，不摆点了就 404 的假项。
+                  ...(canRead ? [{
+                    key: "export-group",
+                    label: <span data-testid="api-export-group">导出</span>,
+                    children: [
+                      { key: "export", label: <span data-testid="api-export">导出 Swagger3.0 格式（全量）</span> },
+                      { key: "export-jmx", label: <span data-testid="api-export-jmx">导出 JMX 格式（全量）</span> },
+                    ],
+                  }] : []),
                 ],
                 onClick: ({ key }) => {
                   if (key === "import") setImportOpen(true);

@@ -686,6 +686,13 @@ describe("回收站批量恢复（D252）", () => {
 // 最后一条证明按钮跟 my_perms 走、不跟写死的 role 字符串走。
 async function openApiMore(): Promise<void> {
   fireEvent.click(screen.getByTestId("api-more"));
+  // D1045：导出收进「导出」子菜单（对齐 MS「更多操作」→「导出」→ 格式二选一），
+  // 子项 hover 才挂载。rc-menu 的 onMouseEnter 要原生 mouseover 衍生，三件套齐上
+  // （StepListEditor.test.tsx:227 同款）；子菜单 mouseEnterDelay ~0.1s。
+  const group = await screen.findByTestId("api-export-group");
+  fireEvent.pointerOver(group);
+  fireEvent.mouseOver(group);
+  fireEvent.mouseEnter(group);
   await screen.findByTestId("api-export");
 }
 
@@ -4286,5 +4293,90 @@ describe("D1044 详情抽屉补创建时间 / 更新时间", () => {
     expect(within(drawer).getByTestId("detail-updated").textContent).toBe("—");
     const labels = [...drawer.querySelectorAll(".ant-descriptions-item-label")].map((e) => e.textContent);
     expect(labels).toEqual(["责任人", "模块", "状态", "版本", "标签", "描述", "创建时间", "更新时间"]);
+  });
+});
+
+// ── D1045：接口定义页「更多操作」菜单对齐 MS ─────────────────────────────────────
+// MS 的接口定义页头（ApiModuleHeader.vue）把「导入」摆第一、导出收成「导出」子菜单再
+// 二选格式。本仓只有 OpenAPI3（= MS Swagger3.0 格式，POST /api-export）与 JMeter JMX
+// 两个真导出口，没有 MS 格式导出端点：菜单只列这两种，不摆点了就 404 的假项。
+describe("D1045 接口定义页「更多操作」对齐 MS：导出收成格式子菜单", () => {
+  /** 可见的菜单项 / 子菜单标题（antd 浮层 portal 进 body，已关的浮层挂着 -hidden）。 */
+  function visibleMenuItems(): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(
+      ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item, "
+      + ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-submenu-title"))
+      .filter((el) => el.closest(".ant-dropdown-hidden") === null);
+  }
+  const label = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, "");
+  function mockMenuRows(items: ApiDef[]) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items, next_cursor: null }
+        : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  function hoverSubmenu(group: HTMLElement): void {
+    fireEvent.pointerOver(group);
+    fireEvent.mouseOver(group);
+    fireEvent.mouseEnter(group);
+  }
+
+  it("PROJECT_ADMIN：顶层只有 导入 / 导出；导出子菜单两格式按 MS 顺序，且不编 MeterSphere 导出格式", async () => {
+    mockMenuRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    fireEvent.click(screen.getByTestId("api-more"));
+    await screen.findByTestId("api-export-group");
+    expect(visibleMenuItems().map(label)).toEqual(["导入", "导出"]);
+    hoverSubmenu(screen.getByTestId("api-export-group"));
+    await waitFor(() => expect(screen.getByTestId("api-export")).toBeTruthy(), { timeout: 4000 });
+    const sub = screen.getByTestId("api-export").closest("ul.ant-dropdown-menu") as HTMLElement;
+    const subItems = Array.from(sub.children).filter((el) => el.classList.contains("ant-dropdown-menu-item"));
+    // label() 压掉了文案里的空格，比较时也按压掉后的写法。
+    expect(subItems.map((el) => label(el as HTMLElement))).toEqual(["导出Swagger3.0格式（全量）", "导出JMX格式（全量）"]);
+    expect(sub.textContent).not.toContain("MeterSphere");
+  });
+
+  it("READONLY：顶层只剩「导出」，子菜单仍有两格式（导出按 api:def:read 位，不是新建位）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read"] }, ready: true });
+    mockMenuRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    expect(screen.queryByTestId("api-new")).toBeNull();
+    fireEvent.click(screen.getByTestId("api-more"));
+    await screen.findByTestId("api-export-group");
+    expect(visibleMenuItems().map(label)).toEqual(["导出"]);
+    expect(screen.queryByTestId("api-import")).toBeNull();
+    hoverSubmenu(screen.getByTestId("api-export-group"));
+    await waitFor(() => expect(screen.getByTestId("api-export")).toBeTruthy(), { timeout: 4000 });
+    expect(screen.getByTestId("api-export-jmx")).toBeTruthy();
+  });
+
+  it("无 api:def:read 无 api:def:create：更多操作整枚不在 DOM（不是空菜单或置灰）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["api:def:update"] }, ready: true });
+    mockMenuRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("page-api");
+    expect(screen.queryByTestId("api-more")).toBeNull();
+    expect(screen.queryByTestId("api-export-group")).toBeNull();
+  });
+
+  it("子菜单两个格式项各自打原端点：JMX 走 /api-jmx-export，不误触 /api-export", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    mockBackend();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-more");
+    fireEvent.click(screen.getByTestId("api-more"));
+    await screen.findByTestId("api-export-group");
+    hoverSubmenu(screen.getByTestId("api-export-group"));
+    await waitFor(() => expect(screen.getByTestId("api-export")).toBeTruthy(), { timeout: 4000 });
+    fireEvent.click(screen.getByTestId("api-export-jmx"));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(calls.some((u) => u.includes("/api-jmx-export"))).toBe(true);
+    expect(calls.some((u) => u.includes("/api-export"))).toBe(false);
+    clickSpy.mockRestore();
   });
 });
