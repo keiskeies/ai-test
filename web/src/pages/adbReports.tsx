@@ -23,7 +23,11 @@ function GatedAdbReports() {
       </div>
     );
   }
-  return <ReportsWorkbench presetSubject="adb_case" />;
+  // D1082：与 apiReports 同一套模块内报告入口口径——
+  // ① defaultDays=0：MS 的模块报告列表不按时间预筛，近 7 天只是报告中心 /reports 的默认；
+  // ② hideFailureWall：MS 模块报告页没有「失败类型分布」墙，那块是报告中心专属（D821）。
+  // 两者缺一个都会让 ADB 报告比接口报告多一层 MS 没有的筛选/区块。
+  return <ReportsWorkbench presetSubject="adb_case" defaultDays={0} hideFailureWall />;
 }
 
 export default function AdbReportsPage() {

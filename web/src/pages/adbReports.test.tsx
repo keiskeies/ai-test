@@ -117,8 +117,15 @@ describe("ADB 测试报告页 · D-6 权限门三腿", () => {
     renderPage();
     await waitFor(() => expect(reportGets().length).toBeGreaterThan(0));
     expect(reportGets()[0]).toContain("subject_type=adb_case");
+    // D1082：模块内报告入口默认不限时间——首请求不带 since（与 apiReports 的 defaultDays=0 同口径）。
+    expect(reportGets()[0]).not.toContain("since=");
     expect(await screen.findByTestId("reports-row")).toBeTruthy();
     expect(screen.queryByTestId("adb-reports-no-gate")).toBeNull();
+    // D1082：MS 模块报告页没有失败类型分布墙——不渲染，连请求都不发。
+    await waitFor(() => expect(document.querySelector(".ant-table-tbody")).not.toBeNull());
+    expect(screen.queryByTestId("rfail-wall")).toBeNull();
+    expect(screen.queryByText("当前口径下没有失败、出错或被取消的终态运行。")).toBeNull();
+    expect(calls.some((c) => c.url.includes("/runs/failure-distribution"))).toBe(false);
   });
 
   it("/reports 500：画 reports-failed + 刷新把手，不许冒充 locked", async () => {
