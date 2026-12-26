@@ -355,15 +355,11 @@ function TrackBody() {
             extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
             {relDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
-            ) : rel && (relTotal(rel.buckets) === 0 && rel.undisplayed.length === 0 ? (
-              // 判定条件是「一条关联都没有」而不是「buckets 为空」：后端那 4 张卡恒出
-              // （TRACK_DISPLAY_TYPES，count 可为 0），所以 `buckets.length === 0` 是对契约的
-              // 误解——真库里永不成立，这个空态在浏览器里是死代码（e2e 实测抓到）。
-              // undisplayed 只收 count>0 的隐藏类，两者同时为 0 才是真没有。
-              <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
-            ) : (
+            ) : rel && (
               <>
-                {/* D703：MS「关联用例数量统计」环形：四类占比；数值锚点沿用 tk-relevance-<type>。 */}
+                {/* D1222：MS「关联用例数量统计」一条关联都没有时仍画 148px 灰底环 + 四类图例 0，
+                    不是换成一块空态提示文字（MS 首页截图 0 关联态）。灰底是 TrackRing 既有底轨，不画假分段。
+                    D703：MS「关联用例数量统计」环形：四类占比；数值锚点沿用 tk-relevance-<type>。 */}
                 <div style={{ display: "flex", gap: "var(--tp-gap-lg)", alignItems: "center", flexWrap: "wrap" }}>
                   <TrackRing total={relTotal(rel.buckets)} testIdPrefix="tk-relevance-ring"
                     label="关联用例" value={relTotal(rel.buckets)}
@@ -380,13 +376,22 @@ function TrackBody() {
                     ))}
                   </div>
                 </div>
+                {/* 判定条件是「一条关联都没有」而不是「buckets 为空」：后端那 4 张卡恒出
+                    （TRACK_DISPLAY_TYPES，count 可为 0），undisplayed 只收 count>0 的隐藏类，
+                    两者同时为 0 才是真没有。这句说明不再独占一块空态，挂在图下方，锚点保留给读屏与测试。 */}
+                {relTotal(rel.buckets) === 0 && rel.undisplayed.length === 0 && (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-empty"
+                    style={{ position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 }}>
+                    本项目的计划里还没有关联任何用例
+                  </Typography.Text>
+                )}
                 {rel.undisplayed.length > 0 && (
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-undisp">
                     另有内部类型 {rel.undisplayed.join(" / ")} 不在本页四类里（如实回显，不假装能画）
                   </Typography.Text>
                 )}
               </>
-            ))}
+            )}
             {/* D723：MS 关联用例数量统计卡上的「覆盖率」。回显 /track/coverage 的同一点值
                 （分母＝未回收功能用例，口径在同名自动化覆盖率卡），不另算一份。 */}
             {cov && !covDeg && (
