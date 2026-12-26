@@ -220,3 +220,38 @@ describe("自检页取数", () => {
     expect(urls.length).toBe(0);
   });
 });
+
+// D1162：对齐 MS 设置页表头（#/setting/plugin 真浏览器实测 .table-title 高 40、18px/700，
+// 下接工具条；同款落地见 D1114）。此前本页正文第一行就是右对齐的「探测 / 重新自检」，
+// 既没有可见标题，说明句（只报存在性，永不读内容）也不上屏。
+describe("D1162 设置页式表头", () => {
+  it("标题独占一行 18px/700、说明句上屏、开关与重新自检另起一行工具条", async () => {
+    mockFetch(() => resp(200, status()));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-platform-overall")).toBeTruthy());
+    const head = screen.getByTestId("adb-platform-head");
+    const title = screen.getByTestId("adb-platform-head-title");
+    const toolbar = screen.getByTestId("adb-platform-head-toolbar");
+    expect(head.contains(title)).toBe(true);
+    expect(head.contains(toolbar)).toBe(true);
+    expect(title.textContent).toBe("ADB 环境自检");
+    expect(title.style.fontSize).toBe("18px");
+    expect(title.style.fontWeight).toBe("700");
+    expect(title.style.lineHeight).toBe("20.7px");
+    // 标题所在行里没有按钮与开关——它们是下一行工具条的事（与 D1114 同尺）。
+    expect(title.parentElement!.querySelector("button")).toBeNull();
+    expect(title.parentElement!.querySelector("input")).toBeNull();
+    expect(screen.getByTestId("adb-platform-head-desc").textContent).toContain("只报存在性，永不读内容");
+    expect(toolbar.style.justifyContent).toBe("flex-end");
+    expect(toolbar.contains(screen.getByTestId("adb-probe-switch"))).toBe(true);
+    expect(toolbar.contains(screen.getByTestId("adb-platform-reload"))).toBe(true);
+    expect(title.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("没取到数据（加载中）时表头也在，不至于先闪一屏无标题的动作条", async () => {
+    mockFetch(() => new Promise(() => undefined) as unknown as Response);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-platform-head")).toBeTruthy());
+    expect(screen.getByTestId("adb-platform-head-title").textContent).toBe("ADB 环境自检");
+  });
+});

@@ -32,6 +32,13 @@ import { can, patternsForProject } from "../auth/perms";
 
 const { Text } = Typography;
 
+// D1162：页头说明句只写一份——PageHead 的 desc（顶栏页签的悬停说明）与可见的说明行共用，
+// 免得上屏的那句和登记的那句各漂各的。
+const HEAD_DESC = (
+  <>报的是<b>执行机</b>上 adb 的事实：可执行文件来自哪条配置、连的是哪台 adb server、
+    版本与各能力位是否可用、mDNS 是否可达、凭据文件是否存在（只报存在性，永不读内容）。</>
+);
+
 // ── 纯逻辑（adbPlatform.test.tsx 直接测这些，不靠浏览器）─────────────────────
 
 /** 三态读数 → 人话。null 必须说「未知」：把没读到画成不支持＝对着一台没探过的设备说瞎话。 */
@@ -112,11 +119,27 @@ function Panel({ projectId }: { projectId: string }) {
   const tag = data ? overallTag(data) : null;
   return (
     <div data-testid="page-adb-platform">
+      {/* D1162：对齐 MS 设置页表头（#/setting/plugin 实测 .table-title 高 40、18px/700、
+          下接工具条；同款落地见 D1114 settings/PlatformOpsTab.tsx）。此前本页没有可见标题——
+          PageHead 只把 title/desc 登记给顶栏页签，正文第一行直接是右对齐的「探测 / 重新自检」，
+          说明句（只报存在性，永不读内容）也不再上屏。现在标题独占一行、说明句在标题下、
+          探测开关与重新自检另起一行：testid 与文案一字未动，PageHead 仍登记 title/desc。 */}
       <PageHead
         title="ADB 环境自检"
-        desc={<>报的是<b>执行机</b>上 adb 的事实：可执行文件来自哪条配置、连的是哪台 adb server、
-          版本与各能力位是否可用、mDNS 是否可达、凭据文件是否存在（只报存在性，永不读内容）。</>}
-        extra={(
+        desc={HEAD_DESC}
+      />
+      <div data-testid="adb-platform-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="adb-platform-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            ADB 环境自检
+          </Typography.Title>
+        </div>
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-platform-head-desc">
+          {HEAD_DESC}
+        </Typography.Text>
+        <div data-testid="adb-platform-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "flex-end", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
           <Space>
             <Switch data-testid="adb-probe-switch" checked={probe} checkedChildren="探测"
               unCheckedChildren="只看配置" onChange={setProbe} />
@@ -125,8 +148,8 @@ function Panel({ projectId }: { projectId: string }) {
               重新自检
             </Button>
           </Space>
-        )}
-      />
+        </div>
+      </div>
 
       {err && (
         <StateView kind="error" title="自检失败" desc={err} testId="adb-platform-error"
