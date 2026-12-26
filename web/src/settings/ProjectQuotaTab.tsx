@@ -1,4 +1,4 @@
-﻿// 项目配额（0130，对齐 MS MxProjectQuota）：工作空间的项目默认配额 + 各项目配额列表。
+// 项目配额（0130，对齐 MS MxProjectQuota）：工作空间的项目默认配额 + 各项目配额列表。
 // 端点：GET /system/projects/quota/default、POST /system/projects/quota/default/update、
 // GET /system/projects/quota/list、GET /system/projects/quota、POST .../update|reset|delete。
 // 授权：系统管理员或项目所属工作空间管理员（后端 dynamic_perm 复核；前端按同一谓词门）。
@@ -280,6 +280,10 @@ export default function ProjectQuotaTab() {
   // 1024 展开 760 过。工作空间在本页已有顶部选择器限定，超限详情在抽屉里，不丢数据。
   const narrowCols = useNarrowColumns();
   const narrowLayout = useNarrowLayout();
+  // D1031：1201–1275 展开（左栏 208）容器 713→787 < 列宽合计 788（128 地板 + 660），
+  // 差 1–75px；1276 起 cw=788 自然装下，所以这一档只到 1275。同一批测量见
+  // web/.tmp/system-shell/r4-measure-baseline-gaps.json。
+  const tightCols = useNarrowColumns("(max-width: 1275px)");
 
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [wsErr, setWsErr] = useState<string | null>(null);
@@ -465,7 +469,11 @@ export default function ProjectQuotaTab() {
   // 宽档（>1200）的 hiddenByWidth 不含任何新 key，列集原样。
   const hiddenByWidth = new Set<string>();
   if (narrowCols) hiddenByWidth.add("ws");
-  if (narrowLayout) hiddenByWidth.add("exceeded");
+  // D1031：1201–1275 展开态（左栏 208）容器 713→787，列宽合计 788（工作空间已收，
+  // 660 定宽 + 128 地板）仍差 1–75px；≤1275 再收「超限」110 ⇒ 550 + 128 = 678
+  // （1201 的 713 也过），1276 起 cw≥788 本来就装得下、不受这一档影响。
+  // 超限标签在「查看 / 设置」抽屉里能看到，不丢数据。
+  if (narrowLayout || tightCols) hiddenByWidth.add("exceeded");
   if (narrowLayout) hiddenByWidth.add("extra");
   const shownCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
   // 保底宽按当前列集现算：宽档的列宽合计 810 恰好触发 AdminTable 的自动保底（≥800）；

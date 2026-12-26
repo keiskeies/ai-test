@@ -136,7 +136,11 @@ export function WorkspaceOperatingLogsPage() {
           </div>
         ) : (
           <ProjectGate>
-            <div className="tp-fill tp-fill-body" style={{ padding: "var(--tp-gap-md)" }}>
+            {/* D1031：这层不要在面板外再套 16px 内边距——1201–1219 展开（左栏 208）时
+                表格可用宽只剩 707–725，列宽合计 726 溢出；同结构的 system/operating-logs
+                只有面板自己一层 padding（可用 739），下面 panel 本来就带 padding，
+                去掉外层后可用宽 +32，1201 的 739 也装得下 726，不必改 AuditTab 共用列集。 */}
+            <div className="tp-fill tp-fill-body">
               <Space style={{ marginBottom: 12 }} wrap>
                 <span>工作空间</span>
                 <Select style={{ width: 240 }} data-testid="workspace-operating-logs-ws"
