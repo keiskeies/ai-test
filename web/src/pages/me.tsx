@@ -10,6 +10,7 @@
 // 曾经的「语言」选择器与写进用户档偏好里的浏览器默认值都是死控件/无消费方写入，
 // 一律不放进来（me.test.tsx 的 C1 源码门会把它们钉红）。
 import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Alert, Button, Input, Select, Space, Switch, Table, Tabs, Tag, Typography, message,
 } from "antd";
@@ -29,6 +30,27 @@ import { fmtTime } from "../shared/timefmt";
 import { useTheme } from "../ui/themeMode";
 import type { ThemePref } from "../ui/themeMode";
 import ModalShell from "../ui/ModalShell";
+
+/**
+ * D1113：MS 个人设置表单是「标签右对齐 100px 列 + 12px 右留白 + 输入框」的两列行
+ * （2026-12-26 对 MS 个人设置弹窗实测：label 14px/32px、色 rgb(96,98,102)、右对齐，
+ * 名称/邮箱前有红色必填星号）。本地原先是一列粗体标签 + 输入框上下叠、没有必填标记。
+ * 只改这几行的排布与必填星号，字段名、maxLength、测试锚点与保存逻辑都不动。
+ */
+function ProfileField({ label, required, children }: {
+  label: string; required?: boolean; children: ReactNode;
+}) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", width: "100%" }}>
+      <span style={{ flex: "0 0 100px", textAlign: "right", paddingRight: 12,
+        fontSize: "var(--tp-fs-base)", lineHeight: "32px", color: "var(--tp-text-3)" }}>
+        {required ? <span aria-hidden="true" style={{ color: "var(--tp-func-error)", marginRight: 2 }}>*</span> : null}
+        {label}
+      </span>
+      <div style={{ flex: "1 1 auto", minWidth: 0 }}>{children}</div>
+    </div>
+  );
+}
 
 export default function MePage() {
   const { user, refreshProject } = useAuth();
@@ -149,27 +171,22 @@ export default function MePage() {
             key: "profile", label: "个人设置", children: (<>
               <SectionCard title="资料">
                 <Space direction="vertical" size={10} style={{ width: "100%", maxWidth: 520 }}>
-                  <div>
-                    <Typography.Text strong>用户 ID</Typography.Text>
+                  <ProfileField label="用户 ID">
                     <Input data-testid="me-id" value={profile?.id ?? user?.id ?? ""} disabled />
-                  </div>
-                  <div>
-                    <Typography.Text strong>账号</Typography.Text>
+                  </ProfileField>
+                  <ProfileField label="账号">
                     <Input value={profile?.account ?? user?.account ?? ""} disabled />
-                  </div>
-                  <div>
-                    <Typography.Text strong>名称</Typography.Text>
+                  </ProfileField>
+                  <ProfileField label="名称" required>
                     <Input data-testid="me-name" maxLength={128} value={name} onChange={(e) => setName(e.target.value)} />
-                  </div>
-                  <div>
-                    <Typography.Text strong>邮箱</Typography.Text>
+                  </ProfileField>
+                  <ProfileField label="邮箱" required>
                     <Input data-testid="me-email" maxLength={255} value={email} onChange={(e) => setEmail(e.target.value)} />
-                  </div>
-                  <div>
-                    <Typography.Text strong>手机号</Typography.Text>
+                  </ProfileField>
+                  <ProfileField label="手机号">
                     <Input data-testid="me-phone" maxLength={32} value={phone}
                       placeholder="可留空" onChange={(e) => setPhone(e.target.value)} />
-                  </div>
+                  </ProfileField>
                   <Button type="primary" loading={busy} onClick={() => void saveProfile()}>保存资料</Button>
                 </Space>
               </SectionCard>

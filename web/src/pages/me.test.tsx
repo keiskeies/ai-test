@@ -339,4 +339,27 @@ describe("个人中心 0130", () => {
     expect(note.textContent).toContain("尚未接入");
     expect(screen.queryByTestId("me-selenium")).toBeNull();
   });
+
+  // D1113：MS 个人设置是「标签右对齐 100px 列 + 输入框」的行式表单，名称/邮箱带红色必填星号。
+  it("D1113 资料字段是标签列 + 输入框的行：名称/邮箱带必填星号，星号对读屏隐藏", async () => {
+    renderPage();
+    await waitFor(() => expect((screen.getByTestId("me-id") as HTMLInputElement).value).toBe("u1"));
+    const rowOf = (id: string) => screen.getByTestId(id).parentElement!.parentElement!;
+    for (const [id, label, required] of [
+      ["me-id", "用户 ID", false], ["me-name", "名称", true],
+      ["me-email", "邮箱", true], ["me-phone", "手机号", false],
+    ] as const) {
+      const labelCol = rowOf(id).firstElementChild as HTMLElement;
+      expect(labelCol.textContent).toContain(label);
+      expect(labelCol.style.textAlign).toBe("right");
+      expect(labelCol.style.flex).toContain("100px");
+      const star = Array.from(labelCol.querySelectorAll("span")).find((s) => s.textContent === "*");
+      if (required) {
+        expect(star, label + " 应有必填星号").toBeTruthy();
+        expect(star!.getAttribute("aria-hidden")).toBe("true");
+      } else {
+        expect(star).toBeFalsy();
+      }
+    }
+  });
 });
