@@ -1946,6 +1946,27 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 }
 .tp-field-req { color: var(--tp-func-error); font-weight: 600; }
 .tp-field-hint { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
+/* D1200：长提示收成标签旁的一枚「?」（EditorField 的 hintTip）。12px 的圆形问号，和标签同一行，
+   悬停/键盘聚焦才展开 antd Tooltip——不占行高，也不把左栏撑到必须滚动。 */
+.tp-field-tip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  border: 1px solid var(--tp-border-strong);
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--tp-text-3);
+  cursor: help;
+}
+.tp-field-tip:hover, .tp-field-tip:focus-visible { color: var(--tp-primary-600); border-color: var(--tp-primary-600); }
+.tp-field-tip:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: 1px; }
+
 .tp-record-editor__switch {
   display: flex;
   align-items: center;

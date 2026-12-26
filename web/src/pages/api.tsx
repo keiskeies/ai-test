@@ -2511,7 +2511,7 @@ function ApiWorkbench() {
                   <Input data-testid="def-name" maxLength={200} value={form.name} placeholder="如：查询订单"
                     onChange={(e) => setForm({ ...form, name: e.target.value })} />
                 </EditorField>
-                <EditorField label="协议" hint={editing !== "new" && !editorIsHttp ? "协议创建后不可修改" : undefined}>
+                <EditorField label="协议" hint={editing !== "new" && !editorIsHttp ? "协议创建后不可修改" : undefined} hintTip>
                   <Select data-testid="def-protocol" style={{ width: "100%" }}
                     disabled={editing !== "new"}
                     value={editorProtocol}
@@ -2526,12 +2526,12 @@ function ApiWorkbench() {
                     onChange={(v) => { setNewProtocol(v); setRawReq({}); }} />
                 </EditorField>
                 {editorIsHttp ? (
-                  <EditorField label="路径" required hint="展示用；实际执行以右侧请求 URL 为准">
+                  <EditorField label="路径" required hint="展示用；实际执行以右侧请求 URL 为准" hintTip>
                     <Input data-testid="def-path" maxLength={500} className="tp-mono" value={form.path}
                       placeholder="/order/{id}" onChange={(e) => setForm({ ...form, path: e.target.value })} />
                   </EditorField>
                 ) : (
-                  <EditorField label="请求标识" hint="由请求配置自动生成（TCP=host:port，SQL=数据源）">
+                  <EditorField label="请求标识" hint="由请求配置自动生成（TCP=host:port，SQL=数据源）" hintTip>
                     <Input data-testid="def-identity" readOnly className="tp-mono"
                       value={protocolIdentity(editorProtocol, rawReq)}
                       placeholder="填写右侧请求后自动生成" />
@@ -2543,7 +2543,7 @@ function ApiWorkbench() {
                     options={flatten(tree)} onChange={(v) => setForm({ ...form, module_id: v ?? null })} />
                 </EditorField>
                 {versionOpts.length > 0 && (
-                  <EditorField label="版本" hint="不选则落到项目最新版本">
+                  <EditorField label="版本" hint="不选则落到项目最新版本" hintTip>
                     <Select allowClear data-testid="def-version" style={{ width: "100%" }}
                       value={form.version_id ?? undefined} placeholder="最新版本"
                       options={versionOpts.map((v) => ({
@@ -2556,7 +2556,8 @@ function ApiWorkbench() {
                     开关之前：上面是「这条接口是什么」的身份段，下面是「归谁、到什么程度」。 */}
                 <EditorField label="责任人" hint={ownerOptions.length === 0
                   ? "成员没取到：这枚下拉是空的，不是本项目没人"
-                  : "可留空：还没定人时不伪造默认指派"}>
+                  : "可留空：还没定人时不伪造默认指派"}
+                  hintTip={ownerOptions.length > 0}>
                   <Select allowClear showSearch optionFilterProp="label" data-testid="def-owner"
                     style={{ width: "100%" }} value={form.owner_id ?? undefined} placeholder="未指派"
                     options={ownerOptions}
@@ -2564,7 +2565,7 @@ function ApiWorkbench() {
                 </EditorField>
                 <EditorField label="状态" hint={form.status === "draft"
                   ? "草稿 = 请求还没配好；填了请求 URL 保存后自动算完整"
-                  : "「完整」要求真的有请求配置，否则保存会被拒"}>
+                  : "「完整」要求真的有请求配置，否则保存会被拒"} hintTip>
                   <Select data-testid="def-status" style={{ width: "100%" }} value={form.status}
                     options={[{ value: "draft", label: "草稿" }, { value: "complete", label: "完整" }]}
                     onChange={(v) => setForm({ ...form, status: v })} />
@@ -2585,7 +2586,7 @@ function ApiWorkbench() {
                     value={form.description} placeholder="这个接口是做什么的（可留空）"
                     onChange={(e) => setForm({ ...form, description: e.target.value })} />
                 </EditorField>
-                <EditorField label="标签" hint="回车或逗号分隔，如：回归、核心">
+                <EditorField label="标签" hint="回车或逗号分隔，如：回归、核心" hintTip>
                   <Select mode="tags" data-testid="def-tags" style={{ width: "100%" }}
                     value={form.tags} placeholder="回车或逗号分隔"
                     tokenSeparators={[",", "，"]}
@@ -2593,7 +2594,13 @@ function ApiWorkbench() {
                 </EditorField>
                 {refs.length > 0 && (
                   <div className="tp-field">
-                    <div className="tp-field-label">用到的变量</div>
+                    <div className="tp-field-label">
+                      <span>用到的变量</span>
+                      <Tooltip title="取值来自所选环境；同名时请求内写死优先">
+                        <span className="tp-field-tip" tabIndex={0} role="img"
+                          aria-label="提示：取值来自所选环境；同名时请求内写死优先">?</span>
+                      </Tooltip>
+                    </div>
                     <Space size={4} wrap>
                       {refs.map((v) => (
                         <Tooltip key={v} title="取值来自所选环境；同名时请求内写死优先">
@@ -2601,7 +2608,6 @@ function ApiWorkbench() {
                         </Tooltip>
                       ))}
                     </Space>
-                    <div className="tp-field-hint">取值来自所选环境；同名时请求内写死优先</div>
                   </div>
                 )}
                 <div className="tp-record-editor__side-foot">
