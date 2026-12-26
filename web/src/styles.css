@@ -2019,6 +2019,20 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
   border-radius: var(--tp-radius-lg);
 }
 .tp-resp-example__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* D1040：响应体「预览」——按识别出的格式（JSON 缩进）只读呈现；白底等宽，和调试面板的正文块同形。 */
+.tp-resp-preview {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--tp-bg-layout);
+  border: 1px solid var(--tp-border);
+  border-radius: var(--tp-radius-md);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--tp-font-mono, monospace);
+  font-size: var(--tp-fs-sm);
+  line-height: 1.5;
+}
 
 /* Body 页签：类型选完之后的正文区吃满页签高；type=none 时给一块有边框的空态 */
 .tp-body-editor { display: flex; flex-direction: column; gap: 8px; min-height: 0; }

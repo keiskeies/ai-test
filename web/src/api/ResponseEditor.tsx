@@ -14,14 +14,25 @@
 //   · 状态码：状态码 / 说明 / 增删示例。
 // MS 的「响应体」还带 form-data/json/xml… 类型单选与 JSON-SCHEMA 结构树，我方后端
 // ResponseExample 只有 body 字符串、没有 schema / content_type 键，画了也存不下，故不画。
+//
+// D1040：MS 在响应体里给的是「模版 | 预览」两档——编辑正文，或只看渲染后的样子。
+// 我们只能存正文，所以把这两档做成「编辑 / 预览」：预览只读，格式由正文内容**临时识别**
+// （detectBodyFormat），不写进草稿、不新增字段、不改保存形状；识别结果只是一个只读提示，
+// 用户不能改它，也就没有「改了却存不下」的假控件。
 import { useState } from "react";
 import { Button, Input, InputNumber, Select, Space, Tabs, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "../ui/icons";
 import { PairTable } from "./PairTable";
 import { HTTP_STATUS_PRESETS } from "./req";
 import type { Pair, ResponseDraft, ResponseExampleRow } from "./req";
+import { detectBodyFormat, formatBodyText } from "./bodyView";
 
 const EXAMPLE_LIMIT = 20;
+
+/** 正文识别结果的只读称呼：detectBodyFormat 只会给出这四档（图片/表格是调试面板的呈现档）。 */
+const BODY_KIND_LABEL: Record<string, string> = { json: "JSON", xml: "XML", html: "HTML", text: "纯文本" };
+/** 预览块的限高：正文可能很长，超过就内部滚动，不把整个弹窗撑高（同 DebugPanel 的限高约定）。 */
+const PREVIEW_MAX_HEIGHT = 220;
 
 function newExample(): ResponseExampleRow {
   return { status: 200, headers: [], body: "", description: "" };
@@ -47,6 +58,8 @@ export default function ResponseEditor({ value, onChange, readOnly, prefix = "re
 }) {
   // MS 响应内容默认落在「响应头」（截图为证）；三格切换只影响看哪段，不改数据。
   const [tab, setTab] = useState<string>("headers");
+  /** 响应体各例当前是「编辑」还是「预览」；缺省编辑。只是本地视图状态，不进草稿。 */
+  const [previewOnly, setPreviewOnly] = useState<number[]>([]);
   const patch = (p: Partial<ResponseDraft>) => onChange?.({ ...value, ...p });
   const setExample = (i: number, p: Partial<ResponseExampleRow>) =>
     patch({ examples: value.examples.map((e, j) => (j === i ? { ...e, ...p } : e)) });
@@ -83,14 +96,40 @@ export default function ResponseEditor({ value, onChange, readOnly, prefix = "re
     </Typography.Text>
   ) : (
     <Space direction="vertical" style={{ width: "100%" }} size={12}>
-      {value.examples.map((ex, i) => (
-        <div key={i} data-testid={prefix + "-body-block-" + i}>
-          <div className="tp-field-label">状态码 {ex.status} 的响应正文</div>
-          <Input.TextArea data-testid={prefix + "-example-body-" + i} rows={4} value={ex.body}
-            disabled={readOnly} placeholder="响应正文示例（JSON / XML / 纯文本原样粘贴）"
-            onChange={(e) => setExample(i, { body: e.target.value })} />
-        </div>
-      ))}
+      {value.examples.map((ex, i) => {
+        const hasBody = ex.body.trim() !== "";
+        const kind = detectBodyFormat(ex.body);
+        const preview = previewOnly.includes(i);
+        const togglePreview = () => setPreviewOnly((cur) =>
+          cur.includes(i) ? cur.filter((n) => n !== i) : [...cur, i]);
+        return (
+          <div key={i} data-testid={prefix + "-body-block-" + i}>
+            <div className="tp-resp-example__bar">
+              <div className="tp-field-label" style={{ margin: 0 }}>状态码 {ex.status} 的响应正文</div>
+              {hasBody && (
+                <span className="tp-text-sm tp-text-secondary" data-testid={prefix + "-example-body-kind-" + i}>
+                  {"按正文识别为 " + (BODY_KIND_LABEL[kind] ?? "纯文本")}
+                </span>
+              )}
+              {hasBody && (
+                <Button size="small" type="link" data-testid={prefix + "-example-body-preview-toggle-" + i}
+                  onClick={togglePreview}>{preview ? "回到编辑" : "预览"}</Button>
+              )}
+            </div>
+            {preview ? (
+              <pre data-testid={prefix + "-example-body-preview-" + i} className="tp-resp-preview"
+                style={{ maxHeight: PREVIEW_MAX_HEIGHT }}>{formatBodyText(ex.body, "auto")}</pre>
+            ) : (
+              <Input.TextArea data-testid={prefix + "-example-body-" + i} rows={4} value={ex.body}
+                disabled={readOnly} placeholder="响应正文示例（JSON / XML / 纯文本原样粘贴）"
+                onChange={(e) => setExample(i, { body: e.target.value })} />
+            )}
+            {preview && !hasBody && (
+              <Typography.Text type="secondary" className="tp-text-sm">还没有正文可预览。</Typography.Text>
+            )}
+          </div>
+        );
+      })}
     </Space>
   );
 

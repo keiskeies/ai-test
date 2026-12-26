@@ -144,3 +144,39 @@ describe("ResponseEditor（默认导出直挂）", () => {
     expect((last as unknown as ResponseDraft).headers).toHaveLength(1);
   });
 });
+
+// D1040：响应体对齐 MS 的「模版 | 预览」两档。正文仍是一个字符串——预览是本地只读视图，
+// 不改草稿、不增字段、不改保存形状；格式只是按正文内容临时识别出来的提示。
+describe("D1040 响应体预览", () => {
+  const json = JSON.stringify({ code: 0, data: { id: 1 } });
+
+  it("有正文时给只读预览：JSON 缩进呈现，且不写回草稿", () => {
+    let last: ResponseDraft | null = null;
+    render(<Harness initial={{ headers: [], examples: [ex({ body: json })] }} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "响应体" }));
+    expect(screen.getByTestId("resp-example-body-kind-0").textContent).toContain("JSON");
+    fireEvent.click(screen.getByTestId("resp-example-body-preview-toggle-0"));
+    const pre = screen.getByTestId("resp-example-body-preview-0");
+    expect(pre.textContent).toBe(JSON.stringify(JSON.parse(json), null, 2));
+    // 预览只读：切过去没有把 body 改写成缩进后的文本
+    expect(last).toBeNull();
+    // 可以回到编辑，正文原文还在输入框里
+    fireEvent.click(screen.getByTestId("resp-example-body-preview-toggle-0"));
+    expect((screen.getByTestId("resp-example-body-0") as HTMLTextAreaElement).value).toBe(json);
+  });
+
+  it("空正文不画预览入口，也没有格式提示", () => {
+    render(<Harness initial={{ headers: [], examples: [ex()] }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "响应体" }));
+    expect(screen.queryByTestId("resp-example-body-preview-toggle-0")).toBeNull();
+    expect(screen.queryByTestId("resp-example-body-kind-0")).toBeNull();
+  });
+
+  it("非 JSON 正文原样呈现为纯文本，不猜结构", () => {
+    render(<Harness initial={{ headers: [], examples: [ex({ body: "plain text body" })] }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "响应体" }));
+    expect(screen.getByTestId("resp-example-body-kind-0").textContent).toContain("纯文本");
+    fireEvent.click(screen.getByTestId("resp-example-body-preview-toggle-0"));
+    expect(screen.getByTestId("resp-example-body-preview-0").textContent).toBe("plain text body");
+  });
+});
