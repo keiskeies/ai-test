@@ -35,27 +35,39 @@
 }
 .tp-settings-shell-main > .tp-fill-stack { height: auto; min-height: 0; }
 
-/* 竖栏：整块白卡，随 pane 拉伸到同高；导航比视口高时只在自身里面滚。 */
+/* 竖栏：整块白卡，随 pane 拉伸到同高；导航比视口高时只在自身里面滚。
+   D1111：以下几何逐条对齐 MeterSphere「设置」左栏（1440 档 r5sys-ms-rail-boxes.mjs /
+   ms-rail-active.mjs 实测）：
+   - aside 内 ul.setting 宽 299、padding 0；li.setting-item 高 40、line-height 40、
+     padding 0 45px 0 40px、border-radius 0、font-size 14px、font-weight 400；
+   - 分组标题 .el-submenu__title 高 56、padding 0 20px、font-size 14px、font-weight 400
+     （色 rgb(48,49,51) 取最近的本仓文字色 --tp-text-1；MS 用的是 Element 的 #303133，
+     全仓没有同值 Token，不为此新造变量）；
+   - hover 背景 MS 实测 rgb(242,235,243) 与本仓 --tp-primary-100 (#F2EBF3) 同值；
+     当前项 MS 只把文字染成 rgb(120,56,135)（= --tp-primary-600），没有常驻底色、
+     也不加粗，所以这里去掉 aria-current 的底色与 600，只留文字色。
+   本地没有 MS 的组图标/折叠箭头（那属于另一条缺口，不在这组几何里）。 */
 .tp-settings-nav--rail {
   display: flex; flex-direction: column;
   min-width: 0; min-height: 0;
-  padding: var(--tp-gap-sm) var(--tp-gap-xs);
+  padding: 0;
   overflow-x: hidden; overflow-y: auto;
 }
-.tp-settings-nav--rail .tp-settings-nav-groups { display: flex; flex-direction: column; gap: 2px; }
+.tp-settings-nav--rail .tp-settings-nav-groups { display: flex; flex-direction: column; gap: 0; }
 .tp-settings-nav--rail .tp-side-tab-group {
-  padding: var(--tp-gap-sm) var(--tp-gap-sm) 4px 12px;
+  display: flex; align-items: center; height: 56px; padding: 0 20px;
+  font-size: var(--tp-fs-base); line-height: 56px; font-weight: 400; color: var(--tp-text-1);
 }
-.tp-settings-nav--rail .tp-settings-nav-links { display: flex; flex-direction: column; gap: 2px; }
+.tp-settings-nav--rail .tp-settings-nav-links { display: flex; flex-direction: column; gap: 0; }
 .tp-settings-nav--rail .tp-settings-nav-link {
-  display: flex; align-items: center; min-height: 40px; padding: 0 12px;
-  border-radius: var(--tp-radius-md); text-decoration: none;
-  color: var(--tp-text-2); font-size: var(--tp-fs-base); line-height: 22px;
-  transition: background .12s ease, color .12s ease;
+  display: flex; align-items: center; min-height: 40px; padding: 0 45px 0 40px;
+  border-radius: 0; text-decoration: none;
+  color: var(--tp-text-2); font-size: var(--tp-fs-base); line-height: 40px; font-weight: 400;
+  transition: background .3s ease, color .3s ease;
 }
-.tp-settings-nav--rail .tp-settings-nav-link:hover { background: var(--tp-bg-hover); }
+.tp-settings-nav--rail .tp-settings-nav-link:hover { background: var(--tp-primary-100); }
 .tp-settings-nav--rail .tp-settings-nav-link[aria-current="page"] {
-  background: var(--tp-bg-selected); color: var(--tp-primary-600); font-weight: 600;
+  color: var(--tp-primary-600);
 }
 
 /* 横铺 chip：D719 原形状（占高度不占宽度，整页在 pane 里纵滚）。D931 起 SettingsShell
