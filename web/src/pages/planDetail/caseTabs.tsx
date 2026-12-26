@@ -42,15 +42,22 @@ import { useAppEnabled } from "../../shared/projectApps";
 // R2 D833：页签文案对齐线上 MS 计划详情（#/track/plan/...，ms-plan-detail-1440.html 实测
 // 五个页签逐字：功能测试用例 / 接口测试用例 / UI 测试用例 / 性能测试用例 / 报告统计）。
 // 只改显示用的 label；type / subjectType 是后端 PLAN_CASE_TYPE_TABS 的镜像，一个字符不动。
-// 「接口场景」是本站独有的独立类型页签（MS 把场景用例并进接口测试用例里），保留。
+// D1230：对齐 MS——场景用例不再单独占顶级页签，收在「接口测试用例」页签内的分段器里
+// （见 API_SUBTABS）。type/subjectType 仍是后端镜像，label 改为 MS 分段词「场景用例」。
 export const PLAN_TYPE_TABS = [
   { type: "functional", subjectType: "functional_case", label: "功能测试用例" },
   { type: "api", subjectType: "api_case", label: "接口测试用例" },
-  { type: "api_scenario", subjectType: "scenario", label: "接口场景" },
+  { type: "api_scenario", subjectType: "scenario", label: "场景用例" },
   { type: "ui", subjectType: "ui_case", label: "UI 测试用例" },
   { type: "performance", subjectType: "perf_case", label: "性能测试用例" },
 ] as const;
 export type PlanCaseTab = (typeof PLAN_TYPE_TABS)[number];
+/** D1230：MS 计划详情「接口测试用例」页签内的分段器词表（实测 MS：接口用例 | 场景用例）。
+ *  排班固定「接口用例」在前（默认档）。type 与 PLAN_TYPE_TABS 同词，不另造一份。 */
+export const API_SUBTABS = [
+  { type: "api", label: "接口用例" },
+  { type: "api_scenario", label: "场景用例" },
+] as const;
 
 /** 缺口①：功能模块树 → antd TreeSelect 的 treeData（只读过滤轴）。
  *  与 functionalCases.tsx 的 flattenModules 同族，但 TreeSelect 吃的是树不是平铺：

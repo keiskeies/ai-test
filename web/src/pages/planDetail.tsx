@@ -59,7 +59,7 @@ import PlanStatusCard from "./planDetail/statusCard";
 import LinksTab from "./planDetail/linksTab";
 import BugsTab from "./planDetail/bugsTab";
 import ReportsTab from "./planDetail/reportsTab";
-import CaseTypeTab, { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
+import CaseTypeTab, { API_SUBTABS, PLAN_TYPE_TABS } from "./planDetail/caseTabs";
 import SummaryTab from "./planDetail/summaryTab";
 // 缺口②（2026-12-17）：计划评论卡（ui/PlanComments.tsx，与功能用例评论卡同族）。
 import PlanComments from "../ui/PlanComments";
@@ -70,16 +70,15 @@ import { EchoBlock } from "./planDetail/cells";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
 
-// D1150：MS 计划详情顶栏只有这 5 个页签，默认第一个。接口场景是本仓独有的独立类型，
-// 不进顶栏（MS 把场景用例并进接口测试用例里），收进「更多」；文案仍取 PLAN_TYPE_TABS 的
-// label，不在这里重抄一份。
+// D1150：MS 计划详情顶栏只有这 5 个页签，默认第一个。
+// D1230：对齐 MS——场景用例不再占顶级页签、也不在「更多」里，而是「接口测试用例」页签内
+// 的分段器（接口用例 | 场景用例，词表 API_SUBTABS）。顶栏 4 类型 + 报告统计不变。
 const TOP_TABS: { key: string; label: string }[] = [
   ...PLAN_TYPE_TABS.filter((t) => t.type !== "api_scenario").map((t) => ({ key: "case-" + t.type, label: t.label })),
   { key: "summary", label: "报告统计" },
 ];
 const MORE_TABS: { key: string; label: string }[] = [
   { key: "links", label: "关联用例" },
-  ...PLAN_TYPE_TABS.filter((t) => t.type === "api_scenario").map((t) => ({ key: "case-" + t.type, label: t.label })),
   { key: "bugs", label: "计划缺陷" },
   { key: "reports", label: "计划报告" },
   { key: "comments", label: "评论" },
@@ -136,12 +135,14 @@ function Detail() {
   const [refreshToken, setRefreshToken] = useState(0);
   const bumpRefresh = useCallback(() => setRefreshToken((n) => n + 1), []);
   // D1150：对齐 MS——顶部只摆 5 个页签（4 个用例类型 + 报告统计），默认「功能测试用例」；
-  // 其余入口（关联用例 / 接口场景 / 计划缺陷 / 计划报告 / 评论）收进「更多」下拉，
-  // 一个都不删。功能测试用例的「列表 / 脑图」在页内分段器里（caseTabs.tsx）。
+  // 其余入口（关联用例 / 计划缺陷 / 计划报告 / 评论）收进「更多」下拉，一个都不删。
+  // D1230：接口测试用例的「接口用例 / 场景用例」也在页内分段器里（同功能页的列表/脑图）。
   const tabKeys = ["links", ...PLAN_TYPE_TABS.map((t) => "case-" + t.type),
     "bugs", "reports", "summary", "comments"];
   const tabParam = sp.get("tab") ?? "";
   const activeTab = tabKeys.includes(tabParam) ? tabParam : "case-functional";
+  // D1230：场景用例是「接口测试用例」这一页签里的第二档——顶栏高亮、分段条显隐都跟它走。
+  const activeTopKey = activeTab === "case-api_scenario" ? "case-api" : activeTab;
   const [moreOpen, setMoreOpen] = useState(false);
   const switchTab = (k: string): void => {
     const next = new URLSearchParams(sp);
@@ -415,8 +416,9 @@ function Detail() {
       <PlanStatusCard plan={plan} status={status} statusError={statusError} displayMeta={dm} />
 
       {/* D1150：对齐 MS 的计划详情页签——顶栏只有 5 个（4 个用例类型 + 报告统计），
-          默认「功能测试用例」；其余入口（关联用例 / 接口场景 / 计划缺陷 / 计划报告 / 评论）
+         默认「功能测试用例」；其余入口（关联用例 / 计划缺陷 / 计划报告 / 评论）
           收进「更多」下拉，一个都不删，原来的 data-testid 一个不动。
+         D1230：场景用例不再占顶级页签——收进「接口测试用例」页内的分段器（接口用例 | 场景用例）。
           自绘 tab bar：rc-tabs 的默认 bar 会把 10 个页签排成一长条，把 MS 的主次丢掉。
           forceRender 仍留给进页就该在的三张原有卡（links/bugs/reports）——它们的数据本来就是
           进页就取，「切到报告」不该多一次白屏，也会把「没有权限」的说明条藏起来。
@@ -424,7 +426,7 @@ function Detail() {
           其余 4 个等用户点开才挂（进页不许扇出 5 份用户没要的旧快照）。 */}
       <Tabs
         data-testid="plan-detail-tabs"
-        activeKey={activeTab}
+        activeKey={activeTopKey}
         onChange={switchTab}
         renderTabBar={(p) => (
           <div className="ant-tabs-nav" role="tablist" aria-orientation="horizontal"
@@ -432,7 +434,7 @@ function Detail() {
             <div className="ant-tabs-nav-wrap">
               <div className="ant-tabs-nav-list">
                 {TOP_TABS.map((t) => {
-                  const active = t.key === activeTab;
+                  const active = t.key === activeTopKey;
                   return (
                     <div key={t.key} data-node-key={t.key}
                       className={"ant-tabs-tab" + (active ? " ant-tabs-tab-active" : "")}
@@ -504,7 +506,30 @@ function Detail() {
           ...PLAN_TYPE_TABS.map((t) => ({
             key: "case-" + t.type,
             label: t.label,
-            children: (
+            // D1230：接口测试用例是**一页两档**（接口用例 | 场景用例）。两档共用这同一个 pane：
+            // 分段条在 CaseTypeTab 之外（无读位时也要点得到），按当前档只挂一个 CaseTypeTab
+            // ——不是两份都挂再 display:none，那会多一条用户没要的请求。
+            // 场景档的 URL（?tab=case-api_scenario）由 activeTopKey 归一，仍落在这一个 pane 上。
+            children: t.type === "api" ? (
+              <div>
+                <div role="tablist" className="tp-view-seg" data-testid="plan-case-type-seg"
+                  aria-label="接口用例类型" style={{ marginBottom: 12 }}>
+                  {API_SUBTABS.map((s) => {
+                    const subActive = activeTab === "case-" + s.type;
+                    return (
+                      <button key={s.type} type="button" role="tab" aria-selected={subActive}
+                        data-testid={s.type === "api" ? "plan-case-sub-api" : "plan-tab-case-api_scenario"}
+                        className={"tp-view-seg__btn" + (subActive ? " tp-view-seg__btn--active" : "")}
+                        onClick={() => switchTab("case-" + s.type)}>{s.label}</button>
+                    );
+                  })}
+                </div>
+                <CaseTypeTab key={activeTab} tab={PLAN_TYPE_TABS.find((x) => x.type === (activeTab === "case-api_scenario" ? "api_scenario" : "api"))!}
+                  planId={plan.id} projectId={projectId} perms={perms}
+                  status={status} archived={!!plan.archived} refreshToken={refreshToken}
+                  onStatusChanged={() => void loadStatus()} />
+              </div>
+            ) : t.type === "api_scenario" ? null : (
               <CaseTypeTab tab={t} planId={plan.id} projectId={projectId} perms={perms}
                 status={status} archived={!!plan.archived} refreshToken={refreshToken}
                 onStatusChanged={() => void loadStatus()} />

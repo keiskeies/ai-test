@@ -1976,7 +1976,8 @@ describe("D298 页签容器（关联用例 / 计划缺陷 / 计划报告）", ()
     expect(within(tabs).getByTestId("plan-tab-links")).toBeTruthy();
     expect(within(tabs).getByTestId("plan-tab-bugs")).toBeTruthy();
     expect(within(tabs).getByTestId("plan-tab-reports")).toBeTruthy();
-    expect(within(tabs).getByTestId("plan-tab-case-api_scenario")).toBeTruthy();
+    // D1230：场景用例不再占顶级页签也不在「更多」里——它在接口测试用例页内分段器（点开接口页才有）。
+    expect(within(within(tabs).getByTestId("plan-tab-more-menu")).queryByTestId("plan-tab-case-api_scenario")).toBeNull();
     expect(within(tabs).getByTestId("plan-tab-comments")).toBeTruthy();
     expect(within(tabs).getByTestId("plan-tab-more")).toBeTruthy();
     expect(within(tabs).getByTestId("plan-tab-more").getAttribute("aria-expanded")).toBe("false");
@@ -2223,12 +2224,16 @@ describe("G02 类型页签：懒挂与请求形状 / 服务端关键词", () => 
     expect(screen.getByTestId("plan-detail-cases-functional").textContent).toContain("共 3 条");
     expect(gets("/plans/p1/report-preview")).toHaveLength(0);
     // 页签文案 = PLAN_TYPE_TABS 的 label（配对/键序由 ㉑ 门钉，这里只验渲染接线）。
-    for (const t of PLAN_TYPE_TABS) {
+    // D1230：顶级页签只有 4 个类型（场景用例是接口页内分段，不在顶栏）；其文案取自同一词表。
+    for (const t of PLAN_TYPE_TABS.filter((x) => x.type !== "api_scenario")) {
       expect(screen.getByTestId("plan-tab-case-" + t.type).textContent).toBe(t.label);
     }
     // R2 D833：页签文案对齐 MS（「报告统计」）；卡片标题仍叫「报告统计预览」，不动。
     expect(screen.getByTestId("plan-tab-summary").textContent).toBe("报告统计");
     await openCaseTab("api");
+    // D1230：接口页内的分段器（接口用例 | 场景用例）就挂在当前 pane 里。
+    expect(screen.getByTestId("plan-case-type-seg")).toBeTruthy();
+    expect(screen.getByTestId("plan-tab-case-api_scenario").textContent).toBe("场景用例");
     const cs = gets("/plans/p1/cases");
     expect(cs).toHaveLength(2);
     // 形状逐参数：分页页码制（current/size，后端 PlanCasesByTypeIn 无 cursor）；
@@ -2414,6 +2419,7 @@ describe("㉔ F-5 只看指派给我的：flag 上 wire / 筛后分母 / 空态�
     // api_scenario 那条 lkS1 没指派任何人 → 开着开关就是空表（「未指派」不等于「我的」）。
     mockBackend();
     renderPage();
+    await openCaseTab("api"); // D1230：场景用例在接口页内分段器里，先点开接口页才有这枚按钮。
     const card = await openCaseTab("api_scenario");
     await waitFor(() => expect(screen.getByTestId("plan-case-row-lkS1")).not.toBeNull());
     fireEvent.click(within(card).getByTestId("plan-case-mine-api_scenario"));
@@ -2425,8 +2431,8 @@ describe("㉔ F-5 只看指派给我的：flag 上 wire / 筛后分母 / 空态�
     expect(within(card).getByText(/当前筛选下没有/)).toBeTruthy(); // 冻结开头逐字在场
     // 把手说「清除筛选」就得清掉全部：点完两个条件都不在请求里了。
     fireEvent.click(within(card).getByTestId("plan-case-clear-api_scenario"));
-    // D1150：1（默认功能页首拉）+ 1（点开接口场景）+ 1（勾上）+ 1（清除）= 4。
-    await waitFor(() => expect(gets("/plans/p1/cases").length).toBe(4));
+    // D1150：1（默认功能页首拉）+ 1（点开接口页）+ 1（点开场景分段）+ 1（勾上）+ 1（清除）= 5。
+    await waitFor(() => expect(gets("/plans/p1/cases").length).toBe(5));
     const q = qsOf(gets("/plans/p1/cases").at(-1)!.url);
     expect(q.has("mine_only")).toBe(false);
     expect(q.has("keyword")).toBe(false);
@@ -2718,14 +2724,23 @@ describe("D1150 页签收敛：5 个顶级 MS 页签、更多下拉、功能页�
     expect(more.getAttribute("aria-expanded")).toBe("true");
     expect(menu.style.display).not.toBe("none");
     expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((n) => n.textContent))
-      .toEqual(["关联用例", "接口场景", "计划缺陷", "计划报告", "评论"]);
-    // 点「接口场景」：菜单收起，页签切到 case-api_scenario，卡片真取到了数据。
-    fireEvent.click(within(menu).getByTestId("plan-tab-case-api_scenario"));
+      .toEqual(["关联用例", "计划缺陷", "计划报告", "评论"]);
+    // D1230：场景用例不在「更多」里——点「计划缺陷」先验菜单真能切页且切完自动收起。
+    fireEvent.click(within(menu).getByTestId("plan-tab-bugs"));
+    await waitFor(() => expect(screen.getByTestId("plan-detail-bugs").closest(".ant-tabs-tabpane-active")).toBeTruthy());
+    expect(menu.style.display).toBe("none");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    // 接口测试用例页内分段：默认「接口用例」，点「场景用例」真切到 api_scenario 且卡片取到数。
+    await openCaseTab("api");
+    const seg = screen.getByTestId("plan-case-type-seg");
+    expect(within(seg).getByTestId("plan-case-sub-api").getAttribute("aria-selected")).toBe("true");
+    expect(within(seg).getByTestId("plan-tab-case-api_scenario").getAttribute("aria-selected")).toBe("false");
+    fireEvent.click(within(seg).getByTestId("plan-tab-case-api_scenario"));
     await waitFor(() => expect(
       screen.getByTestId("plan-detail-cases-api_scenario").closest(".ant-tabs-tabpane-active")).toBeTruthy());
     expect(await screen.findByTestId("plan-case-row-lkS1")).not.toBeNull();
-    expect(menu.style.display).toBe("none");
-    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(within(seg).getByTestId("plan-tab-case-api_scenario").getAttribute("aria-selected")).toBe("true");
+    expect(within(seg).getByTestId("plan-case-sub-api").getAttribute("aria-selected")).toBe("false");
   });
 
   it("功能页内分段器：列表默认、点脑图才挂并只拉一次 /functional-minder；切回列表是隐藏不卸载", async () => {
@@ -2746,6 +2761,49 @@ describe("D1150 页签收敛：5 个顶级 MS 页签、更多下拉、功能页�
     expect(screen.getByTestId("plan-case-row-lkF")).not.toBeNull();
     expect(gets("/plans/p1/functional-minder")).toHaveLength(1);
     expect(gets("/plans/p1/cases").filter((c) => qsOf(c.url).get("type") === "functional")).toHaveLength(1);
+  });
+});
+
+// ── D1230 接口测试用例页内分段：接口用例 | 场景用例（对齐 MS）──────────────────
+describe("D1230 接口测试用例页内分段（接口用例 | 场景用例）", () => {
+  it("点分段「场景用例」→ 顶栏仍高亮接口测试用例、卡片进激活页、请求 type=api_scenario；切回接口用例也认", async () => {
+    mockBackend();
+    renderPage();
+    await openCaseTab("api");
+    const seg = screen.getByTestId("plan-case-type-seg");
+    expect(Array.from(seg.querySelectorAll('[role="tab"]')).map((n) => n.textContent))
+      .toEqual(["接口用例", "场景用例"]);
+    expect(within(seg).getByTestId("plan-case-sub-api").getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(within(seg).getByTestId("plan-tab-case-api_scenario"));
+    const sc = await screen.findByTestId("plan-detail-cases-api_scenario");
+    expect(sc.closest(".ant-tabs-tabpane-active")).toBeTruthy();
+    expect(screen.queryByTestId("plan-detail-cases-api")).toBeNull();
+    expect(screen.getByTestId("plan-tab-case-api").closest(".ant-tabs-tab")!.className)
+      .toContain("ant-tabs-tab-active");
+    expect(await screen.findByTestId("plan-case-row-lkS1")).not.toBeNull();
+    expect(gets("/plans/p1/cases")).toHaveLength(3);
+    expect(qsOf(gets("/plans/p1/cases").at(-1)!.url).get("type")).toBe("api_scenario");
+    // 切回接口用例：只挂一张卡、只多一条 api 请求。
+    fireEvent.click(within(seg).getByTestId("plan-case-sub-api"));
+    await waitFor(() => expect(screen.getByTestId("plan-detail-cases-api").closest(".ant-tabs-tabpane-active")).toBeTruthy());
+    expect(screen.queryByTestId("plan-detail-cases-api_scenario")).toBeNull();
+    await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(4));
+    expect(qsOf(gets("/plans/p1/cases").at(-1)!.url).get("type")).toBe("api");
+  });
+
+  it("深链 ?tab=case-api_scenario：直进场景档，接口顶级页签高亮，一张卡、一条请求", async () => {
+    mockBackend();
+    renderPage("/plans/p1?tab=case-api_scenario");
+    const sc = await screen.findByTestId("plan-detail-cases-api_scenario");
+    expect(sc.closest(".ant-tabs-tabpane-active")).toBeTruthy();
+    expect(screen.getByTestId("plan-tab-case-api").closest(".ant-tabs-tab")!.className)
+      .toContain("ant-tabs-tab-active");
+    expect(within(screen.getByTestId("plan-case-type-seg")).getByTestId("plan-tab-case-api_scenario")
+      .getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("plan-detail-cases-api")).toBeNull();
+    const cs = gets("/plans/p1/cases");
+    expect(cs).toHaveLength(1);
+    expect(qsOf(cs[0].url).get("type")).toBe("api_scenario");
   });
 });
 
