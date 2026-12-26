@@ -3653,3 +3653,13 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
    焦点环（bar 不是 button）；键盘用户 Tab 到它时必须有可见描边。取 2px 主色内描边，与上面
    .tp-api-side-drag:focus-visible 同一口径。 */
 .ant-splitter-bar:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
+
+/* D1063：功能用例详情六页签的计数角标。口径抄 MS CaseEditInfoComponent 的 `.ms-header`：
+   24×24 圆形实心主色底 + 白字 + 极小字号，只画在「关联测试用例 / 关联缺陷 / 依赖关系 /
+   评论」四枚有计数的页签上，且只在服务端回执 > 0 时出现（0 条 / 没取到都不画数字）。
+   色与字号取既有 token：dark 下 primary-600 是浅紫、--tp-bg-container 转深底，
+   与 .tp-view-seg__btn--active 同一用法。 */
+.tp-tabcount { display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin-left: 6px; border-radius: 50%;
+  background: var(--tp-primary-600); color: var(--tp-bg-container);
+  font-size: var(--tp-fs-xs); line-height: 1; font-variant-numeric: tabular-nums; vertical-align: middle; }

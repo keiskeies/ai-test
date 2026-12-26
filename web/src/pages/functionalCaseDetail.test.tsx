@@ -35,7 +35,7 @@ vi.stubGlobal("Request", ShimRequest);
 
 import FunctionalCaseDetailPage from "./functionalCaseDetail";
 import { useAuth } from "../auth/store";
-import type { CaseChangeRow, CaseDefectLink, CaseDetail, CaseRelations,
+import type { AutomationLink, CaseChangeRow, CaseComment, CaseDefectLink, CaseDetail, CaseRelations,
   CaseDiffOut, CaseVersionsOut } from "../api/functional";
 import type { DefectRow } from "../api/defect";
 
@@ -122,6 +122,10 @@ function mockBackend(over: {
   caseFail?: string; demandId?: string | null;
   defectLinks?: CaseDefectLink[]; changes?: CaseChangeRow[]; relations?: CaseRelations;
   versions?: CaseVersionsOut; versionsFail?: boolean; diff?: CaseDiffOut;
+  // D1063：页签角标的四个数据源（comments total 可单独给，验角标吃服务端 total 而不是本地条数）。
+  automationLinks?: AutomationLink[]; comments?: { items: CaseComment[]; total: number };
+  // D1063：让某几张卡的读面失败——失败时那枚页签上不能出现数字（不能把没取到演成 0）。
+  fail?: Array<"automation" | "defects" | "relations" | "comments">;
 } = {}): void {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -142,13 +146,22 @@ function mockBackend(over: {
         result: "pending", re_review: false, pass_rate: 0, case_count: 12 }] });
     }
     if (/\/functional-cases\/c1\/comments/.test(url)) {
-      return resp(200, { items: [], total: 0 });
+      if (over.fail?.includes("comments")) return resp(500, { code: "server_error", message: "评论取不到" });
+      return resp(200, over.comments ?? { items: [], total: 0 });
     }
     if (/\/functional-cases\/c1\/relations/.test(url)) {
+      if (over.fail?.includes("relations")) return resp(500, { code: "server_error", message: "boom" });
       return resp(200, over.relations ?? { predecessors: [], successors: [] });
+    }
+    // D1063：关联测试用例读面。此前没分支、统一 404，角标要看它回的数，这里给真形状。
+    if (/\/functional-cases\/c1\/automation-links/.test(url) && method === "GET") {
+      if (over.fail?.includes("automation")) return resp(500, { code: "server_error", message: "boom" });
+      const links = over.automationLinks ?? [];
+      return resp(200, { items: links, total: links.length });
     }
     // 1.4：关联缺陷读面 / 变更历史读面（未覆写时给空集——空态本身就是被测形状）
     if (/\/functional-cases\/c1\/defect-links/.test(url)) {
+      if (over.fail?.includes("defects")) return resp(500, { code: "server_error", message: "boom" });
       return resp(200, { items: over.defectLinks ?? [], total: (over.defectLinks ?? []).length });
     }
     if (/\/functional-cases\/c1\/changes/.test(url)) {
@@ -797,5 +810,87 @@ describe("D684 功能用例版本历史与对比", () => {
     expect(screen.queryByTestId("fcd-versions")).toBeNull();
     // 读面缺位时一条版本请求都不该打（缺位整块不渲染，也不发注定 403 的请求）。
     expect(calls.some((c) => c.url.includes("/versions"))).toBe(false);
+  });
+});
+
+// D1063：六页签角标。MS CaseEditInfoComponent 只在「关联测试用例 / 关联缺陷 / 依赖关系 /
+// 评论」四枚页签上画纯数字的圆形小标（.ms-header，24px 实心主色底 + 白字），
+// 「用例详情」「变更记录」没有角标；0 条与没取到都不画数字。
+describe("D1063 六页签计数角标", () => {
+  const LINK2: CaseDefectLink = { ...LINK, link_id: "l2", defect_id: "d2", num: 900002, title: "提交按钮无反应" };
+  const AUTO = (id: string, subjectId: string): AutomationLink => ({
+    id, case_id: "c1", subject_type: "api_case", subject_id: subjectId, subject_name: "接口用例" + subjectId,
+    created_by: "u1", created_at: "2026-12-26T10:00:00+08:00",
+  });
+  const COMMENT: CaseComment = {
+    id: "cm1", case_id: "c1", parent_id: null, content: "第一条评论", reply_user_id: null,
+    reply_user_name: null, created_by: "u1", created_by_name: "张三",
+    created_at: "2026-12-26T10:00:00+08:00", updated_at: null, children: [],
+  };
+  const REL_ITEM = (id: string, kind: "predecessor" | "successor") => ({
+    relation_id: id, case: { id: "c9", num: 9, name: "关联用例" + id }, relation_type: kind,
+  });
+
+  it("四个有计数的页签按服务端回执画角标（评论吃服务端 total，不是本地条数）", async () => {
+    mockBackend({
+      automationLinks: [AUTO("al1", "a1"), AUTO("al2", "a2")],
+      defectLinks: [LINK, LINK2],
+      relations: { predecessors: [REL_ITEM("r1", "predecessor")], successors: [REL_ITEM("r2", "successor")] },
+      comments: { items: [COMMENT], total: 3 },
+    });
+    renderPage();
+    await settle();
+    expect((await screen.findByTestId("fcd-tab-count-automation")).textContent).toBe("2");
+    expect((await screen.findByTestId("fcd-tab-count-defects")).textContent).toBe("2");
+    expect((await screen.findByTestId("fcd-tab-count-relations")).textContent).toBe("2");
+    expect((await screen.findByTestId("fcd-tab-count-comments")).textContent).toBe("3");
+    // 角标挂在对应页签的文字后面，六枚页签的锚点仍在。
+    expect(screen.getByTestId("fcd-tab-automation").textContent).toBe("关联测试用例2");
+    expect(screen.getByTestId("fcd-tab-defects").textContent).toBe("关联缺陷2");
+    expect(screen.getByTestId("fcd-tab-relations").textContent).toBe("依赖关系2");
+    expect(screen.getByTestId("fcd-tab-comments").textContent).toBe("评论3");
+    // 「用例详情」「变更记录」这两枚没有计数——永远只有原名。
+    expect(screen.getByTestId("fcd-tab-detail").textContent).toBe("用例详情");
+    expect(screen.getByTestId("fcd-tab-history").textContent).toBe("变更记录");
+  });
+
+  it("全为 0 件时不画角标：六个页签文本仍是原名", async () => {
+    mockBackend();
+    renderPage();
+    await settle();
+    await screen.findByTestId("auto-link-empty");
+    expect(screen.queryByTestId("fcd-tab-count-automation")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-defects")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-relations")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-comments")).toBeNull();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent?.trim()))
+      .toEqual(["用例详情", "关联测试用例", "关联缺陷", "依赖关系", "评论", "变更记录"]);
+  });
+
+  it("取失败时不画数字（不能把没取到演成 0 条），四张卡各自仍画错误态", async () => {
+    mockBackend({ fail: ["automation", "defects", "relations", "comments"] });
+    renderPage();
+    await settle();
+    await screen.findByTestId("auto-link-failed");
+    await screen.findByTestId("fcd-defects-error");
+    await screen.findByTestId("fcd-relations-error");
+    await screen.findByTestId("case-comments-error");
+    expect(screen.queryByTestId("fcd-tab-count-automation")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-defects")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-relations")).toBeNull();
+    expect(screen.queryByTestId("fcd-tab-count-comments")).toBeNull();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent?.trim()))
+      .toEqual(["用例详情", "关联测试用例", "关联缺陷", "依赖关系", "评论", "变更记录"]);
+  });
+
+  it("点「刷新」后按新回执重画角标：数据变空数字就消失，不留旧数", async () => {
+    mockBackend({ defectLinks: [LINK, LINK2] });
+    renderPage();
+    await settle();
+    expect((await screen.findByTestId("fcd-tab-count-defects")).textContent).toBe("2");
+    mockBackend();
+    fireEvent.click(screen.getByRole("button", { name: /刷新/ }));
+    await waitFor(() => expect(screen.queryByTestId("fcd-tab-count-defects")).toBeNull());
+    expect((await screen.findByTestId("fcd-defects")).textContent).toContain("关联缺陷（0）");
   });
 });

@@ -1,6 +1,6 @@
 import EmptyState from "./EmptyState";
 // 功能用例评论卡（D197）：两层嵌套；仅创建人可编辑/删除。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Input, Space, Typography, message, Modal } from "antd";
 import { functionalApi, type CaseComment } from "../api/functional";
 import { ApiErr } from "../api/client";
@@ -83,11 +83,13 @@ function Node({ c, projectId, meId, canWrite, onReply, onChanged }: {
   );
 }
 
-export default function CaseComments({ projectId, caseId, meId, canWrite }: {
+export default function CaseComments({ projectId, caseId, meId, canWrite, onCount }: {
   projectId: string;
   caseId: string;
   meId: string;
   canWrite: boolean;
+  // D1063：把评论总数回填给详情页的页签角标。null＝这次没取到，父级不画数字。
+  onCount?: (n: number | null) => void;
 }) {
   const [items, setItems] = useState<CaseComment[]>([]);
   const [total, setTotal] = useState(0);
@@ -98,16 +100,24 @@ export default function CaseComments({ projectId, caseId, meId, canWrite }: {
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState<CaseComment | null>(null);
   const [busy, setBusy] = useState(false);
+  // D1063：回调放进 ref，load 的依赖仍只认 projectId/caseId——否则父级每次渲染
+  // 新建的回调会让 useCallback 变脸、useEffect 跟着重发请求。
+  const onCountRef = useRef(onCount);
+  onCountRef.current = onCount;
 
   const load = useCallback(async () => {
     setErr(null);
     try {
       const r = await functionalApi.comments(projectId, caseId);
       setItems(r.items); setTotal(r.total);
+      // D1063：角标用服务端 total（含回复，与标题「评论（N）」同源）。
+      onCountRef.current?.(r.total);
     } catch (e) {
       // 失败不再写成 items=[] + total=0：那等于把「没取到」伪造成「取到但为空」，
       // 于是这一卡同时谎报了标题数字并教用户去写第一条评论。
       setErr(e instanceof ApiErr ? e.message : String(e));
+      // D1063：没取到就不画角标——不能把失败演成「0 条」。
+      onCountRef.current?.(null);
     }
   }, [projectId, caseId]);
   useEffect(() => { void load(); }, [load]);

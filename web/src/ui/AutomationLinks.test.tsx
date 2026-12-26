@@ -665,3 +665,23 @@ describe("关联的测试用例卡（F-4）", () => {
     expect(screen.queryByTestId("auto-link-pick-more")).toBeNull();
   });
 });
+
+// D1063：详情页六枚页签的「关联测试用例」角标数从本卡的 onCount 回填。
+describe("D1063 角标计数回填", () => {
+  it("成功报服务端 total（不是本地 items.length）；失败报 null，重试成功后报数字", async () => {
+    perms(...ALL_PERMS);
+    const onCount = vi.fn();
+    stubs = [{ match: LINKS_URL, status: 500,
+      body: { code: "internal_error", message: "关联表查询超时", details: null } }];
+    render(<AutomationLinks projectId={PID} caseId={CID} canEdit onCount={onCount} />);
+    await screen.findByTestId("auto-link-failed");
+    expect(onCount).toHaveBeenLastCalledWith(null);
+    // 两条 items、total 故意给 5（分页下这是常态）：角标只认服务端 total。
+    stubs = [{ match: LINKS_URL, body: { items: [
+      link("l1", "api_case", "a1", "登录接口"), link("l2", "api_case", "a2", "下单接口"),
+    ], total: 5 } }];
+    fireEvent.click(screen.getByTestId("auto-link-retry"));
+    await screen.findByTestId("auto-link-table");
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(5));
+  });
+});

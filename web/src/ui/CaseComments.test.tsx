@@ -128,4 +128,16 @@ describe("功能用例评论卡的三态", () => {
     expect(screen.queryByTestId("case-comments-error")).toBeNull();
     expect(screen.queryByText("还没有评论")).toBeNull();
   });
+
+  it("D1063 角标计数回填：失败报 null，重试成功报服务端 total（含回复）", async () => {
+    const onCount = vi.fn();
+    const { gets } = stubFetch({ failFirst: 1, items: [comment()], total: 3 });
+    render(<CaseComments projectId="p1" caseId="c1" meId="u1" canWrite={false} onCount={onCount} />);
+    await screen.findByTestId("case-comments-error");
+    expect(onCount).toHaveBeenLastCalledWith(null);
+    fireEvent.click(screen.getByTestId("case-comments-retry"));
+    await waitFor(() => expect(gets).toHaveLength(2));
+    await screen.findByText("这一步的期望值写得太宽");
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(3));
+  });
 });

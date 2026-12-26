@@ -17,7 +17,7 @@
 //    计划 §4 测试项写的 `/api-cases` 前缀**：`src/pages/apiCases.tsx` 只是 `ApiCaseView`
 //    的壳，不读任何 query 参数，跳过去等于把人丢进一整页用例里让他自己找（裁定全文见
 //    本文件 `open()` 的注释）。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Modal, Space, Table, Tag, Typography, message } from "antd";
@@ -63,8 +63,10 @@ function RunTag({ subjectId, cell }: { subjectId: string; cell: { status: string
   );
 }
 
-export default function AutomationLinks({ projectId, caseId, canEdit }: {
+export default function AutomationLinks({ projectId, caseId, canEdit, onCount }: {
   projectId: string; caseId: string; canEdit: boolean;
+  // D1063：把「关联测试用例」的条数回填给详情页的页签角标。null＝这次没取到，父级不画数字。
+  onCount?: (n: number | null) => void;
 }) {
   const nav = useNavigate();
   const { project, user } = useAuth();
@@ -79,6 +81,10 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
   // 同 api.tsx 的 badgeDoneIds：最近一轮**完整跑完**的 subject_id 指纹（join 成串比较，
   // 不是内容比较——内容相同但换了关联对象，也要重新算一次 pending）。
   const [runDoneIds, setRunDoneIds] = useState<string | null>(null);
+  // D1063：回调放进 ref，load 的依赖仍只认 projectId/caseId——否则父级每次渲染
+  // 新建的回调会让 useCallback 变脸、useEffect 跟着重发请求。
+  const onCountRef = useRef(onCount);
+  onCountRef.current = onCount;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,12 +92,16 @@ export default function AutomationLinks({ projectId, caseId, canEdit }: {
       const r = await functionalApi.automationLinks(projectId, caseId);
       setItems(r.items);
       setFailed(null);
+      // D1063：角标只认服务端回的 total（与列表同一份回执），不拿本地 items 现算。
+      onCountRef.current?.(r.total);
     } catch (e) {
       // 这里的 catch 曾经只写 `setItems([])`——把「请求挂了」画成「还没有关联」，
       // 是全卡最要紧的一处谎（`functionalApi.automationLinks` 不是 silent，但那句
       // 全局 toast 一闪而过，屏幕本身仍然说的是「没有」）。失败必须留在这张卡上可见。
       setItems([]);
       setFailed(e instanceof Error && e.message ? e.message : "关联列表没取到");
+      // D1063：没取到就不画角标——不能把失败演成「0 条」。
+      onCountRef.current?.(null);
     } finally {
       setLoading(false);
     }

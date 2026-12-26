@@ -86,8 +86,10 @@ const nextStepKey = (): number => { stepKeySeq += 1; return stepKeySeq; };
  *  既有的 defectApi.addLinks / removeLink（perm defect:link:update），单一写入口。
  *  读入口随 functional:case:read（新端点本身就挂这一位，后端门禁永远在服务端）；
  *  候选挑选还要 defect:defect:read——缺它就不画「关联缺陷」钮，点开的 403 不该存在。 */
-function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate }: {
+function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate, onCount }: {
   projectId: string; caseId: string; canLink: boolean; canPick: boolean; canCreate: boolean;
+  // D1063：把本卡读到的关联缺陷条数回填给详情页的页签角标。null＝这次没取到，父级不画数字。
+  onCount?: (n: number | null) => void;
 }) {
   const nav = useNavigate();
   const [items, setItems] = useState<CaseDefectLink[]>([]);
@@ -106,11 +108,21 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate }: {
   const [cDesc, setCDesc] = useState("");
   const [cBusy, setCBusy] = useState(false);
   const [cErr, setCErr] = useState<string | null>(null);
+  // D1063：回调放进 ref，load 的依赖仍只认 projectId/caseId——否则父级每次渲染
+  // 新建的回调会让 useCallback 变脸、useEffect 跟着重发请求。
+  const onCountRef = useRef(onCount);
+  onCountRef.current = onCount;
 
   const load = useCallback(async () => {
     setErr(null);
-    try { setItems((await functionalApi.defectLinks(projectId, caseId)).items); }
-    catch { setErr("关联缺陷没取到——不代表没有关联，刷新或重试本卡片"); }
+    try {
+      const r = await functionalApi.defectLinks(projectId, caseId);
+      setItems(r.items);
+      onCountRef.current?.(r.items.length);
+    } catch {
+      setErr("关联缺陷没取到——不代表没有关联，刷新或重试本卡片");
+      onCountRef.current?.(null);
+    }
   }, [projectId, caseId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -269,8 +281,10 @@ function DefectLinksCard({ projectId, caseId, canLink, canPick, canCreate }: {
  *  标题带计数、空态对读的人也在（共享卡无计数，且「没有前后置关系」只在 canEdit 时画，
  *  只读用户看到的是两块裸「无」；那一刀不在本刀所有权内，故在本页自建呈现）。
  *  读写仍走 functional:case:read / functional:case:update 同一组端点，不是第二套数据。 */
-function RelationsCard({ projectId, caseId, canEdit, caseName }: {
+function RelationsCard({ projectId, caseId, canEdit, caseName, onCount }: {
   projectId: string; caseId: string; canEdit: boolean; caseName: string;
+  // D1063：把前置+后置条数回填给详情页的页签角标。null＝这次没取到，父级不画数字。
+  onCount?: (n: number | null) => void;
 }) {
   const [rel, setRel] = useState<CaseRelations>({ predecessors: [], successors: [] });
   const [err, setErr] = useState<string | null>(null);
@@ -282,10 +296,20 @@ function RelationsCard({ projectId, caseId, canEdit, caseName }: {
   const [busy, setBusy] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
 
+  const onCountRef = useRef(onCount);
+  onCountRef.current = onCount;
+
   const load = useCallback(async () => {
     setErr(null);
-    try { setRel(await functionalApi.relations(projectId, caseId)); }
-    catch { setErr("前后置关系没取到——不代表没有关系，刷新或重试本卡片"); }
+    try {
+      const r = await functionalApi.relations(projectId, caseId);
+      setRel(r);
+      // D1063：与卡片标题同一口径——前置 + 后置都算。
+      onCountRef.current?.(r.predecessors.length + r.successors.length);
+    } catch {
+      setErr("前后置关系没取到——不代表没有关系，刷新或重试本卡片");
+      onCountRef.current?.(null);
+    }
   }, [projectId, caseId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -814,6 +838,13 @@ function Detail({ id }: { id: string }) {
   const [historyKey, setHistoryKey] = useState(0);
   // D684：保存成功后 bump 一下，版本历史卡据此重拉版本链（跨版本编辑会插新行）。
   const [versionKey, setVersionKey] = useState(0);
+  // D1063：四个从属页签的角标计数（关联测试用例 / 关联缺陷 / 依赖关系 / 评论）。
+  // 由子卡按「服务端回执」经 onCount 回填；null＝还没取到或取失败，页签上不画数字。
+  // 用例详情与变更记录没有角标（MS CaseEditInfoComponent 的六枚页签里只有这四枚带数）。
+  const [autoCount, setAutoCount] = useState<number | null>(null);
+  const [defectCount, setDefectCount] = useState<number | null>(null);
+  const [relationCount, setRelationCount] = useState<number | null>(null);
+  const [commentCount, setCommentCount] = useState<number | null>(null);
 
   // D557：未保存离开拦截。基线 = 最近一次「服务端真值落到表单」时的序列化快照；
   // 当前表单值偏离基线即 dirty。基线只在 load 成功与 save 成功后刷新——前者是进场，
@@ -834,6 +865,9 @@ function Detail({ id }: { id: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    // D1063：重新拉详情会卸载再挂载四个子卡，先清旧数——同一 Detail 实例切用例时
+    // 也不能把上一条用例的角标留在新用例上。
+    setAutoCount(null); setDefectCount(null); setRelationCount(null); setCommentCount(null);
     try {
       const [c, t, ms] = await Promise.all([
         functionalApi.getCase(pid, id),
@@ -1211,20 +1245,29 @@ function Detail({ id }: { id: string }) {
                   },
                   {
                     key: "automation",
-                    label: <span data-testid="fcd-tab-automation">关联测试用例</span>,
+                    label: (
+                      <span data-testid="fcd-tab-automation">关联测试用例{autoCount != null && autoCount > 0 && (
+                        <span className="tp-tabcount" data-testid="fcd-tab-count-automation">{autoCount}</span>
+                      )}</span>
+                    ),
                     // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
                     forceRender: true,
                     children: (
                       <>
                     <div className="tp-card tp-card--pad tp-card--gap">
-                                <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate} />
+                                <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate}
+                                  onCount={setAutoCount} />
                               </div>
                       </>
                     ),
                   },
                   {
                     key: "defects",
-                    label: <span data-testid="fcd-tab-defects">关联缺陷</span>,
+                    label: (
+                      <span data-testid="fcd-tab-defects">关联缺陷{defectCount != null && defectCount > 0 && (
+                        <span className="tp-tabcount" data-testid="fcd-tab-count-defects">{defectCount}</span>
+                      )}</span>
+                    ),
                     // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
                     forceRender: true,
                     children: (
@@ -1232,33 +1275,43 @@ function Detail({ id }: { id: string }) {
                     <div className="tp-card tp-card--pad tp-card--gap">
                                 <DefectLinksCard projectId={pid} caseId={row.id}
                                   canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")}
-                                  canCreate={can(perms, "defect:defect:create")} />
+                                  canCreate={can(perms, "defect:defect:create")} onCount={setDefectCount} />
                               </div>
                       </>
                     ),
                   },
                   {
                     key: "relations",
-                    label: <span data-testid="fcd-tab-relations">依赖关系</span>,
+                    label: (
+                      <span data-testid="fcd-tab-relations">依赖关系{relationCount != null && relationCount > 0 && (
+                        <span className="tp-tabcount" data-testid="fcd-tab-count-relations">{relationCount}</span>
+                      )}</span>
+                    ),
                     // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
                     forceRender: true,
                     children: (
                       <>
                     <div className="tp-card tp-card--pad tp-card--gap">
-                                <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name} />
+                                <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} caseName={row.name}
+                                  onCount={setRelationCount} />
                               </div>
                       </>
                     ),
                   },
                   {
                     key: "comments",
-                    label: <span data-testid="fcd-tab-comments">评论</span>,
+                    label: (
+                      <span data-testid="fcd-tab-comments">评论{commentCount != null && commentCount > 0 && (
+                        <span className="tp-tabcount" data-testid="fcd-tab-count-comments">{commentCount}</span>
+                      )}</span>
+                    ),
                     // forceRender：六个页签的数据都是进页就取（原先是纵向卡片）；保留 DOM 也让既有 testid 断言不受激活页签影响。
                     forceRender: true,
                     children: (
                       <>
                     <div className="tp-card tp-card--pad tp-card--gap">
-                                <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment} />
+                                <CaseComments projectId={pid} caseId={row.id} meId={user?.id ?? ""} canWrite={canComment}
+                                  onCount={setCommentCount} />
                               </div>
                       </>
                     ),
