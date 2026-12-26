@@ -50,9 +50,6 @@ const CASE_SOURCE_LABELS: Record<string, string> = {
  *  查不到的码原样输出，「缺值」画「—」。 */
 const CASE_STATUS_LABELS: Record<string, string> = { normal: "正常", recycled: "已回收" };
 
-/** 最近用例小表列（名称 / 更新时间 / 状态）。宽窄同列：1024 展开下正文 406px 仍装得下。 */
-const RC_COLS = "minmax(0, 1fr) 112px 64px";
-
 /** 与后端 home_services 同尺的 UTC 日窗口：今天（UTC）往前含今天共 28 天，升序。
  *  按整天数减且不改动 UTC 时刻的时分秒以下部分，截出来的 YYYY-MM-DD 与服务端
  *  datetime.now(UTC) 的日切一致（UTC 日期全球同一瞬间相同），不会错格。 */
@@ -129,15 +126,22 @@ function HomeBody() {
   // D1091 窄档列（useNarrowColumns 的 max-width:1439 尺）：时间列跟正文一起缩，次要列并到
   // 名称下方的小字行里，每个 span 的 data-testid 不因宽窄而消失。
   // 宽档实测留量：报告列 112+72+70+64 + gap 8×4 = 350，1440 展开正文 614 → 名称列 264；
-  // 定时列 84+52+104+100 + gap 8×4 = 372 → 名称列 242。
-  // 窄档 1024 展开正文 406：报告 112+70 + gap 8×2 = 198 → 名称列 208；
-  // 定时 84+52+104 + gap 8×3 = 264 → 名称列 142。日期格 tp-text-sm（12px）约 16 字符宽。
+  // 窄档 1024 展开正文 406：报告 112+70 + gap 8×2 = 198 → 名称列 208。日期格 tp-text-sm（12px）约 16 字符宽。
+  // D1093：MS 列集补上「创建时间 / 创建人」（最近用例）与「测试名称 / 创建人」（定时表），
+  // 两段名称列被再挤窄；窄档（≤1439）把这两格折到名称下方的小字行，testid 宽窄都在。
+  // 真浏览器 8 档实测（web/.tmp/r5-perfstat-d1093-measure.json）：
+  //   1440 展开：最近用例列 206/112/112/64/64 → 名称列 206；定时 146/84/52/104/64/100 → 名称列 146。
+  //   1024 展开：最近用例名称列 190；定时名称列 118（收起侧栏分别 243 / 171）。
+  //   八档 docSW==innerWidth，无横溢；名称列 ellipsis + title 兜底，窄档长名称会截断。
+  const rcCols = narrowCols
+    ? "minmax(0, 1fr) 112px 64px"
+    : "minmax(0, 1fr) 112px 112px 64px 64px";
   const runCols = narrowCols
     ? "minmax(0, 1fr) 112px 70px"
     : "minmax(0, 1fr) 112px 72px 70px 64px";
   const schedCols = narrowCols
     ? "minmax(0, 1fr) 84px 52px 104px"
-    : "minmax(0, 1fr) 84px 52px 104px 100px";
+    : "minmax(0, 1fr) 84px 52px 104px 64px 100px";
 
   return (
     <div data-testid="perf-home-body">
@@ -240,45 +244,100 @@ function HomeBody() {
             return (
               <>
                 <div data-testid="perf-home-recent-cases-list" style={{ marginTop: 6 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: RC_COLS, gap: 8, padding: "4px 0",
+                  <div style={{ display: "grid", gridTemplateColumns: rcCols, gap: 8, padding: "4px 0",
                     borderBottom: "1px solid var(--tp-split)" }}>
                     <Typography.Text type="secondary" className="tp-text-sm">名称</Typography.Text>
-                    <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
-                    <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                    {narrowCols ? (
+                      <>
+                        <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                      </>
+                    ) : (
+                      <>
+                        <Typography.Text type="secondary" className="tp-text-sm">创建时间</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">创建人</Typography.Text>
+                      </>
+                    )}
                   </div>
-                  {items.map((it) => (
-                    <div key={it.id} data-testid={"perf-home-rc-" + it.id}
-                      style={{ display: "grid", gridTemplateColumns: RC_COLS, gap: 8, alignItems: "center",
-                        padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                      <span style={{ display: "flex", gap: 4, alignItems: "baseline", minWidth: 0 }}>
-                        {/* 0134：直达编辑——用例页认 ?edit=<id>，自动拉详情并打开编辑弹窗。 */}
-                        <Typography.Link
-                          onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.id))}
-                          data-testid={"perf-home-rc-link-" + it.id}
-                          title={it.name || "（未命名）"}
-                          style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {it.name || "（未命名）"}
-                        </Typography.Link>
-                        {it.source && (
-                          <Tag data-testid={"perf-home-rc-source-" + it.id} style={{ flexShrink: 0, marginInlineEnd: 0 }}>
-                            {CASE_SOURCE_LABELS[it.source] ?? it.source}
-                          </Tag>
+                  {items.map((it) => {
+                    // D1093：空值如实画「—」（不写「未知」）；窄档折到名称下的小字行，testid 两档都在。
+                    const created = it.created_at ? fmtTime(it.created_at, { seconds: false }) ?? "—" : "—";
+                    const createdBy = it.created_by_name || "—";
+                    return (
+                      <div key={it.id} data-testid={"perf-home-rc-" + it.id}
+                        style={{ display: "grid", gridTemplateColumns: rcCols, gap: 8, alignItems: "center",
+                          padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                        <span style={{ minWidth: 0 }}>
+                          <span style={{ display: "flex", gap: 4, alignItems: "baseline", minWidth: 0 }}>
+                            {/* 0134：直达编辑——用例页认 ?edit=<id>，自动拉详情并打开编辑弹窗。 */}
+                            <Typography.Link
+                              onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.id))}
+                              data-testid={"perf-home-rc-link-" + it.id}
+                              title={it.name || "（未命名）"}
+                              style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {it.name || "（未命名）"}
+                            </Typography.Link>
+                            {it.source && (
+                              <Tag data-testid={"perf-home-rc-source-" + it.id} style={{ flexShrink: 0, marginInlineEnd: 0 }}>
+                                {CASE_SOURCE_LABELS[it.source] ?? it.source}
+                              </Tag>
+                            )}
+                          </span>
+                          {narrowCols && (
+                            <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+                              {"创建 "}
+                              <span data-testid={"perf-home-rc-created-" + it.id}>{created}</span>
+                              {" · "}
+                              <span data-testid={"perf-home-rc-by-" + it.id}>{createdBy}</span>
+                            </Typography.Text>
+                          )}
+                        </span>
+                        {narrowCols ? (
+                          <>
+                            <Typography.Text type="secondary" className="tp-text-sm">
+                              {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
+                              {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                            </Typography.Text>
+                            <span>
+                              {it.status ? (
+                                <Tag color={it.status === "normal" ? "success" : undefined}
+                                  data-testid={"perf-home-rc-status-" + it.id}>
+                                  {CASE_STATUS_LABELS[it.status] ?? it.status}
+                                </Tag>
+                              ) : ("—")}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Typography.Text type="secondary" className="tp-text-sm"
+                              data-testid={"perf-home-rc-created-" + it.id}>
+                              {created}
+                            </Typography.Text>
+                            <Typography.Text type="secondary" className="tp-text-sm">
+                              {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
+                              {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                            </Typography.Text>
+                            <span>
+                              {it.status ? (
+                                <Tag color={it.status === "normal" ? "success" : undefined}
+                                  data-testid={"perf-home-rc-status-" + it.id}>
+                                  {CASE_STATUS_LABELS[it.status] ?? it.status}
+                                </Tag>
+                              ) : ("—")}
+                            </span>
+                            <Typography.Text type="secondary" className="tp-text-sm"
+                              data-testid={"perf-home-rc-by-" + it.id}
+                              title={it.created_by_name || undefined}
+                              style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {createdBy}
+                            </Typography.Text>
+                          </>
                         )}
-                      </span>
-                      <Typography.Text type="secondary" className="tp-text-sm">
-                        {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
-                        {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
-                      </Typography.Text>
-                      <span>
-                        {it.status ? (
-                          <Tag color={it.status === "normal" ? "success" : undefined}
-                            data-testid={"perf-home-rc-status-" + it.id}>
-                            {CASE_STATUS_LABELS[it.status] ?? it.status}
-                          </Tag>
-                        ) : ("—")}
-                      </span>
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
                 <NoteDisclosure testId="perf-home-recent-cases-note">{data.recent_cases.note}</NoteDisclosure>
               </>
@@ -480,12 +539,15 @@ function HomeBody() {
                 <div data-testid="perf-home-schedules-table" style={{ marginTop: 12 }}>
                   <div style={{ display: "grid", gridTemplateColumns: schedCols,
                     gap: 8, padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                    <Typography.Text type="secondary" className="tp-text-sm">任务</Typography.Text>
-                    <Typography.Text type="secondary" className="tp-text-sm">cron</Typography.Text>
-                    <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">测试名称</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">运行规则</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">任务状态</Typography.Text>
                     <Typography.Text type="secondary" className="tp-text-sm">下次执行</Typography.Text>
                     {!narrowCols && (
-                      <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                      <>
+                        <Typography.Text type="secondary" className="tp-text-sm">创建人</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                      </>
                     )}
                   </div>
                   {data.schedules.items.map((it) => (
@@ -494,18 +556,29 @@ function HomeBody() {
                         gap: 8, padding: "4px 0", alignItems: "center",
                         borderBottom: "1px solid var(--tp-split)" }}>
                       <span style={{ minWidth: 0 }}>
+                        {/* D1093：MS「测试名称」列取被测性能用例名（D1092 的 subject_name）；
+                            用例已删/查不到时回退到任务名，不写「—」。任务名仍留在小字行与 title 里。 */}
                         <Typography.Link data-testid={"perf-home-sched-link-" + it.id}
-                          title={it.name}
+                          title={it.subject_name ? it.subject_name + "（任务：" + it.name + "）" : it.name}
                           style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                           onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.subject_id))}>
-                          {it.name}
+                          {it.subject_name || it.name}
                         </Typography.Link>
+                        {it.subject_name && (
+                          <Typography.Text type="secondary" className="tp-text-sm"
+                            style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                            title={"任务 " + it.name}>
+                            {"任务 "}{it.name}
+                          </Typography.Text>
+                        )}
                         {narrowCols && (
                           <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
                             {"更新 "}
                             <span data-testid={"perf-home-sched-upd-" + it.id}>
                               {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
                             </span>
+                            {" · 创建人 "}
+                            <span data-testid={"perf-home-sched-by-" + it.id}>{it.created_by_name || "—"}</span>
                           </Typography.Text>
                         )}
                       </span>
@@ -525,10 +598,18 @@ function HomeBody() {
                         {it.enabled ? (it.next_run_at ? fmtTime(it.next_run_at, { seconds: false }) ?? "—" : "—") : "—"}
                       </span>
                       {!narrowCols && (
-                        <Typography.Text type="secondary" className="tp-text-sm"
-                          data-testid={"perf-home-sched-upd-" + it.id}>
-                          {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
-                        </Typography.Text>
+                        <>
+                          <Typography.Text type="secondary" className="tp-text-sm"
+                            data-testid={"perf-home-sched-by-" + it.id}
+                            title={it.created_by_name || undefined}
+                            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {it.created_by_name || "—"}
+                          </Typography.Text>
+                          <Typography.Text type="secondary" className="tp-text-sm"
+                            data-testid={"perf-home-sched-upd-" + it.id}>
+                            {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                          </Typography.Text>
+                        </>
                       )}
                     </div>
                   ))}

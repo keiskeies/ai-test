@@ -320,5 +320,60 @@ describe("性能首页消费链", () => {
       window.matchMedia = real;
     }
   });
+
+  // ── D1093：最近用例 / 定时表的 D1092 新字段消费链（宽档成列、窄档折到名称下，testid 两档都在）──
+  it("最近用例与定时明细：创建时间/创建人、测试名称/创建人取自 D1092 字段，空值画『—』不画『未知』", async () => {
+    const home = okHome();
+    home.recent_cases.items = [
+      { id: "c-1", name: "登录接口压测", updated_at: "2026-12-18T10:00:00+00:00",
+        created_at: "2026-12-01T02:00:00+00:00", created_by_name: "李四", status: "normal", source: "jmx" },
+      { id: "c-2", name: "下单链路", updated_at: null },
+    ];
+    home.schedules.items = [
+      { id: "s-1", name: "登录接口压测 定时", subject_id: "c-1", subject_name: "登录接口压测",
+        cron: "0 3 * * *", enabled: true, updated_at: "2026-12-18T10:00:00+00:00",
+        next_run_at: "2026-12-19T03:00:00+00:00", created_by_name: "张三" },
+      // 老数据没有 subject_name：回退任务名，不画「—」。
+      { id: "s-2", name: "老定时任务", subject_id: "c-2", cron: "0 4 * * *", enabled: false,
+        updated_at: null, next_run_at: null },
+    ];
+    stubFetch({ home });
+    const { unmount } = render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("perf-home-rc-created-c-1")).toBeTruthy());
+    // 02:00 UTC → 展示时区 Asia/Shanghai 的 10:00（与 fmtTime 同尺，不是截断原文）。
+    expect(screen.getByTestId("perf-home-rc-created-c-1").textContent).toBe("2026-12-01 10:00");
+    expect(screen.getByTestId("perf-home-rc-by-c-1").textContent).toBe("李四");
+    expect(screen.getByTestId("perf-home-rc-created-c-2").textContent).toBe("—");
+    expect(screen.getByTestId("perf-home-rc-by-c-2").textContent).toBe("—");
+    expect(screen.getByTestId("perf-home-rc-c-2").textContent).not.toContain("未知");
+    expect(screen.getByTestId("perf-home-sched-link-s-1").textContent).toBe("登录接口压测");
+    expect(screen.getByTestId("perf-home-sched-row-s-1").textContent).toContain("登录接口压测 定时");
+    expect(screen.getByTestId("perf-home-sched-by-s-1").textContent).toBe("张三");
+    expect(screen.getByTestId("perf-home-sched-by-s-2").textContent).toBe("—");
+    expect(screen.getByTestId("perf-home-sched-link-s-2").textContent).toBe("老定时任务");
+    unmount();
+
+    // 窄档：两段都折到名称下的小字行，testid 不消失、值不变。
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: true, media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+    try {
+      render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+      await waitFor(() => expect(screen.getByTestId("perf-home-rc-created-c-1")).toBeTruthy());
+      expect(screen.getByTestId("perf-home-rc-created-c-1").textContent).toBe("2026-12-01 10:00");
+      expect(screen.getByTestId("perf-home-rc-by-c-1").textContent).toBe("李四");
+      expect(screen.getByTestId("perf-home-rc-created-c-2").textContent).toBe("—");
+      expect(screen.getByTestId("perf-home-rc-by-c-2").textContent).toBe("—");
+      expect(screen.getByTestId("perf-home-rc-status-c-1").textContent).toBe("正常");
+      expect(screen.getByTestId("perf-home-sched-by-s-1").textContent).toBe("张三");
+      expect(screen.getByTestId("perf-home-sched-by-s-2").textContent).toBe("—");
+      expect(screen.getByTestId("perf-home-sched-upd-s-1").textContent).toContain("2026-12-18");
+      expect(screen.getByTestId("perf-home-sched-link-s-1").textContent).toBe("登录接口压测");
+      expect(screen.getByTestId("perf-home-sched-next-s-1").textContent).toContain("2026-12-19");
+    } finally {
+      window.matchMedia = real;
+    }
+  });
 });
 
