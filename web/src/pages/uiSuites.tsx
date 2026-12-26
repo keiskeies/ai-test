@@ -38,6 +38,7 @@ import {
 import EmptyState from "../ui/EmptyState";
 import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import UiAutomationTabs from "./uiAutomationTabs";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
@@ -603,6 +604,7 @@ export default function UiSuitesPage() {
     <div data-testid="page-ui-suites" className="tp-fill-stack">
       <PageHead title="UI 测试套件"
         desc="把相关 UI 用例编成一组：套件只是容器，回收/彻底删除都不动用例本身。" />
+      <UiAutomationTabs active="suite" />
       <ProjectGate>
         {project ? <SuitesWorkbench /> : null}
       </ProjectGate>

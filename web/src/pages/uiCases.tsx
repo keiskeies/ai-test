@@ -30,6 +30,7 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import UiAutomationTabs from "./uiAutomationTabs";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
 import RowActions, { type RowActionItem, type RowOperatorItem } from "../ui/RowActions";
@@ -1862,6 +1863,7 @@ export default function UiCasesPage() {
     <div data-testid="page-ui-cases" className="tp-fill-stack">
       <PageHead title="UI 用例"
         desc="命令序列组成的 UI 自动化用例；「最近结果」只记正式执行（调试属于过程，不回写结论）。" />
+      <UiAutomationTabs active="case" />
       <ProjectGate>{project ? <CasesList /> : null}</ProjectGate>
     </div>
   );

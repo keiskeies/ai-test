@@ -753,3 +753,18 @@ describe("拖拽排序（2026-12-11）", () => {
     expect(screen.queryByTestId("ui-suite-drag-s1")).toBeNull();
   });
 });
+
+// D1080：套件页同样挂上「场景 / 用例 / 套件」页签，当前项是套件。
+describe("D1080 UI 自动化三页签在套件页也挂在页头", () => {
+  it("渲染同一组页签，当前项是套件，另两项可切到场景/用例", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("href")).toBe("/ui/scenarios");
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("href")).toBe("/ui/cases");
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("href")).toBe("/ui/suites");
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("aria-current")).toBeNull();
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("aria-current")).toBeNull();
+  });
+});

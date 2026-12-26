@@ -1714,3 +1714,20 @@ describe("uiCases 批量编辑（缺口 P2）", () => {
     expect(call.body.priority).toBeUndefined();
   });
 });
+
+// D1080：D716 只给场景页挂了「场景 / 用例 / 套件」导航条，用例、套件两张整页从侧栏点进去
+// 看不到同一组页签——从页签切过去之后就回不了头（入口只在侧栏）。三张整页共用一个
+// 导航条，当前项由页面自己的 active 决定。
+describe("D1080 UI 自动化三页签在用例页也挂在页头", () => {
+  it("渲染同一组页签，当前项是用例，另两项可切回场景/套件", async () => {
+    mockBackend({ normal: [uiCase("c1")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("href")).toBe("/ui/scenarios");
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("href")).toBe("/ui/cases");
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("href")).toBe("/ui/suites");
+    expect(screen.getByTestId("ui-automation-tab-case").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("ui-automation-tab-scenario").getAttribute("aria-current")).toBeNull();
+    expect(screen.getByTestId("ui-automation-tab-suite").getAttribute("aria-current")).toBeNull();
+  });
+});
