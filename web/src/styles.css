@@ -1149,14 +1149,10 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
   justify-content: flex-end;
 }
 
-/* 高级搜索浮层（ListToolbar 的 filtersCollapsible）：预设筛选 + 条件组同住一层。
-   必须是浮层而不是就地展开（业主 2026-12-05 裁定）：条件一多就地展开会把表格挤没，
-   打开面板不能改变列表可用高度。宽度取视口与 920 的较小值，条件多时面板内滚动。 */
-.tp-adv-panel {
-  width: min(920px, calc(100vw - 48px));
-  max-height: min(70vh, 640px);
-  overflow: auto;
-}
+/* 高级搜索对话框（ListToolbar 的 filtersCollapsible）：预设筛选 + 条件组同住 ModalShell。
+   宽度/滚动交给 ModalShell（xl 960、body 内滚动），面板自身不再定宽定高——否则两层滚动
+   条叠在一起。 */
+.tp-adv-panel { width: 100%; }
 .tp-adv-presets {
   display: flex;
   flex-wrap: wrap;
@@ -1194,9 +1190,11 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 .tp-adv-foot {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   margin-top: 10px;
 }
+.tp-adv-add { margin-top: 10px; }
 
 /* 列表页表格的统一外壳：白卡 + 细边 + 8 圆角，表头 40 / 行 48 由 antd token 给。
    类名直接挂在 <Table className="tp-tablecard"> 上（落在 .ant-table-wrapper），

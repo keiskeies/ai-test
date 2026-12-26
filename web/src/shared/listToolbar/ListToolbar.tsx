@@ -29,6 +29,7 @@ import {
   type ColumnChoice, type ColumnPref, type FieldMeta, type FilterDoc, type FilterMeta,
   type SavedView, type SearchMode,
 } from "../listFilters";
+import ModalShell from "../../ui/ModalShell";
 
 const OPT = { silent: true } as const;
 const enc = encodeURIComponent;
@@ -149,8 +150,11 @@ export function useSavedViews(projectId: string, viewType: string): ViewState {
 function ValueControl(props: {
   field: FieldMeta; operator: string; value: unknown;
   options?: Record<string, Option[]>; onChange: (v: unknown) => void;
+  /** testid 前缀：用户手加的行走 `lt-val`，预置行走 `lt-seed-val`——同一面板里两套控件
+   *  重名会让 `getByTestId` 撞车，也会把「改的是哪一行」这件事搅成一锅。 */
+  testPrefix?: string;
 }) {
-  const { field, operator, value, options, onChange } = props;
+  const { field, operator, value, options, onChange, testPrefix = "lt-val" } = props;
   if (operator === "EMPTY" || operator === "NOT_EMPTY") return null;
   const opts = options?.[field.field];
   const range = operator === "BETWEEN";
@@ -165,12 +169,12 @@ function ValueControl(props: {
       const v = Array.isArray(value) ? (value as string[]) : [];
       return (
         <Space size={4}>
-          {cell(v[0], (s) => onChange([s || undefined, v[1]]), "lt-val-range-a")}
-          {cell(v[1], (s) => onChange([v[0], s || undefined]), "lt-val-range-b")}
+          {cell(v[0], (s) => onChange([s || undefined, v[1]]), `${testPrefix}-range-a`)}
+          {cell(v[1], (s) => onChange([v[0], s || undefined]), `${testPrefix}-range-b`)}
         </Space>
       );
     }
-    return cell(value, (s) => onChange(s || undefined), "lt-val-time");
+    return cell(value, (s) => onChange(s || undefined), `${testPrefix}-time`);
   }
   if (field.kind === "number") {
     if (range) {
@@ -192,7 +196,7 @@ function ValueControl(props: {
     // 有候选 → multiple（只能选真值）；没候选 → tags（自由输入 + 回车加）。
     // tags 不拦错值，所以面板底部如实写了「值不校验，查不到就是空集」。
     return (
-      <Select size="small" style={{ minWidth: 176 }} data-testid="lt-val-multi"
+      <Select size="small" style={{ minWidth: 176 }} data-testid={`${testPrefix}-multi`}
         mode={opts ? "multiple" : "tags"} open={opts ? undefined : false}
         options={opts ?? []} placeholder={opts ? "可多选" : "回车可加多个"}
         value={Array.isArray(value) ? (value as string[]) : []}
@@ -211,11 +215,11 @@ function ValueControl(props: {
     );
   }
   if (opts) {
-    return <Select size="small" style={{ minWidth: 176 }} allowClear data-testid="lt-val-one"
+    return <Select size="small" style={{ minWidth: 176 }} allowClear data-testid={`${testPrefix}-one`}
       options={opts} placeholder="选择" value={(value as string | boolean) ?? undefined}
       onChange={(v) => onChange(v)} />;
   }
-  return <Input size="small" style={{ width: 176 }} allowClear data-testid="lt-val-text"
+  return <Input size="small" style={{ width: 176 }} allowClear data-testid={`${testPrefix}-text`}
     placeholder="填入值" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
 }
 
@@ -389,6 +393,8 @@ export function ListToolbar(props: ListToolbarProps) {
   const [viewName, setViewName] = useState("");
   /** 快捷搜索框里**正在敲**的字符（尚未 Enter）：不参与请求，也不写进条件组。 */
   const [kwDraft, setKwDraft] = useState("");
+  /** 高级搜索的默认预置行（照 MS 弹窗：打开先给前四个可筛字段各一行，空值不随查询发出）。 */
+  const [seeds, setSeeds] = useState<SeedRow[]>([]);
 
   // 面板每次打开都以「屏幕上正在生效的条件」为草稿：选视图、清空条件之后再开面板，
   // 面板里看到的必须就是列表现在筛的东西，否则「应用」会悄悄覆盖刚才的选择。
@@ -397,6 +403,16 @@ export function ListToolbar(props: ListToolbarProps) {
   const meta = metaState.state === "ready" ? metaState.meta : null;
   const supported = !!meta && meta.supported_view_types.includes(viewType);
   const fields = meta?.fields ?? [];
+  // 每次打开都重建预置行：字段目录换了（切视图类型、重新取到 meta）旧字段可能已不存在。
+  // 依赖用字段名的拼接串而不是 fields 数组：meta 每次都给出新数组，依赖数组会无限重跑。
+  const fieldsKey = fields.map((f) => f.field).join("|");
+  useEffect(() => {
+    if (!searchOpen) return;
+    setSeeds(fields.slice(0, 4).map((f) => {
+      const op = f.ops[0] ?? "EQUALS";
+      return { field: f.field, operator: op, value: resetValueFor(op) };
+    }));
+  }, [searchOpen, fieldsKey]);
 
   // 当前条件正好等于某个已存视图 → 视图选择器显示它的名字（而不是「全部数据」+ 一长串条件）
   const appliedView = useMemo(() => {
@@ -521,8 +537,38 @@ export function ListToolbar(props: ListToolbarProps) {
           </div>
         );
       })}
-      <div className="tp-adv-foot">
-        <Button size="small" icon={<PlusOutlined />} data-testid="lt-add-cond"
+      {seeds.map((s, i) => {
+        const fm = fields.find((f) => f.field === s.field);
+        return (
+          <div className="tp-adv-row" key={`seed-${i}`} data-testid="lt-seed-row">
+            <Select size="small" style={{ width: 132 }} value={s.field} data-testid="lt-seed-field"
+              options={fields.map((f) => ({ value: f.field, label: f.label }))}
+              onChange={(field) => {
+                const nf = fields.find((f) => f.field === field);
+                const op = nf?.ops[0] ?? "EQUALS";
+                setSeeds((rs) => rs.map((r, j) => (j === i
+                  ? { field, operator: op, value: resetValueFor(op) } : r)));
+              }} />
+            <Select size="small" style={{ width: 104 }} value={s.operator} data-testid="lt-seed-op"
+              options={(fm?.ops ?? []).map((op) => ({ value: op, label: OPERATOR_LABELS[op] ?? op }))}
+              onChange={(operator) => setSeeds((rs) => rs.map((r, j) => (j === i
+                ? { ...r, operator, value: resetValueFor(operator) } : r)))} />
+            <div className="tp-adv-val">
+              {fm && (
+                <ValueControl field={fm} operator={s.operator} value={s.value} options={valueOptions}
+                  testPrefix="lt-seed-val"
+                  onChange={(value) => setSeeds((rs) => rs.map((r, j) => (j === i ? { ...r, value } : r)))} />
+              )}
+            </div>
+            <Tooltip title="移除预置条件">
+              <Button size="small" type="text" icon={<DeleteOutlined />} aria-label="移除预置条件"
+                data-testid="lt-seed-del" onClick={() => setSeeds((rs) => rs.filter((_, j) => j !== i))} />
+            </Tooltip>
+          </div>
+        );
+      })}
+      <div className="tp-adv-add">
+        <Button size="small" type="link" icon={<PlusOutlined />} data-testid="lt-add-cond"
           disabled={fields.length === 0}
           onClick={() => {
             const f = fields[0];
@@ -530,12 +576,13 @@ export function ListToolbar(props: ListToolbarProps) {
             const op = f.ops[0] ?? "EQUALS";
             setDraft((d) => ({ ...d,
               conditions: [...d.conditions, { field: f.field, operator: op, value: resetValueFor(op) }] }));
-          }}>加条件</Button>
-        <span style={{ flex: 1 }} />
-        <Button size="small" data-testid="lt-clear" onClick={() => {
-          onFilterChange(emptyFilter()); setDraft(emptyFilter()); setSearchOpen(false);
-        }}>清空条件</Button>
-        <Button size="small" type="primary" data-testid="lt-apply" onClick={() => {
+          }}>添加筛选条件</Button>
+      </div>
+      <div className="tp-adv-foot">
+        <Button size="small" autoInsertSpace={false} data-testid="lt-clear" onClick={() => {
+          onFilterChange(emptyFilter()); setDraft(emptyFilter()); setSeeds([]); setSearchOpen(false);
+        }}>重置</Button>
+        <Button size="small" type="primary" autoInsertSpace={false} data-testid="lt-apply" onClick={() => {
           const conds = draft.conditions.filter((c) => c.field);
           const missing = incompleteConds({ ...draft, conditions: conds }, fields);
           // 半填的条件不发：后端对缺 value 的 CONTAINS 是 400，对空串是 LIKE '%%' 命中全表，
@@ -544,9 +591,14 @@ export function ListToolbar(props: ListToolbarProps) {
             message.warning(`这些条件还没填完：${[...new Set(missing)].join("、")}`);
             return;
           }
-          onFilterChange({ ...draft, conditions: conds });
+          // 预置行空着就不发；EMPTY / NOT_EMPTY 不带 value 键（后端按精确形状认）。
+          const seedConds = seeds.filter(seedHasValue).map((s) => (
+            s.operator === "EMPTY" || s.operator === "NOT_EMPTY"
+              ? { field: s.field, operator: s.operator }
+              : { field: s.field, operator: s.operator, value: s.value }));
+          onFilterChange({ ...draft, conditions: [...conds, ...seedConds] });
           setSearchOpen(false);
-        }}>应用</Button>
+        }}>查询</Button>
       </div>
       <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block", marginTop: 10 }}>
         字段与操作符由后端给出；未列候选的列按原值精确匹配，填错不会报错、只是查不到。
@@ -632,18 +684,14 @@ export function ListToolbar(props: ListToolbarProps) {
             data-testid="lt-search-unsupported" />
         </Tooltip>
       )}
-      {/* placement 用 bottom（居中）而不是 bottomLeft：面板宽 920，靠左对齐时右侧越界，
-          antd 会把整块翻到触发器右边、左缘反而被视口切掉。居中再自动收进视口更稳。 */}
+      {/* 高级搜索是 MS 式对话框（ModalShell）：宽度/滚动交给弹窗外壳，触发器只负责开合。 */}
       {(supported || canPreset) && (
-        <Popover content={panel} trigger="click" placement="bottom"
-          open={searchOpen} onOpenChange={setSearchOpen} destroyOnHidden>
-          <Button icon={<FilterOutlined />}
-            type={!isFilterEmpty(filter) || !!activeFilterCount || searchOpen ? "primary" : "default"}
-            className={activeFilterCount ? "tp-filter-active" : undefined}
-            aria-expanded={searchOpen} data-testid="lt-search">
-            {searchLabel}
-          </Button>
-        </Popover>
+        <Button icon={<FilterOutlined />} onClick={() => setSearchOpen((o) => !o)}
+          type={!isFilterEmpty(filter) || !!activeFilterCount || searchOpen ? "primary" : "default"}
+          className={activeFilterCount ? "tp-filter-active" : undefined}
+          aria-expanded={searchOpen} data-testid="lt-search">
+          {searchLabel}
+        </Button>
       )}
 
       {/* 存/删视图跟在**搜索之后**（业主 2026-12-03）：没有快捷搜索框的页面（接口管理）
@@ -725,8 +773,30 @@ export function ListToolbar(props: ListToolbarProps) {
           onChange={(e) => setViewName(e.target.value)}
           onPressEnter={() => void doSaveView()} />
       </Modal>
+      <ModalShell size="xl" centered open={searchOpen} onCancel={() => setSearchOpen(false)}
+        title="高级搜索" footer={null} destroyOnHidden>
+        {panel}
+      </ModalShell>
     </div>
   );
+}
+
+type SeedRow = { field: string; operator: string; value: unknown };
+
+/** 预置行算不算「填了」：0 是值，空串/空数组/半边的 BETWEEN 都不算。口径同 incompleteConds。 */
+function seedHasValue(s: SeedRow): boolean {
+  if (s.operator === "EMPTY" || s.operator === "NOT_EMPTY") return true;
+  const blank = (v: unknown) => v === undefined || v === null
+    || (typeof v === "string" && v.trim() === "");
+  if (s.operator === "BETWEEN") {
+    const v = Array.isArray(s.value) ? (s.value as unknown[]) : [];
+    return !blank(v[0]) && !blank(v[1]);
+  }
+  if (s.operator === "IN" || s.operator === "NOT_IN") {
+    const v = Array.isArray(s.value) ? (s.value as unknown[]) : [];
+    return v.some((x) => !blank(x));
+  }
+  return !blank(s.value);
 }
 
 function withCond(d: FilterDoc, i: number, c: FilterDoc["conditions"][number]): FilterDoc {
