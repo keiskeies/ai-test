@@ -607,6 +607,29 @@ describe("D211 计划模块树", () => {
     expect(screen.queryByTestId("plan-module-rename")).toBeNull();
     expect(screen.queryByTestId("plan-module-delete")).toBeNull();
   });
+
+  // D1073：左树搜索——对位 MS TestPlanNodeTree.vue 的 search-bar（filterText）。
+  // 钉三件事：① 命中子模块时连祖先一起留；② 纯本地过滤，不发列表请求；③ 无命中给清除把手。
+  it("D1073 模块搜索：按名匹配保留祖先、不发请求；无命中给清除搜索，清空后原树回归", async () => {
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    const before = listReqs().length;
+    const box = screen.getByTestId("plan-module-search");
+    fireEvent.change(box, { target: { value: "结算" } });
+    expect(screen.getByTestId("plan-module-node-m2")).not.toBeNull();
+    // 祖先 m1 的名字不含关键词，但仍是匹配行的挂载点，必须留下
+    expect(screen.getByTestId("plan-module-node-m1")).not.toBeNull();
+    expect(listReqs().length).toBe(before); // 本地过滤：一条新请求都没有
+    expect(screen.getByTestId("plan-module-node-m1").textContent).toContain("2"); // 计数仍是树的原值
+    // 无命中：清掉树、挂 filtered 空态与清除把手（不是「还没有模块」的空项目话术）
+    fireEvent.change(box, { target: { value: "不存在" } });
+    expect(screen.queryByTestId("plan-module-node-m1")).toBeNull();
+    expect(screen.getByText("没有匹配的模块")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("plan-module-search-clear"));
+    expect(screen.getByTestId("plan-module-node-m1")).not.toBeNull();
+    expect(screen.queryByText("没有匹配的模块")).toBeNull();
+    expect((box as HTMLInputElement).value).toBe("");
+  });
 });
 
 describe("D212 计划列表高级搜索 / 列设置", () => {

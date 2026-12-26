@@ -20,7 +20,7 @@ import { Alert, Button, Card, Input, Progress, Radio, Select, Space, Switch, Tag
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
-import { ChartOutlined, CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ChartOutlined, CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, SearchOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
@@ -484,6 +484,27 @@ function PlanFormModal({ open, editing, projectId, moduleId, modulePathMap, onCl
 
 // ── 页体 ─────────────────────────────────────────────────────────────────────
 
+/** D1073：左树搜索（对位 MS TestPlanNodeTree.vue 的 filterText）：按模块名、不区分大小写
+ *  的子串匹配，**只过滤已经拉到的树，不发新请求**（树本来就一次拉全量，MS 的 el-tree
+ *  filter 也是本地动作）。命中节点连同它的祖先保留——祖先不留，匹配行无处可挂；
+ *  没命中的兄弟按同一规则递归裁掉。空关键词原样返回，不改变无搜索时的树。
+ *  与接口等页 ModuleTree.tsx:171 的 filterTree 同一条规则，此处不共用是因为计划树
+ *  的节点形状是 PlanModuleNode（plan_count 计数），与那边的 ModNode 不同形。 */
+function filterPlanModules(nodes: PlanModuleNode[], kw: string): PlanModuleNode[] {
+  if (!kw) return nodes;
+  const out: PlanModuleNode[] = [];
+  for (const n of nodes) {
+    const kids = filterPlanModules(n.children ?? [], kw);
+    if (n.name.toLowerCase().includes(kw) || kids.length) out.push({ ...n, children: kids });
+  }
+  return out;
+}
+
+/** 搜索态展开的全部 key：命中行藏在折叠的父模块里等于没搜到（MS 同款强制展开）。 */
+function planModuleKeys(nodes: PlanModuleNode[]): string[] {
+  return nodes.flatMap((n) => [n.id, ...planModuleKeys(n.children ?? [])]);
+}
+
 function PlansPanel() {
   const { project, user } = useAuth();
   const projectId = project!.id;
@@ -527,6 +548,8 @@ function PlansPanel() {
   type ModuleFilter = { kind: "all" } | { kind: "unassigned" } | { kind: "module"; id: string };
   const [filter, setFilter] = useState<ModuleFilter>({ kind: "all" });
   const [tree, setTree] = useState<PlanModuleTree | null>(null);
+  // D1073：左树搜索关键词（本地过滤，不进取数轴——不改变列表请求，也不是第四种过滤态）。
+  const [moduleKeyword, setModuleKeyword] = useState("");
   // D212：高级搜索条件（§11.5.1 / D47-a 铺到计划页）。字段由后端 filter_meta 给，
   // 前端不列字段名；条件与左树模块过滤是**两个独立入口**（后端同样分开接）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
@@ -1054,6 +1077,11 @@ function PlansPanel() {
     children: toTreeData(n.children ?? []),
   }));
 
+  // D1073：搜索只裁左树（命中 + 祖先），列表取数轴（filter）一个字段都不动。
+  const moduleKw = moduleKeyword.trim().toLowerCase();
+  const shownModules = useMemo(
+    () => filterPlanModules(tree?.nodes ?? [], moduleKw), [tree, moduleKw]);
+
   // 高级搜索的候选值：模块树本来就在手里，直接摊平成 id 选项（不去拉第二遍）；
   // created_by/updated_by 没有等价词表可复用 → 不给候选，按原值精确匹配（面板底部已写明）。
   const filterValueOptions = useMemo<Record<string, Option[]>>(() => {
@@ -1438,6 +1466,11 @@ function PlansPanel() {
               onClick={() => removeModule(activeModule)}>删除模块</Button>
           )}
         </Space>
+        {/* D1073：模块搜索（对位 MS TestPlanNodeTree.vue 的 search-bar / filterText）。
+            纯粹的本地过滤：只在已加载的树上按名字匹配，不改变右侧列表的 module_id 过滤。 */}
+        <Input size="small" allowClear data-testid="plan-module-search" placeholder="搜索模块"
+          prefix={<SearchOutlined />} value={moduleKeyword}
+          onChange={(e) => setModuleKeyword(e.target.value)} />
         {/* 2026-12-05 全站扫描：这两行原先是 block 按钮 + 1px 边框 + 选中换成绿框——
             同一个左栏里，「全部计划/未分组」是带框的按钮，下面的模块树是无框行，
             两套读法叠在一栏里；深色下那圈绿边尤其抢眼（看着像两个输入框）。
@@ -1453,16 +1486,25 @@ function PlansPanel() {
         {/* 局部滚动交给 ScrollArea（C3/C4）：树是这一栏的唯一滚动区，页头按钮与两条入口
             固定不动。此前是裸 div + overflow:auto —— 深色下没有边缘提示，滚到底看不出来。 */}
         <ScrollArea label="计划模块树，可滚动" className="tp-tree">
-          <Tree
-            blockNode
-            selectedKeys={filter.kind === "module" ? [filter.id] : []}
-            onSelect={(keys) => {
-              const k = keys[0];
-              if (typeof k === "string" && k) pickFilter({ kind: "module", id: k });
-              else pickFilter({ kind: "all" }); // 再点一次已选节点 = 取消过滤，回全部
-            }}
-            treeData={toTreeData(tree?.nodes ?? [])}
-          />
+          {moduleKw && shownModules.length === 0 ? (
+            // D1073：搜索无命中 ≠ 项目里没有模块。给一个清关键词的把手（不是新建模块的假门）。
+            <EmptyState compact variant="filtered" title="没有匹配的模块"
+              primary={<Button size="small" data-testid="plan-module-search-clear"
+                onClick={() => setModuleKeyword("")}>清除搜索</Button>} />
+          ) : (
+            <Tree
+              blockNode
+              selectedKeys={filter.kind === "module" ? [filter.id] : []}
+              // D1073：搜索时强制展开命中的路径——命中行藏在折叠的父模块里等于没搜到。
+              {...(moduleKw ? { expandedKeys: planModuleKeys(shownModules) } : {})}
+              onSelect={(keys) => {
+                const k = keys[0];
+                if (typeof k === "string" && k) pickFilter({ kind: "module", id: k });
+                else pickFilter({ kind: "all" }); // 再点一次已选节点 = 取消过滤，回全部
+              }}
+              treeData={toTreeData(shownModules)}
+            />
+          )}
         </ScrollArea>
         </Card>
       </div>
