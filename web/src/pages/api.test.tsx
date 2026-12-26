@@ -4233,3 +4233,58 @@ describe("D1043 详情抽屉基础信息：责任人 / 模块 / 状态", () => {
     expect(dd.className).toContain("tp-dot--warn");
   });
 });
+
+// D1044：接口详情抽屉补「创建时间 / 更新时间」两格。
+// 列表有这两列（:1927 / :1965），只读详情此前没有这两个时刻。字段与列表同源（ApiDef.created_at /
+// updated_at，后端 ApiDefOut 已出参），只差把值摆到详情里。
+// 口径同 shared/timefmt：UTC 存 / Asia/Shanghai 展示，详情到秒（同变更记录 :3399 的 datetimeFormat）。
+// 空 / 非法 → fmtTime 回 null → 画「—」，不编假时刻，也不截 ISO 串（那是 UTC 钟点假绿）。
+// 「创建人」本轮不做：ApiDefOut 没有这个键，库里 api_definition.created_by 全为 NULL 且创建入口
+// 从不写值——不能拿 owner_id 冒充创建人。
+describe("D1044 详情抽屉补创建时间 / 更新时间", () => {
+  function node(id: string, name: string, children: ModNode[] = []): ModNode {
+    return { id, parent_id: null, name, sort: 0, status: "normal", count: 0, children };
+  }
+  function mockDetail(items: ApiDef[]): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/api-modules")
+        ? { tree: [node("m-a", "订单域")], recycled: [] }
+        : url.includes("/api-definitions")
+          ? { items, next_cursor: null, total: items.length }
+          : { items: [], next_cursor: null, scopes: {} };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  async function openDetail(id: string): Promise<HTMLElement> {
+    await screen.findAllByTestId("api-row");
+    const tr = document.querySelector<HTMLElement>('tr[data-row-key="' + id + '"]');
+    expect(tr).not.toBeNull();
+    fireEvent.click(tr!.querySelector('[data-testid="api-row"]') as HTMLElement);
+    return screen.findByTestId("api-detail-drawer");
+  }
+
+  it("创建时间 / 更新时间走 fmtTime 东八区到秒：UTC 09:52:43 → 17:52:43，不是截 ISO 串", async () => {
+    mockDetail([def({ id: "d1", name: "有时间的接口",
+      created_at: "2026-11-20T09:52:43+00:00", updated_at: "2026-12-12T03:18:47+00:00" })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const drawer = await openDetail("d1");
+    const created = within(drawer).getByTestId("detail-created");
+    const updated = within(drawer).getByTestId("detail-updated");
+    expect(created.textContent).toBe("2026-11-20 17:52:43");
+    expect(updated.textContent).toBe("2026-12-12 11:18:47");
+    // 不是把 UTC 钟点直接截出来
+    expect(created.textContent).not.toContain("09:52:43");
+    expect(updated.textContent).not.toContain("03:18:47");
+  });
+
+  it("时间缺字段 → 画「—」不画假时刻；两格在「描述」之后、描述区最后", async () => {
+    mockDetail([def({ id: "d1", name: "没时间", created_at: null, updated_at: undefined })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const drawer = await openDetail("d1");
+    expect(within(drawer).getByTestId("detail-created").textContent).toBe("—");
+    expect(within(drawer).getByTestId("detail-updated").textContent).toBe("—");
+    const labels = [...drawer.querySelectorAll(".ant-descriptions-item-label")].map((e) => e.textContent);
+    expect(labels).toEqual(["责任人", "模块", "状态", "版本", "标签", "描述", "创建时间", "更新时间"]);
+  });
+});

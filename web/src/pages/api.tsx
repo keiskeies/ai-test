@@ -3230,6 +3230,23 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
           { key: "desc", label: "描述", children: def.description
             ? <span data-testid="detail-description">{def.description}</span>
             : <Typography.Text type="secondary" data-testid="detail-description">—</Typography.Text> },
+          // D1044：列表有「创建时间 / 更新时间」两列，只读详情却没有这两个时刻——详情是这条接口
+          // 的完整档案，什么时候建的、最后一次什么时候动过，应当能一眼读到。两个字段与列表两列
+          // 完全同源（同一个 ApiDef.created_at / updated_at，后端 ApiDefOut 已出参），不另算。
+          // 口径：走 fmtTime 的 Asia/Shanghai 换算（UTC 存、东八区展示；不许截 ISO 串，见
+          // shared/timefmt.ts 头注释）；空/非法 → fmtTime 回 null → 画「—」，不编假时刻。
+          // 详情用秒级（同本文件 :3399 变更记录的口径「MS datetimeFormat 也是到秒」；列表列因列宽
+          // 只给到分钟）。
+          // 注：接口定义没有「创建人」可画——ApiDefOut 无此键，库里 api_definition.created_by
+          // 列全为 NULL 且创建入口从未写值（D1044 查库证实），不拿 owner_id 冒充创建人。
+          { key: "created", label: "创建时间", children: (
+            <Typography.Text className="tp-text-sm" type="secondary" data-testid="detail-created">
+              {fmtTime(def.created_at) ?? "—"}
+            </Typography.Text>) },
+          { key: "updated", label: "更新时间", children: (
+            <Typography.Text className="tp-text-sm" type="secondary" data-testid="detail-updated">
+              {fmtTime(def.updated_at) ?? "—"}
+            </Typography.Text>) },
         ]} />
       {tab === "def" && (
         <div data-testid="detail-def">
