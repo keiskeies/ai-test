@@ -492,6 +492,20 @@ describe("缺陷详情", () => {
     });
   });
 
+  it("D1075 关联用例改 MS 风格表格：列头与行锚点 / 行内删除钮走 POST", async () => {
+    renderDetail();
+    await waitFor(() => expect(screen.getByText("结算场景")).toBeTruthy());
+    const table = document.querySelector('[data-testid="defect-other-links"] .ant-table') as HTMLElement;
+    expect(table).toBeTruthy();
+    const heads = Array.from(table.querySelectorAll(".ant-table-thead th"))
+      .map((th) => (th.textContent ?? "").trim()).filter(Boolean);
+    expect(heads).toEqual(["ID", "名称", "类型", "挂入时间"]);
+    expect(screen.getAllByTestId("defect-link-row").length).toBe(1);
+    fireEvent.click(screen.getByTestId("defect-link-remove"));
+    await waitFor(() => expect(calls.some((x) => x.method === "POST"
+      && x.url.includes("/defect-links/l1/delete"))).toBe(true));
+  });
+
   it("关联弹层支持「功能用例」（D207）：选中后候选请求带 case_type=functional_case", async () => {
     renderDetail();
     await waitFor(() => expect(screen.getByTestId("defect-link-add")).toBeTruthy());

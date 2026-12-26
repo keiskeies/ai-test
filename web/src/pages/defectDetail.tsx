@@ -7,9 +7,9 @@
 // ③ 关联用例的对象被删后**保留关联行并标缺失**（后端 case_exists=false），不悄悄消失。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Divider, Input, Select, Space, Tabs, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Divider, Input, Select, Space, Table, Tabs, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
 import ReactMarkdown from "react-markdown";
-import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, DeleteOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { tpv } from "../theme";
 import ProjectGate from "../layout/ProjectGate";
@@ -598,10 +598,16 @@ function Detail({ id }: { id: string }) {
               label: <span data-testid="defect-tab-links">关联用例</span>,
               children: (
                 <div data-testid="defect-other-links">
+  {/* D1075：MS 缺陷详情「其他信息 → 关联用例」是一张 ms-table（截图 ms-defect-detail2.png）：
+      顶部主色「关联用例」按钮 + 无勾选列；列是 ID / 名称 / 用例等级 / 类型 / 所属模块 /
+      所属项目 + 行内红色删除钮。本地 DefectLinkOut 只有 case_type / case_id / case_name /
+      case_exists / created_at，等级/模块/项目没有出参，不编造字段——先按现有字段做表格
+      （ID、名称、类型、挂入时间、行内删除钮），拿不到的列留待后端只读 join 另行再议。
+      列头与行 testid 沿用原锚点：defect-link-add / defect-link-remove / defect-link-row。 */}
   <Space style={{ marginBottom: 8 }} wrap>
     <Typography.Title level={5} style={{ margin: 0 }}>关联用例（{links.length}）</Typography.Title>
     {canLink && (
-      <Button size="small" data-testid="defect-link-add"
+      <Button type="primary" data-testid="defect-link-add"
         onClick={() => { setLinkOpen(true); setPicked([]); setLinkType("scenario"); setLinkKeyword("");
           void searchOptions(undefined, "scenario"); }}>
         关联用例
@@ -609,29 +615,39 @@ function Detail({ id }: { id: string }) {
     )}
   </Space>
   {links.length === 0 ? <EmptyState compact title="尚未关联用例" /> : (
-    <Space direction="vertical" size={6} style={{ width: "100%" }}>
-      {links.map((l) => (
-        <Space key={l.id} size={8} wrap data-testid="defect-link-row">
-          <Tag>{CASE_TYPE_LABELS[l.case_type] ?? l.case_type}</Tag>
-          {l.case_exists
-            ? <Typography.Text>{l.case_name ?? l.case_id}</Typography.Text>
+    <Table<DefectLink>
+      size="small"
+      rowKey="id"
+      pagination={false}
+      dataSource={links}
+      onRow={() => ({ "data-testid": "defect-link-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
+      columns={[
+        { title: "ID", dataIndex: "case_id", key: "case_id", width: 150, ellipsis: true,
+          render: (v: string) => <Tooltip title={v}><span className="tp-text-sm">{v}</span></Tooltip> },
+        { title: "名称", dataIndex: "case_name", key: "case_name", ellipsis: true,
+          render: (_: string | null, l: DefectLink) => l.case_exists
+            ? (l.case_name ?? l.case_id)
             : (
               <Tooltip title="对象已被删除；关联行保留以如实记录当时挂过什么">
                 <Typography.Text type="secondary">对象已不存在（{l.case_id.slice(0, 8)}）</Typography.Text>
               </Tooltip>
-            )}
-          <Typography.Text type="secondary" className="tp-text-sm">
-            {fmtTime(l.created_at, { seconds: false }) ?? "—"}
-          </Typography.Text>
-          {canLink && (
-            <Button size="small" type="link" danger data-testid="defect-link-remove"
-              onClick={() => void removeLink(l)}>
-              取消关联
-            </Button>
-          )}
-        </Space>
-      ))}
-    </Space>
+            ) },
+        { title: "类型", dataIndex: "case_type", key: "case_type", width: 110,
+          render: (v: string) => <Tag>{CASE_TYPE_LABELS[v] ?? v}</Tag> },
+        { title: "挂入时间", dataIndex: "created_at", key: "created_at", width: 150,
+          render: (v: string | null) => (
+            <Typography.Text type="secondary" className="tp-text-sm">
+              {fmtTime(v, { seconds: false }) ?? "—"}
+            </Typography.Text>) },
+        ...(canLink ? [{ title: "", key: "ops", width: 64,
+          render: (_: unknown, l: DefectLink) => (
+            <Tooltip title="取消关联">
+              <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                aria-label="取消关联" data-testid="defect-link-remove"
+                onClick={() => void removeLink(l)} />
+            </Tooltip>) }] : []),
+      ]}
+    />
   )}
                 </div>
               ) },
