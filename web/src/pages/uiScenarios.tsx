@@ -40,6 +40,7 @@ import CommandParams from "../ui/CommandParams";
 import UiDebugPanel from "../ui/UiDebugPanel";
 import StepListEditor, { type StepDescriptor } from "../shared/StepListEditor";
 import { flatten, toModNode } from "../shared/moduleTree";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
@@ -78,11 +79,13 @@ type VarRow = { k: string; v: string };
 
 // 列设置候选（D716 对位 MeterSphere UI 自动化 15 个数据列，AUDIT-DOM.md:80）：
 // 键与列数组 key 逐字一致（applyColumnPrefs 按 key 匹配）。
-// 首屏默认只留 name/priority/enabled/step_count/last 5 列 → 加勾选 + 操作共 7 列
-// （AGENTS §6 ≤8）。其余 7 列 defaultHidden: true，仍可在列设置里恢复。
+// D1084：MS UI 自动化首屏第 2 列就是 ID——ID 不再 defaultHidden，首屏默认 6 个数据列
+// （ID/name/priority/enabled/step_count/last）+ 勾选 + 操作 = 8 格（AGENTS §6 ≤8）。
+// ≤1439 的窄档再把 ID 收掉（见 allCols 之后的 narrowCols 过滤与宽账）。其余 7 列 defaultHidden: true，
+// 仍可在列设置里恢复。
 // 回收站两列（delby/delat）hideInSetting 不入候选；行操作列 hideInSetting 不入候选。
 const UI_SCENARIO_COL_CHOICES: ColumnChoice[] = [
-  { key: "id", label: "ID", defaultHidden: true },
+  { key: "id", label: "ID" },
   { key: "name", label: "场景名称" },
   { key: "priority", label: "用例等级" },
   { key: "enabled", label: "状态" },
@@ -223,6 +226,7 @@ function ScenariosWorkbench() {
   // 列偏好（D690 验收修）：defaultHidden 声明了就要接 applyColumnPrefs 才生效，
   // 否则负责人/更新时间照画、首屏 9 列超 ≤8。与 uiCases/scenes 同一套 useColumnPrefs。
   const [colPref, setColPref] = useColumnPrefs("ui_scenario", UI_SCENARIO_COL_CHOICES.map((c) => c.key));
+  const narrowCols = useNarrowColumns();
 
   // 模块候选（正常树摊平；失败只剩「未分类」，不阻塞编辑/复制/移动）。
   const [moduleOpts, setModuleOpts] = useState<{ value: string; label: string }[]>([]);
@@ -855,11 +859,12 @@ function ScenariosWorkbench() {
   }
 
   // 列定义（D716：列序/列名按 MeterSphere UI 自动化列表——AUDIT-DOM.md:80 的 15 个数据列，
-  // 加全选/行操作共 17 列；首屏仍只出 name/priority/enabled/step_count/last 5 个数据列）。
+  // 加全选/行操作共 17 列；D1084 起首屏按 MS 列序补回 ID：ID/name/priority/enabled/step_count/last
+  // 6 个数据列 + 勾选 + 操作 = 8 格，≤1439 窄档收 ID 回到 7 格）。
   // 显式 ColumnsType<Row> 标注让 render 回调参数获得上下文类型（内联进 applyColumnPrefs 会丢推断）。
   const allCols: Array<ColumnsType<Row>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
             // MS 第 1 列「ID」：机器标识，短显 8 位 + 全文 tooltip（同 scenes.tsx:1604 的画法/宽 100）。
-            { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_: unknown, r: Row) => (
+            { title: "ID", key: "id", width: 100, render: (_: unknown, r: Row) => (
               <Tooltip title={r.id}>
                 <Typography.Text className="tp-text-sm" type="secondary"
                   data-testid={"ui-scenario-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
@@ -1018,6 +1023,12 @@ function ScenariosWorkbench() {
               } },
           ];
 
+  // D1084：≤1439 窄档（含展开侧栏）再收 ID——1440 collapsed 容器 1352 / expanded 1246，
+  // 加 ID 后定宽 950 都装得下；但 1024 expanded 容器只有 830、collapsed 936，
+  // 950 会横滚（同 uiElements D1083 的窄档处理：filter 在 applyColumnPrefs 之前，
+  // 否则用户偏好会把窄档收掉的列请回来）。
+  const shownCols = narrowCols ? allCols.filter((c) => c.key !== "id") : allCols;
+
   return (
     <>
       <ListPanel toolbar={(
@@ -1122,7 +1133,7 @@ function ScenariosWorkbench() {
                   onClick={() => openNew()}>创建场景</Button>
               ) : undefined} />
           ) }}
-          columns={applyColumnPrefs(allCols, colPref)}
+          columns={applyColumnPrefs(shownCols, colPref)}
         />
         {total !== null && !shownRecycled ? (
           <ListFooter current={current} pageSize={pageSize} total={total}

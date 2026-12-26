@@ -628,16 +628,19 @@ describe("D716：UI 自动化视图切换与列集对齐（AUDIT-DOM.md UI 自�
     expect(screen.queryByTestId("ui-scenario-new")).toBeNull();
   });
 
-  it("列集向 MS 靠拢：首屏只有 场景名称/用例等级/状态/步骤数/执行结果/操作，新列默认收起", async () => {
+  it("D1084 列集向 MS 靠拢：首屏含 MS 第 1 列 ID（+ 场景名称/用例等级/状态/步骤数/执行结果/操作），新列默认收起", async () => {
     mockBackend({ normal: [scenarioRow("sc1")], recycled: [] });
     renderPage();
     await screen.findByTestId("ui-scenario-row-name");
+    // D1084：MS 首屏第 2 列是 ID；宽档默认 6 个数据列 + 勾选 + 操作 = 8 格（≤8 硬尺）。
+    expect(screen.getByText("ID")).toBeTruthy();
+    expect(screen.getByTestId("ui-scenario-id-sc1").textContent).toBe("sc1");
     expect(screen.getByText("场景名称")).toBeTruthy();
     expect(screen.getByText("用例等级")).toBeTruthy();
     expect(screen.getByText("状态")).toBeTruthy();
     expect(screen.getByText("步骤数")).toBeTruthy();
     expect(screen.getByText("执行结果")).toBeTruthy();
-    for (const hidden of ["ID", "创建人", "责任人", "运行环境", "最后更新时间", "通过率", "创建时间", "定时任务"]) {
+    for (const hidden of ["创建人", "责任人", "运行环境", "最后更新时间", "通过率", "创建时间", "定时任务"]) {
       expect(screen.queryByText(hidden), hidden + " 默认不该在首屏").toBeNull();
     }
   });
