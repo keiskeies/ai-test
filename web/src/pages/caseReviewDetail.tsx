@@ -5,18 +5,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal, Tooltip } from "antd";
+import { Alert, Button, Card, Drawer, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
+import { MasterDetailRow } from "../ui/MasterDetail";
+import ModuleTree, { type ModNode } from "../api/ModuleTree";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { functionalApi, type CaseRow, type FunctionalModuleNode, type MinderCase } from "../api/functional";
 import {
   ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, REVIEW_STAGE_META, REVIEW_STAGE_OPTIONS, reviewApi,
-  type ReviewCaseRow, type ReviewDistribution, type ReviewMinderCase, type ReviewMinderTree,
+  type ReviewCaseRow, type ReviewDistribution, type ReviewMinderCase, type ReviewMinderNode, type ReviewMinderTree,
   type ReviewModuleNode, type ReviewReport, type ReviewResultRow,
 } from "../api/review";
 import { useAppEnabled } from "../shared/projectApps";
@@ -79,6 +82,18 @@ function flattenFunctionalModules(nodes: FunctionalModuleNode[], depth = 0): { v
   return out;
 }
 
+// D1060：评审详情的左树用「本评审作用域树」而不是项目全量功能模块树——
+// review_minder_tree 只回本评审挂进来的模块子树 + unfiled_cases（游离用例），
+// 节点 case_count 是该模块**直属**的评审用例数；未分类计数取 unfiled_cases.length。
+// 全量功能模块树在演示项目里为空（模块树未建），用它左树只剩一个根，看不出评审范围。
+function toReviewModNodes(nodes: ReviewMinderNode[]): ModNode[] {
+  return nodes.map((n) => ({
+    id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort ?? 0,
+    status: "active", count: n.case_count, case_count: n.case_count,
+    children: toReviewModNodes(n.children ?? []),
+  }));
+}
+
 function SubmitModal({ open, title, busy, onClose, onSubmit }: {
   open: boolean;
   title: string;
@@ -130,6 +145,10 @@ function Detail({ id }: { id: string }) {
   const [minderError, setMinderError] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "mind">("list");
   const showMind = minderOn && view === "mind";
+  // D1060：真浏览器实测：≤1200 左树常驻 288 会把表体挤到 526 以下（同 functionalCases D711），
+  // 故窄档收成 Drawer 入口；≥1280 常驻左树。阈值与 useNarrowColumns 同源。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
 
   // 1.6：详情改走 review_distribution 一枪取回——合计（status/pass_rate/…）+ 关注态 +
   // 评审人分布同源同帧。列表页每行的合计来自同一个 _summary，这里永远不再自己算。
@@ -434,8 +453,10 @@ function Detail({ id }: { id: string }) {
     });
   }
 
+  // D1060：左树（作用域树）与脑图共用同一份 reviewMinder 投影。此前只有 minderOn 才拉，
+  // 演示项目 minder.enable=false → 左树没数据。现在无条件拉：树恒用这份；脑图视图仍只由
+  // minderOn 管（showMind）。失败时 error 只喂给脑图 Alert，左树不传 loadError（不借脑图错报树死）。
   useEffect(() => {
-    if (!minderOn) { setMinder(null); return; }
     let dead = false;
     reviewApi.reviewMinder(pid, id).then(
       (t) => { if (!dead) { setMinder(t); setMinderError(null); } },
@@ -608,6 +629,24 @@ function Detail({ id }: { id: string }) {
   // 表宽现算（scrollX.contract）：可见列声明宽 + 勾选列 88 + 名称列下限 180。
   const reviewCaseScrollX = columnsScrollX(shownReviewCaseCols, SELECT_COL_WIDTH_SCOPE, REVIEW_CASE_NAME_FLOOR);
 
+  // D1060：左树（模块树）。数据 = review_minder_tree（只回本评审用到的模块子树 + unfiled_cases），
+  // 不计写：canManage/canCreate 全 false（结构写回功能用例页做，同脑图口径）。
+  // 未分类计数只在拿到了投影才画（拿不到传 null，不写假 0）；树根计数 = Σ直属 + 未分类。
+  const treeNode = (
+    <Card size="small" data-testid="review-detail-tree-aside">
+      <ModuleTree projectId={pid} tree={toReviewModNodes(minder?.nodes ?? [])} recycled={[]}
+        inRecycled={false} onToggleRecycled={() => {}}
+        selected={moduleFilter && moduleFilter !== "__unfiled__" ? moduleFilter : null}
+        onSelect={(mid) => { setModuleFilter(mid ?? undefined); setCurrent(1); if (narrow) setTreeDrawerOpen(false); }}
+        onSelectUnfiled={() => { setModuleFilter("__unfiled__"); setCurrent(1); if (narrow) setTreeDrawerOpen(false); }}
+        unfiledLabel="未分类" unfiledSelected={moduleFilter === "__unfiled__"}
+        unfiledCount={minder ? minder.unfiled_cases.length : null}
+        onChanged={() => {}} canManage={false} canCreate={false} apiBase="/functional-modules"
+        allLabel="全部用例" noun="用例" countKey="case_count"
+        countTip="徽标是该模块直属的评审用例数（不含子模块）" />
+    </Card>
+  );
+
   return (
     <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
       {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
@@ -651,6 +690,25 @@ function Detail({ id }: { id: string }) {
       <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
     </>}>
 
+      {/* D1060：左树 + 右列（主从两栏）——同 functionalCases D711 / caseReviews D733 的 .tp-tree-page 外壳。
+          ≤1200 左树收成 Drawer 入口（常驻 288 会把表体挤到 526 以下，实测同 D711）；≥1280 常驻 288。
+          右列仍是原来的三张卡，只是从整宽变成「整宽 − 288 − 16」。 */}
+      <div className="tp-fill tp-tree-page">
+        <MasterDetailRow
+          sideWidth={narrow ? 120 : 288}
+          sideStyle={narrow ? { marginBottom: 8 } : undefined}
+          side={narrow ? (
+            <>
+              <Button data-testid="review-detail-tree-drawer-open"
+                onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+              <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+                open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+                {treeNode}
+              </Drawer>
+            </>
+          ) : treeNode}
+        >
+        <div className="tp-tree-right">
       <div className="tp-card tp-card--pad tp-card--gap">
         <Space align="center" size={12} wrap>
           <Typography.Title level={4} style={{ margin: 0 }} data-testid="review-detail-title">{review.name}</Typography.Title>
@@ -805,6 +863,9 @@ function Detail({ id }: { id: string }) {
               onOpenCase={(cid) => nav("/functional/cases/" + cid)} />
           </div>
         )}
+      </div>
+        </div>
+        </MasterDetailRow>
       </div>
 
       <SubmitModal open={submitTarget !== null}
