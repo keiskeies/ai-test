@@ -1212,7 +1212,7 @@ function CasesList() {
 
   // D903：指令视图列（只读投影：一行是一条步骤，不是一条用例，所以没有勾选/批量/拖拽）。
   // 类型与摘要走 ui/commands.ts 同一份词表——步骤编辑器与只读投影说同一句话。
-  const commandColumns: NonNullable<AdminTableProps<UiCaseCommandRow>["columns"]> = [
+  const commandColsAll: NonNullable<AdminTableProps<UiCaseCommandRow>["columns"]> = [
     { title: "用例", key: "case", width: 180, render: (_, r) => (
       <Typography.Link data-testid="ui-case-cmd-row-name" onClick={() => nav("/ui/cases/" + r.case_id)}>
         {r.case_name}
@@ -1232,6 +1232,15 @@ function CasesList() {
     { title: "环境", key: "cenv", width: 90, render: (_, r) => r.env_name ?? "—" },
     { title: "所属套件", key: "csuite", width: 100, render: (_, r) => r.suite_name ?? "—" },
   ];
+  // D1002：指令视图列治理（D903 落地时 9 列全开，首屏超过 ≤8；表宽 996 在 1280/1152/1024
+  // 三档实测 tbl 只有 888/928/800 ⇒ 横向溢出 108/68/196，必须收）。
+  //   · 全档收「步骤 ID」(110)：内部 id 排查走场景视图/详情，9→8 格守住首屏 ≤8；
+  //     收后宽档定宽 666 + 摘要地板 220 = 886 ≤ 1440 容器 1048。
+  //   · ≤1439 再收「环境」(90) 与「所属套件」(100)：两者是用例级属性，每条步骤行都重复一次；
+  //     收后定宽 476 + 摘要地板 220 = 696 ≤ 四档实测容器（1048 / 888 / 928 / 800）。
+  // 不走列偏好：指令视图是只读投影，列设置入口在 ListToolbar 上已按 shownView 关掉。
+  const commandColumns = commandColsAll.filter((c) => c.key !== "stepid"
+    && (!narrowCols || (c.key !== "cenv" && c.key !== "csuite")));
   // 表宽：没有勾选列（selectWidth 0），摘要列自适应地板 220（同 uiCaseMinWidth 的尺子）。
   const commandMinWidth = columnsScrollX(commandColumns, 0, 220);
 
