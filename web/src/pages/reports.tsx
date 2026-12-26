@@ -497,7 +497,11 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
       }
     }
     if (rows.length === 0) return;
-    exportRowsCsv(rows, cols, "测试报告");
+    // D1055：名称列画的是 reportSlot.name = title ?? subject_name，而 exportRowsCsv 按
+    // dataIndex=subject_name 从行上原样取——重命名过的报告在表里是新名，导出的 CSV 却
+    // 还是旧快照名。给导出一份浅拷贝把 subject_name 覆成与屏上同一把尺（title 空则回落），
+    // 不改 items / seenRows，原快照照旧在数据里可追溯；表头与列定义不动。
+    exportRowsCsv(rows.map((r) => ({ ...r, subject_name: r.title ?? r.subject_name })), cols, "测试报告");
   }
 
   // P1-5 裁定 D 两个动作（后端 report_update，perm=api:run:update）。语义诚实：

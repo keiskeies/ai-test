@@ -23,15 +23,15 @@ import {
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 
-function row(id: string): ReportRow {
+function row(id: string, title: string | null = null): ReportRow {
   return {
-    id, subject_name: "下单链路-" + id, subject_type: "scenario", trigger: "manual",
+    id, title, subject_name: "下单链路-" + id, subject_type: "scenario", trigger: "manual",
     report_type: "场景测试报告", env_name: null, created_by_name: "张三", status: "passed",
     stats: { total: 2 }, pass_rate: 1, elapsed_ms: 100,
     started_at: "2026-11-16T10:00:00",
   };
 }
-const ALL = [row("r1"), row("r2"), row("r3")];
+const ALL = [row("r1", "改过名的登录链路"), row("r2"), row("r3")];
 
 function emptyDist() {
   return {
@@ -130,5 +130,40 @@ describe("报告中心 P1-12 跨页全选与批量移除", () => {
     const post = calls.find((c) => c.method === "POST" && c.url.includes("/reports/batch-hide"))!;
     const ids = (post.body as { run_ids: string[] }).run_ids;
     expect([...ids].sort()).toEqual(["r1", "r2", "r3"]);
+  });
+});
+
+// D1055：「导出所选」的 CSV 名称列必须和屏幕上同一把尺（reportSlot.name = title ?? subject_name），
+// 不能绕过 render/槽直接按 dataIndex=subject_name 读旧快照——重命名后屏幕是 title、CSV 却还是旧名。
+describe("D1055 导出所选 CSV 的名称列跟随重命名", () => {
+  let blob: Blob | null = null;
+  let filename = "";
+
+  beforeEach(() => {
+    blob = null;
+    filename = "";
+    URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return "blob:fake"; }) as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("重命名的行导出 title，未重命名的回落 subject_name 快照", async () => {
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    // 表头全选当前页两行（r1 带 title，r2 无 title 走 subject_name 回落）。
+    fireEvent.click(screen.getAllByTestId("report-sel-page-all")[0]);
+    await waitFor(() => expect(document.querySelector('[data-testid="batch-menu-trigger"]')).toBeTruthy());
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    fireEvent.click(await screen.findByTestId("report-batch-export"));
+    await waitFor(() => expect(blob).toBeTruthy());
+    const text = await blob!.text();
+    expect(filename).toBe("测试报告-2条.csv");
+    // 导出的就是屏幕上那格的名字（title），不是旧 subject_name 快照；没改名的回落不快照照旧。
+    expect(text).toContain("改过名的登录链路");
+    expect(text).not.toContain("下单链路-r1");
+    expect(text).toContain("下单链路-r2");
   });
 });
