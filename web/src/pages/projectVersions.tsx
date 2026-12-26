@@ -491,19 +491,37 @@ function VersionsWorkbench() {
       <ListPanel toolbar={(
         <FilterBar actions={(
           <>
-            {/* 一条线口径（同接口页）：次要动作只留图标 + Tooltip + aria-label，primary 恒最右。 */}
+            {/* D1181：对齐 MS 版本页工具栏——搜索在最右（「根据名称搜索」），不再是第一个控件。 */}
+            <Input.Search data-testid="version-search" allowClear placeholder="根据名称搜索" style={{ width: 220 }}
+              value={keyword} onChange={(e) => setKeyword(e.target.value)}
+              onSearch={() => { setCurrent(1); void load(); }} />
+            {/* 次要动作只留图标 + Tooltip + aria-label，刷新列设置保持最右。 */}
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
               onClick={() => void load()} /></Tooltip>
             <ColumnSettingsPopover allColumns={VERSION_COL_CHOICES} pref={colPref} onChange={setColPref} />
-            {canCreate && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="version-new"
-                onClick={() => setModal({ editing: null })}>新建版本</Button>
-            )}
           </>
         )}>
-          <Input.Search data-testid="version-search" allowClear placeholder="按名称搜索" style={{ width: 220 }}
-            value={keyword} onChange={(e) => setKeyword(e.target.value)}
-            onSearch={() => { setCurrent(1); void load(); }} />
+          {/* D1181：对齐 MS——左起先是「启用版本管理」开关与「创建版本」主按钮；本仓独有的
+              状态/创建人/排序筛选排在主按钮之后，不删不改 testid。 */}
+          <Tooltip title="关闭后，资产表单不再显示版本下拉（已有版本数据保留）">
+            <Space size={6}>
+              <Switch data-testid="version-enable" checked={enabled} disabled={!canUpdate}
+                onChange={async (v) => {
+                  try {
+                    const r = await versionApi.enableSet(pid, v);
+                    setEnabled(r.enabled);
+                    // 关掉开关要立刻让全站的下拉消失（承诺就写在这颗开关的 tooltip 里）
+                    void refreshVersionOptions(pid, true);
+                    message.success(r.enabled ? "已启用版本管理" : "已关闭版本管理");
+                  } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
+                }} />
+              <Typography.Text>启用版本管理</Typography.Text>
+            </Space>
+          </Tooltip>
+          {canCreate && (
+            <Button type="primary" icon={<PlusOutlined />} data-testid="version-new"
+              onClick={() => setModal({ editing: null })}>创建版本</Button>
+          )}
           <Space size={6}>
             <Switch data-testid="version-include-closed" checked={includeClosed}
               onChange={(v) => { setIncludeClosed(v); setCurrent(1); }} />
@@ -533,21 +551,6 @@ function VersionsWorkbench() {
           <Select style={{ width: 90 }} data-testid="version-sort-dir" value={sortDir}
             onChange={(v) => { setSortDir(v); setCurrent(1); }}
             options={[{ value: "desc", label: "降序" }, { value: "asc", label: "升序" }]} />
-          <Tooltip title="关闭后，资产表单不再显示版本下拉（已有版本数据保留）">
-            <Space size={6}>
-              <Switch data-testid="version-enable" checked={enabled} disabled={!canUpdate}
-                onChange={async (v) => {
-                  try {
-                    const r = await versionApi.enableSet(pid, v);
-                    setEnabled(r.enabled);
-                    // 关掉开关要立刻让全站的下拉消失（承诺就写在这颗开关的 tooltip 里）
-                    void refreshVersionOptions(pid, true);
-                    message.success(r.enabled ? "已启用版本管理" : "已关闭版本管理");
-                  } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
-                }} />
-              <Typography.Text>启用版本管理</Typography.Text>
-            </Space>
-          </Tooltip>
         </FilterBar>
       )}>
       {err && <Alert type="error" showIcon className="tp-panel-alert" message={err} />}
