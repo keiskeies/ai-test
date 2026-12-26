@@ -7,6 +7,12 @@ import { asUser, seedProject } from "./helpers.mjs";
 import { APP } from "./frontLane.mjs";
 import { TARGET } from "./targetLane.mjs";
 
+// D1189：四条各自 seedProject（t20list / t20down / t20panel / t20debug）各建自己的场景与
+// 定时任务，断言不数全局行；跨用例共享的只有 9999 靶场（只读 healthz/sleep）。原文件头说的
+//「同一页面共享 store」不成立——每条用例是各自独立的 browser context，store 不会跨用例。
+// 按 docs/2026-12-13-e2e-consolidation.md §3 判据挂 parallel（workers 默认仍 1）。
+test.describe.configure({ mode: "parallel" });
+
 /** 三个顶层步骤（其中一个容器带 1 个子步骤）：http_direct 打靶场 healthz，调试能真跑绿。 */
 const NODES3 = [
   { key: "a", kind: "http_direct", name: "健康检查",

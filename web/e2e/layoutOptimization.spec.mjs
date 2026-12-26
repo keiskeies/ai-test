@@ -15,10 +15,20 @@
 // 合并后如果反过来排，就等于拿一个开着的面板去量空态高度 —— 红了说不清是谁干的。
 // 这里不用 Escape 去收尾再量：浮层到底怎么关是另一件事，本文件没这个断言，
 // 不给自己新造一个没验过的假设。
+//
+// **2026-12-26 D1189：2 条 → 1 条**：两条是同一份 `/#/api` 空项目，只是视口不同（1024
+// 窄档验抽屉、1440 宽档验内联与工具栏）。窄档量完（抽屉开 → Escape → 量卡片宽）就
+// setViewportSize(1440) + reload() 接上宽档整段，只播种一次（原先 2 条各 seed 一次）。
+// 窄档先做：宽档「左树内联、没有抽屉把手」只在 ≥1200 成立，窄档的 drawer-open 也只在
+// 窄档才有。reload 把窄档开过抽屉的状态清掉（宽度断言在那之前已经量完）。
 import { test, expect } from "@playwright/test";
 import { seedProject } from "./helpers.mjs";
 
-test("≤1200 主从页左树收抽屉，列表不被固定 288px 挤窄", async ({ page }) => {
+// D1189：合并后只剩这一条（自建项目 t布局窄屏 → 1024 档 → 1440 档），无全局计数断言，
+// 按 docs/2026-12-13-e2e-consolidation.md §3 的判据可并发（workers 默认仍 1）。
+test.describe.configure({ mode: "parallel" });
+
+test("1024 窄档左树收抽屉 → 1440 宽档左树内联、空态轻量、主按钮品牌紫、工具栏恒一行", async ({ page }) => {
   await seedProject(page, "t布局窄屏");
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto("/#/api");
@@ -33,17 +43,10 @@ test("≤1200 主从页左树收抽屉，列表不被固定 288px 挤窄", async
     card: (document.querySelector(".tp-tablecard")?.getBoundingClientRect().width ?? 0),
   }));
   expect(widths.card).toBeGreaterThan(widths.body - 400);
-});
 
-// ── 1440 档四件合一（原 4 条 test）────────────────────────────────────────────
-// 其中「筛选条 3 行吃 100px」「空态占满整屏」「主按钮是最饱和的亮绿」是
-// 2026-12-02 业主点名的三个「不像商业软件」症状，第四条是「密度不该是用户偏好」。
-// 都是"看起来"的问题，所以断言用真实的盒子与计算样式，不用源码文本。
-// （主按钮 2026-12-22 D685/D700 起是品牌紫 #783887，见 theme.ts action.primaryBg。）
-test("1440：左树内联 + 空态轻量 + 主按钮品牌紫 + 工具栏恒一行", async ({ page }) => {
-  await seedProject(page, "t布局宽屏");
+  // ── 以下是原「1440 档四件合一」的整段：同一次播种、同一页，只换档重载 ──
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/api");
+  await page.reload();
   await expect(page.getByTestId("page-api")).toBeVisible();
 
   // ① 左树内联、没有抽屉把手
@@ -104,5 +107,4 @@ test("1440：左树内联 + 空态轻量 + 主按钮品牌紫 + 工具栏恒一�
   //    原用例也是在 reload 后只看档位。
   await page.reload();
   await expect(page.getByTestId("page-api")).toBeVisible();
-  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
 });

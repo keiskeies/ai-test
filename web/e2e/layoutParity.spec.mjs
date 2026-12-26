@@ -29,6 +29,13 @@ import { asUser, parkBallAway, seedProject } from "./helpers.mjs";
 // 并行还债时每个 agent 写自己的播种 spec，谁都不必改本文件。
 import { TIERS, READINGS, dumpReadings, measure, positiveControl, sweep } from "./layoutRulers.mjs";
 
+
+// D1189：本文件三条各自 seedProject（g93-量测 / g93-补齐 / g93-待办），断言只看自己项目内
+// 的行数/盒宽；补齐那条自己建 org/workspace 又自己删，不做全局计数断言。按
+// docs/2026-12-13-e2e-consolidation.md §3 的判据（读写行全在自己 seed 的项目内、无全局计数）
+// 挂 parallel；workers 默认仍 1，只有显式 `-j 3` 才会真的并发。
+test.describe.configure({ mode: "parallel" });
+
 // D707：页签式外壳把打开过的每一页都挂在 .tp-pane 里（非当前页 visibility:hidden 但不卸载，
 // 见 layout/TabPanes.tsx:37-41）。sweep 逐次 goto 是同一文档的 SPA 导航，旧 pane 留在 DOM
 // 且按打开顺序排在前面；document.querySelector(".ant-table-content") 的 first-match 因此
@@ -144,7 +151,7 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
 // `.tp-filterbar` 是刻意 `flex-wrap: wrap`（styles.css:961，2026-11-26 的实机结论——
 // nowrap 时动作段按自然宽抢满一行、左段被压到 150px，筛选件反而各占一行），
 // `Toolbar.tsx:16` 的两段分区同理是修法。把"永不换行"写成红线会去禁止正确的设计。
-// 真哨兵是 layoutOptimization.spec.mjs:54（基线页 1440：一行 <56px + 展开面板后
+// 真哨兵是 layoutOptimization.spec.mjs（基线页 1440 那条：一行 <56px + 展开面板后
 // 工具栏与表格高度都不动）；这条腿补的是**逐页三档的可见读数**，让"某页忽然涨到两行"
 // 在日志里看得见，而不是再多一条会误伤的硬阈值。
 /**

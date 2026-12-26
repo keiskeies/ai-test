@@ -1,6 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { seedProject } from "./helpers.mjs";
 
+// D1189：只读自己的项目 + 全局浮层不会改平台配置（改密码弹窗只打开后取消），无全局计数
+// 断言，按 docs/2026-12-13-e2e-consolidation.md §3 判据可并发。
+test.describe.configure({ mode: "parallel" });
+
 async function expectPopupInViewport(page, popup) {
   await expect(popup).toBeVisible();
   const box = await popup.boundingBox();
