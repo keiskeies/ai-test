@@ -225,7 +225,11 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       setMeta(c);
       setSavedJson(JSON.stringify({ name: c.name, priority: c.priority,
         policy: c.default_device ? "pinned" : "any", deviceSerial: c.default_device,
-        steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null }));
+        steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null,
+        // D1087：dirty 的比对面含 enabled（:105-108），这里漏了它 → 保存成功后
+        // 脏标记永远清不掉，之后每次点执行都会被当成「有未保存修改」拦下。
+        // 与加载 :132-135 / create :208-209 同形。
+        enabled: c.enabled }));
       message.success("已保存");
       return true;
     } catch (e) {
@@ -277,6 +281,13 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     // 后端 run 入口同样 409，这里只是不让用户白跑一次并看清「先启用再保存」。
     if (meta !== null && !meta.enabled) {
       message.warning("用例已停用：先启用并保存，才能正式执行（调试可以跑，但不产生结论）");
+      return;
+    }
+    // D1087（2026-12-12-ux-polish-plan :2849）：正式执行跑的是**库里已保存**的步骤，
+    // 屏幕上有未保存修改时直接入队＝让人以为跑的是眼前这份草稿。这里不代存也不静默
+    // 吞掉：按 UX 原话提示「先保存再执行」并停住，用户保存后再点一次即可。
+    if (dirtyRef.current) {
+      message.warning("有未保存修改：先保存再执行（正式执行跑的是库里已保存的步骤）");
       return;
     }
     setEnqueuing(true);
@@ -378,9 +389,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
           </Tooltip>
         )}
         {canRun && (
-          <Tooltip title={policy === "pinned"
+          <Tooltip title={(policy === "pinned"
             ? "正式执行（投后台 run；这台设备占用会 FIFO 排队，位次记在运行事件里——当前界面未展示）"
-            : "正式执行（投后台 run；任一空闲不排队：占用时自动换空闲设备，全忙则轮询等待）"}>
+            : "正式执行（投后台 run；任一空闲不排队：占用时自动换空闲设备，全忙则轮询等待）")
+            + "；跑的是已保存的步骤，有未保存修改先保存再执行"}>
             <Button data-testid="adb-case-run" loading={enqueuing} onClick={() => void enqueueRun()}>执行</Button>
           </Tooltip>
         )}

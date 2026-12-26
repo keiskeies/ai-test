@@ -667,3 +667,42 @@ describe("D838 详情页头与步骤总数（与 uiCaseDetail 同款）", () => 
       .toBe("步骤总数：2"));
   });
 });
+
+// ── D1087：执行前脏态守卫（UX §13.49 :2849「有未保存修改时点执行先提示先保存再执行」）──
+// 后端 run 跑的是库里已保存的步骤：脏草稿直接入队＝让用户以为跑的是眼前这份。
+// 两个方向都钉：脏=只提示、零请求；先保存=脏标记真清掉，之后能正常入队。
+describe("D1087 执行前未保存守卫", () => {
+  it("dirty 时点执行：只提示「先保存再执行」，不发 run、不代存、不跳转", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state);
+    const warn = vi.spyOn(message, "warning").mockImplementation(() => ({} as never));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "登录冒烟改" } });
+    expect(screen.getByTestId("adb-case-save").textContent).toContain("有未保存修改");
+    fireEvent.click(screen.getByTestId("adb-case-run"));
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(String(warn.mock.calls[0][0])).toContain("先保存再执行");
+    expect(state.runBody).toBeUndefined();
+    expect(state.patched).toHaveLength(0);
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("先保存：脏标记清掉（savedJson 与 dirty 比对面同形），之后执行可入队", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state);
+    const warn = vi.spyOn(message, "warning").mockImplementation(() => ({} as never));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "登录冒烟改" } });
+    fireEvent.click(screen.getByTestId("adb-case-save"));
+    await waitFor(() => expect(state.patched).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("adb-case-save").textContent).toBe("保存"));
+    fireEvent.click(screen.getByTestId("adb-case-run"));
+    await waitFor(() => expect(state.runBody).toBeTruthy());
+    expect(warn).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId("landed-runs")).not.toBeNull());
+    warn.mockRestore();
+  });
+});
