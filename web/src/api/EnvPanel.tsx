@@ -835,9 +835,10 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   const narrow = useNarrowLayout();
   // D1100：项目列显示当前项目名（环境按项目存，顶栏切换即换项目页面）。
   const { project } = useAuth();
-  // D1100：嵌入形态点行/编辑在右侧抽屉里改（MS 的「配置环境」）。初值 true 保持
-  // 进页面就能看到已有草稿的编辑区（与改版前右栏常显一致）。
-  const [editorOpen, setEditorOpen] = useState(true);
+  // D1100：嵌入形态点行/编辑在右侧抽屉里改（MS 的「配置环境」）。
+  // D1180：对齐 MS「先看列表、再进配置」——初值 false，进页先见环境列表；点行/「编辑环境」
+  // 或「创建环境」才打开抽屉。此前初值 true 导致一进 /environments 抽屉就盖住列表。
+  const [editorOpen, setEditorOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   // D923：按环境名称搜索（对齐 MS 环境页工具栏的「根据名称搜索」）。只过滤左列显示，
   // 不影响 envs 顺序、默认选中与保存口径；清空即回到完整列表。
