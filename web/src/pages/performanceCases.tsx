@@ -31,6 +31,9 @@ import InlineSchedule, { type InlineScheduleHandle } from "./performance/InlineS
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
+// D1173：≤1200 名称列改双行单行省略（名称 / 方法 + URL）——1024 展开态名称列只有 188px，
+// 原来 name + method url + 环境 Tag 挤在一个 Space 里折成 4 行、行高 159。走站内 CellMain 口径。
+import CellMain from "../ui/CellMain";
 import ListPanel from "../ui/ListPanel";
 import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
@@ -779,7 +782,37 @@ function Workbench() {
       ) },
     {
       title: "名称", dataIndex: "name", key: "name",
-      render: (v: string, r: PerfCase) => (
+      render: (v: string, r: PerfCase) => (narrowLayout ? (
+        // D1173：≤1200（1024 展开态名称列仅 188px）改双行单行省略：主行名称、副行 method+url，
+        // 揭示完整 URL 交给 title；环境 Tag 与关注星保留在右侧真实可见/可点。行高 159 → 52。
+        <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+          {reorderEnabled && (
+            <span title="拖拽行可排序" aria-label={"拖拽排序 " + r.name}
+              data-testid={"perf-drag-" + r.id}
+              style={{ cursor: "grab", color: tpv.text[3], userSelect: "none" }}>⠿</span>
+          )}
+          {/* width:0 + flex:1：表格是 table-layout:auto，flex:1 的 min-content（不换行的 CellMain
+              文本）会把名称列撑到 433，反倒把 ID/更新时间压到 36（实测 1024 展开态 rowH 294）。
+              width:0 把 min-content 贡献归零、再由 flex-grow 吃掉实际余量（同表功能用例页
+              flex:1 的写法在 fixed 布局下才成立，这里不能用）。 */}
+          <div style={{ minWidth: 0, flex: 1, width: 0 }}>
+            <CellMain title={v} sub={`${r.method} ${r.url}`}
+              main={<Typography.Text strong>{v}</Typography.Text>} />
+          </div>
+          {canUpdate && (
+            <Button type="text" size="small" disabled={busyId === r.id}
+              data-testid={"perf-follow-" + r.id} data-followed={String(!!r.followed)}
+              aria-label={r.followed ? "取消关注" : "关注"} title={r.followed ? "取消关注" : "关注"}
+              onClick={(e) => { e.stopPropagation(); void toggleFollow(r); }}
+              icon={<StarOutlined
+                fill={r.followed ? "currentColor" : "none"}
+                style={{ color: r.followed ? tpv.func.warning : tpv.text[3] }} />} />
+          )}
+          <Tag color={r.env_name ? "blue" : "default"} data-testid={"perf-env-" + r.id}>
+            {r.env_name ?? "未配环境"}
+          </Tag>
+        </div>
+      ) : (
         <Space size={4} wrap>
           {reorderEnabled && (
             <span title="拖拽行可排序" aria-label={"拖拽排序 " + r.name}
@@ -806,7 +839,7 @@ function Workbench() {
             {r.env_name ?? "未配环境"}
           </Tag>
         </Space>
-      ),
+      )),
     },
     // width 96 是**这次新加的**（原先这列没写 width，于是和名称列争同一份盈余 ⇒ w1024
     //   两列各 36px 竖排）。96 的依据：同域列表同一列取 88–96（api.tsx:1284 的 88、

@@ -1,6 +1,6 @@
 // D293 性能用例页三钉：MS 风格列、新建弹窗覆盖全部字段、行内「运行」真发请求。
 // fetch 全 mock 到 client 层，useAuth 注项目/权限；不跑后端、不碰全量门禁。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ConfigProvider } from "antd";
@@ -1019,5 +1019,46 @@ describe("performanceCases D601 关注星", () => {
     await waitFor(() => expect(followCalls().some((c) => c.url.includes("/unfollow"))).toBe(true));
     // 失败后状态不变：后端没答「取关成功」，前端不许自己改旗标（两方向都不撒谎）。
     expect(screen.getByTestId("perf-follow-c1").getAttribute("data-followed")).toBe("true");
+  });
+});
+
+// ── D1173：≤1200 名称列改双行单行省略（CellMain） ───────────────────────────────
+// 1024 展开态名称列 188px：原来 name + method url + 环境 Tag 同挤一个 Space(wrap)，
+// 折成 4 行、行高 159（真浏览器实测 web/.tmp/r6-d1171-perfcases-1024-0.png）。
+// ≤1200 改 CellMain（主行名称 / 副行 method+url 单行省略 + title），环境 Tag 仍可见可点。
+// jsdom 没有排版引擎，这里只钉「窄档真的切到 CellMain 分支、锚点/文案不丢」，
+// 行高与 8 态列宽由真浏览器量（web/.tmp/r6-d1173-perfcases-8state-cols.mjs）。
+describe("D1173 性能用例名称列 ≤1200 双行单行省略", () => {
+  const wideMatchMedia = window.matchMedia;
+  function matchNarrow(): void {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)" || q === "(max-width: 1439px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+
+  it("宽档（默认 matchMedia=false）：名称列不走 CellMain（阳性对照，版式不变）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
+    expect(document.querySelectorAll(".tp-cell").length).toBe(0);
+  });
+
+  it("≤1200：名称列切 CellMain（主行名称 / 副行 method+url），环境 Tag 与关注星锚点不丢", async () => {
+    localStorage.removeItem("tp.listCols.perf_case");
+    matchNarrow();
+    renderPage();
+    await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
+    const cell = document.querySelector(".tp-cell");
+    expect(cell, "≤1200 应走 CellMain 双行单行省略分支").not.toBeNull();
+    expect(cell!.querySelector(".tp-cell-main")?.textContent).toBe("压测首页");
+    expect(cell!.querySelector(".tp-cell-sub")?.textContent).toBe("GET http://perf.test/ping");
+    // 完整值进 title（CellMain 口径）：主行名称、副行 method+url 都能悬浮看全。
+    expect(cell!.querySelector(".tp-cell-main")?.getAttribute("title")).toBe("压测首页");
+    expect(cell!.querySelector(".tp-cell-sub")?.getAttribute("title")).toBe("GET http://perf.test/ping");
+    expect(screen.getByTestId("perf-env-c1").textContent).toContain("本地");
+    expect(screen.getByTestId("perf-follow-c1")).not.toBeNull();
   });
 });
