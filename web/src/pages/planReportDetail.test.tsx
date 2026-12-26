@@ -291,6 +291,7 @@ function renderPage(entry = "/plan-reports/r1"): void {
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/plan-reports/:id" element={<PlanReportDetailPage />} />
+        <Route path="/plan-reports" element={<div data-testid="plan-reports-probe">报告中心探针</div>} />
         <Route path="/plans/:id" element={<div data-testid="plan-probe">计划探针</div>} />
       </Routes>
     </MemoryRouter>,
@@ -670,6 +671,25 @@ describe("导航与页面契约（⑭⑮）", () => {
     await waitFor(() => expect(screen.getByTestId("plan-report-detail-overview")).not.toBeNull());
     fireEvent.click(screen.getByTestId("plan-report-detail-back"));
     await waitFor(() => expect(screen.getByTestId("plan-probe")).not.toBeNull());
+  });
+
+  it("⑭ D1071 从报告中心来（?from=plan-reports）：按钮叫「返回报告列表」并真回 /plan-reports", async () => {
+    mockBackend();
+    renderPage("/plan-reports/r1?from=plan-reports");
+    await waitFor(() => expect(screen.getByTestId("plan-report-detail-overview")).not.toBeNull());
+    const back = screen.getByTestId("plan-report-detail-back");
+    expect(back.textContent).toContain("返回报告列表");
+    expect(back.textContent).not.toContain("返回所属计划");
+    fireEvent.click(back);
+    await waitFor(() => expect(screen.getByTestId("plan-reports-probe")).not.toBeNull());
+    expect(screen.queryByTestId("plan-probe")).toBeNull();
+  });
+
+  it("⑭ 无 from 参（计划详情下钻/直链）：仍是「返回所属计划」并回 /plans/{plan_id}", async () => {
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-report-detail-overview")).not.toBeNull());
+    expect(screen.getByTestId("plan-report-detail-back").textContent).toContain("返回所属计划");
   });
 
   it("⑭ 概览里的所属计划短链也真导航（同一个 plan_id）", async () => {

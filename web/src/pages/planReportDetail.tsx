@@ -41,7 +41,7 @@
 //    的现场报告入口同一个 reportHashUrl），新页签：人正看着这份报告，别把人带走。
 // 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-report-detail" + PageHead 标题「计划报告详情」。
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Checkbox, Descriptions, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
@@ -218,6 +218,10 @@ function SectionBreakdown({ sectionKey, title, subjects, breakdown, pageItems, f
 function Detail() {
   const { id } = useParams();
   const nav = useNavigate();
+  // D1071：从「跨计划报告中心」点进来带 ?from=plan-reports（planReports.tsx:119），返回就回列表；
+  // 其余入口（计划详情报告区、直链）没这个参 → 仍回所属计划详情。不猜来源，只认这个显式标记。
+  const [sp] = useSearchParams();
+  const fromReportList = sp.get("from") === "plan-reports";
   const { project, user } = useAuth();
   const projectId = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
@@ -476,8 +480,9 @@ function Detail() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <Space style={{ width: "100%", justifyContent: "space-between" }} wrap>
-        <Button data-testid="plan-report-detail-back" onClick={() => nav("/plans/" + report.plan_id)}>
-          返回所属计划
+        <Button data-testid="plan-report-detail-back"
+          onClick={() => nav(fromReportList ? "/plan-reports" : "/plans/" + report.plan_id)}>
+          {fromReportList ? "返回报告列表" : "返回所属计划"}
         </Button>
         <Space>
           <Button icon={<ReloadOutlined />} data-testid="plan-report-detail-reload"
