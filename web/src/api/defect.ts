@@ -75,6 +75,11 @@ export type DefectLink = {
   case_id: string;
   case_name: string | null;
   case_exists: boolean;
+  // D1077：只读 join 回执（不进关联行、不落库）。对象缺失时后端一律回 null。
+  priority?: string | null;
+  module_id?: string | null;
+  module_path?: string | null;
+  project_name?: string | null;
   created_by: string | null;
   created_at: string | null;
 };

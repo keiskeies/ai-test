@@ -499,11 +499,40 @@ describe("缺陷详情", () => {
     expect(table).toBeTruthy();
     const heads = Array.from(table.querySelectorAll(".ant-table-thead th"))
       .map((th) => (th.textContent ?? "").trim()).filter(Boolean);
-    expect(heads).toEqual(["ID", "名称", "类型", "挂入时间"]);
+    // D1077：按 MS TestCaseIssueList.vue 列序补 用例等级 / 所属模块 / 所属项目（挂入时间为本地原有）
+    expect(heads).toEqual(["ID", "名称", "用例等级", "类型", "所属模块", "所属项目", "挂入时间"]);
     expect(screen.getAllByTestId("defect-link-row").length).toBe(1);
     fireEvent.click(screen.getByTestId("defect-link-remove"));
     await waitFor(() => expect(calls.some((x) => x.method === "POST"
       && x.url.includes("/defect-links/l1/delete"))).toBe(true));
+  });
+
+  it("D1077 关联用例表补只读列：等级色块 / 所属模块只拼 /路径 / 所属项目独立列 / 缺失行全画 —", async () => {
+    linkListItems = [
+      { id: "l1", defect_id: "d1", case_type: "scenario", case_id: "s1", case_name: "结算场景",
+        case_exists: true, priority: "P1", module_id: "m2", module_path: "父/子",
+        project_name: "演示项目", created_by: "u1", created_at: null },
+      { id: "l2", defect_id: "d1", case_type: "functional_case", case_id: "fc-1234567890",
+        case_name: null, case_exists: false, priority: null, module_id: null,
+        module_path: null, project_name: null, created_by: "u1", created_at: null },
+    ];
+    renderDetail();
+    await waitFor(() => expect(screen.getAllByTestId("defect-link-row").length).toBe(2));
+    const table = document.querySelector('[data-testid="defect-other-links"] .ant-table') as HTMLElement;
+    const heads = Array.from(table.querySelectorAll(".ant-table-thead th"))
+      .map((th) => (th.textContent ?? "").trim()).filter(Boolean);
+    expect(heads).toEqual(["ID", "名称", "用例等级", "类型", "所属模块", "所属项目", "挂入时间"]);
+    // 等级是 tp-prio 色块；所属模块是 "/父/子" 不带项目名（MS nodePath 口径）；项目名另列
+    const prio = screen.getByText("P1");
+    expect(prio.className).toContain("tp-prio tp-prio--p1");
+    expect(screen.getByText("/父/子")).toBeTruthy();
+    expect(screen.getByText("演示项目")).toBeTruthy();
+    // 缺失行：名称仍是「对象已不存在」，三个只读列不拿当前项目回填，一律「—」
+    const rows = screen.getAllByTestId("defect-link-row");
+    expect(rows[1].textContent).toContain("对象已不存在（fc-12345）");
+    const missingCells = Array.from(rows[1].querySelectorAll("td")).map((td) => (td.textContent ?? "").trim());
+    // 列序 0 ID / 1 名称 / 2 用例等级 / 3 类型 / 4 所属模块 / 5 所属项目 / 6 挂入时间 / 7 删除钮
+    expect([missingCells[2], missingCells[4], missingCells[5]]).toEqual(["—", "—", "—"]);
   });
 
   it("关联弹层支持「功能用例」（D207）：选中后候选请求带 case_type=functional_case", async () => {

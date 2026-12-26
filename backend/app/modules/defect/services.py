@@ -65,16 +65,45 @@ from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 # 反射表只带本文件用到的列（抄多列 = 对不存在的列写 SQL；抄错 = 运行期才炸）。
 # 断言保证词表与反射表不分叉（testplan/services.py 同款 import 期大声失败）。
 CASE_TABLES = {
-    "api_case": table("api_case", column("id"), column("project_id"), column("name"), column("status")),
-    "scenario": table("scenario", column("id"), column("project_id"), column("name"), column("status")),
-    "ui_case": table("ui_case", column("id"), column("project_id"), column("name"), column("status")),
-    "adb_case": table("adb_case", column("id"), column("project_id"), column("name"), column("status")),
+    "api_case": table(
+        "api_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("priority"), column("definition_id"),
+    ),
+    "scenario": table(
+        "scenario", column("id"), column("project_id"), column("name"), column("status"),
+        column("priority"), column("module_id"),
+    ),
+    "ui_case": table(
+        "ui_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("priority"), column("module_id"),
+    ),
+    "adb_case": table(
+        "adb_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("priority"), column("module_id"),
+    ),
     "functional_case": table(
-        "functional_case", column("id"), column("project_id"), column("name"), column("status")
+        "functional_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("priority"), column("module_id"),
     ),
 }
 assert frozenset(CASE_TABLES) == frozenset(DEFECT_CASE_TYPES), \
     "CASE_TABLES 与 DEFECT_CASE_TYPES 分叉了：" + str(sorted(CASE_TABLES))
+
+# D1077：关联用例表的只读列「用例等级 / 所属模块 / 所属项目」。五类用例的 priority 与
+# module_id 都在各自用例表上，唯独接口用例的 module_id 挂在 api_definition（api_case
+# 只有 definition_id，没有 module_id）——一次 join 取回，不落库不改表。
+# 五棵模块树各自独立（不共享权限点与父子关系），所以按 case_type 查自己的那棵树。
+_MODULE_TABLES = {
+    "api_case": table("api_module", column("id"), column("parent_id"), column("name"), column("project_id")),
+    "scenario": table("scenario_module", column("id"), column("parent_id"), column("name"), column("project_id")),
+    "ui_case": table("ui_module", column("id"), column("parent_id"), column("name"), column("project_id")),
+    "adb_case": table("adb_module", column("id"), column("parent_id"), column("name"), column("project_id")),
+    "functional_case": table(
+        "functional_module", column("id"), column("parent_id"), column("name"), column("project_id")
+    ),
+}
+_API_DEFINITION = table("api_definition", column("id"), column("project_id"), column("module_id"))
+PROJECT = table("project", column("id"), column("name"))
 
 CASE_LABELS = {
     "api_case": "接口用例",
@@ -1055,6 +1084,74 @@ async def _case_map(db, project_id: str, pairs: set[tuple[str, str]]) -> dict[tu
     return out
 
 
+def _module_path(by_id: dict[str, Any], mid: str | None) -> str | None:
+    """D1077：沿模块树父指针拼「根/…/叶」全路径，无前导 `/`；防环，空路径返回 None。"""
+    if not mid:
+        return None
+    parts: list[str] = []
+    cur = by_id.get(str(mid))
+    seen: set[str] = set()
+    while cur is not None and str(cur.id) not in seen:
+        seen.add(str(cur.id))
+        parts.append(cur.name)
+        cur = by_id.get(str(cur.parent_id)) if cur.parent_id else None
+    return "/".join(reversed(parts)) or None
+
+
+async def _case_meta(db, project_id: str, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+    """D1077：关联用例表的只读 join 列（用例等级 / 所属模块 / 所属项目），不落库。
+
+    对齐 MS `test-track` 的 `TestCaseIssueList.vue`：列序为 用例等级 / 类型 / 所属模块 /
+    所属项目，其中「所属模块」来自 `TestCaseService.setNodePath` 的 nodePath——纯模块
+    路径（从项目根到叶、以 `/` 分段，**不含项目名**）；项目名是独立的 `projectName` 列。
+    所以这里 module_path 返回 `"父/子"`（无前导 `/`，同 review/services.py 的 `_case_extras`
+    口径），前端在它前面拼一个 `/` 展示，项目名另列 `project_name`。
+
+    仍按 (case_type, case_id) 批量取：五类用例各自的模块树独立，不能混用。
+    接口用例特别在 api_case 没有 module_id，沿 definition_id 去 api_definition 取；
+    用 LEFT JOIN，接口定义缺失时仍能回等级并让 module_id=None（不至于整条读成不存在）。
+    对象被物理删的行不出现（调用方照 case_exists=False 兜底），这些行的四个列一律 null。
+    """
+    by_type: dict[str, set[str]] = {}
+    for t, i in pairs:
+        by_type.setdefault(t, set()).add(i)
+    if not by_type:
+        return {}
+    pname = (await db.execute(
+        select(PROJECT.c.name).where(PROJECT.c.id == project_id))).scalar_one_or_none()
+    out: dict[tuple[str, str], dict] = {}
+    for t, ids in by_type.items():
+        tbl = CASE_TABLES[t]
+        if t == "api_case":
+            stmt = select(tbl.c.id, tbl.c.priority, _API_DEFINITION.c.module_id).select_from(
+                tbl.outerjoin(
+                    _API_DEFINITION,
+                    (tbl.c.definition_id == _API_DEFINITION.c.id)
+                    & (_API_DEFINITION.c.project_id == project_id),
+                )
+            ).where(tbl.c.project_id == project_id, tbl.c.id.in_(ids))
+        else:
+            stmt = select(tbl.c.id, tbl.c.priority, tbl.c.module_id).where(
+                tbl.c.project_id == project_id, tbl.c.id.in_(ids))
+        rows = (await db.execute(stmt)).all()
+        if not rows:
+            continue
+        mtbl = _MODULE_TABLES[t]
+        # 向上拼全路径需要祖先节点，故一次读本项目的整棵模块树（同 review `_case_extras`）。
+        mrows = (await db.execute(select(
+            mtbl.c.id, mtbl.c.parent_id, mtbl.c.name,
+        ).where(mtbl.c.project_id == project_id))).all()
+        by_id = {str(m.id): m for m in mrows}
+        for r in rows:
+            out[(t, r.id)] = {
+                "priority": r.priority,
+                "module_id": r.module_id,
+                "module_path": _module_path(by_id, r.module_id),
+                "project_name": pname,
+            }
+    return out
+
+
 @service(
     perm="defect:defect:read", effect="read", name="defect_link_list",
     description="列出缺陷关联的用例（对象被删后保留关联行并标 case_exists=false）",
@@ -1071,12 +1168,18 @@ async def defect_link_list(payload: schemas.DefectLinkListIn, ctx) -> schemas.De
         .order_by(DefectCaseLink.created_at, DefectCaseLink.id)
     )).scalars().all()
     names = await _case_map(ctx.db, payload.project_id, {(r.case_type, r.case_id) for r in rows})
-    items = [schemas.DefectLinkOut(
-        id=r.id, defect_id=r.defect_id, case_type=r.case_type, case_id=r.case_id,
-        case_name=names.get((r.case_type, r.case_id)),
-        case_exists=(r.case_type, r.case_id) in names,
-        created_by=r.created_by, created_at=schemas.iso(r.created_at),
-    ) for r in rows]
+    meta = await _case_meta(ctx.db, payload.project_id, {(r.case_type, r.case_id) for r in rows})
+    items: list[schemas.DefectLinkOut] = []
+    for r in rows:
+        m = meta.get((r.case_type, r.case_id)) or {}
+        items.append(schemas.DefectLinkOut(
+            id=r.id, defect_id=r.defect_id, case_type=r.case_type, case_id=r.case_id,
+            case_name=names.get((r.case_type, r.case_id)),
+            case_exists=(r.case_type, r.case_id) in names,
+            priority=m.get("priority"), module_id=m.get("module_id"),
+            module_path=m.get("module_path"), project_name=m.get("project_name"),
+            created_by=r.created_by, created_at=schemas.iso(r.created_at),
+        ))
     return schemas.DefectLinkListOut(items=items, total=len(items))
 
 
@@ -1975,4 +2078,3 @@ async def defect_platform_transitions(payload: schemas.DefectPlatformTransitions
         out.transitions.append(schemas.DefectPlatformTransition(
             from_key=str(frm), to_key=str(to)))
     return out
-

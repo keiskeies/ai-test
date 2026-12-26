@@ -265,6 +265,9 @@ async def test_case_links_candidates_dedup_and_missing(client, make_user) -> Non
     assert links.status_code == 200 and links.json()["total"] == 1
     link = links.json()["items"][0]
     assert link["case_name"] == "场景甲" and link["case_exists"] is True
+    # D1077：只读 join 的四个字段在用例存在时按实际值回（本例未建模块/未传 priority）
+    assert link["priority"] == "P2" and link["module_id"] is None and link["module_path"] is None
+    assert link["project_name"] == "D191关联"
 
     missing = await client.post(_BASE + "/defect-links",
                                 json={"project_id": pid, "defect_id": d["id"], "case_type": "scenario",
@@ -276,6 +279,78 @@ async def test_case_links_candidates_dedup_and_missing(client, make_user) -> Non
     assert rm.status_code == 200
     after = await client.get(_BASE + f"/defects/{d['id']}/case-links", params={"project_id": pid}, headers=hb)
     assert after.json()["total"] == 0
+
+
+async def test_case_links_read_only_case_columns(client, make_user) -> None:
+    """D1077：关联用例表的 用例等级 / 所属模块 / 所属项目 只读 join。
+
+    对齐 MS TestCaseIssueList.vue：nodePath 是纯模块路径（不含项目名），项目名另列；
+    五类用例的模块树各自独立；接口用例的模块挂在 api_definition 上。对象被物理删后
+    关联行保留、case_exists=false，四个只读列一律 null。
+    """
+    boss, hb = await make_user("d1077l1", admin=True)
+    pid = await _proj(client, hb, "D1077关联列")
+    d = await _create(client, hb, pid, "只读列缺陷")
+
+    # 场景：父 → 子 两级模块，priority=P1
+    parent = await client.post(_BASE + "/scenario-modules",
+                               json={"project_id": pid, "name": "父模块"}, headers=hb)
+    assert parent.status_code == 201, parent.text
+    child = await client.post(_BASE + "/scenario-modules",
+                              json={"project_id": pid, "name": "子模块", "parent_id": parent.json()["id"]},
+                              headers=hb)
+    assert child.status_code == 201, child.text
+    sid = child.json()["id"]
+    sc = await client.post(_BASE + "/scenarios", json={
+        "project_id": pid, "name": "带模块场景", "module_id": sid, "priority": "P1"}, headers=hb)
+    assert sc.status_code == 201, sc.text
+    scen_id = sc.json()["id"]
+
+    # 接口用例：api_case 自身无 module_id，模块来自 api_definition
+    am = await client.post(_BASE + "/api-modules",
+                           json={"project_id": pid, "name": "接口模块"}, headers=hb)
+    assert am.status_code == 201, am.text
+    ad = await client.post(_BASE + "/api-definitions", json={
+        "project_id": pid, "name": "带模块接口", "method": "GET", "path": "/x",
+        "module_id": am.json()["id"],
+        "request": {"method": "GET", "url": "http://t/x"}}, headers=hb)
+    assert ad.status_code == 201, ad.text
+    ac = await client.post(_BASE + "/api-cases", json={
+        "project_id": pid, "definition_id": ad.json()["id"],
+        "name": "带模块接口用例", "priority": "P0"}, headers=hb)
+    assert ac.status_code == 201, ac.text
+    api_case_id = ac.json()["id"]
+
+    for case_type, cid in (("scenario", scen_id), ("api_case", api_case_id)):
+        add = await client.post(_BASE + "/defect-links", json={
+            "project_id": pid, "defect_id": d["id"], "case_type": case_type, "case_ids": [cid]},
+            headers=hb)
+        assert add.status_code == 201, add.text
+
+    links = await client.get(_BASE + f"/defects/{d['id']}/case-links", params={"project_id": pid}, headers=hb)
+    assert links.status_code == 200, links.text
+    by_id = {x["case_id"]: x for x in links.json()["items"]}
+    scene = by_id[scen_id]
+    assert scene["priority"] == "P1", scene
+    assert scene["module_id"] == sid and scene["module_path"] == "父模块/子模块"
+    assert not scene["module_path"].startswith("/"), "nodePath 无前导 /；前端自己拼 / 展示"
+    assert scene["project_name"] == "D1077关联列"
+    api = by_id[api_case_id]
+    assert api["priority"] == "P0", api
+    assert api["module_id"] == am.json()["id"] and api["module_path"] == "接口模块"
+    assert api["project_name"] == "D1077关联列"
+
+    # 对象物理删除后：行保留、case_exists=false，四个只读列一律 null（不偷用旧值）
+    assert (await client.post(_BASE + f"/scenarios/{scen_id}/delete",
+                              json={"project_id": pid}, headers=hb)).status_code == 200
+    assert (await client.post(_BASE + f"/scenarios/{scen_id}/purge",
+                              json={"project_id": pid, "confirm_name": "带模块场景"},
+                              headers=hb)).status_code == 200
+    gone = await client.get(_BASE + f"/defects/{d['id']}/case-links", params={"project_id": pid}, headers=hb)
+    missing = {x["case_id"]: x for x in gone.json()["items"]}[scen_id]
+    assert missing["case_exists"] is False
+    assert missing["priority"] is None and missing["module_id"] is None
+    assert missing["module_path"] is None and missing["project_name"] is None
 
 
 # ══════════ 8. 跨项目同 404 ══════════

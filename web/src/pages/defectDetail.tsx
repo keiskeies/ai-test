@@ -29,6 +29,7 @@ import {
   type DefectPlatformTransitions,
 } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
 import DefectSceneCard from "./defectSceneCard";
@@ -132,6 +133,9 @@ function Detail({ id }: { id: string }) {
   const { project, user } = useAuth();
   const nav = useNavigate();
   const pid = project!.id;
+  // D1077：窄档（≤1200）收掉本地自加的「挂入时间」列，保住 MS 的六列与名称可读宽度。
+  // jsdom 的 matchMedia 桩 matches=false ⇒ 宽档，测试断的是含「挂入时间」的完整列集。
+  const narrowLinkCols = useNarrowColumns("(max-width: 1200px)");
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "defect:defect:update");
   const canComment = can(perms, "defect:defect:comment");
@@ -599,10 +603,12 @@ function Detail({ id }: { id: string }) {
               children: (
                 <div data-testid="defect-other-links">
   {/* D1075：MS 缺陷详情「其他信息 → 关联用例」是一张 ms-table（截图 ms-defect-detail2.png）：
-      顶部主色「关联用例」按钮 + 无勾选列；列是 ID / 名称 / 用例等级 / 类型 / 所属模块 /
-      所属项目 + 行内红色删除钮。本地 DefectLinkOut 只有 case_type / case_id / case_name /
-      case_exists / created_at，等级/模块/项目没有出参，不编造字段——先按现有字段做表格
-      （ID、名称、类型、挂入时间、行内删除钮），拿不到的列留待后端只读 join 另行再议。
+      顶部主色「关联用例」按钮 + 无勾选列；行内红色删除钮。
+      D1077：后端 defect_link_list 按表名反射只读 join 回 priority / module_id /
+      module_path / project_name（不落库），列序对齐 MS TestCaseIssueList.vue：
+      ID → 名称 → 用例等级 → 类型 → 所属模块 → 所属项目 →（本地原有）挂入时间 → 删除钮。
+      所属模块按 MS 的 nodePath 口径只画「/父/子」，**不拼项目名**（该项目名是独立
+      projectName 列，见 MS TestCaseService.setNodePath / addProjectName）；没有值画「—」。
       列头与行 testid 沿用原锚点：defect-link-add / defect-link-remove / defect-link-row。 */}
   <Space style={{ marginBottom: 8 }} wrap>
     <Typography.Title level={5} style={{ margin: 0 }}>关联用例（{links.length}）</Typography.Title>
@@ -622,7 +628,7 @@ function Detail({ id }: { id: string }) {
       dataSource={links}
       onRow={() => ({ "data-testid": "defect-link-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
       columns={[
-        { title: "ID", dataIndex: "case_id", key: "case_id", width: 150, ellipsis: true,
+        { title: "ID", dataIndex: "case_id", key: "case_id", width: 128, ellipsis: true,
           render: (v: string) => <Tooltip title={v}><span className="tp-text-sm">{v}</span></Tooltip> },
         { title: "名称", dataIndex: "case_name", key: "case_name", ellipsis: true,
           render: (_: string | null, l: DefectLink) => l.case_exists
@@ -632,14 +638,28 @@ function Detail({ id }: { id: string }) {
                 <Typography.Text type="secondary">对象已不存在（{l.case_id.slice(0, 8)}）</Typography.Text>
               </Tooltip>
             ) },
-        { title: "类型", dataIndex: "case_type", key: "case_type", width: 110,
+        { title: "用例等级", dataIndex: "priority", key: "priority", width: 80,
+          render: (v: string | null | undefined) => v
+            ? <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>
+            : <Typography.Text type="secondary">—</Typography.Text> },
+        { title: "类型", dataIndex: "case_type", key: "case_type", width: 96,
           render: (v: string) => <Tag>{CASE_TYPE_LABELS[v] ?? v}</Tag> },
-        { title: "挂入时间", dataIndex: "created_at", key: "created_at", width: 150,
+        { title: "所属模块", dataIndex: "module_path", key: "module_path", width: 140, ellipsis: true,
+          render: (v: string | null | undefined) => v
+            ? <span className="tp-text-sm">{"/" + v}</span>
+            : <Typography.Text type="secondary">—</Typography.Text> },
+        { title: "所属项目", dataIndex: "project_name", key: "project_name", width: 104, ellipsis: true,
+          // 项目名只认后端该行的 project_name：缺失对象时后端会给 null，不能拿当前项目名回填
+          // （那会把已删对象说成还在本项目里）。
+          render: (v: string | null | undefined) => v
+            ? <span className="tp-text-sm">{v}</span>
+            : <Typography.Text type="secondary">—</Typography.Text> },
+        ...(narrowLinkCols ? [] : [{ title: "挂入时间", dataIndex: "created_at", key: "created_at", width: 128,
           render: (v: string | null) => (
             <Typography.Text type="secondary" className="tp-text-sm">
               {fmtTime(v, { seconds: false }) ?? "—"}
-            </Typography.Text>) },
-        ...(canLink ? [{ title: "", key: "ops", width: 64,
+            </Typography.Text>) }]),
+        ...(canLink ? [{ title: "", key: "ops", width: 56,
           render: (_: unknown, l: DefectLink) => (
             <Tooltip title="取消关联">
               <Button size="small" type="text" danger icon={<DeleteOutlined />}

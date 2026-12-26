@@ -371,6 +371,11 @@ class DefectLinkOut(BaseModel):
     # 用例名与存在性由读侧按类型解析；对象被删后不隐藏关联行，而是诚实标 missing。
     case_name: str | None = None
     case_exists: bool = True
+    # D1077：只读 join 回执（不进关联行、不落库）。对象缺失时四个字段一律 null。
+    priority: str | None = None
+    module_id: str | None = None
+    module_path: str | None = None
+    project_name: str | None = None
     created_by: str | None = None
     created_at: str | None = None
 
@@ -695,4 +700,3 @@ class DefectPlatformTransitionsOut(BaseModel):
     configured: bool = False
     transitions: list[DefectPlatformTransition] = []
     note: str = "transitions 来自平台适配器；占位适配器（未接真实平台）返回空列表时不提供流转入口"
-
