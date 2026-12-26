@@ -136,6 +136,18 @@ const DEFAULT_COMPONENTS: Record<ReportSectionKey, boolean> = {
   overview: true, summary: true, functional: true, api: true, ui: true, perf: true,
 };
 
+/**
+ * D1072：目录跳到本页分区。原先是裸 <a href="#pr-sec-...">，可本站是 hash 路由
+ * （app.tsx 的 createHashRouter）：点一下 location.hash 变成 #pr-sec-api，路由表里没有
+ * 这条 → 被 catch-all 弹回首页（1440 真浏览器实测，点「接口/场景」后 url 落到 #/）。
+ * 所以点击必须 preventDefault，改由这里按 id 找节点 scrollIntoView——地址留在报告详情。
+ * jsdom 没实现 scrollIntoView（原型上没有，deepLink.ts:100 的教训），必须 ?. 调用；
+ * 单测钉的是「找对了那个分区节点」，真实滚动距离只能在真浏览器量。
+ */
+function jumpToSection(anchorId: string): void {
+  document.getElementById(anchorId)?.scrollIntoView?.({ block: "start" });
+}
+
 /** 快照分组计数（来自 /sections 的 breakdown；没有它时如实回落当前页明细并标注 scope）。 */
 function breakdownOfRows(rows: PlanReportBreakdownRow[], subjects: string[]) {
   const byKey: Record<string, { result: string; executing: boolean; count: number }[]> = {};
@@ -514,11 +526,13 @@ function Detail() {
         <Space size={16} wrap>
           <Typography.Text type="secondary" className="tp-text-sm">目录</Typography.Text>
           {REPORT_SECTIONS.filter((s) => components[s.key]).map((s) => (
-            <a key={s.key} href={"#pr-sec-" + s.key} data-testid={"plan-report-nav-" + s.key}>
+            <a key={s.key} href={"#pr-sec-" + s.key} data-testid={"plan-report-nav-" + s.key}
+              onClick={(e) => { e.preventDefault(); jumpToSection("pr-sec-" + s.key); }}>
               {s.label}
             </a>
           ))}
-          <a href="#pr-sec-items" data-testid="plan-report-nav-items">全部明细</a>
+          <a href="#pr-sec-items" data-testid="plan-report-nav-items"
+            onClick={(e) => { e.preventDefault(); jumpToSection("pr-sec-items"); }}>全部明细</a>
         </Space>
       </Card>
 

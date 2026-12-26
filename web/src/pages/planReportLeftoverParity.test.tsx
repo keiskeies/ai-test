@@ -201,6 +201,31 @@ describe("计划报告详情分区（0135）", () => {
     await waitFor(() => expect(screen.queryByTestId("plan-report-section-api")).toBeNull());
   });
 
+  it("D1072 目录锚点不把 hash 路由带跑：点击分区链接 preventDefault 并滚到该分区节点", async () => {
+    // 真浏览器实测过：裸 <a href="#pr-sec-api"> 在 createHashRouter 下会被当路径，
+    // 点一下落到 catch-all → 弹回首页。jsdom 没有 scrollIntoView，补可计数桩。
+    const spy = vi.fn();
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    proto.scrollIntoView = spy;
+    try {
+      renderDetail();
+      await settled();
+      const link = screen.getByTestId("plan-report-nav-api");
+      const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+      fireEvent(link, ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((spy.mock.instances as unknown[])[0]).toBe(screen.getByTestId("plan-report-section-api"));
+      // 「全部明细」走同一个处理：锚到明细 Card，而不是 #pr-sec-items 的地址
+      const ev2 = new MouseEvent("click", { bubbles: true, cancelable: true });
+      fireEvent(screen.getByTestId("plan-report-nav-items"), ev2);
+      expect(ev2.defaultPrevented).toBe(true);
+      expect((spy.mock.instances as unknown[])[1]).toBe(document.getElementById("pr-sec-items"));
+    } finally {
+      delete proto.scrollIntoView;
+    }
+  });
+
   it("生成新快照：POST /plans/plan1/reports 带 {project_id}", async () => {
     renderDetail();
     await settled();
