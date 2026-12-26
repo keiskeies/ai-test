@@ -1062,8 +1062,10 @@ function Detail() {
             // id 不显给用户（显名即可）；testid 钉在名字上，契约门可锚。
             { key: "pool", label: "资源池", children: (
               <span data-testid="report-detail-pool">{report.resource_pool_name ?? "—"}</span>) },
-            { key: "st", label: "开始", children: fmtTime(report.started_at) ?? "—" },
-            { key: "fi", label: "结束", children: fmtTime(report.finished_at) ?? "—" },
+            // D1050：MS 接口报告详情 1440 实测顶部两个时刻的字段名是「开始时间 / 结束时间」
+            // （web/.tmp/r4-api-ms-reportdetail-1440.png），本页此前只写「开始 / 结束」。
+            { key: "st", label: "开始时间", children: fmtTime(report.started_at) ?? "—" },
+            { key: "fi", label: "结束时间", children: fmtTime(report.finished_at) ?? "—" },
             { key: "su", label: "步骤", children: (
               <Space size={4} wrap data-testid="report-stats-row">
                 {statsByCommand

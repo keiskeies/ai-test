@@ -1603,7 +1603,7 @@ describe("reportDetail 有值分支（fixture ↔ 后端 Out 差集）", () => {
     renderPage();
     await screen.findByTestId("report-overview");
     // 标签↔值同行绑定：从「开始」label 拿到所在 Descriptions cell，期望串必须长在同一个 cell 里
-    const pairs = [["开始", "2026-11-15 11:24:05"], ["结束", "2026-11-15 11:26:07"]] as const;
+    const pairs = [["开始时间", "2026-11-15 11:24:05"], ["结束时间", "2026-11-15 11:26:07"]] as const;
     for (const [label, expected] of pairs) {
       const cell = screen.getByText(label).closest(".ant-descriptions-item") as HTMLElement;
       expect(within(cell).getByText(expected)).not.toBeNull();
