@@ -107,6 +107,24 @@ describe("快捷调试台 · 权限门与形状", () => {
     expect(screen.queryByTestId("qd-save-as")).toBeNull();
   });
 
+  // D1041：三节纵排对齐 MS 快捷调试。章节标题顺序是版式契约的一部分——
+  // 「请求参数」必须落在 URL 行之后、页签之前（不是页面上方重复一枚）。
+  it("D1041 三节标题按 基础信息 / 请求参数 / 响应内容 纵排，请求参数在 URL 行之后", async () => {
+    seed(DEBUG_ONLY.my_perms);
+    renderPage();
+    expect(await screen.findByTestId("qd-debug")).toBeTruthy();
+    const titles = Array.from(document.querySelectorAll(
+      "[data-testid='page-api-quick-debug-body'] .tp-record-editor__pane-title"))
+      .map((n) => (n.textContent ?? "").trim());
+    expect(titles).toEqual(["基础信息", "请求参数", "响应内容"]);
+    expect(screen.getByTestId("qd-tabs-heading").textContent).toBe("请求参数");
+    const url = screen.getByTestId("qd-url");
+    const head = screen.getByTestId("qd-tabs-heading");
+    expect(url.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 本章节必须是响应区独立章节（不是请求参数里的最后一个「响应体」页签）。
+    expect(screen.getByTestId("qd-resp-body").contains(screen.getByTestId("debug-panel"))).toBe(true);
+  });
+
   it("有 api:def:create：另存为接口出现；名字没填时不发创建请求，填了才发", async () => {
     seed(PROJECT.my_perms);
     renderPage();

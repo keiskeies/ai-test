@@ -220,7 +220,7 @@ export function fromDraft(d: Draft): RequestObject {
   };
 }
 
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false, showScripts = false, projectId, canGenerateSample = false }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false, showScripts = false, projectId, canGenerateSample = false, tabsHeading }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
@@ -258,6 +258,10 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
    *  用例覆盖层/只读详情不传 → 不画（与 extractors/showResponse 同一条「存得下才画」纪律）。 */
   projectId?: string;
   canGenerateSample?: boolean;
+  /** D1041：在 URL 行与参数页签之间再画一枚章节标题（对齐 MS 快捷调试的「请求参数」节）。
+   *  只有快捷调试页传：那一页三节纵排（基础信息 / 请求参数 / 响应内容），章节标题必须落在
+   *  URL 行之后、Tabs 之前；接口编辑页/详情/用例各自已有标题，传了会重复。 */
+  tabsHeading?: string;
 }) {
   const patch = (p: Partial<Draft>) => onChange?.({ ...value, ...p });
   // P1⑦：JSON Schema → 示例数据生成（纯工具，填进 body.content；schema 一次性不持久化）。
@@ -366,6 +370,12 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             addonAfter="ms" onChange={(v) => patch({ timeout_ms: Number(v ?? 10000) })} />
         </Tooltip>
       </div>
+      {/* D1041：传入才画「请求参数」章节标题；复用 pane-title 的字阶，紫竖条由
+          .tp-request-editor__tabs-heading::before 补（它不在 pane-head 里）。 */}
+      {tabsHeading && (
+        <div className="tp-record-editor__pane-title tp-request-editor__tabs-heading"
+          data-testid={testIdPrefix + "-tabs-heading"}>{tabsHeading}</div>
+      )}
       <Tabs size={fill ? "middle" : "small"} items={[
         { key: "params", label: `QUERY参数(${usedLabel(value.params)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"

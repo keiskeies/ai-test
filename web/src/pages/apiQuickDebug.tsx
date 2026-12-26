@@ -181,7 +181,9 @@ function QuickDebug() {
   }
 
   return (
-    <div className="tp-fill tp-record-editor__main" data-testid="page-api-quick-debug-body">
+    /* D1041：三节纵排对齐 MS 快捷调试——基础信息（URL 行）/ 请求参数（页签区）
+       / 响应内容（结果区）。--page 让三枚章节标题都带上 MS 的紫色竖条。 */
+    <div className="tp-fill tp-record-editor__main tp-record-editor--page" data-testid="page-api-quick-debug-body">
       {/* 工具条：环境 + 协议 + 两个动作。这一条是固定高，请求编辑器吃剩下的满高。 */}
       <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center",
         gap: "var(--tp-gap-sm)", marginBottom: "var(--tp-gap-md)" }}>
@@ -215,7 +217,7 @@ function QuickDebug() {
       <section className="tp-record-editor__pane tp-record-editor__pane--fill">
         <header className="tp-record-editor__pane-head">
           <div>
-            <div className="tp-record-editor__pane-title">请求</div>
+            <div className="tp-record-editor__pane-title">基础信息</div>
             <div className="tp-record-editor__pane-sub">
               {"URL 与参数里可以写 ${var} 引用环境变量；超时单位毫秒。这一页的内容不入库。"}
             </div>
@@ -225,17 +227,27 @@ function QuickDebug() {
           {isHttp ? (
             <RequestEditor value={draft} onChange={setDraft} fill showScripts
               testIdPrefix="qd"
+              tabsHeading="请求参数"
               projectId={pid} canGenerateSample={can(perms, "api:def:read")}
               assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
           ) : (
-            <ProtocolRequestEditor protocol={protocol} value={rawReq}
-              onChange={setRawReq} testIdPrefix="qd" />
+            <>
+              <div className="tp-record-editor__pane-title tp-request-editor__tabs-heading"
+                data-testid="qd-tabs-heading">请求参数</div>
+              <ProtocolRequestEditor protocol={protocol} value={rawReq}
+                onChange={setRawReq} testIdPrefix="qd" />
+            </>
           )}
         </div>
       </section>
 
       {/* 钉在下方：结果区自己内部限高滚动，不参与吃满高度那条链，否则会把请求表单压没。 */}
-      <div style={{ flex: "0 0 auto" }}>
+      <section className="tp-record-editor__pane tp-quickdebug__resp" data-testid="qd-resp"
+        style={{ flex: "0 0 auto" }}>
+        <header className="tp-record-editor__pane-head">
+          <div className="tp-record-editor__pane-title">响应内容</div>
+        </header>
+        <div className="tp-quickdebug__resp-body" data-testid="qd-resp-body">
         {/* 不传 subject：这一页的请求还没挂上任何接口档案名，给 DebugPanel 一个编出来的
             名字就等于是让「让 Pilot 分析」指向一个不存在的对象——所以这里一枚那种钮都不画。
             draftAssertions/onApplyAssertions 只对 HTTP 给：补出来的断言写回的是这份内存草稿。 */}
@@ -243,7 +255,8 @@ function QuickDebug() {
           draftAssertions={isHttp ? draft.assertions : undefined}
           onApplyAssertions={isHttp
             ? (rows) => setDraft((d) => ({ ...d, assertions: rows })) : undefined} />
-      </div>
+        </div>
+      </section>
 
       <ModalShell centered open={saveOpen} destroyOnHidden size="md"
         title="另存为接口" desc="把眼前这份请求存成一条接口档案；调试本身从不写档案。"

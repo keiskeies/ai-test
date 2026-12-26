@@ -1900,6 +1900,22 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
    RequestEditor 的 Tab 里提出来变成独立章节，头部与「其他信息」同款分隔线。 */
 .tp-record-editor__response { flex: 0 0 auto; padding: 12px 16px 16px; }
 .tp-record-editor__pane--api .tp-record-editor__pane-head--response { border-top: 1px solid var(--tp-split); }
+/* D1041：快捷调试页三节纵排（基础信息 / 请求参数 / 响应内容）。「请求参数」落在
+   RequestEditor 的 URL 行与 Tabs 之间，不在 pane-head 里，补同一根紫色竖条
+   （3px × var(--tp-fs-lg)，与 D861 的 pane-title::before 同源）。 */
+.tp-request-editor__tabs-heading {
+  display: flex; align-items: center; gap: var(--tp-gap-xs);
+  margin: 4px 0 8px;
+  font-size: var(--tp-fs-lg); line-height: 24px; font-weight: 600; color: var(--tp-text-1);
+}
+.tp-request-editor__tabs-heading::before {
+  content: ""; flex: 0 0 auto; width: 3px; height: var(--tp-fs-lg); border-radius: 2px;
+  background: var(--tp-primary-600);
+}
+/* 快捷调试响应节：通用 pane 壳，但不吃满高度——请求表单才是那一条满高链。 */
+.tp-quickdebug__resp-body { padding: 12px 16px 16px; }
+/* DebugPanel 自带 marginTop 16（它在别的页面的位置），进了章节后标题已给出间距 → 收回。 */
+.tp-quickdebug__resp-body > .ant-card { margin-top: 0 !important; }
 
 /* 左栏字段：标签 12/500（不再是与输入框同色的 secondary），必填点红，提示退一档 */
 .tp-field { display: flex; flex-direction: column; gap: 6px; }
