@@ -28,7 +28,9 @@ function PluginsWorkbench() {
   const isSysAdmin = Boolean(user?.is_system_admin);
   const sysPerms = patternsForProject(null, user?.is_system_admin);
   const canSystem = isSysAdmin && can(sysPerms, "system:plugin:read");
-  const [scope, setScope] = useState<"project" | "system">(project ? "project" : "system");
+  // D1110：对齐 MS「插件管理」（#/setting/plugin，平台级插件登记）——系统管理员默认进
+  // 系统插件视图；项目级插件仍可在 Segmented 第二段切到。非系统管理员走 ProjectGate 分支。
+  const [scope, setScope] = useState<"project" | "system">(canSystem ? "system" : "project");
 
   if (!canSystem) {
     return <ProjectGate><ProjectPluginsContent wrapped /></ProjectGate>;

@@ -1,6 +1,6 @@
 // 0138：资源池 / 插件页的系统层视图接线门。
 // 钉：① 非系统管理员保持既有项目级行为（没项目 = 诚实引导且零 fetch；只读仍无写钮）；
-// ② 系统管理员有项目时默认项目级，可切到系统级（走 /system/*，payload 不含 project_id）；
+// ② 系统管理员有项目时默认系统级（D1110：对齐 MS 设置里的「测试资源池 / 插件管理」），可切到项目级（走 /resource-pools、/plugins）；系统级 payload 不含 project_id；
 // ③ 系统管理员没项目时直接进系统级视图（系统治理不依赖当前项目）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -109,19 +109,22 @@ describe("资源池 / 插件页：系统层视图（0138）", () => {
     expect(screen.queryByTestId("plugin-new")).toBeNull();
   });
 
-  it("系统管理员有项目：默认项目级，切到系统级才打 /system/resource-pools", async () => {
+  it("系统管理员有项目：默认系统级（MS 测试资源池），可切到项目级", async () => {
     signIn(ADMIN, PROJECT_READ);
     render(<MemoryRouter><ResourcePoolsPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getByText("项目池")).toBeTruthy());
-    expect(screen.getByTestId("pool-scope-switch")).toBeTruthy();
-    expect(calls.some((c) => c.url.includes("/system/resource-pools"))).toBe(false);
-    fireEvent.click(screen.getByText("系统资源池"));
     await waitFor(() => expect(screen.getByTestId("system-platform-pools")).toBeTruthy());
     await waitFor(() => expect(screen.getByText("系统池")).toBeTruthy());
+    expect(screen.getByTestId("pool-scope-switch")).toBeTruthy();
     expect(calls.some((c) => c.method === "GET" && c.url.includes("/system/resource-pools"))).toBe(true);
     // 系统级接口请求不带 project_id
     const sysCall = calls.find((c) => c.method === "GET" && c.url.includes("/system/resource-pools"))!;
     expect(sysCall.url).not.toContain("project_id");
+    // 项目级入口保留：切过去才打 /resource-pools
+    expect(calls.some((c) => c.url.includes("/resource-pools?"))).toBe(false);
+    fireEvent.click(screen.getByText("项目资源池"));
+    await waitFor(() => expect(screen.getByTestId("platform-pools")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("项目池")).toBeTruthy());
+    expect(calls.some((c) => c.method === "GET" && c.url.includes("/resource-pools?"))).toBe(true);
   });
 
   it("系统管理员没项目：直接进入系统级资源池/插件视图，不再要求先选项目", async () => {
@@ -138,14 +141,16 @@ describe("资源池 / 插件页：系统层视图（0138）", () => {
     expect(screen.getByTestId("sys-plugin-unloaded").textContent).toBe("未装载");
   });
 
-  it("系统管理员插件页：默认项目级，切系统级走 /system/plugins 与 /system/plugins/meta", async () => {
+  it("系统管理员插件页：默认系统级（MS 插件管理），可切回项目级走 /plugins", async () => {
     signIn(ADMIN, PROJECT_READ);
     render(<MemoryRouter><PluginsPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getByText("kafka")).toBeTruthy());
-    expect(calls.some((c) => c.url.includes("/system/plugins"))).toBe(false);
-    fireEvent.click(screen.getByText("系统插件"));
     await waitFor(() => expect(screen.getByTestId("system-platform-plugins")).toBeTruthy());
     await waitFor(() => expect(screen.getByText("sys-kafka")).toBeTruthy());
     expect(calls.some((c) => c.url.endsWith("/system/plugins/meta"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/plugins?"))).toBe(false);
+    fireEvent.click(screen.getByText("项目插件"));
+    await waitFor(() => expect(screen.getByTestId("platform-plugins")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("kafka")).toBeTruthy());
+    expect(calls.some((c) => c.url.includes("/plugins?"))).toBe(true);
   });
 });

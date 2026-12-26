@@ -28,8 +28,11 @@ function PoolsWorkbench() {
   const isSysAdmin = Boolean(user?.is_system_admin);
   const sysPerms = patternsForProject(null, user?.is_system_admin);
   const canSystem = isSysAdmin && can(sysPerms, "system:resource_pool:read");
-  // 默认：有项目停项目级（保持既有行为）；系统管理员没项目时直接给系统级视图。
-  const [scope, setScope] = useState<"project" | "system">(project ? "project" : "system");
+  // D1110：对齐 MS「测试资源池」（#/setting/testresourcepool）——设置左栏进入的是平台级
+  // 资源池列表（系统默认 LOCAL 池就在这一层），本地默认停在「项目资源池」空表上会让人
+  // 以为没有资源池。系统管理员默认进系统级；有项目级的入口仍留 Segmented 第二段。
+  // 非系统管理员走上面的 ProjectGate 分支，不渲染这个切换。
+  const [scope, setScope] = useState<"project" | "system">(canSystem ? "system" : "project");
 
   if (!canSystem) {
     return <ProjectGate><ProjectPoolsContent wrapped /></ProjectGate>;
