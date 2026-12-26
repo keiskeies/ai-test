@@ -2173,6 +2173,18 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
 /* processing = 运行中：浅蓝底 + 深蓝字，与呼吸光环同相 */
 :root[data-theme] .ant-tag.ant-tag-processing { color: var(--tp-tag-blue-fg); background: var(--tp-tag-blue-bg); border-color: var(--tp-tag-blue-bd); }
 
+/* D1201：HTTP 方法徽标对齐 MeterSphere——不是浅底深字的「状态 Tag」，而是整块实心的色块。
+   MS 用 #61AFFE/#49CC90/f93e3d 实心 + 白字，实测白字只有 2.0–3.6:1；这里沿用同一支色相的
+   深色档（--tp-tag-*-fg）当底，浅色下白字 5.2–6.2:1；深色主题该档本来就被提亮，字色改
+   容器底（#141B21）同样过 7:1。就是「浅底深字 / 深底浅字」这一对反向互换，跟磁盘/数字徽标同法。
+   选择器多挂一层 .tp-method-tag 才压得过上面 0,4,0 的浅底规则；未列出的方法保持中性 Tag。 */
+:root[data-theme] .ant-tag.tp-method-tag { color: var(--tp-bg-container); font-weight: 400; }
+:root[data-theme] .ant-tag.tp-method-tag.ant-tag-green  { background: var(--tp-tag-green-fg);  border-color: var(--tp-tag-green-fg); }
+:root[data-theme] .ant-tag.tp-method-tag.ant-tag-blue   { background: var(--tp-tag-blue-fg);   border-color: var(--tp-tag-blue-fg); }
+:root[data-theme] .ant-tag.tp-method-tag.ant-tag-orange { background: var(--tp-tag-orange-fg); border-color: var(--tp-tag-orange-fg); }
+:root[data-theme] .ant-tag.tp-method-tag.ant-tag-red    { background: var(--tp-tag-red-fg);    border-color: var(--tp-tag-red-fg); }
+:root[data-theme] .ant-tag.tp-method-tag.ant-tag-purple { background: var(--tp-tag-purple-fg); border-color: var(--tp-tag-purple-fg); }
+
 /* ───────────── 动效 ───────────── */
 /* T21 画布呼吸高亮（§12.2）：running 节点 1.2s 扩散光环。
    无障碍：prefers-reduced-motion 下不闪动，改静态描边——状态仍可辨，只是不动。 */

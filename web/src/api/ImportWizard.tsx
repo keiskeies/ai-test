@@ -421,7 +421,7 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
             columns={[
               { title: "名称", dataIndex: "name", ellipsis: true },
               { title: "方法", dataIndex: "method", width: 90,
-                render: (v: string) => <Tag color={METHOD_TAG[v] ?? "default"}>{v}</Tag> },
+                render: (v: string) => <Tag className="tp-method-tag" color={METHOD_TAG[v] ?? "default"}>{v}</Tag> },
               { title: "路径", dataIndex: "path", ellipsis: true, className: "tp-mono" },
               // 176 = 最坏内容「跳过（不勾 = 覆盖）」：8 全角字 ×14 = 112 + " = " ≈ 15，
               // 加勾选框 16 + 标签左右 padding 8×2、格子 padding 8×2 ≈ 175 → 8 倍数取 176。

@@ -1886,7 +1886,7 @@ function ApiWorkbench() {
             </Space>} />
         ) },
         { key: "method", title: "请求类型", dataIndex: "method", width: 80, render: (v: string) => (
-          <Tag data-testid="api-method" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
+          <Tag data-testid="api-method" className="tp-method-tag" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
         // 负责人 / 更新时间（蓝图 :1376，D79 可自决半条）：名字来自后端 join app_user
         // 的 owner_name（前端拉成员表换名字在权限上就是错的——/members 要 ensure_member）。
         // 宽度按实测内容下限：owner_name 最长是「演示项目管理员」7 字 = 94px（含 16 内边距），
@@ -2244,7 +2244,7 @@ function ApiWorkbench() {
             key: d.id,
             label: (
               <Space size={6} wrap>
-                <Tag color={METHOD_TAG[d.method] ?? "default"}>{d.method}</Tag>
+                <Tag className="tp-method-tag" color={METHOD_TAG[d.method] ?? "default"}>{d.method}</Tag>
                 <Typography.Text className="tp-mono">{d.path}</Typography.Text>
                 <Typography.Text type="secondary" className="tp-text-sm">{d.name}</Typography.Text>
               </Space>
@@ -3175,7 +3175,7 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
   return (
     <div data-testid="api-detail-drawer">
       <Space style={{ marginBottom: 12 }} wrap>
-        <Tag color={METHOD_TAG[def.method] ?? "default"}>{def.method}</Tag>
+        <Tag className="tp-method-tag" color={METHOD_TAG[def.method] ?? "default"}>{def.method}</Tag>
         <Typography.Text className="tp-mono">{def.path}</Typography.Text>
         <StatusDot tone={(STATUS_TAG[def.status] ?? { tone: "muted" as const, label: def.status }).tone}>
           {(STATUS_TAG[def.status] ?? { tone: "muted" as const, label: def.status }).label}

@@ -81,7 +81,7 @@ export default function ApiRelationsTab({ def, canEdit }: { def: ApiDef; canEdit
     <div data-testid={testId} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {rows.map((r) => (
         <Space key={r.id} size={8} data-testid={testId + "-row"}>
-          <Tag color={METHOD_TAG[r.method] ?? "default"}>{r.method}</Tag>
+          <Tag className="tp-method-tag" color={METHOD_TAG[r.method] ?? "default"}>{r.method}</Tag>
           <a href={"#/api?def=" + encodeURIComponent(r.id)}>{r.name}</a>
           <Typography.Text type="secondary" className="tp-mono tp-text-sm">{r.path}</Typography.Text>
           {canEdit && <Button size="small" type="link" danger
