@@ -159,17 +159,31 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
 
   return (
     <section data-testid="platform-integrations">
-      <Space style={{ marginBottom: 8 }} wrap>
-        <Typography.Title level={5} style={{ margin: 0 }}>服务集成</Typography.Title>
-        {canCreate && (
-          <Button size="small" icon={<PlusOutlined />} data-testid="si-new"
-            onClick={() => setModal({ editing: null })}>新建集成</Button>
-        )}
-        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
-          onClick={() => void load()} /></Tooltip>
-        <Input.Search allowClear placeholder="名称/base_url" style={{ width: 220 }} value={kw}
-          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
-      </Space>
+      {/* D1114：对齐 MS 设置页的表头（#/setting/plugin 实测 .table-title 高 40、字号 18px/700）——
+          标题独占一行，工具条另起一行（左动作组、右搜索）；此前标题与按钮、搜索挤在同一条 Space 里，
+          标题还是 antd h5 的 16px，比同站其他设置页（插件管理/资源池）的 18px 标题小一号。 */}
+      <div data-testid="si-head" style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", height: 40 }}>
+          <Typography.Title level={5} data-testid="si-head-title"
+            style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: "20.7px" }}>
+            服务集成
+          </Typography.Title>
+        </div>
+        <div data-testid="si-head-toolbar" style={{ display: "flex", alignItems: "center",
+          justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <Space wrap size={8}>
+            {canCreate && (
+              <Button size="small" icon={<PlusOutlined />} data-testid="si-new"
+                onClick={() => setModal({ editing: null })}>新建集成</Button>
+            )}
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              onClick={() => void load()} /></Tooltip>
+          </Space>
+          {/* 搜索框 240：与 MS 插件管理的搜索宽度一致（实测 .el-input--small width:240px）。 */}
+          <Input.Search allowClear placeholder="名称/base_url" style={{ width: 240 }} value={kw}
+            onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
+        </div>
+      </div>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         只登记配置，不主动发起任何出站请求；点击行菜单「测试连接」才按保存的 base_url 发起一次
         有限探测（SSRF 防护、5 秒超时、不跟随重定向）。令牌加密存储，列表只回末 4 位。

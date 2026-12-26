@@ -120,4 +120,28 @@ describe("服务集成独立页", () => {
     expect(toggle.disabled).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
+
+  // D1114：对齐 MS 设置页表头（#/setting/plugin 真浏览器实测 .table-title 高 40、18px/700）：
+  // 标题独占一行，动作组 + 搜索另起一行；此前标题与按钮、搜索挤在同一条 Space 里，标题还是 h5 的 16px。
+  it("D1114 表头：标题独占一行 18px/700，工具条另起一行且搜索在右", async () => {
+    // 带写位（能渲染 si-new），不止读位——表头左边第一个钮就是新建集成。
+    signIn({ ...PROJECT_READ, my_perms: ["integration:integration:read", "integration:integration:create"] });
+    render(<MemoryRouter><IntegrationsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("platform-integrations")).toBeTruthy());
+    const head = screen.getByTestId("si-head");
+    const title = screen.getByTestId("si-head-title");
+    const toolbar = screen.getByTestId("si-head-toolbar");
+    expect(head.contains(title)).toBe(true);
+    expect(head.contains(toolbar)).toBe(true);
+    expect(title.style.fontSize).toBe("18px");
+    expect(title.style.fontWeight).toBe("700");
+    expect(title.style.lineHeight).toBe("20.7px");
+    // 标题所在行里没有任何按钮与搜索框——它们是下一行的事。
+    expect(title.parentElement!.querySelector("button")).toBeNull();
+    expect(title.parentElement!.querySelector("input")).toBeNull();
+    // 工具条：左动作组、右搜索（justify-content: space-between）。
+    expect(toolbar.style.justifyContent).toBe("space-between");
+    expect(toolbar.contains(screen.getByTestId("si-new"))).toBe(true);
+    expect(toolbar.querySelector("input")).not.toBeNull();
+  });
 });
