@@ -218,6 +218,34 @@ describe("筛选面板：候选只来自后端", () => {
     expect(within(row).queryByTestId("lt-val-one")).toBeNull();
   });
 
+  // D1120 回归：后端字段的操作符按字典序下发，可空枚举的 ops[0] 是 EMPTY。预置行若照
+  // ops[0] 出生就是「为空」，seedHasValue 当成用户已经填了 → 只填「用例名称包含 登录」
+  // 也会多带一条 priority EMPTY（functionalCases D219/D235 必红）。
+  it("空预置行不产生筛选：默认操作符跳过无值的「为空」，只填手加的那条就只发那一条", async () => {
+    const ENUM_EMPTY_FIRST: FilterMeta = { ...META, fields: [
+      { field: "name", label: "用例名称", kind: "text", ops: ["CONTAINS", "EQUALS"] },
+      { field: "priority", label: "优先级", kind: "enum",
+        ops: ["EMPTY", "EQUALS", "IN", "NOT_EQUALS", "NOT_EMPTY"] },
+    ] };
+    mockFetch((u) => (u.includes("/filter-meta") ? ENUM_EMPTY_FIRST : undefined));
+    const h = Harness();
+    render(h.ui);
+    let panel = await openPanel();
+    expect(await within(panel).findAllByTestId("lt-seed-row")).toHaveLength(2);
+    // 预置行可以摆着，但空白预置不算已填：什么都不填直接查询 = 空条件（不发 filter）
+    fireEvent.click(within(panel).getByTestId("lt-apply"));
+    await waitFor(() => expect(h.seen.f).toEqual({ search_mode: "AND", conditions: [] }));
+
+    // 只填手加的那一条：预置行不许悄悄带一条 priority EMPTY 出来
+    panel = await openPanel();
+    fireEvent.click(within(panel).getByTestId("lt-add-cond"));
+    const row = await within(panel).findByTestId("lt-cond-row");
+    fireEvent.change(within(row).getByTestId("lt-val-text"), { target: { value: "登录" } });
+    fireEvent.click(within(panel).getByTestId("lt-apply"));
+    await waitFor(() => expect(h.seen.f).toEqual({ search_mode: "AND",
+      conditions: [{ field: "name", operator: "CONTAINS", value: "登录" }] }));
+  });
+
   it("文本条件把当前值显示出来（改了别想蒙混）", async () => {
     const f: FilterDoc = { search_mode: "AND",
       conditions: [{ field: "name", operator: "CONTAINS", value: "订单" }] };

@@ -409,7 +409,7 @@ export function ListToolbar(props: ListToolbarProps) {
   useEffect(() => {
     if (!searchOpen) return;
     setSeeds(fields.slice(0, 4).map((f) => {
-      const op = f.ops[0] ?? "EQUALS";
+      const op = seedDefaultOp(f.ops);
       return { field: f.field, operator: op, value: resetValueFor(op) };
     }));
   }, [searchOpen, fieldsKey]);
@@ -545,7 +545,7 @@ export function ListToolbar(props: ListToolbarProps) {
               options={fields.map((f) => ({ value: f.field, label: f.label }))}
               onChange={(field) => {
                 const nf = fields.find((f) => f.field === field);
-                const op = nf?.ops[0] ?? "EQUALS";
+                const op = seedDefaultOp(nf?.ops ?? []);
                 setSeeds((rs) => rs.map((r, j) => (j === i
                   ? { field, operator: op, value: resetValueFor(op) } : r)));
               }} />
@@ -782,6 +782,15 @@ export function ListToolbar(props: ListToolbarProps) {
 }
 
 type SeedRow = { field: string; operator: string; value: unknown };
+
+/** 预置行的默认操作符：跳过「为空 / 不为空」这类无值操作符。
+ *  操作符清单由后端按字典序给出（EMPTY 常排在 EQUALS / IN 前面），照 ops[0] 取会让空预置行
+ *  一出生就是「为空」——seedHasValue 当成用户已经填了，点「查询」就悄悄多出一条筛选
+ *  （D1120 回归：functionalCases D219/D235 的 filter 多出 priority EMPTY）。
+ *  真要按空值筛，得由用户在下拉里自己选「为空」，不能替他选。 */
+function seedDefaultOp(ops: string[]): string {
+  return ops.find((op) => op !== "EMPTY" && op !== "NOT_EMPTY") ?? ops[0] ?? "EQUALS";
+}
 
 /** 预置行算不算「填了」：0 是值，空串/空数组/半边的 BETWEEN 都不算。口径同 incompleteConds。 */
 function seedHasValue(s: SeedRow): boolean {
