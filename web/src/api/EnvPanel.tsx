@@ -1340,7 +1340,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   const tabs = (
     <Tabs activeKey={tab} onChange={setTab} items={[
-        { key: "env", label: "环境", children: envTab },
+        // D1261：MS 设置 → 环境管理的页签文案是「环境列表 / 环境组」；第一项逐字对齐「环境列表」。
+        { key: "env", label: "环境列表", children: envTab },
         { key: "global", label: "项目全局配置", children: <GlobalConfig projectId={projectId} canManage={canManage} /> },
       ]} />
   );
