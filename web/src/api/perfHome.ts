@@ -44,6 +44,10 @@ export type PerfHomeScheduleItem = {
   enabled: boolean;
   updated_at: string | null;
   next_run_at: string | null;
+  /** D1092：被测性能用例名（后端表名 join perf_case；用例已不存在 → null）。 */
+  subject_name?: string | null;
+  /** D1092：创建人姓名（后端把 schedule_task.created_by 的 user.id join app_user.name；查不到 → null）。 */
+  created_by_name?: string | null;
 };
 
 export type PerfHomeSchedules = {
@@ -62,6 +66,10 @@ export type PerfHomeRecentCase = {
   updated_at: string | null;
   status?: string;
   source?: string;
+  /** D1092：创建时刻（perf_case.created_at 透出；既有列，不含迁移）。 */
+  created_at?: string | null;
+  /** D1092：创建时刻的人名快照（perf_case.created_by_name 透出；存量 NULL 如实 null）。 */
+  created_by_name?: string | null;
 };
 
 /** D618：最近一条压测报告。case_name 是生成时的快照名，改名后不回溯（与报告列表同尺）。 */

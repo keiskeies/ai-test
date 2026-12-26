@@ -42,9 +42,9 @@ async def _proj(client, h, name: str) -> str:
 
 
 async def _case(session, pid: str, *, name: str = "c", status: str = "normal",
-                source: str = "request") -> str:
+                source: str = "request", created_by_name: str | None = None) -> str:
     c = PerfCase(id=new_id(), project_id=pid, name=name, url="http://perf.test/ping",
-                 status=status, source=source)
+                 status=status, source=source, created_by_name=created_by_name)
     session.add(c)
     await session.flush()
     return c.id
@@ -142,6 +142,13 @@ async def test_home_schedule_counts_and_content_perm_degrade(client, session, ma
                              params={"project_id": pid}, headers=hb)).json()
     assert body["schedules"]["state"]["ok"] is True
     assert body["schedules"]["total"] == 2 and body["schedules"]["enabled"] == 1, body
+    # D1092：明细出参补列（只读 join，不改表/不改写入）——被测用例名与创建人姓名。
+    by_name = {it["name"]: it for it in body["schedules"]["items"]}
+    assert set(by_name) == {"夜跑开", "夜跑关"}, body["schedules"]["items"]
+    for it in by_name.values():
+        assert it["subject_name"] == "c", it
+        assert it["created_by_name"] == "e2hsch", it
+        assert it["subject_id"] == cid and it["created_by_name"] != boss.id
 
     # 只给进门位 + 用例位，缺 schedule:task:read ⇒ 定时段降级点名，其余段照给
     rr = await client.post(_BASE + "/custom-roles", headers=hb, json={
@@ -283,7 +290,8 @@ async def test_home_recent_cases_and_reports_are_newest_first(client, session, m
     # 7 条用例：造 7 条才测得出截断（造 5 条以内时截断与「没截断」不可区分）。
     cids: list[str] = []
     for i in range(7):
-        cid = await _case(session, pid, name=f"用例{i}")
+        cid = await _case(session, pid, name=f"用例{i}",
+                           created_by_name=("张三" if i == 0 else None))
         c = await session.get(PerfCase, cid)
         assert c is not None
         c.updated_at = now - timedelta(minutes=i)  # 越靠后造得越旧
@@ -307,6 +315,10 @@ async def test_home_recent_cases_and_reports_are_newest_first(client, session, m
     # ③ 被截掉的是最旧那两条，不是别的五条
     shown = {x["id"] for x in rc["items"]}
     assert shown == set(cids[:5]), (shown, cids)
+    # D1092：最近用例出参补 created_at / created_by_name（既有列透出，空值如实 None）。
+    first = rc["items"][0]
+    assert first["created_at"] and first["created_by_name"] == "张三", first
+    assert rc["items"][1]["created_by_name"] is None, rc["items"][1]
 
 
 async def test_home_recent_sections_degrade_independently(client, session, make_user) -> None:
@@ -338,4 +350,3 @@ async def test_home_recent_sections_degrade_independently(client, session, make_
                                           "detail": "缺 performance:case:read"}, b["recent_cases"]
     assert b["recent_runs"]["state"]["ok"] is True, b["recent_runs"]
     assert len(b["recent_runs"]["items"]) == 1, b["recent_runs"]
-

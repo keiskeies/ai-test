@@ -143,6 +143,11 @@ class PerfHomeScheduleItem(BaseModel):
     updated_at: str | None = None
     # 下次执行时刻（ISO，Shanghai 日历）；停用/坏 cron/算不出 → None（不编时间）
     next_run_at: str | None = None
+    # D1092：只读补列（不加列、不改写入）——被测性能用例名（perf_case 表名 join，
+    # 用例已不存在 → None）与创建人姓名（schedule_task.created_by 是 user.id，表名 join app_user；
+    # 契约 1 禁 import iam）。MS 性能首页 ScheduleList 的列集要这两格。
+    subject_name: str | None = None
+    created_by_name: str | None = None
 
 
 class PerfHomeSchedulesOut(BaseModel):
@@ -163,6 +168,10 @@ class PerfHomeRecentCase(BaseModel):
     updated_at: str | None = None
     status: str = "normal"
     source: str = "request"
+    # D1092：只读补列——perf_case 既有列的透出，MS 列表的「创建时间 / 创建人」两格。
+    # created_by_name 是创建时刻的人名快照列（存量 NULL 如实回 None，不拿当前用户名代填）。
+    created_at: str | None = None
+    created_by_name: str | None = None
 
 
 class PerfHomeRecentRun(BaseModel):
@@ -307,9 +316,16 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
             out.schedules.total = int(row[0])
             out.schedules.enabled = int(row[1])
         sched_rows = (await db.execute(text(
-            "SELECT id, name, subject_id, cron, enabled, updated_at FROM schedule_task "
-            "WHERE project_id = :p AND subject_type = 'perf_case' "
-            "ORDER BY updated_at DESC, id DESC LIMIT :lim"),
+            "SELECT st.id, st.name, st.subject_id, st.cron, st.enabled, st.updated_at, "
+            "       pc.name AS subject_name, u.name AS created_by_name "
+            "FROM schedule_task st "
+            # D1092 只读补列：两条表名 LEFT JOIN（不 import performance/schedule 以外模块，
+            # 契约 1）。perf_case 用 id+project_id 双键，防跨项目同 id 串行；
+            # app_user 只取 name（创建人已删除 → NULL → 前端画「—」）。
+            "LEFT JOIN perf_case pc ON pc.id = st.subject_id AND pc.project_id = :p "
+            "LEFT JOIN app_user u ON u.id = st.created_by "
+            "WHERE st.project_id = :p AND st.subject_type = 'perf_case' "
+            "ORDER BY st.updated_at DESC, st.id DESC LIMIT :lim"),
             {"p": pid, "lim": HOME_SCHEDULE_LIMIT})).all()
         now = datetime.now(UTC)
         for sr in sched_rows:
@@ -320,6 +336,8 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
                 cron=str(sr[3] or ""), enabled=bool(sr[4]),
                 updated_at=upd_iso,
                 next_run_at=(_next_run_iso(str(sr[3] or ""), now) if bool(sr[4]) else None),
+                subject_name=(str(sr[6]) if sr[6] is not None else None),
+                created_by_name=(str(sr[7]) if sr[7] is not None else None),
             ))
 
     # ── D618 段⑤ 最近用例（与段①同权限位，同一把尺上的最近一段）──
@@ -328,7 +346,7 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
     if match_perm(ctx.perms, "performance:case:read"):
         cs = (await db.execute(
             select(PerfCase.id, PerfCase.name, PerfCase.updated_at, PerfCase.status,
-                   PerfCase.source)
+                   PerfCase.source, PerfCase.created_at, PerfCase.created_by_name)
             .where(PerfCase.project_id == pid, PerfCase.status == "normal",
                    _case_visible(ctx))
             # updated_at 倒序 + id 兜底：同秒内 created 的行 updated_at 相同，
@@ -338,7 +356,8 @@ async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
         )).all()
         out.recent_cases.items = [PerfHomeRecentCase(
             id=r[0], name=r[1], updated_at=_iso(r[2]),
-            status=str(r[3] or "normal"), source=str(r[4] or "request")) for r in cs]
+            status=str(r[3] or "normal"), source=str(r[4] or "request"),
+            created_at=_iso(r[5]), created_by_name=r[6]) for r in cs]
     else:
         out.recent_cases.state = _no_perm("performance:case:read")
 
