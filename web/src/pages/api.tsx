@@ -74,28 +74,35 @@ import type { ColumnsType } from "antd/es/table";
  *  表头与列设置同一套字，免得同一个字段两处叫法。
  *  操作列不列：它带着恢复/彻底删除的入口，被关掉等于把回收站的出口藏起来。 */
 const API_COL_CHOICES: ColumnChoice[] = [
+  // D1042：声明序对齐 MS 接口定义列表「表头显示字段」弹窗的已选字段（1440×900 真机点操作列表头
+  // 齿轮读回）：ID → 接口名称 → 请求类型 → 责任人 → 路径 → 标签 → 版本 → 更新时间 → 用例数 →
+  // 用例执行结果 → 用例通过率 → 接口状态 → 创建时间 → 描述。本站自备的三列（模块 / 取消 /
+  // 最近结果，MS 没有）排在这 14 项之后。面板按本数组的声明序画（useColumnPrefs 的 allKeys 序），
+  // 表头顺序由 apiColumns 的声明序定（无 order 偏好时 applyColumnPrefs 不排序）。
+  // MS 默认 14 列全显，本站不照抄：默认可见集仍是 API_DEFAULT_HIDDEN 之外那 5 列——首屏 ≤8 是
+  // D426 硬尺，14 列全开 2202 在 1440 实测容器 942 里要横滚 1260；余列在列设置里可勾回。
   // MS 列表首列是接口 ID；我方 id 是 UUID，画前 8 位（完整值进 Tooltip）才能当交叉引用用。
   { key: "id", label: "ID" },
   { key: "name", label: "接口名称" },
   { key: "method", label: "请求类型" },
-  { key: "mod", label: "模块" },
-  { key: "status", label: "接口状态" },
-  // MS 列表有「版本」列（v1.0.0）。我方 version_name 由后端一页一次解析（services.py:415），
-  // 默认版本名就是 "v1.0.0"（versioning.py:41 DEFAULT_VERSION_NAME），与 MS 同口径。
-  { key: "version", label: "版本" },
   { key: "owner", label: "责任人" },
   // MS 接口定义列表里「路径」是责任人之后的一等列，不再塞进名称格的副行。
   { key: "path", label: "路径" },
   { key: "tags", label: "标签" },
-  { key: "desc", label: "描述" },
+  // MS 列表有「版本」列（v1.0.0）。我方 version_name 由后端一页一次解析（services.py:415），
+  // 默认版本名就是 v1.0.0（versioning.py:41 DEFAULT_VERSION_NAME），与 MS 同口径。
+  { key: "version", label: "版本" },
+  { key: "upd", label: "更新时间" },
   { key: "cases", label: "用例数" },
   { key: "result", label: "用例执行结果" },
-  // D370 的取消计数列此前**没进这张表**：它照常画在表里，却在列设置里勾不到，
-  // 于是「藏了能勾回来」这句话对它不成立（藏死）。默认显隐一起落进默认列集后必须补上。
-  { key: "cancelled", label: "取消" },
   { key: "passrate", label: "用例通过率" },
+  { key: "status", label: "接口状态" },
   { key: "created", label: "创建时间" },
-  { key: "upd", label: "更新时间" },
+  { key: "desc", label: "描述" },
+  // 以下三列 MS 接口定义列表没有，是本站自备列。D370 的取消计数列此前没进这张表：它照常画在表里，
+  // 却在列设置里勾不到，于是「藏了能勾回来」这句话对它不成立（藏死）。默认显隐一起落进默认列集后必须补上。
+  { key: "mod", label: "模块" },
+  { key: "cancelled", label: "取消" },
   { key: "badge", label: "最近结果" },
 ];
 

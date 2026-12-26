@@ -2988,8 +2988,11 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(boxes).toHaveLength(17);
     expect(within(panel).queryByText("操作")).toBeNull();
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "接口名称", "请求类型", "模块", "接口状态", "版本", "责任人", "路径", "标签", "描述", "用例数",
-      "用例执行结果", "取消", "用例通过率", "创建时间", "更新时间", "最近结果"]);
+    // D1042：面板列序 = API_COL_CHOICES 声明序，已对齐 MS「表头显示字段」弹窗的已选字段
+    // （ID → 接口名称 → 请求类型 → 责任人 → 路径 → 标签 → 版本 → 更新时间 → 用例数 → 用例执行结果 →
+    // 用例通过率 → 接口状态 → 创建时间 → 描述）；模块 / 取消 / 最近结果是本站自备列，排在这 14 项之后。
+    expect(labels).toEqual(["ID", "接口名称", "请求类型", "责任人", "路径", "标签", "版本", "更新时间", "用例数",
+      "用例执行结果", "用例通过率", "接口状态", "创建时间", "描述", "模块", "取消", "最近结果"]);
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
     // 勾选态 = 屏上真画的那几列：藏起来的 12 个框必须是未勾
     expect(labels.filter((_, i) => boxes[i].checked))
@@ -3010,6 +3013,30 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(saved.hidden).toContain("method");
     // 刚勾回来的那列不再算隐藏（order 里当然还有它，那是列序不是显隐）。
     expect(saved.hidden).not.toContain("desc");
+  });
+
+  // D1042：列设置面板的声明序已对齐 MS「表头显示字段」弹窗的已选字段（见上面 labels 断言）。
+  // 这一条钉住「勾回来的列排在 MS 的位置」：面板序同时是 order 偏好的底稿（ListToolbar 的
+  // baseOrder = pref?.order ?? all.map(key)），旧声明序下勾回接口状态会漂到责任人前面（真机复现过
+  // AFTER-CHECK 列序：… 请求类型 / 接口状态 / 版本 / 责任人 …），对齐后状态回到用例数之后。
+  it("D1042：勾回的列按 MS 列序排（接口状态在用例数之后，版本在责任人之前）", async () => {
+    localStorage.removeItem("tp.listCols.api");
+    mockPage([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    for (const key of ["tags", "version", "upd", "cases", "status"]) {
+      fireEvent.click(within(within(panel).getByTestId("lt-colrow-" + key)).getByRole("checkbox"));
+    }
+    await waitFor(() => expect(thead()).toContain("接口状态"));
+    const heads = Array.from(document.querySelectorAll(".ant-table-thead th")).map((th) => th.textContent ?? "");
+    expect(heads.indexOf("责任人")).toBeLessThan(heads.indexOf("接口状态"));
+    expect(heads.indexOf("路径")).toBeLessThan(heads.indexOf("标签"));
+    expect(heads.indexOf("标签")).toBeLessThan(heads.indexOf("版本"));
+    expect(heads.indexOf("版本")).toBeLessThan(heads.indexOf("更新时间"));
+    expect(heads.indexOf("更新时间")).toBeLessThan(heads.indexOf("用例数"));
+    expect(heads.indexOf("用例数")).toBeLessThan(heads.indexOf("接口状态"));
   });
 
   it("MS 对齐：ID 列默认可见，画前 8 位；列设置勾掉后消失、可再勾回", async () => {
