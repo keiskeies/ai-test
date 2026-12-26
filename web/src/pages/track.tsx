@@ -55,6 +55,15 @@ function relTotal(buckets: { count: number }[]): number {
   return buckets.reduce((s, bk) => s + bk.count, 0);
 }
 
+/** D1223：MS 首页「关联用例数量统计」图例顺序是 性能 / UI / 接口 / 场景（MS 截图 0 关联态），
+ *  与后端 TRACK_DISPLAY_TYPES 的返回序（接口/场景/性能/UI）不同；只调展示序，不动数据与 testid。
+ *  未知类型排最后，保持后端原序（稳定排序）。 */
+const REL_LEGEND_ORDER = ["perf_case", "ui_case", "api_case", "scenario"];
+function relOrdered<T extends { type: string }>(buckets: T[]): T[] {
+  const rank = (t: string) => { const i = REL_LEGEND_ORDER.indexOf(t); return i < 0 ? REL_LEGEND_ORDER.length : i; };
+  return [...buckets].sort((a, b) => rank(a.type) - rank(b.type));
+}
+
 /** 环图一段的配色：只用主题 token，浅/深两档主题自动跟随。 */
 const PRIO_RING_COLOR: Record<string, string> = {
   P0: "var(--tp-func-error)",
@@ -364,10 +373,10 @@ function TrackBody() {
                   <TrackRing total={relTotal(rel.buckets)} testIdPrefix="tk-relevance-ring"
                     label="关联用例" value={relTotal(rel.buckets)}
                     sub={"四类 · 共 " + relTotal(rel.buckets) + " 条"}
-                    segs={rel.buckets.map((bk) => ({ key: bk.type, count: bk.count,
+                    segs={relOrdered(rel.buckets).map((bk) => ({ key: bk.type, count: bk.count,
                       color: REL_RING_COLOR[bk.type] ?? "var(--tp-text-3)" }))} />
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 140 }}>
-                    {rel.buckets.map((bk) => (
+                    {relOrdered(rel.buckets).map((bk) => (
                       <span key={bk.type} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <LegendDot color={REL_RING_COLOR[bk.type] ?? "var(--tp-text-3)"} />
                         <span className="tp-text-sm tp-secondary">{bk.label}</span>
