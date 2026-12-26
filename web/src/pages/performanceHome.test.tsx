@@ -249,5 +249,76 @@ describe("性能首页消费链", () => {
     // 别段照常：报告那段吃的是进门位，不该被用例段的缺位拖累。
     expect(screen.getByTestId("perf-home-rr-link-r-1")).toBeTruthy();
   });
+
+  // ── D1091：收成 MS 四卡 2×2，最近用例/最近报告/性能定时并进对应卡内 ──────────
+  it("四张卡就位：测试/报告/测试日历/运行中，最近两段与定时段不再各自占一张卡", async () => {
+    stubFetch();
+    const { container } = render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("perf-home-cases-total")).toBeTruthy());
+    const cards = container.querySelectorAll(".ant-card");
+    expect(cards.length).toBe(4);
+    for (const id of ["perf-home-cases", "perf-home-reports", "perf-home-test-calendar", "perf-home-running-card"]) {
+      expect(screen.getByTestId(id)).toBeTruthy();
+    }
+    // 两个「最近」锚点与定时段现在是卡内明细 div（testid 仍在，e2e 的 visible 断言照旧命中）。
+    expect(screen.getByTestId("perf-home-recent-cases").closest(".ant-card"))
+      .toBe(screen.getByTestId("perf-home-cases"));
+    expect(screen.getByTestId("perf-home-recent-runs").closest(".ant-card"))
+      .toBe(screen.getByTestId("perf-home-reports"));
+    expect(screen.getByTestId("perf-home-schedules").closest(".ant-card"))
+      .toBe(screen.getByTestId("perf-home-running-card"));
+  });
+
+  it("最近用例状态列：normal 画『正常』Tag（生命周期，不是执行结果）", async () => {
+    const home = okHome();
+    home.recent_cases.items = [{ id: "c-3", name: "带状态", updated_at: null, status: "normal", source: "jmx" }];
+    stubFetch({ home });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-home-rc-status-c-3")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-rc-status-c-3").textContent).toBe("正常");
+    expect(screen.getByTestId("perf-home-rc-source-c-3").textContent).toBe("JMX 导入");
+    expect(screen.getByTestId("perf-home-rc-c-3").textContent).toContain("—");
+  });
+
+  it("最近用例为空：走空态句，外层锚点仍在、不画空列表", async () => {
+    const home = okHome();
+    home.recent_cases.items = [];
+    stubFetch({ home });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-home-recent-cases-empty")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-recent-cases")).toBeTruthy();
+    expect(screen.queryByTestId("perf-home-recent-cases-list")).toBeNull();
+    expect(screen.getByTestId("perf-home-recent-cases-empty").closest(".ant-card"))
+      .toBe(screen.getByTestId("perf-home-cases"));
+  });
+
+  it("定时明细并入运行卡：宽档渲染任务行（名称/cron/开关/下次/更新），窄档只收列不丢 testid", async () => {
+    const home = okHome();
+    home.schedules.items = [{ id: "s-1", name: "登录接口压测 定时", subject_id: "c-1", cron: "0 3 * * *",
+      enabled: true, updated_at: "2026-12-18T10:00:00+00:00", next_run_at: "2026-12-19T03:00:00+00:00" }];
+    stubFetch({ home });
+    const { unmount } = render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("perf-home-sched-row-s-1")).toBeTruthy());
+    expect(screen.getByTestId("perf-home-sched-cron-s-1").textContent).toBe("0 3 * * *");
+    expect(screen.getByTestId("perf-home-sched-toggle-s-1")).toBeTruthy();
+    expect(screen.getByTestId("perf-home-sched-next-s-1").textContent).toContain("2026-12-19");
+    expect(screen.getByTestId("perf-home-sched-upd-s-1").textContent).toContain("2026-12-18");
+    unmount();
+
+    // 窄档（matchMedia ≤1439 命中）：更新时间挪到名称下的小字行，testid 与行仍在。
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: true, media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+    try {
+      render(<MemoryRouter><PerformanceHomePage /></MemoryRouter>);
+      await waitFor(() => expect(screen.getByTestId("perf-home-sched-row-s-1")).toBeTruthy());
+      expect(screen.getByTestId("perf-home-sched-upd-s-1").textContent).toContain("2026-12-18");
+      expect(screen.getByTestId("perf-home-sched-toggle-s-1")).toBeTruthy();
+      expect(screen.getByTestId("perf-home-rr-trigger-r-1").textContent).toBe("—");
+    } finally {
+      window.matchMedia = real;
+    }
+  });
 });
 

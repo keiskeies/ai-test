@@ -1,7 +1,13 @@
-// 性能首页（4.5，Wave 1 E2）：对位 MS 性能首页的「测试概览 / 报告概览 / 运行中任务 / 测试日历」，
-// 外加性能定时任务计数。形状照 track.tsx（workbench 面板同形）：一条 GET
-// （GET /performance-home）回全部分段，每段自带 state——缺某内容权限位时段内画后端
-// 点名的 detail（200 不 403）；请求失败画「未加载」——两种「没取到」都不画 0（计划 D10）。
+// 性能首页（4.5，Wave 1 E2）：对位 MS 性能首页的 2×2 四卡「测试 / 报告 / 测试日历 / 运行中的任务」。
+// 形状照 track.tsx（workbench 面板同形）：一条 GET（GET /performance-home）回全部分段，每段自带
+// state——缺某内容权限位时段内画后端点名的 detail（200 不 403）；请求失败画「未加载」——两种
+// 「没取到」都不画 0（计划 D10）。
+//
+// D1091（2026-12-26）：D910 把「最近用例 / 最近报告」和「性能定时任务」留在 2×2 之外（整页四行），
+// 不是 MS 那个四卡两行。本轮把本仓这三段数据并进各自对应的卡：最近用例 → 测试卡，最近报告 →
+// 报告卡，性能定时任务 → 运行中的任务卡；外层只剩四张 .ant-card。段与段的 state 各自独立
+// （recent_cases 缺 performance:case:read 时只有那一小段降级，不拖累 cases），所以并卡不并权限；
+// 原 data-testid 与口径句全部保留（只是搬家）。
 //
 // 同源红线：这里的数全部由后端 home_services.py 用**与列表同一条谓词**算出，
 // 前端只回显、不做第二次计算（各算各的正是要防的分叉源）。
@@ -19,6 +25,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { perfHomeApi, type PerfHome, type PerfHomeSectionState } from "../api/perfHome";
 import { rebindTask } from "../api/schedule";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 // D618：最近列表要显示时刻。用 shared/timefmt 的 fmtTime（它带仓内统一的展示时区口径），
 // 不在页面里 toLocaleString——那样同一份数据在不同浏览器会显示成不同时刻。
 import { fmtTime } from "../shared/timefmt";
@@ -38,6 +45,13 @@ const TRIGGER_LABELS: Record<string, string> = { manual: "手动执行", schedul
 const CASE_SOURCE_LABELS: Record<string, string> = {
   request: "手动配置", jmx: "JMX 导入", scenario: "场景同步",
 };
+/** D1091：最近用例的 status 是**用例生命周期**（normal/recycled，同列表页的 Tag），不是最近一次
+ *  执行结果（后端 home_services 的 PerfHomeRecentCase 没有 last_run，别把生命周期说成执行结果）。
+ *  查不到的码原样输出，「缺值」画「—」。 */
+const CASE_STATUS_LABELS: Record<string, string> = { normal: "正常", recycled: "已回收" };
+
+/** 最近用例小表列（名称 / 更新时间 / 状态）。宽窄同列：1024 展开下正文 406px 仍装得下。 */
+const RC_COLS = "minmax(0, 1fr) 112px 64px";
 
 /** 与后端 home_services 同尺的 UTC 日窗口：今天（UTC）往前含今天共 28 天，升序。
  *  按整天数减且不改动 UTC 时刻的时分秒以下部分，截出来的 YYYY-MM-DD 与服务端
@@ -67,6 +81,9 @@ function HomeBody() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const noGate = !can(perms, "performance:report:read");
   const nav = useNavigate();
+  // D1091：并卡后表更窄（1024 展开侧栏正文 406px），窄档把次要列降到名称下的第二行。
+  // 与 useNarrowColumns 同尺（max-width:1439）；jsdom 桩 matches=false ⇒ 测试仍是宽档。
+  const narrowCols = useNarrowColumns();
 
   const [data, setData] = useState<PerfHome | null>(null);
   const [failed, setFailed] = useState(false);
@@ -109,6 +126,19 @@ function HomeBody() {
 
   const calCounts = new Map((data?.reports.calendar ?? []).map((d) => [d.day, d.count]));
 
+  // D1091 窄档列（useNarrowColumns 的 max-width:1439 尺）：时间列跟正文一起缩，次要列并到
+  // 名称下方的小字行里，每个 span 的 data-testid 不因宽窄而消失。
+  // 宽档实测留量：报告列 112+72+70+64 + gap 8×4 = 350，1440 展开正文 614 → 名称列 264；
+  // 定时列 84+52+104+100 + gap 8×4 = 372 → 名称列 242。
+  // 窄档 1024 展开正文 406：报告 112+70 + gap 8×2 = 198 → 名称列 208；
+  // 定时 84+52+104 + gap 8×3 = 264 → 名称列 142。日期格 tp-text-sm（12px）约 16 字符宽。
+  const runCols = narrowCols
+    ? "minmax(0, 1fr) 112px 70px"
+    : "minmax(0, 1fr) 112px 72px 70px 64px";
+  const schedCols = narrowCols
+    ? "minmax(0, 1fr) 84px 52px 104px"
+    : "minmax(0, 1fr) 84px 52px 104px 100px";
+
   return (
     <div data-testid="perf-home-body">
       {failed && (
@@ -120,18 +150,18 @@ function HomeBody() {
 
       {/* D910：MS 性能首页首屏实测（1440×900，2026-12-25，r3-perfstat-ms-perfhome-loaded.png）是
           2×2 网格四张卡：第一行「测试」686×343 +「报告」686×343，第二行「测试日历」686×337
-          +「运行中的任务」686×332；卡左缘 54 / 745（列宽 686，中缝 ≈5px）。本仓 D735 把执行日历
-          并进了两张卡里、运行中任务又单独占一整行，四块不是 MS 那个 2×2。这里照 MS 拆出来：
-          测试日历独立成第三张卡、运行中的任务落到第四格；「性能定时任务」「最近用例/报告」
-          仍是本仓既有分段（MS 该页没有，属本仓数据段，不收进这 2×2）。
-          网格沿用 D735 的 auto-fit+minmax，但下限从 360 抬到 460：auto-fit 在 4 张卡时
-          按 1354 铺 3 列（(1354+16)/(360+16)=3.64），不是 MS 的 2×2。460 取 1354 铺 3 列所需
-          下限再往上：3 列需 ≥(1354-32)/3=440.7（gap 16×2），460>440.7 所以 1440 只铺 2 列
-          (669)；1280 正文 1194 → 2 列 (589)；1024 正文 938 → 2 列 (461)。
-          但 1024 展开侧栏后正文只剩 832，纯 460 下限会掉成 1 列；所以下限写成
+          +「运行中的任务」686×332；卡左缘 54 / 745（列宽 686，中缝 ≈5px）。
+          D1091：四张卡就位后，最近用例/最近报告/性能定时任务不再是第 5~8 张卡，而是折进各自
+          卡内的明细段（见上）。网格继续用 D735 的 auto-fit+minmax，下限 460：auto-fit 在 1354
+          正文（1440 收起侧栏）给出 2 列 (667)——3 列需 (1354-32)/3=440.7，下限 460 > 440.7，
+          所以 1440 只铺 2 列；1280 正文 1194 → 2 列 (589)；1024 正文 938 → 2 列 (461)。
+          1024 展开侧栏后正文只剩 832，纯 460 下限会掉成 1 列；所以下限写成
           min(460px, calc(50% - 8px))（8 = gap 16 的一半）：460 负责 1440 时只铺 2 列，
           50% - 8 负责窄容器时仍保住 2 列（832 → 408 两列）。gap 16 沿用全站栅格间距，
-          MS 实测中缝 ≈5px 不跟（跟随会把全站间距体系开一条新魔数）。 */}
+          MS 实测中缝 ≈5px 不跟（跟随会把全站间距体系开一条新魔数）。
+          D1091 改后四档两态（1440/1280/1152/1024 × 展开/收起侧栏）实测见
+          web/.tmp/r5-perfstat-d1091-after-*.png 与 measure 输出：正文宽 614/667、534/587、
+          470/523、406/459，八档 documentElement.scrollWidth == innerWidth（无横溢）。 */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(460px, calc(50% - 8px)), 1fr))", gap: 16,
         marginBottom: 16 }}>
       <Card size="small" title="测试" data-testid="perf-home-cases">
@@ -160,7 +190,7 @@ function HomeBody() {
                       const n = createdCounts.get(day);
                       return (
                         <div key={day} data-testid={"perf-home-ccday-" + day}
-                          title={`${day}（UTC 日）：${n ? "新建 " + n + " 条" : "无新建"}`}
+                          title={day + "（UTC 日）：" + (n ? "新建 " + n + " 条" : "无新建")}
                           style={{ borderRadius: "var(--tp-radius-sm)", padding: "4px 2px", textAlign: "center",
                             background: n ? "rgba(82,196,26,0.12)" : "transparent",
                             border: "1px solid var(--tp-split)" }}>
@@ -176,6 +206,85 @@ function HomeBody() {
             <NoteDisclosure testId="perf-home-cases-note">{data.cases.note}</NoteDisclosure>
           </>
         )}
+        {/* D1091：最近用例并入「测试」卡（原第 7 格整张卡 → 卡内明细段）。外层 div 的
+            data-testid 恒在（e2e 在空项目也要可见）；degrade / empty / list 三支互斥，沿用 D618 的
+            空态句与跳转参数（?edit=<id>，见下方原注释）。 */}
+        <div data-testid="perf-home-recent-cases" style={{ marginTop: 16, paddingTop: 10,
+          borderTop: "1px solid var(--tp-split)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+            <Typography.Text strong>最近用例</Typography.Text>
+            <Button size="small" type="link" style={{ padding: 0 }}
+              data-testid="perf-home-recent-cases-open" onClick={() => nav("/performance-cases")}>
+              打开用例列表
+            </Button>
+          </div>
+          {(() => {
+            const d = degradeText(failed, data?.recent_cases.state);
+            if (d) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-cases-degrade">{d}</Typography.Text>
+              );
+            }
+            if (!data) return null;
+            const items = data.recent_cases.items;
+            if (items.length === 0) {
+              // 取到但为空：说怎么创建，不画一张空列表（空列表 + 表头会让人以为没加载完）。
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-cases-empty">
+                  还没有压测用例。
+                </Typography.Text>
+              );
+            }
+            return (
+              <>
+                <div data-testid="perf-home-recent-cases-list" style={{ marginTop: 6 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: RC_COLS, gap: 8, padding: "4px 0",
+                    borderBottom: "1px solid var(--tp-split)" }}>
+                    <Typography.Text type="secondary" className="tp-text-sm">名称</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                  </div>
+                  {items.map((it) => (
+                    <div key={it.id} data-testid={"perf-home-rc-" + it.id}
+                      style={{ display: "grid", gridTemplateColumns: RC_COLS, gap: 8, alignItems: "center",
+                        padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                      <span style={{ display: "flex", gap: 4, alignItems: "baseline", minWidth: 0 }}>
+                        {/* 0134：直达编辑——用例页认 ?edit=<id>，自动拉详情并打开编辑弹窗。 */}
+                        <Typography.Link
+                          onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.id))}
+                          data-testid={"perf-home-rc-link-" + it.id}
+                          title={it.name || "（未命名）"}
+                          style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {it.name || "（未命名）"}
+                        </Typography.Link>
+                        {it.source && (
+                          <Tag data-testid={"perf-home-rc-source-" + it.id} style={{ flexShrink: 0, marginInlineEnd: 0 }}>
+                            {CASE_SOURCE_LABELS[it.source] ?? it.source}
+                          </Tag>
+                        )}
+                      </span>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
+                        {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                      </Typography.Text>
+                      <span>
+                        {it.status ? (
+                          <Tag color={it.status === "normal" ? "success" : undefined}
+                            data-testid={"perf-home-rc-status-" + it.id}>
+                            {CASE_STATUS_LABELS[it.status] ?? it.status}
+                          </Tag>
+                        ) : ("—")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <NoteDisclosure testId="perf-home-recent-cases-note">{data.recent_cases.note}</NoteDisclosure>
+              </>
+            );
+          })()}
+        </div>
       </Card>
 
       <Card size="small" title="报告" data-testid="perf-home-reports">
@@ -197,6 +306,110 @@ function HomeBody() {
             <NoteDisclosure testId="perf-home-reports-note">{data.reports.note}</NoteDisclosure>
           </>
         )}
+        {/* D1091：最近报告并入「报告」卡（原第 8 格整张卡 → 卡内明细段）。 */}
+        <div data-testid="perf-home-recent-runs" style={{ marginTop: 16, paddingTop: 10,
+          borderTop: "1px solid var(--tp-split)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+            <Typography.Text strong>最近报告</Typography.Text>
+            <Button size="small" type="link" style={{ padding: 0 }}
+              data-testid="perf-home-recent-runs-open" onClick={() => nav("/performance-reports")}>
+              打开报告列表
+            </Button>
+          </div>
+          {(() => {
+            const d = degradeText(failed, data?.recent_runs.state);
+            if (d) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-runs-degrade">{d}</Typography.Text>
+              );
+            }
+            if (!data) return null;
+            const items = data.recent_runs.items;
+            if (items.length === 0) {
+              return (
+                <Typography.Text type="secondary" className="tp-text-sm"
+                  data-testid="perf-home-recent-runs-empty">
+                  还没有压测报告。
+                </Typography.Text>
+              );
+            }
+            return (
+              <>
+                <div data-testid="perf-home-recent-runs-list" style={{ marginTop: 6 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: runCols, gap: 8, padding: "4px 0",
+                    borderBottom: "1px solid var(--tp-split)" }}>
+                    <Typography.Text type="secondary" className="tp-text-sm">名称</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">创建时间</Typography.Text>
+                    {narrowCols ? (
+                      <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                    ) : (
+                      <>
+                        <Typography.Text type="secondary" className="tp-text-sm">触发方式</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">状态</Typography.Text>
+                        <Typography.Text type="secondary" className="tp-text-sm">创建人</Typography.Text>
+                      </>
+                    )}
+                  </div>
+                  {items.map((it) => (
+                    <div key={it.id} data-testid={"perf-home-rr-" + it.id}
+                      style={{ display: "grid", gridTemplateColumns: runCols, gap: 8, alignItems: "center",
+                        padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                      <span style={{ minWidth: 0 }}>
+                        {/* 报告有详情路由，这里就是真直达（与上面用例那格不同）。 */}
+                        <Typography.Link
+                          // ?from=performance-home：详情页的「返回」要能退回首页。名单在
+                          // performanceReport.tsx 的 PERF_REPORT_ORIGINS，那里有一条扫源码的门
+                          // 对账两侧（漏登记红的是门，不是用户点错地方）。
+                          onClick={() => nav("/performance-reports/" + it.id + "?from=performance-home")}
+                          data-testid={"perf-home-rr-link-" + it.id}
+                          title={it.case_name || "（用例已删除）"}
+                          style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {it.case_name || "（用例已删除）"}
+                        </Typography.Link>
+                        {narrowCols && (
+                          <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+                            <span data-testid={"perf-home-rr-trigger-" + it.id}>
+                              {it.trigger_source ? (TRIGGER_LABELS[it.trigger_source] ?? it.trigger_source) : "—"}
+                            </span>
+                            {" · "}
+                            <span data-testid={"perf-home-rr-by-" + it.id}>{it.created_by_name || "—"}</span>
+                          </Typography.Text>
+                        )}
+                      </span>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {it.created_at ? fmtTime(it.created_at, { seconds: false }) ?? "—" : "—"}
+                      </Typography.Text>
+                      {narrowCols ? (
+                        <span>
+                          <Tag data-testid={"perf-home-rr-status-" + it.id}>{it.status}</Tag>
+                        </span>
+                      ) : (
+                        <>
+                          <span style={{ minWidth: 0 }}>
+                            {it.trigger_source ? (
+                              <Tag data-testid={"perf-home-rr-trigger-" + it.id}>
+                                {TRIGGER_LABELS[it.trigger_source] ?? it.trigger_source}
+                              </Tag>
+                            ) : ("—")}
+                          </span>
+                          <span>
+                            <Tag data-testid={"perf-home-rr-status-" + it.id}>{it.status}</Tag>
+                          </span>
+                          <Typography.Text type="secondary" className="tp-text-sm"
+                            data-testid={"perf-home-rr-by-" + it.id}>
+                            {it.created_by_name || "—"}
+                          </Typography.Text>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <NoteDisclosure testId="perf-home-recent-runs-note">{data.recent_runs.note}</NoteDisclosure>
+              </>
+            );
+          })()}
+        </div>
       </Card>
 
       {/* D910·测试日历：从「报告」卡里拆出来的独立格（MS 2×2 第三格）。里面仍是同一条
@@ -220,7 +433,8 @@ function HomeBody() {
               {utcWindow(CALENDAR_DAYS).map((day) => {
                 const n = calCounts.get(day);
                 return (
-                  <div key={day} data-testid={"perf-home-cday-" + day} title={`${day}（UTC 日）：${n ?? "无执行"}`}
+                  <div key={day} data-testid={"perf-home-cday-" + day}
+                    title={day + "（UTC 日）：" + (n ?? "无执行")}
                     style={{ borderRadius: "var(--tp-radius-sm)", padding: "4px 2px", textAlign: "center",
                       background: n ? "rgba(22,119,255,0.10)" : "transparent",
                       border: "1px solid var(--tp-split)" }}>
@@ -234,7 +448,9 @@ function HomeBody() {
         )}
       </Card>
 
-      {/* D910·运行中的任务：MS 2×2 的第四格（实测 686×332，与测试日历同行）。  */}
+      {/* D910·运行中的任务：MS 2×2 的第四格（实测 686×332，与测试日历同行）。
+          D1091：性能定时任务整张卡并进本格下半段（原第 5 格整宽卡 → 卡内明细段）。
+          running 与 schedules 的 state 各自独立，degrade 各画各的。 */}
       <Card size="small" title="运行中的任务" data-testid="perf-home-running-card">
         {runningDeg ? (
           <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-running-degrade">{runningDeg}</Typography.Text>
@@ -245,198 +461,84 @@ function HomeBody() {
             <StatBlock size="md" label="运行中" value={data.running.running} testId="perf-home-running-count" />
           )
         )}
-      </Card>
-      </div>
-
-      <Card size="small" title="性能定时任务" data-testid="perf-home-schedules" style={{ marginBottom: 16 }}
-        extra={
-          <Button size="small" type="link" data-testid="perf-home-goto-schedules"
-            onClick={() => nav("/schedules")}>管理定时任务</Button>
-        }>
-        {schedulesDeg ? (
-          <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-schedules-degrade">{schedulesDeg}</Typography.Text>
-        ) : data && (
-          <>
-            <div className="tp-statstrip" data-testid="perf-home-schedules-strip">
-              <StatBlock size="md" label="绑定性能用例的任务" value={data.schedules.total} testId="perf-home-sched-total" />
-              <StatBlock size="md" label="启用中" value={data.schedules.enabled} testId="perf-home-sched-enabled" />
-            </div>
-            {Array.isArray(data.schedules.items) && data.schedules.items.length > 0 && (
-              <div data-testid="perf-home-schedules-table" style={{ marginTop: 12 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) 110px 90px 150px 72px",
-                  gap: 8, padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                  <Typography.Text type="secondary" className="tp-text-sm">任务</Typography.Text>
-                  <Typography.Text type="secondary" className="tp-text-sm">cron</Typography.Text>
-                  <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
-                  <Typography.Text type="secondary" className="tp-text-sm">下次执行</Typography.Text>
-                  <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
-                </div>
-                {data.schedules.items.map((it) => (
-                  <div key={it.id} data-testid={"perf-home-sched-row-" + it.id}
-                    style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) 110px 90px 150px 72px",
-                      gap: 8, padding: "4px 0", alignItems: "center",
-                      borderBottom: "1px solid var(--tp-split)" }}>
-                    <Typography.Link data-testid={"perf-home-sched-link-" + it.id}
-                      onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.subject_id))}>
-                      {it.name}
-                    </Typography.Link>
-                    <code data-testid={"perf-home-sched-cron-" + it.id}>{it.cron}</code>
-                    <span>
-                      {canToggleSchedule ? (
-                        <Switch size="small" checked={it.enabled}
-                          loading={togglingId === it.id}
-                          data-testid={"perf-home-sched-toggle-" + it.id}
-                          aria-label={(it.enabled ? "停用" : "启用") + "定时任务 " + it.name}
-                          onChange={(next) => void toggleTask(it.id, next)} />
-                      ) : (
-                        <Tag data-testid={"perf-home-sched-state-" + it.id}>{it.enabled ? "启用" : "停用"}</Tag>
-                      )}
-                    </span>
-                    <span data-testid={"perf-home-sched-next-" + it.id}>
-                      {it.enabled ? (it.next_run_at ? fmtTime(it.next_run_at) : "—") : "—"}
-                    </span>
-                    <Typography.Text type="secondary" className="tp-text-sm"
-                      data-testid={"perf-home-sched-upd-" + it.id}>
-                      {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
-                    </Typography.Text>
-                  </div>
-                ))}
+        <div data-testid="perf-home-schedules" style={{ marginTop: 16, paddingTop: 10,
+          borderTop: "1px solid var(--tp-split)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+            <Typography.Text strong>性能定时任务</Typography.Text>
+            <Button size="small" type="link" style={{ padding: 0 }} data-testid="perf-home-goto-schedules"
+              onClick={() => nav("/schedules")}>管理定时任务</Button>
+          </div>
+          {schedulesDeg ? (
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-home-schedules-degrade">{schedulesDeg}</Typography.Text>
+          ) : data && (
+            <>
+              <div className="tp-statstrip" data-testid="perf-home-schedules-strip" style={{ marginTop: 6 }}>
+                <StatBlock size="md" label="绑定性能用例的任务" value={data.schedules.total} testId="perf-home-sched-total" />
+                <StatBlock size="md" label="启用中" value={data.schedules.enabled} testId="perf-home-sched-enabled" />
               </div>
-            )}
-            <NoteDisclosure testId="perf-home-schedules-note">{data.schedules.note}</NoteDisclosure>
-          </>
-        )}
-      </Card>
-
-      {/* ── D618：MS 性能首页的两条「最近 N 条」直达（本仓原先只有计数）。 ──
-          跳转口径（自行裁定，理由写在紧邻注释）：
-          · 最近报告 → **直达详情页** /performance-reports/:id，这条是真定位；
-          · 最近用例 → 跳用例列表页 /performance-cases。用例列表页没有「按 id 打开」的路由
-            （app.tsx 只有 performance-cases 与 performance-reports/:runId 两条），且它的
-            搜索词是纯本地 state、不读 URL —— 所以带 ?kw= 过去会**静默失效**（用户看到
-            一个没筛的列表，以为筛了）。宁可只跳列表页并在行内写清是哪条，也不发一个会骗人
-            的参数。等列表页接了 URL 搜索词，这里加参数即可。 ── */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 16 }}>
-        <Card size="small" title="最近用例" data-testid="perf-home-recent-cases">
-          {(() => {
-            const d = degradeText(failed, data?.recent_cases.state);
-            if (d) {
-              return (
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-cases-degrade">{d}</Typography.Text>
-              );
-            }
-            if (!data) return null;
-            const items = data.recent_cases.items;
-            if (items.length === 0) {
-              // 取到但为空：说怎么创建，不画一张空列表（空列表 + 表头会让人以为没加载完）。
-              return (
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-cases-empty">
-                  还没有压测用例。
-                </Typography.Text>
-              );
-            }
-            return (
-              <>
-                <div data-testid="perf-home-recent-cases-list">
-                  {items.map((it) => (
-                    <div key={it.id} data-testid={"perf-home-rc-" + it.id}
-                      style={{ display: "flex", gap: 8, alignItems: "baseline",
-                        padding: "3px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                      {/* 0134：直达编辑——用例页认 ?edit=<id>，自动拉详情并打开编辑弹窗。 */}
-                      <Typography.Link
-                        onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.id))}
-                        data-testid={"perf-home-rc-link-" + it.id}>
-                        {it.name || "（未命名）"}
-                      </Typography.Link>
-                      {it.status === "recycled" && (
-                        <Tag data-testid={"perf-home-rc-status-" + it.id}>已回收</Tag>
-                      )}
-                      {it.source && (
-                        <Tag data-testid={"perf-home-rc-source-" + it.id}>
-                          {CASE_SOURCE_LABELS[it.source] ?? it.source}
-                        </Tag>
-                      )}
-                      <Typography.Text type="secondary" className="tp-text-sm">
-                        {/* 时间为空如实画「—」：不写「未知」，那听起来像我们查丢了。 */}
-                        {it.updated_at ? fmtTime(it.updated_at) : "—"}
-                      </Typography.Text>
-                    </div>
-                  ))}
-                </div>
-                <NoteDisclosure testId="perf-home-recent-cases-note">{data.recent_cases.note}</NoteDisclosure>
-                <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
-                  data-testid="perf-home-recent-cases-open" onClick={() => nav("/performance-cases")}>
-                  打开用例列表
-                </Button>
-              </>
-            );
-          })()}
-        </Card>
-
-        <Card size="small" title="最近报告" data-testid="perf-home-recent-runs">
-          {(() => {
-            const d = degradeText(failed, data?.recent_runs.state);
-            if (d) {
-              return (
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-runs-degrade">{d}</Typography.Text>
-              );
-            }
-            if (!data) return null;
-            const items = data.recent_runs.items;
-            if (items.length === 0) {
-              return (
-                <Typography.Text type="secondary" className="tp-text-sm"
-                  data-testid="perf-home-recent-runs-empty">
-                  还没有压测报告。
-                </Typography.Text>
-              );
-            }
-            return (
-              <>
-                <div data-testid="perf-home-recent-runs-list">
-                  {items.map((it) => (
-                    <div key={it.id} data-testid={"perf-home-rr-" + it.id}
-                      style={{ display: "flex", gap: 8, alignItems: "baseline",
-                        padding: "3px 0", borderBottom: "1px solid var(--tp-split)" }}>
-                      {/* 报告有详情路由，这里就是真直达（与上面用例那格不同）。 */}
-                      <Typography.Link
-                        // ?from=performance-home：详情页的「返回」要能退回首页。名单在
-                        // performanceReport.tsx 的 PERF_REPORT_ORIGINS，那里有一条扫源码的门
-                        // 对账两侧（漏登记红的是门，不是用户点错地方）。
-                        onClick={() => nav("/performance-reports/" + it.id + "?from=performance-home")}
-                        data-testid={"perf-home-rr-link-" + it.id}>
-                        {it.case_name || "（用例已删除）"}
-                      </Typography.Link>
-                      <Tag data-testid={"perf-home-rr-status-" + it.id}>{it.status}</Tag>
-                      {it.trigger_source && (
-                        <Tag data-testid={"perf-home-rr-trigger-" + it.id}>
-                          {TRIGGER_LABELS[it.trigger_source] ?? it.trigger_source}
-                        </Tag>
-                      )}
-                      {it.created_by_name && (
+              {Array.isArray(data.schedules.items) && data.schedules.items.length > 0 && (
+                <div data-testid="perf-home-schedules-table" style={{ marginTop: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: schedCols,
+                    gap: 8, padding: "4px 0", borderBottom: "1px solid var(--tp-split)" }}>
+                    <Typography.Text type="secondary" className="tp-text-sm">任务</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">cron</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+                    <Typography.Text type="secondary" className="tp-text-sm">下次执行</Typography.Text>
+                    {!narrowCols && (
+                      <Typography.Text type="secondary" className="tp-text-sm">更新时间</Typography.Text>
+                    )}
+                  </div>
+                  {data.schedules.items.map((it) => (
+                    <div key={it.id} data-testid={"perf-home-sched-row-" + it.id}
+                      style={{ display: "grid", gridTemplateColumns: schedCols,
+                        gap: 8, padding: "4px 0", alignItems: "center",
+                        borderBottom: "1px solid var(--tp-split)" }}>
+                      <span style={{ minWidth: 0 }}>
+                        <Typography.Link data-testid={"perf-home-sched-link-" + it.id}
+                          title={it.name}
+                          style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                          onClick={() => nav("/performance-cases?edit=" + encodeURIComponent(it.subject_id))}>
+                          {it.name}
+                        </Typography.Link>
+                        {narrowCols && (
+                          <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+                            {"更新 "}
+                            <span data-testid={"perf-home-sched-upd-" + it.id}>
+                              {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
+                            </span>
+                          </Typography.Text>
+                        )}
+                      </span>
+                      <code data-testid={"perf-home-sched-cron-" + it.id}>{it.cron}</code>
+                      <span>
+                        {canToggleSchedule ? (
+                          <Switch size="small" checked={it.enabled}
+                            loading={togglingId === it.id}
+                            data-testid={"perf-home-sched-toggle-" + it.id}
+                            aria-label={(it.enabled ? "停用" : "启用") + "定时任务 " + it.name}
+                            onChange={(next) => void toggleTask(it.id, next)} />
+                        ) : (
+                          <Tag data-testid={"perf-home-sched-state-" + it.id}>{it.enabled ? "启用" : "停用"}</Tag>
+                        )}
+                      </span>
+                      <span data-testid={"perf-home-sched-next-" + it.id} className="tp-text-sm">
+                        {it.enabled ? (it.next_run_at ? fmtTime(it.next_run_at, { seconds: false }) ?? "—" : "—") : "—"}
+                      </span>
+                      {!narrowCols && (
                         <Typography.Text type="secondary" className="tp-text-sm"
-                          data-testid={"perf-home-rr-by-" + it.id}>
-                          {it.created_by_name}
+                          data-testid={"perf-home-sched-upd-" + it.id}>
+                          {it.updated_at ? fmtTime(it.updated_at, { seconds: false }) ?? "—" : "—"}
                         </Typography.Text>
                       )}
-                      <Typography.Text type="secondary" className="tp-text-sm">
-                        {it.created_at ? fmtTime(it.created_at) : "—"}
-                      </Typography.Text>
                     </div>
                   ))}
                 </div>
-                <NoteDisclosure testId="perf-home-recent-runs-note">{data.recent_runs.note}</NoteDisclosure>
-                <Button size="small" type="link" style={{ padding: 0, marginTop: 4 }}
-                  data-testid="perf-home-recent-runs-open" onClick={() => nav("/performance-reports")}>
-                  打开报告列表
-                </Button>
-              </>
-            );
-          })()}
-        </Card>
+              )}
+              <NoteDisclosure testId="perf-home-schedules-note">{data.schedules.note}</NoteDisclosure>
+            </>
+          )}
+        </div>
+      </Card>
       </div>
     </div>
   );
