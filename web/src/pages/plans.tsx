@@ -16,7 +16,7 @@
 // 契约（nav.spec 钉）：根节点 data-testid="page-plans" + PageHead 标题「测试计划」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Progress, Radio, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Drawer, Input, Progress, Radio, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
@@ -48,6 +48,7 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty, timeFromLocalInput, timeT
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 // D563：行内「定时任务」入口——与定时任务管理页、压测用例页共用 ui/ScheduleTaskDrawer.tsx
 // （lockedSubject 形态：主体类型 plan 与对象定死，候选由抽屉自拉单份）。
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
@@ -563,6 +564,10 @@ function PlansPanel() {
   // D424①：窄档（<1440，useNarrowColumns 的断点与 runs/reports 同源）只收两列——
   // 进度 132 + 计划结束 150 = 282px，见下方列数组里的两处 narrowCols 门。
   const narrowCols = useNarrowColumns();
+  // D1133：≤1200 窄档同场景/api（D733）口径：左树 288 进 Drawer，只剩 120 的「模块树」入口，
+  // 把列表从 526 宽放回 694（1024 展开实测，见 web/.tmp/r6-api-auto-measure-plans-after-d1133.mjs）。
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
 
   // D709：MS「所属模块」列画的是模块全路径（TestPlanList.vue:213-222 nodePath 取
   // nodePathMap.get(row.nodeId)；nodePathMap 来自 moduleOptions 的 path）。计划模块树
@@ -617,6 +622,7 @@ function PlansPanel() {
   function pickFilter(next: ModuleFilter): void {
     setFilter(next);
     setCurrent(1); // 换过滤必然换结果集，停在第 3 页看新过滤的空白页是假空表
+    if (narrow) setTreeDrawerOpen(false); // D1133：窄屏 Drawer 里选完即收，树不挡住列表
   }
 
   /** 取数轴：左树过滤 / 高级条件 / 关注 / 标签 / 页码。 */
@@ -1439,17 +1445,8 @@ function PlansPanel() {
     ],
   };
 
-  return (
-    // flexDirection 必须显式写 row：.tp-fill 自带 flex-direction:column，
-    // 只写 display:flex 会被它按列排（2026-11-24 真机截图：左树整块压在工具栏上方，
-    // 右栏折到下一行，整页错位）。
-    <div className="tp-fill tp-fill-body"
-      style={{ display: "flex", flexDirection: "row", gap: "var(--tp-metric-col-gap)", alignItems: "stretch" }}>
-      {/* D211 左树：模块导航 + 过滤 + 模块管理。树本身只有模块节点；「全部计划 / 未分组」
-          是树外的两条入口（未分组不是模块，见后端 PlanModuleTreeOut docstring）。 */}
-      {/* 左树与接口管理页同款：288 宽的面板卡（此前是 232 裸列，与右侧卡不成一套容器）。 */}
-      <div data-testid="plans-module-tree" className="tp-fill-side"
-        style={{ flex: "0 0 var(--tp-metric-aside-w)", width: "var(--tp-metric-aside-w)" }}>
+  // D1133：左树抽成变量——桌面放 288 列，窄屏（≤1200）放 Drawer，同一份配置（同 D733 场景页）。
+  const treeNode = (
         <Card size="small" styles={{ body: {
           display: "flex", flexDirection: "column", gap: 8, height: "100%", minHeight: 0 } }}>
         <Space size={4} wrap>
@@ -1507,6 +1504,33 @@ function PlansPanel() {
           )}
         </ScrollArea>
         </Card>
+  );
+
+  return (
+    // flexDirection 必须显式写 row：.tp-fill 自带 flex-direction:column，
+    // 只写 display:flex 会被它按列排（2026-11-24 真机截图：左树整块压在工具栏上方，
+    // 右栏折到下一行，整页错位）。
+    <div className="tp-fill tp-fill-body"
+      style={{ display: "flex", flexDirection: "row", gap: "var(--tp-metric-col-gap)", alignItems: "stretch" }}>
+      {/* D211 左树：模块导航 + 过滤 + 模块管理。树本身只有模块节点；「全部计划 / 未分组」
+          是树外的两条入口（未分组不是模块，见后端 PlanModuleTreeOut docstring）。 */}
+      {/* 左树与接口管理页同款：288 宽的面板卡（此前是 232 裸列，与右侧卡不成一套容器）。
+          D1133：≤1200 同场景页口径——树进 120 宽的「模块树」Drawer 入口，列表不再被压到
+          526 宽（1024 展开侧栏实测：原表 526 时名称列只剩 65，四个字折三行）。 */}
+      <div data-testid="plans-module-tree" className="tp-fill-side"
+        style={narrow
+          ? { flex: "0 0 120px", width: 120 }
+          : { flex: "0 0 var(--tp-metric-aside-w)", width: "var(--tp-metric-aside-w)" }}>
+        {narrow ? (
+          <>
+            <Button data-testid="plans-tree-drawer-open"
+              onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+            <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+              open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+              {treeNode}
+            </Drawer>
+          </>
+        ) : treeNode}
       </div>
       <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
       <ListPanel toolbar={(<>

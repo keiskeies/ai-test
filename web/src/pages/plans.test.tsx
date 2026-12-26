@@ -1426,3 +1426,73 @@ describe("D709 MS 计划列表补列（默认收起，值来自后端）", () =>
     expect(screen.getByTestId("plans-case_api-p1").textContent).toBe("2");
   });
 });
+
+// ── D1133：≤1200 窄档左树收进 Drawer ───────────────────────────────────────────
+// 1024 展开侧栏实测：左树 288 固定列时表容器只剩 526，名称列 65px（4 字标题三行）。
+// 同场景/api 的 D733 口径：窄档左树只留 120 的「模块树」入口，列表回到 694（名称列 141）。
+// 宽档（>1200）两份完全不动。
+describe("D1133 计划列表 ≤1200 窄档左树收进抽屉", () => {
+  const wideMatchMedia = window.matchMedia;
+  function matchNarrow(): void {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+  afterEach(() => { window.matchMedia = wideMatchMedia; });
+  const TREE = { unassigned_count: 3, nodes: [{
+    id: "m1", parent_id: null, name: "回归", sort: 0, plan_count: 2,
+    children: [{ id: "m2", parent_id: "m1", name: "结算", sort: 0, plan_count: 1, children: [] }],
+  }] };
+
+  it("宽档（默认 matchMedia=false）：288 左树在场，没有「模块树」按钮", async () => {
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    expect(screen.getByTestId("plans-module-tree")).not.toBeNull();
+    expect(screen.getByTestId("plan-module-node-m1")).not.toBeNull();
+    expect(screen.queryByTestId("plans-tree-drawer-open")).toBeNull();
+  });
+
+  it("≤1200：树节点不在 DOM 中，只见「模块树」入口；点开抽屉后树回来了（同一份树）", async () => {
+    matchNarrow();
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    expect(screen.queryByTestId("plan-module-node-m1")).toBeNull();
+    expect(screen.queryByTestId("plan-module-all")).toBeNull();
+    const open = screen.getByTestId("plans-tree-drawer-open");
+    expect(open.textContent).toContain("模块树");
+    fireEvent.click(open);
+    expect(await screen.findByTestId("plan-module-node-m1")).not.toBeNull();
+    expect(screen.getByTestId("plan-module-all")).not.toBeNull();
+    expect(screen.getByTestId("plan-module-unassigned").textContent).toContain("3");
+  });
+
+  it("≤1200 抽屉里选模块：仍发 module_id 过滤，选完抽屉即收（树不再挡住列表）", async () => {
+    matchNarrow();
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plans-tree-drawer-open"));
+    const node = await screen.findByTestId("plan-module-node-m1");
+    fireEvent.click(node);
+    await waitFor(() => expect(listReqs().at(-1)!.url).toContain("module_id=m1"));
+    expect(new URLSearchParams(listReqs().at(-1)!.url.split("?")[1]).get("current")).toBe("1");
+    await waitFor(() => expect(screen.queryByTestId("plan-module-node-m1")).toBeNull());
+    // 抽屉收后入口还在，列表照常可筛
+    expect(screen.getByTestId("plans-tree-drawer-open")).not.toBeNull();
+    expect(screen.getByTestId("plans-table")).not.toBeNull();
+  });
+
+  it("≤1200 抽屉里点「未分组」同样发 unassigned=true 并收起", async () => {
+    matchNarrow();
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plans-tree-drawer-open"));
+    fireEvent.click(await screen.findByTestId("plan-module-unassigned"));
+    await waitFor(() => expect(listReqs().at(-1)!.url).toContain("unassigned=true"));
+    expect(listReqs().at(-1)!.url).not.toContain("module_id=");
+    await waitFor(() => expect(screen.queryByTestId("plan-module-node-m1")).toBeNull());
+  });
+});
+
