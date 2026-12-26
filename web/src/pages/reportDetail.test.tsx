@@ -2544,3 +2544,68 @@ describe("D1053 步骤详情页签（响应体 / 响应头 / 断言 / 提取 / �
     expect(link.getAttribute("href")).toBeNull();
   });
 });
+
+// D1054：P1-5 裁定 A 的「重命名读 title，未重命名回落 subject_name 快照」在报告详情页也成立。
+// 之前列表读 title 而详情顶部只读 subject_name：改完名点进报告还挂着旧名，像没改。
+// 钉四件：①顶部对象名链接与纯文本分支都读 title；②title=null/缺省/纯空白回落快照名；
+// ③分享弹窗标题（同一 title 槽）跟重命名名走；④只换报告名，步骤/对象快照名不被动。
+describe("D1054 报告详情标题跟随重命名（title ?? subject_name）", () => {
+  const RENAMED = { ...REPORT, title: "支付回归·重命名", subject_id: "s9" } as unknown as ReportDetail;
+
+  /** 分享弹窗打开会拉 /share-links?...；在 mockBackend 外套一层只答这一条。 */
+  function allowShareList(): void {
+    const inner = global.fetch as unknown as (i: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/share-links?")) {
+        return { ok: true, status: 200, json: async () => ({ items: [] }) } as unknown as Response;
+      }
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+  }
+
+  it("有 title：概览卡对象名链接显示重命名名，href/tooltip 仍指原对象", async () => {
+    mockBackend(RENAMED);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    const link = screen.getByTestId("report-subject-link");
+    expect(link.textContent).toBe("支付回归·重命名");
+    expect(link.textContent).not.toBe("下单链路");
+    expect(link.getAttribute("href")).toBe("#/scene/s9");
+    expect(link.getAttribute("title")).toBe("打开场景详情");
+    // 对象名快照在数据里没被改写：变的是展示叠加层，不是 run_record。
+    expect(RENAMED.subject_name).toBe("下单链路");
+  });
+
+  it("无对象详情权限时是纯文本分支，同样读重命名名", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM", my_perms: ["api:run:read"] } });
+    mockBackend(RENAMED);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-subject-link")).toBeNull();
+    const text = screen.getByTestId("report-overview").textContent ?? "";
+    expect(text).toContain("支付回归·重命名");
+    expect(text).not.toContain("下单链路");
+  });
+
+  it("title 为 null / 缺省 / 纯空白都回落 subject_name 快照名", async () => {
+    for (const title of [null, undefined, "   "]) {
+      cleanup();
+      mockBackend({ ...REPORT, title, subject_id: "s9" } as unknown as ReportDetail);
+      renderPage();
+      await screen.findByTestId("report-overview");
+      expect(screen.getByTestId("report-subject-link").textContent).toBe("下单链路");
+    }
+  });
+
+  it("分享弹窗标题跟随重命名名，不再是快照名", async () => {
+    mockBackend(RENAMED);
+    allowShareList();
+    renderPage();
+    await screen.findByTestId("report-overview");
+    fireEvent.click(screen.getByTestId("share-open"));
+    await waitFor(() => expect(document.querySelector(".ant-modal-title")?.textContent)
+      .toBe("分享：支付回归·重命名"));
+    expect(screen.queryByText("分享：下单链路")).toBeNull();
+  });
+});

@@ -761,6 +761,11 @@ function Detail() {
   const subjHref = subjectHref(report.subject_type, report.subject_id);
   const subjPerm = subjectReadPerm(report.subject_type);
   const subjLink = subjHref !== null && subjPerm !== null && can(perms, subjPerm) ? "#" + subjHref : null;
+  // D1054：P1-5 裁定 A 的显示名在详情页也要跟上 —— 报告重命名后列表读 title（reports.tsx
+  // `r.title ?? r.subject_name`），详情页顶部却一直只读 subject_name 快照，改完名回到这页像没改。
+  // title 是纯展示叠加层，run_record 的 subject_name 快照仍逐字可追溯；title 为空（后端 strip 后
+  // 落 None，这里再兜一层空串）才回落快照名。只动「报告名」这一处，步骤/对象名的 subject_name 不改。
+  const reportName = report.title?.trim() || report.subject_name;
   const activeStep0 = report.steps.find((s) => s.step_key === active && s.row_no === 0);
   // R103：命令行不可单步重跑——单独重放第 3 个 click（前面没导航）必然红，那是假红。
   // 命令行 = 汇总节点（kind=ui_case/adb_case）的子女行；重跑只认汇总节点（vars_snapshot 现成）。
@@ -1016,9 +1021,9 @@ function Detail() {
             {subjLink
               ? <Typography.Link strong data-testid="report-subject-link" href={subjLink}
                   title={"打开" + (subjType?.label ?? report.subject_type) + "详情"}>
-                  {report.subject_name}
+                  {reportName}
                 </Typography.Link>
-              : <Typography.Text strong>{report.subject_name}</Typography.Text>}
+              : <Typography.Text strong>{reportName}</Typography.Text>}
             <Tag color={subjType?.color ?? "default"} data-testid="report-subject-type">
               {subjType?.label ?? report.subject_type}
             </Tag>
@@ -1092,7 +1097,7 @@ function Detail() {
               </Button>
             )}
             {canShare && <ShareButton projectId={pid} targetType="report" targetId={id!}
-              title={report.subject_name} />}
+              title={reportName} />}
             <Button onClick={() => nav("/reports")}>返回列表</Button>
           </Space>
         }>
