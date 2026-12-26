@@ -1,8 +1,11 @@
 // 环境下拉 + 环境与全局配置管理（§7.5 分层变量）。
 // 变量优先级：请求内写死 > 环境 vars > 项目全局配置；这里把两层都摊开，避免用户猜哪层生效。
 import { useCallback, useEffect, useRef, useState } from "react";
+import AdminTable, { type AdminTableProps } from "../ui/AdminTable";
+import RowActions, { type RowOperatorItem } from "../ui/RowActions";
+import DrawerShell from "../ui/DrawerShell";
 import { Alert, Button, Checkbox, Col, Input, InputNumber, List, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message, Modal } from "antd";
-import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
+import { CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { del, get, patch, post, ApiErr } from "./client";
@@ -830,6 +833,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   // D953：≤1200 时根页是 240 左列 + 余量右栏，1024 展开右栏只剩 298px。三张通用键值表
   // 的 PairTable scroll.x 保底 420 会顶出横向滚动 → 窄档传 fit 收掉 scroll.x（列随容器摊）。
   const narrow = useNarrowLayout();
+  // D1100：项目列显示当前项目名（环境按项目存，顶栏切换即换项目页面）。
+  const { project } = useAuth();
+  // D1100：嵌入形态点行/编辑在右侧抽屉里改（MS 的「配置环境」）。初值 true 保持
+  // 进页面就能看到已有草稿的编辑区（与改版前右栏常显一致）。
+  const [editorOpen, setEditorOpen] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
   // D923：按环境名称搜索（对齐 MS 环境页工具栏的「根据名称搜索」）。只过滤左列显示，
   // 不影响 envs 顺序、默认选中与保存口径；清空即回到完整列表。
@@ -970,6 +978,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
       onSelect(out.id);
       const fresh = items.find((x) => x.id === out.id);
       setDraft(draftFrom(fresh ?? out));
+      setEditorOpen(true);
     } catch { /* toast */ }
   }
 
@@ -1026,95 +1035,21 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   // D923：左列只显示名称命中的环境；不改 envs 本身（默认选中/保存/导出仍按完整列表）。
   const envKeywordTrim = envKeyword.trim().toLowerCase();
   const shownEnvs = envKeywordTrim ? envs.filter((e) => e.name.toLowerCase().includes(envKeywordTrim)) : envs;
-  const tabs = (
-    <Tabs activeKey={tab} onChange={setTab} items={[
-        { key: "env", label: "环境", children: (
-          // wrap={false} 不是可选项：antd 只在 wrap===false 时给 Col 补 min-width:0，
-          // 否则 flex-basis 会被 Tab 栏 12 个标签的 min-content 顶开——实测右列
-          // 「656px」渲染成 1225、左列表被压到 623（1980 视口）。
-          // 2026-12-04（业主追问「界线在哪」）：此前两栏之间没有任何可见边界——
-          // 左列 240、右列 926，中间只有 16px 空隙，两栏底又都是纯白，于是「选环境」和
-          // 「编辑环境」读成一整块。现在按 §4.2 的口径：左栏是导航（inset 底 + 右侧 1px 线），
-          // 右栏是正文（白底 + 20px 起手留白）。gutter 归零，间距由 .tp-envsplit 自己给，
-          // 免得 antd 的 8px padding 把线的位置算歪。
-          <Row gutter={0} wrap={false} className="tp-envsplit">
-            <Col flex="0 0 240px" style={{ minWidth: 0 }}>
-              <Space direction="vertical" style={{ width: "100%" }} size={8}>
-                {/* 2026-12-04 模块分隔审计：这里原来是 bordered 列表——外面一圈列表边框 +
-                    每项一条分隔线 + 整块又住在 .tp-card 里，三层框套在一起。
-                    左列是「选哪个环境」的导航，按分隔规矩属于卡内的一组：去掉外框，
-                    只保留行间细线；选中态用底色（下方 List.Item 的 bg-selected）而不是再描边。 */}
-                {/* D925：嵌入形态把搜索挪到顶部工具栏（对齐 MS 环境页：左动作组 + 右搜索）；
-                    Modal 形态保持原样，左列仍有搜索框。 */}
-                {!embedded && (
-                  <Input.Search data-testid="env-search" allowClear size="small"
-                    placeholder="根据名称搜索" value={envKeyword}
-                    onChange={(ev) => setEnvKeyword(ev.target.value)} />
-                )}
-                <List size="small"
-                  dataSource={shownEnvs}
-                  locale={{ emptyText: failed ? (
-                    <Typography.Text type="danger" data-testid="env-manager-failed">
-                      环境列表没取到，这里不能当「没有环境」——新建或保存环境会重新拉。
-                    </Typography.Text>
-                  ) : envKeyword.trim() ? (
-                    <EmptyState compact variant="filtered" title="当前筛选下没有环境"
-                      primary={<Button size="small" data-testid="env-search-clear"
-                        onClick={() => setEnvKeyword("")}>清除搜索</Button>} />
-                  ) : <EmptyState compact title="还没有环境" /> }}
-                  renderItem={(e) => (
-                    <List.Item
-                      data-testid="env-item"
-                      style={{
-                        cursor: "pointer",
-                        background: draft?.id === e.id || (!draft && e.id === selected) ? "var(--tp-bg-selected)" : undefined,
-                        paddingLeft: 8,
-                      }}
-                      onClick={() => setDraft(draftFrom(e))}
-                      actions={[
-                        ...(canCreate ? [
-                          <Tooltip key="c" title="复制环境（含变量/域名/HTTP 配置/脚本）">
-                            <Button size="small" type="text" icon={<CopyOutlined />}
-                              data-testid="env-copy" aria-label={"复制环境-" + e.name}
-                              onClick={(ev) => { ev.stopPropagation(); void copy(e); }} />
-                          </Tooltip>,
-                        ] : []),
-                        ...(canManage ? [
-                          <Tooltip key="d" title="删除环境">
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                              data-testid="env-delete" aria-label={"删除环境-" + e.name}
-                              onClick={(ev) => { ev.stopPropagation(); remove(e); }} />
-                          </Tooltip>,
-                        ] : []),
-                      ]}
-                    >
-                      <Space direction="vertical" size={0} style={{ minWidth: 0 }}>
-                        <Space size={6}>
-                          <Typography.Text ellipsis style={{ maxWidth: 110 }}>{e.name}</Typography.Text>
-                          {e.id === selected && <Tag color="blue">当前</Tag>}
-                        </Space>
-                        <Typography.Text type="secondary" className="tp-text-sm" ellipsis
-                          style={{ maxWidth: 150 }} data-testid="env-item-domain"
-                          title={envDomainText(e)}>{envDomainText(e)}</Typography.Text>
-                      </Space>
-                    </List.Item>
-                  )}
-                />
-                {/* D925：嵌入形态的「创建环境」在顶部工具栏（对齐 MS）；Modal 形态保留这里。 */}
-                {canCreate && !embedded && (
-                  <Button block icon={<PlusOutlined />} data-testid="env-new"
-                    onClick={() => setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0))}>
-                    新建环境
-                  </Button>
-                )}
-              </Space>
-            </Col>
-            {/* 左列定宽 240（列表不需要更宽，长名字 ellipsis），右列吃余量：
-                浮层 960 下内容宽 912 − 240 − 16 = 656，动作行自然宽 612 + loading 22 + 垫 16
-                = 650 ≤ 656，不换行——所以 240 不是随手取的，它让窄容器下右列正好回到
-                原本算好的 656。宽屏下多出来的宽度给表单，比给列表有用。 */}
-            <Col flex="1 1 0" style={{ minWidth: 0 }}>
-              {!draft ? (
+  // D1100：空态三档只有一份——Modal 左列（List）与嵌入表格（locale）共用，文案冻结。
+  const envEmpty = failed ? (
+    <Typography.Text type="danger" data-testid="env-manager-failed">
+      环境列表没取到，这里不能当「没有环境」——新建或保存环境会重新拉。
+    </Typography.Text>
+  ) : envKeyword.trim() ? (
+    <EmptyState compact variant="filtered" title="当前筛选下没有环境"
+      primary={<Button size="small" data-testid="env-search-clear"
+        onClick={() => setEnvKeyword("")}>清除搜索</Button>} />
+  ) : <EmptyState compact title="还没有环境" />;
+
+  // D1100：右侧编辑区整段抽成变量——Modal 形态放进右栏，嵌入形态放进「配置环境」抽屉，
+  // 两处共享同一份表单状态与 testid，不复制代码。
+  const editorPane = (
+!draft ? (
                 // D417 判定：主从式占位，正当无把手。这句是「等你在左侧选一个」的 detail
                 // 占位，没有「造一个」的语义缺口——新建环境那枚 env-new 就常驻在左列
                 // 列表底下（本文件 :816 附近，canCreate 门控），同一屏无条件渲染（对有
@@ -1265,10 +1200,146 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     在 URL、参数、请求头、断言里用 `${"{"}变量名{"}"}` 引用；同名时这里覆盖全局配置。
                   </Typography.Text>
                 </Space>
-              )}
+              )
+  );
+
+  // D1100：MS 式环境列表四列（环境名称 / 项目 / 环境域名 / 操作）。不画勾选列：后端没有批量
+  // 删除端点，勾了也只能逐个点，摆设列不如不画。
+  const envCols: AdminTableProps<EnvRow>["columns"] = [
+    {
+      title: "环境名称", key: "name", dataIndex: "name",
+      render: (_: unknown, e: EnvRow) => (
+        <Space size={6}>
+          <Typography.Text ellipsis>{e.name}</Typography.Text>
+          {e.id === selected && <Tag color="blue">当前</Tag>}
+        </Space>
+      ),
+    },
+    { title: "项目", key: "project", render: () => project?.name ?? "—" },
+    {
+      title: "环境域名", key: "domain",
+      render: (_: unknown, e: EnvRow) => (
+        <Typography.Text type="secondary" className="tp-text-sm" ellipsis
+          style={{ maxWidth: 220 }} data-testid="env-item-domain"
+          title={envDomainText(e)}>{envDomainText(e)}</Typography.Text>
+      ),
+    },
+    {
+      title: "操作", key: "ops", width: 120,
+      render: (_: unknown, e: EnvRow) => {
+        const ops: RowOperatorItem[] = [
+          { key: "edit", label: "编辑环境", icon: <EditOutlined />, tone: "primary" as const,
+            testId: "env-edit", onClick: () => { setDraft(draftFrom(e)); setEditorOpen(true); } },
+          ...(canCreate ? [{ key: "copy", label: "复制环境", icon: <CopyOutlined />, tone: "info" as const,
+            testId: "env-copy", onClick: () => void copy(e) }] : []),
+          ...(canManage ? [{ key: "delete", label: "删除环境", icon: <DeleteOutlined />, tone: "danger" as const,
+            testId: "env-delete", onClick: () => remove(e) }] : []),
+        ];
+        return <RowActions testId="env-row-actions" operators={ops} />;
+      },
+    },
+  ];
+
+  // D1100：嵌入形态换成 MS 式表格（点行 / 编辑进「配置环境」抽屉）；Modal 形态的原主从 Row
+  // 一字不改（设置弹窗里的左列列表与搜索框不动）。
+  const envTab = embedded ? (
+    <AdminTable<EnvRow> rowKey="id" dataSource={shownEnvs} columns={envCols}
+      pagination={false} locale={{ emptyText: envEmpty }}
+      onRow={(e) => ({
+        "data-testid": "env-item",
+        onClick: (ev: React.MouseEvent<HTMLElement>) => {
+          if ((ev.target as HTMLElement).closest("button,a")) return;
+          setDraft(draftFrom(e)); setEditorOpen(true);
+        },
+        style: { cursor: "pointer", background: e.id === selected ? "var(--tp-bg-selected)" : undefined },
+      } as React.HTMLAttributes<HTMLElement>)}
+    />
+  ) : (
+          // wrap={false} 不是可选项：antd 只在 wrap===false 时给 Col 补 min-width:0，
+          // 否则 flex-basis 会被 Tab 栏 12 个标签的 min-content 顶开——实测右列
+          // 「656px」渲染成 1225、左列表被压到 623（1980 视口）。
+          // 2026-12-04（业主追问「界线在哪」）：此前两栏之间没有任何可见边界——
+          // 左列 240、右列 926，中间只有 16px 空隙，两栏底又都是纯白，于是「选环境」和
+          // 「编辑环境」读成一整块。现在按 §4.2 的口径：左栏是导航（inset 底 + 右侧 1px 线），
+          // 右栏是正文（白底 + 20px 起手留白）。gutter 归零，间距由 .tp-envsplit 自己给，
+          // 免得 antd 的 8px padding 把线的位置算歪。
+          <Row gutter={0} wrap={false} className="tp-envsplit">
+            <Col flex="0 0 240px" style={{ minWidth: 0 }}>
+              <Space direction="vertical" style={{ width: "100%" }} size={8}>
+                {/* 2026-12-04 模块分隔审计：这里原来是 bordered 列表——外面一圈列表边框 +
+                    每项一条分隔线 + 整块又住在 .tp-card 里，三层框套在一起。
+                    左列是「选哪个环境」的导航，按分隔规矩属于卡内的一组：去掉外框，
+                    只保留行间细线；选中态用底色（下方 List.Item 的 bg-selected）而不是再描边。 */}
+                {/* D925：嵌入形态把搜索挪到顶部工具栏（对齐 MS 环境页：左动作组 + 右搜索）；
+                    Modal 形态保持原样，左列仍有搜索框。 */}
+                {!embedded && (
+                  <Input.Search data-testid="env-search" allowClear size="small"
+                    placeholder="根据名称搜索" value={envKeyword}
+                    onChange={(ev) => setEnvKeyword(ev.target.value)} />
+                )}
+                <List size="small"
+                  dataSource={shownEnvs}
+                  locale={{ emptyText: envEmpty }}
+                  renderItem={(e) => (
+                    <List.Item
+                      data-testid="env-item"
+                      style={{
+                        cursor: "pointer",
+                        background: draft?.id === e.id || (!draft && e.id === selected) ? "var(--tp-bg-selected)" : undefined,
+                        paddingLeft: 8,
+                      }}
+                      onClick={() => setDraft(draftFrom(e))}
+                      actions={[
+                        ...(canCreate ? [
+                          <Tooltip key="c" title="复制环境（含变量/域名/HTTP 配置/脚本）">
+                            <Button size="small" type="text" icon={<CopyOutlined />}
+                              data-testid="env-copy" aria-label={"复制环境-" + e.name}
+                              onClick={(ev) => { ev.stopPropagation(); void copy(e); }} />
+                          </Tooltip>,
+                        ] : []),
+                        ...(canManage ? [
+                          <Tooltip key="d" title="删除环境">
+                            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                              data-testid="env-delete" aria-label={"删除环境-" + e.name}
+                              onClick={(ev) => { ev.stopPropagation(); remove(e); }} />
+                          </Tooltip>,
+                        ] : []),
+                      ]}
+                    >
+                      <Space direction="vertical" size={0} style={{ minWidth: 0 }}>
+                        <Space size={6}>
+                          <Typography.Text ellipsis style={{ maxWidth: 110 }}>{e.name}</Typography.Text>
+                          {e.id === selected && <Tag color="blue">当前</Tag>}
+                        </Space>
+                        <Typography.Text type="secondary" className="tp-text-sm" ellipsis
+                          style={{ maxWidth: 150 }} data-testid="env-item-domain"
+                          title={envDomainText(e)}>{envDomainText(e)}</Typography.Text>
+                      </Space>
+                    </List.Item>
+                  )}
+                />
+                {/* D925：嵌入形态的「创建环境」在顶部工具栏（对齐 MS）；Modal 形态保留这里。 */}
+                {canCreate && !embedded && (
+                  <Button block icon={<PlusOutlined />} data-testid="env-new"
+                    onClick={() => setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0))}>
+                    新建环境
+                  </Button>
+                )}
+              </Space>
+            </Col>
+            {/* 左列定宽 240（列表不需要更宽，长名字 ellipsis），右列吃余量：
+                浮层 960 下内容宽 912 − 240 − 16 = 656，动作行自然宽 612 + loading 22 + 垫 16
+                = 650 ≤ 656，不换行——所以 240 不是随手取的，它让窄容器下右列正好回到
+                原本算好的 656。宽屏下多出来的宽度给表单，比给列表有用。 */}
+            <Col flex="1 1 0" style={{ minWidth: 0 }}>
+              {editorPane}
             </Col>
           </Row>
-        ) },
+  );
+
+  const tabs = (
+    <Tabs activeKey={tab} onChange={setTab} items={[
+        { key: "env", label: "环境", children: envTab },
         { key: "global", label: "项目全局配置", children: <GlobalConfig projectId={projectId} canManage={canManage} /> },
       ]} />
   );
@@ -1276,6 +1347,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   return (
     <>
       {embedded ? (
+        <>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
           {/* D925：嵌入形态的工具栏对齐 MS 环境页——左「创建环境 / 导入 / 导出」成组，
               右「根据名称搜索」。此前左侧只有一句口径说明，搜索挤在 240px 窄列里，
@@ -1284,7 +1356,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
             <Space wrap size={8}>
               {canCreate && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="env-new"
-                  onClick={() => setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0))}>
+                  onClick={() => { setDraft(blankEnv(envs.length ? Math.max(...envs.map((x) => x.position)) + 1 : 0)); setEditorOpen(true); }}>
                   创建环境
                 </Button>
               )}
@@ -1303,6 +1375,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
           </div>
           {tabs}
         </Space>
+        {/* D1100：MS 的「配置环境」浮层——编辑区在抽屉里，关掉回到表格。 */}
+        <DrawerShell open={editorOpen} forceRender onClose={() => setEditorOpen(false)} title="配置环境">
+          {editorPane}
+        </DrawerShell>
+        </>
       ) : (
         <ModalShell open={open} onCancel={onClose} size="xl" centered destroyOnHidden title="环境与全局配置"
           footer={<Button type="primary" data-testid="env-close" onClick={onClose}>完成</Button>}>
