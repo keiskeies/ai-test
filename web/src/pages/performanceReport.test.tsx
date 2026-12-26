@@ -225,6 +225,28 @@ describe("性能报告详情：数字直读、不编造", () => {
     expect(title.textContent).toContain("下单压测 · 执行报告");
   });
 
+  it("D1170 汇总九卡改为 token 左色条指标卡：数字在上、标题在下、色走变量", async () => {
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    const summary = screen.getByTestId("perf-report-summary");
+    // 不再是 antd Statistic；九格一张不少，顺序与原页一致。
+    expect(summary.querySelectorAll(".ant-statistic").length).toBe(0);
+    const cards = [...summary.querySelectorAll(".tp-perfstat__card")] as HTMLElement[];
+    expect(cards).toHaveLength(9);
+    expect(cards.map((c) => c.querySelector(".tp-perfstat__label")!.textContent)).toEqual([
+      "总请求", "成功", "失败", "错误", "RPS", "错误率", "平均耗时", "并发 / 持续", "实际耗时",
+    ]);
+    // MS 顺序：数字行在标题之前；颜色是变量（随深浅主题）不是写死的 hex。
+    for (const c of cards) {
+      const kids = [...c.children] as HTMLElement[];
+      expect(kids[0].className).toBe("tp-perfstat__valuerow");
+      expect(c.style.getPropertyValue("--tp-perfstat-accent")).toMatch(/^var\(--tp-/);
+    }
+    // 千分位是 antd Statistic 的默认行为；换卡后必须保留（1,200）。
+    expect(cards[0].textContent).toContain("1,200");
+  });
+
   it("采样表与柱状图共用 time_series：两条采样 → 两根柱 + 「第 2s」行", async () => {
     mockReport();
     renderPage();

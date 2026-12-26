@@ -5,8 +5,9 @@
 // 两边算得一样，靠根本不重算。空样本场次分位是 0.0 占位（引擎 _percentile 空→0.0），
 // 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
@@ -28,6 +29,7 @@ import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
 import { columnsScrollX } from "../shared/listFilters";
 import { downloadBlob } from "../api/ImportWizard";
+import { tpv } from "../theme";
 
 // D590：逐秒曲线（请求数 / 错误率 / 平均响应 + P90 整场参考线）单独 lazy 进——
 // echarts 只在曲线图里按需注册，本页其余部分（汇总卡 / 表格 / 页签）不背这坨依赖，
@@ -68,6 +70,35 @@ const POLL_INTERVAL_MS = 1500;
 
 function ms(v: number): string {
   return Number(v || 0).toFixed(1) + " ms";
+}
+
+/**
+ * D1170：汇总九卡从 antd Statistic 换成「左色条指标卡」。对齐 MS 性能报告 TestOverview.vue：
+ * 卡片左边 3px 语义色条、数字在上（21px）、标题在下；数字与色条同色。
+ * 色条色用 token 变量传入（深浅主题各一套值），不写 hex。
+ * 对比度（对白底）：text-1 16.04:1、success 5.84、error 6.00、warning 5.00、
+ * primary-600 7.74、tag-blue-fg 5.28、tag-cyan-fg 5.01、text-2 7.97；
+ * 21px/600 属大字号，阈值 3:1，全部过线（深色取各自定义里的提亮值）。
+ */
+function PerfStatCard({ label, value, unit, accent, testId }: {
+  label: string; value: ReactNode; unit?: string; accent: string; testId?: string;
+}) {
+  return (
+    <div className="tp-perfstat__card" data-testid={testId}
+      style={{ "--tp-perfstat-accent": accent } as CSSProperties}>
+      <div className="tp-perfstat__valuerow">
+        <span className="tp-perfstat__value">{value}</span>
+        {unit ? <span className="tp-perfstat__unit">{unit}</span> : null}
+      </div>
+      <div className="tp-perfstat__label">{label}</div>
+    </div>
+  );
+}
+
+/** D1170：antd Statistic 默认 groupSeparator=","（Statistic.js:35）——换掉 Statistic 不能顺手丢掉
+ *  千分位。所有数值卡统一走这里；`并发 / 持续` 是字符串，不走。 */
+function perfStatNum(v: number): string {
+  return v.toLocaleString("en-US");
 }
 
 function csvCell(v: unknown): string {
@@ -789,20 +820,30 @@ function Detail() {
             { key: "overview", label: "测试概览", children: (
               <>
           <Card size="small" title="汇总指标" data-testid="perf-report-summary">
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-              <Statistic title="总请求" value={report.total_requests} data-testid="perf-stat-total" />
-              <Statistic title="成功" value={report.success} valueStyle={{ color: "#52c41a" }} />
-              <Statistic title="失败" value={report.failed} valueStyle={{ color: "#ff4d4f" }} />
-              <Statistic title="错误" value={report.error} valueStyle={{ color: "#fa8c16" }} />
-              <Statistic title="RPS" value={Number(report.rps.toFixed(1))} />
-              <Statistic title="错误率" value={Number((report.error_rate * 100).toFixed(2))} suffix="%" />
-              <Statistic title="平均耗时" value={Number(report.avg_ms.toFixed(1))} suffix="ms" />
-              <Statistic title="并发 / 持续" value={`${report.concurrency} / ${report.duration_seconds}s`} />
-              {/* D309：实际耗时（PerfRun.actual_seconds 一直在库里、页面此前不提）。
-                  「持续 60s 却只跑了 12s」是压测最该被看见的一件事——引擎提前失败退出时
-                  它与计划时长差得最远，只给计划时长等于把这条信息藏掉。 */}
-              <Statistic title="实际耗时" data-testid="perf-stat-actual"
-                value={Number(report.actual_seconds.toFixed(1))} suffix="s" />
+            {/* D1170：栅格按容器实宽切（不是视口）：容器查询在 .tp-perfstat 外层上，
+                9 张卡在 1440 折叠 / 1280 折叠等宽档是一行九格，窄档 3×3，
+                不再出现原 auto-fit 的 7+2 孤行。档位与实测数字见 styles.css 的 D1170 注释。 */}
+            <div className="tp-perfstat">
+              <div className="tp-perfstat__grid">
+                {/* 总请求沿用 antd Statistic 默认的千分位（1,200）：拿掉 Statistic 不等于丢分隔。 */}
+                <PerfStatCard label="总请求" value={perfStatNum(report.total_requests)}
+                  accent={tpv.text[1]} testId="perf-stat-total" />
+                <PerfStatCard label="成功" value={perfStatNum(report.success)} accent={tpv.func.success} />
+                <PerfStatCard label="失败" value={perfStatNum(report.failed)} accent={tpv.func.error} />
+                <PerfStatCard label="错误" value={perfStatNum(report.error)} accent={tpv.func.warning} />
+                <PerfStatCard label="RPS" value={perfStatNum(Number(report.rps.toFixed(1)))} accent={tpv.primary[600]} />
+                <PerfStatCard label="错误率" value={perfStatNum(Number((report.error_rate * 100).toFixed(2)))} unit="%"
+                  accent={tpv.func.warning} />
+                <PerfStatCard label="平均耗时" value={perfStatNum(Number(report.avg_ms.toFixed(1)))} unit="ms"
+                  accent={tpv.tag.blue.fg} />
+                <PerfStatCard label="并发 / 持续" value={`${report.concurrency} / ${report.duration_seconds}s`}
+                  accent={tpv.tag.cyan.fg} />
+                {/* D309：实际耗时（PerfRun.actual_seconds 一直在库里、页面此前不提）。
+                    「持续 60s 却只跑了 12s」是压测最该被看见的一件事——引擎提前失败退出时
+                    它与计划时长差得最远，只给计划时长等于把这条信息藏掉。 */}
+                <PerfStatCard label="实际耗时" value={perfStatNum(Number(report.actual_seconds.toFixed(1)))} unit="s"
+                  accent={tpv.text[2]} testId="perf-stat-actual" />
+              </div>
             </div>
             <div style={{ marginTop: 12 }}>
               {/* p95/p99 的确定性答案：samples_enough=false 时分位的 0.0 是引擎占位

@@ -3727,3 +3727,46 @@ body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
 /* 四页签正文：Tabs 自带 nav 下沿与内容贴边，正文左右留一档页边距才不像表格贴框；
    外层 .tp-fill-body 让 tabpane 吃满操作条以下剩余高度并内部滚动（styles.css:1426-1432）。 */
 .tp-perf-editor__body { padding: 0 var(--tp-gap-md) var(--tp-gap-md); min-height: 0; }
+
+/* D1170：性能报告「汇总指标」九卡指标栅格。
+   来源：对齐 MS 性能报告 TestOverview.vue 的 ms-card-data 结构（21px 数字 + 15px 单位在上、
+   标题在下，左 3px 状态色条）；色值一律由页面传 token 变量 --tp-perfstat-accent，
+   深浅主题各自生效。
+   为什么用容器查询而不是媒体查询：同一视口宽度下，侧栏折叠态撑开的宽度差 100px+，
+   按视口切会不同态得出不同列数。实测 8 档（1440/1280/1152/1024 × 侧栏 0/1）容器宽：
+   折叠 1328/1168/1040/912，展开 1222/1062/934/806。原 auto-fit minmax(150px,1fr) 在
+   这些宽度给出 8/7/6/5/7/6/5/5 列 → 8+1、7+2、6+3 等孤行。
+   新栅格：<860px 3 列（3×3）；≥860px 5 列（5+4）；≥1200px 9 列（一行九格）。
+   按上面实测宽，折叠态落到 9/5/5/5 列、展开态落到 9/5/5/3 列——每档都是整行
+   或 5+4、3×3，没有 7+2 / 8+1 那种只有一个两个的孤行。
+   860 沿用同仓容器断点（.tpf）的一档；1200 时九格每格 (1200−8×12)/9≈123px，
+   实测最窄的九格档 1222 → 125px/卡，八档下所有卡内元素 scrollWidth 均不超 clientWidth。 */
+.tp-perfstat { container-type: inline-size; }
+.tp-perfstat__grid {
+  display: grid; gap: var(--tp-gap-sm);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@container (min-width: 860px) {
+  .tp-perfstat__grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@container (min-width: 1200px) {
+  .tp-perfstat__grid { grid-template-columns: repeat(9, minmax(0, 1fr)); }
+}
+.tp-perfstat__card {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 10px var(--tp-gap-sm) 10px 10px;
+  border-left: 3px solid var(--tp-perfstat-accent);
+  border-radius: var(--tp-radius-lg);
+  background: var(--tp-bg-inset);
+}
+.tp-perfstat__valuerow { display: flex; align-items: baseline; gap: 2px; min-width: 0; }
+/* 21px 取自 MS .ms-card-data-digital；tabular-nums 防止换数时左右跳。 */
+.tp-perfstat__value {
+  font-size: 21px; line-height: 28px; font-weight: 600;
+  color: var(--tp-perfstat-accent); font-variant-numeric: tabular-nums;
+}
+.tp-perfstat__unit { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
+.tp-perfstat__label {
+  font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
