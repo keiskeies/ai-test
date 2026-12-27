@@ -33,6 +33,9 @@ export interface ProjectRow {
   /** D845：后端 ProjectOut 新带的创建时间（ISO，UTC 偏移按 UtcDateTime 列带 +00:00）。
    *  老后端没有这个键时是 undefined，展示层用「—」兜底，不画假时间。 */
   created_at?: string | null;
+  /** D1421：MS 项目列表有「创建时间 / 更新时间」两列；后端 ProjectOut 补带 updated_at。
+   *  可选：老后端无此键时展示层用「—」兜底，不画假时间。 */
+  updated_at?: string | null;
   /** 列表谓词已滤 deleted_at IS NULL，活列表里恒 null；详情按出参形状保留。 */
   deleted_at: string | null;
 }

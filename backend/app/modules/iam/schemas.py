@@ -277,6 +277,10 @@ class ProjectOut(BaseModel):
     # 项目列表也带创建时间列。Project(TimestampMixin) 本来就有 created_at，只是 0137 的
     # ProjectOut 没带出去。可选 + 默认 None：老调用点不传时形状逐字节不变。
     created_at: datetime | None = None
+    # D1421：MS 项目列表有「创建时间 / 更新时间」两列（实时站点 #/setting/project 表头实测）。
+    # Project(TimestampMixin) 的 updated_at 本来就在库里，只是出参没带。可选 + 默认 None，
+    # 老调用点不传时形状逐字节不变。
+    updated_at: datetime | None = None
 
 
 class MemberIn(BaseModel):

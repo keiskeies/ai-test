@@ -8,7 +8,8 @@
 // ② keyword/archived 后端不收参数 → 前端取全量后本地筛（业主钦定的首选方案：项目是小体量
 //    实体，工作台本来就按 size=200 单页取完；改后端要动路由+服务+测试三处，收益只是省一次
 //    内存 filter）。翻到安全网（5 页 × 200）还没到底时，按 scenes.tsx 的截断句显形。
-// ③ ProjectOut 没有 created_at 字段（出参里就没有），列表画不出「创建时间」列——不编。
+// ③ D845 起 ProjectOut 带 created_at；D1421 后端补 updated_at，列表按 MS 画「创建时间 / 更新时间」。
+//    老后端缺字段时展示层画「—」（fmtTime 空兜底），不编假时间。
 //
 // 生命周期两轴（0098，L5 不开新动词）：归档 = project:update 位上的只读开关；
 // 移入回收站 / 彻底删除 = project:delete 位（MEMBER 被 -*:delete 拒掉），逐字确认名称，
@@ -45,6 +46,8 @@ import {
 import { orgApi, type OrgItem } from "../api/org";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, type ColumnChoice } from "../shared/listFilters";
 
 // 0137：项目扩展配置表单（平台/模板/第三方单号）。新建与编辑共用一张表单模型；
 // 模板下拉只在编辑时可用（新建那一刻项目还没有自己的模板）。
@@ -86,6 +89,20 @@ const ROLE_NAMES: Record<string, string> = {
   SYSTEM_ADMIN: "系统管理员", PROJECT_ADMIN: "项目管理员", MEMBER: "测试工程师", READONLY: "只读",
 };
 
+// D1421：MS 项目管理列表表头 7 列（名称/描述/成员/创建人/创建时间/更新时间/操作，
+// 见实测截图 web/.tmp/r8-wp-ms-setting-projects.png）。「我的角色」「状态」是 TP 的治理
+// 辅助列（MS 放在成员/详情里），默认收起进列设置；首屏 = 勾选 + 6 数据列 + 操作 = 8 格。
+const PROJECT_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "description", label: "描述" },
+  { key: "member_count", label: "成员" },
+  { key: "created_by_name", label: "创建人" },
+  { key: "created_at", label: "创建时间" },
+  { key: "updated_at", label: "更新时间" },
+  { key: "my_role", label: "我的角色", defaultHidden: true },
+  { key: "status", label: "状态", defaultHidden: true },
+];
+
 /** 危险确认弹窗里「逐字输入项目名」的可点条件；后端的同名校验才是门禁。 */
 function ConfirmNameModal(props: {
   open: boolean; title: string; danger?: boolean; target: ProjectRow | RecycleProjectRow | null;
@@ -121,13 +138,16 @@ export default function ProjectsPage() {
   const { user } = useAuth();
   const isSysAdmin = Boolean(user?.is_system_admin);
   // D953：D931 把 1024–1200 的系统壳左栏固定成 rail 后，本页可用宽度又少一截。
-  // 桌面默认列定宽合计 788（含勾选列 72：220+88+110+104+84+110+72）。
-  // 真浏览器 before：1152 展开容器 724/788、1024 折叠 702/788、1024 展开 596/788。
-  // narrowCols = ≤1439：收「成员数」88 +「我的角色」104 → 定宽 596（1152 展开 / 1024 折叠都装得下）；
-  // narrow = ≤1200：再收「描述」220 → 定宽 376（1024 展开 596 下名称仍余 220，不会挤成一字一行）。
+  // D1421：加「创建时间 / 更新时间」两列后重排预算（含勾选 72）：
+  //   桌面默认 = 72+150(描述)+76(成员)+100(创建人)+140(创建时间)+140(更新时间)+110(操作) = 788，
+  //   1440 展开 .ant-table-content 实测 cw 920 → 名称余 132（与 D953 前一致）。
+  //   narrowCols = ≤1439：收「描述」150 +「成员」76 → 定宽 562（1280 展开 cw 760 → 名称 198）；
+  //   narrow = ≤1200：再收「创建人」100 +「更新时间」140 → 定宽 322（1152 展开 cw 632 → 名称 310，
+  //   1024 展开 cw 504 → 名称 182，不会挤成一字一行）。
   // jsdom 的 matchMedia 桩恒 false → 组件测试仍是桌面全列集。
   const narrowCols = useNarrowColumns();
   const narrow = useNarrowLayout();
+  const [colPref, setColPref] = useColumnPrefs("projects", PROJECT_COL_CHOICES.map((c) => c.key));
 
   const [rows, setRows] = useState<ProjectRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -441,20 +461,36 @@ export default function ProjectsPage() {
     } finally { setRecycleBatchBusy(false); }
   }
 
-  const columns: ColumnsType<ProjectRow> = [
-    { title: "名称", dataIndex: "name", render: (v: string, r) => (
-      <Typography.Link data-testid={`proj-open-${r.id}`} onClick={() => nav(`/projects/${r.id}/home`)}>{v}</Typography.Link>
+  // D1421：对齐 MS 项目管理表头（名称/描述/成员/创建人/创建时间/更新时间/操作）。
+  // 「我的角色」「状态」默认收起进列设置（choices 里 defaultHidden）；归档 Tag 挂在名称旁，
+  // 不依赖「状态」列开没开——归档行在任何列集下都看得见（proj-archived-tag 测试锚点保留）。
+  const columns: Array<ColumnsType<ProjectRow>[number] & { defaultHidden?: boolean }> = [
+    { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (
+      <>
+        <Typography.Link data-testid={`proj-open-${r.id}`} onClick={() => nav(`/projects/${r.id}/home`)}>{v}</Typography.Link>
+        {r.archived ? <Tag data-testid="proj-archived-tag" style={{ marginLeft: 8 }}>已归档</Tag> : null}
+      </>
     ) },
-    { title: "描述", dataIndex: "description", width: 220, ellipsis: true,
+    { title: "描述", dataIndex: "description", key: "description", width: 150, ellipsis: true,
       render: (v: string | null) => v ?? NO_DATA },
-    { title: "成员数", dataIndex: "member_count", width: 88, align: "right",
+    { title: "成员", dataIndex: "member_count", key: "member_count", width: 76, align: "right",
       render: (v: number | null) => fmtCount(v) },
-    { title: "创建人", dataIndex: "created_by_name", width: 110,
+    { title: "创建人", dataIndex: "created_by_name", key: "created_by_name", width: 100,
       render: (v: string | null) => v ?? NO_DATA },
-    { title: "我的角色", dataIndex: "my_role", width: 104,
+    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 140,
+      render: (v: string | null | undefined) => (
+        <Typography.Text type="secondary" className="tp-text-sm">
+          {fmtTime(v, { seconds: false }) ?? NO_DATA}
+        </Typography.Text>) },
+    { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 140,
+      render: (v: string | null | undefined) => (
+        <Typography.Text type="secondary" className="tp-text-sm">
+          {fmtTime(v, { seconds: false }) ?? NO_DATA}
+        </Typography.Text>) },
+    { title: "我的角色", dataIndex: "my_role", key: "my_role", width: 104, defaultHidden: true,
       render: (v: string | null) => (v ? (ROLE_NAMES[v] ?? v) : NO_DATA) },
-    { title: "状态", dataIndex: "archived", width: 84,
-      render: (v: boolean) => (v ? <Tag data-testid="proj-archived-tag">已归档</Tag> : <Typography.Text type="secondary">正常</Typography.Text>) },
+    { title: "状态", dataIndex: "archived", key: "status", width: 84, defaultHidden: true,
+      render: (v: boolean) => (v ? <Tag>已归档</Tag> : <Typography.Text type="secondary">正常</Typography.Text>) },
     { title: "操作", key: "ops", width: 110, render: (_v, r) => {
       const pats = patternsForProject(r, isSysAdmin);
       const canUpdate = can(pats, "project:update");
@@ -482,12 +518,15 @@ export default function ProjectsPage() {
   ];
 
   // D953 窄档收列只改「显示的列」；导出仍用完整的 columns，CSV 表头不随视口变。
-  const shownColumns = narrowCols
+  // D1421：窄档按 key 收（数据列现在都带 key，列设置按 key 对齐），收后仍经过 applyColumnPrefs。
+  const narrowedColumns = narrowCols
     ? columns.filter((c) => {
-      const di = (c as { dataIndex?: unknown }).dataIndex;
-      return di !== "member_count" && di !== "my_role" && (!narrow || di !== "description");
+      const k = String((c as { key?: unknown }).key ?? "");
+      if (narrow) return k !== "description" && k !== "member_count" && k !== "created_by_name" && k !== "updated_at";
+      return k !== "description" && k !== "member_count";
     })
     : columns;
+  const shownColumns = applyColumnPrefs(narrowedColumns, colPref);
 
   const filteredActive = keyword.trim() !== "" || onlyArchived;
   const emptyNode = failed ? (
@@ -578,6 +617,7 @@ export default function ProjectsPage() {
             <FilterBar
               actions={(
                 <div style={{ display: "flex", gap: "var(--tp-gap-sm)" }}>
+                  <ColumnSettingsPopover allColumns={PROJECT_COL_CHOICES} pref={colPref} onChange={setColPref} />
                   <Button icon={<RestOutlined />} data-testid="projects-recycle-btn" onClick={() => setRecycleOpen(true)}>回收站</Button>
                   <Button type="primary" icon={<PlusOutlined />} data-testid="projects-create-btn" onClick={() => setCreateOpen(true)}>创建项目</Button>
                 </div>

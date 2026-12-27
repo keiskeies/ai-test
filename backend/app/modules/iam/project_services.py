@@ -222,7 +222,8 @@ async def create_project(db: AsyncSession, user: User, payload: schemas.ProjectI
     my_perms = sorted(await perms_for(db, user, proj.id))
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role="PROJECT_ADMIN", my_perms=my_perms, created_at=proj.created_at)
+                              my_role="PROJECT_ADMIN", my_perms=my_perms, created_at=proj.created_at,
+                              updated_at=proj.updated_at)
 
 
 async def _resolve_org_for_new_project(db: AsyncSession, user: User, org_id: str | None) -> str | None:
@@ -244,8 +245,10 @@ async def _resolve_org_for_new_project(db: AsyncSession, user: User, org_id: str
 
 async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, size: int) -> Page[schemas.ProjectOut]:
     # 6.3：软删的项目从列表消失（deleted_at IS NULL）。回收站走 project_recycle_list。
+    # D1421：MS 项目列表有「创建时间 / 更新时间」两列，updated_at 追加在末位（下标 7）——
+    # 前面 r[4]（created_at 键）与 r[6]（created_by 查名）的下标保持不动。
     cols = (Project.id, Project.name, Project.description, Project.status, Project.created_at,
-            Project.archived, Project.created_by)
+            Project.archived, Project.created_by, Project.updated_at)
     if user.is_system_admin:
         stmt = select(*cols).where(Project.deleted_at.is_(None))
     else:
@@ -267,7 +270,7 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
     counts = await _member_counts_map(db, [r[0] for r in page.items])
     creators = await _user_names_map(db, [r[6] for r in page.items])
     out: list[schemas.ProjectOut] = []
-    for rid, name, desc, status, _created, archived, created_by in page.items:
+    for rid, name, desc, status, _created, archived, created_by, _updated in page.items:
         role = "SYSTEM_ADMIN" if user.is_system_admin else None
         if role is None:
             m = (
@@ -279,7 +282,7 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
         out.append(schemas.ProjectOut(id=rid, name=name, description=desc, status=status, my_role=role,
                                my_perms=pat.get(rid, []), archived=bool(archived),
                                member_count=counts.get(rid, 0), created_by=created_by,
-                               created_at=_created,
+                               created_at=_created, updated_at=_updated,
                                created_by_name=creators.get(created_by) if created_by else None))
     return Page(items=out, next_cursor=page.next_cursor)
 
@@ -311,7 +314,7 @@ async def get_project(db: AsyncSession, user: User, project_id: str) -> schemas.
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status, my_role=role,
                                my_perms=sorted(perms), archived=bool(proj.archived),
                                member_count=counts.get(proj.id, 0), created_by=proj.created_by,
-                               created_at=proj.created_at,
+                               created_at=proj.created_at, updated_at=proj.updated_at,
                                created_by_name=creators.get(proj.created_by) if proj.created_by else None)
 
 
@@ -329,7 +332,7 @@ async def update_project(db: AsyncSession, user: User, project_id: str, payload:
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
                               my_role=role_of(perms), my_perms=sorted(perms), archived=bool(proj.archived),
-                              created_at=proj.created_at)
+                              created_at=proj.created_at, updated_at=proj.updated_at)
 
 
 

@@ -25,6 +25,7 @@ const ACTIVE = {
   id: "p1", name: "履约回归", description: "主链路回归", status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"], archived: false,
   member_count: 5, created_by: "u1", created_by_name: "张三", deleted_at: null,
+  created_at: "2026-12-02T09:52:23Z", updated_at: "2026-12-05T09:52:23Z",
 };
 const ARCHIVED = {
   id: "p2", name: "旧数据迁移", description: null, status: "normal",
@@ -282,6 +283,47 @@ describe("?create=1 直达新建弹窗", () => {
     render(<MemoryRouter initialEntries={["/projects"]}><ProjectsPage /></MemoryRouter>);
     await screen.findByTestId("proj-home-p1");
     expect(screen.queryByTestId("create-project-modal")).toBeNull();
+  });
+});
+
+// D1421：项目列表对齐 MS 表头（名称/描述/成员/创建人/创建时间/更新时间/操作）。
+// 时间换算走 fmtTime（UTC 存 / 上海显示）；缺字段 → 「—」不编；「我的角色/状态」默认收起进列设置，
+// 归档 Tag 挂在名称旁（proj-archived-tag 不依赖「状态」列开没开）。
+describe("D1421 项目列表：创建/更新时间列 + 列设置", () => {
+  it("宽档表头含创建时间/更新时间；单元格按上海时区换算，缺 updated_at 画「—」", async () => {
+    mockBackend();
+    render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
+    await screen.findByTestId("proj-home-p1");
+    const heads = Array.from(document.querySelectorAll(".ant-table-thead th")).map((th) => (th.textContent ?? "").trim());
+    expect(heads).toEqual(["", "名称", "描述", "成员", "创建人", "创建时间", "更新时间", "操作"]);
+    const row = screen.getByTestId("proj-home-p1").closest("tr") as HTMLElement;
+    expect(row.textContent).toContain("2026-12-02 17:52");
+    expect(row.textContent).toContain("2026-12-05 17:52");
+    // ARCHIVED 行没有 created_at/updated_at → 两格都是「—」（不编假时间）；
+    // 归档 Tag 挂在名称旁，默认列集（「状态」列收起）里仍可见
+    const archivedRow = screen.getByTestId("proj-home-p2").closest("tr") as HTMLElement;
+    const archivedTimes = Array.from(archivedRow.querySelectorAll("td")).slice(5, 7).map((td) => td.textContent);
+    expect(archivedTimes).toEqual(["-", "-"]);
+    expect(screen.getByTestId("proj-archived-tag").textContent).toBe("已归档");
+  });
+
+  it("列设置：我的角色/状态默认未勾；勾回后表头出现且偏好落盘", async () => {
+    mockBackend();
+    render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
+    await screen.findByTestId("proj-home-p1");
+    fireEvent.click(screen.getByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const myRole = within(within(panel).getByTestId("lt-colrow-my_role")).getByRole("checkbox") as HTMLInputElement;
+    const status = within(within(panel).getByTestId("lt-colrow-status")).getByRole("checkbox") as HTMLInputElement;
+    expect(myRole.checked).toBe(false);
+    expect(status.checked).toBe(false);
+    fireEvent.click(myRole);
+    await waitFor(() => {
+      const heads = Array.from(document.querySelectorAll(".ant-table-thead th")).map((th) => (th.textContent ?? "").trim());
+      expect(heads).toContain("我的角色");
+    });
+    const saved = JSON.parse(localStorage.getItem("tp.listCols.projects") ?? "{}") as { hidden?: string[] };
+    expect(saved.hidden).not.toContain("my_role");
   });
 });
 
