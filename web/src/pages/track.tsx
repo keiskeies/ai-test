@@ -599,7 +599,8 @@ function TrackBody() {
                           <Tag>待评审 {r.pending_count}</Tag>
                           {r.other_count > 0 && <Tag>其他 {r.other_count}</Tag>}
                         </Space>) },
-                    { title: "用例数", dataIndex: "case_count", key: "cc", width: 80 },
+                    // D1343：MS「用例评审」卡表头到「结果分布」为止（线上实测 6 列），没有本地的
+                    // 第 7 列「用例数」——删掉该列对齐表头；字段仍由后端回传，只是卡片不展示。
                   ]} />
                 <ListPager current={revPage} pageSize={revSize} total={rev.total}
                   onPage={setRevPage}
