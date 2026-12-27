@@ -263,3 +263,33 @@ describe("D741 编辑页右列顶行：页签 + 变更记录 + 保存同一行",
     expect(within(bar).getByTestId("api-save")).not.toBeNull();
   });
 });
+
+// D1502：MS 编辑页顶部只有一行（左四格页签、右动作）。本地原先多出一条 .tp-editor-page__bar
+// （调试 / 保存并同步 / ×，独立占 53px 高），这一组并进 mainbar 右端；按钮与 testid 一个不少。
+describe("D1502 编辑页动作并进 mainbar 那一行（不再有独立操作条）", () => {
+  it("已保存接口：调试 / 保存并同步 / 关闭 都在 mainbar 里，整页没有独立的 __bar", async () => {
+    mockBackend([def()]);
+    renderPage();
+    await openEditorFromRow();
+    const bar = screen.getByTestId("api-editor-mainbar");
+    expect(within(bar).getByTestId("api-debug")).not.toBeNull();
+    expect(within(bar).getByTestId("api-save-sync")).not.toBeNull();
+    expect(within(bar).getByTestId("api-editor-close")).not.toBeNull();
+    // 原来那条独立的动作条整块不在了（tp-editor-page__bar 仍归性能用例编辑页用，别动它的 CSS）
+    expect(document.querySelector(".tp-editor-page__bar")).toBeNull();
+    // 旧位置的那个 Space 也不在了：动作组只有 mainbar 里这一份
+    expect(document.querySelector(".tp-editor-page__actions")).toBeNull();
+  });
+
+  it("新建接口：没有变更记录，但调试 / 保存并同步 / 关闭 仍在 mainbar 里", async () => {
+    mockBackend([def()]);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("api-new"));
+    await screen.findByTestId("api-editor-req");
+    const bar = screen.getByTestId("api-editor-mainbar");
+    expect(within(bar).queryByTestId("api-editor-changes")).toBeNull();
+    expect(within(bar).getByTestId("api-debug")).not.toBeNull();
+    expect(within(bar).getByTestId("api-save-sync")).not.toBeNull();
+    expect(within(bar).getByTestId("api-editor-close")).not.toBeNull();
+  });
+});

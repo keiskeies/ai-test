@@ -1565,10 +1565,14 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 }
 .tp-editor-page__actions { margin-left: auto; flex-wrap: nowrap; }
 /* D741：右列顶行（对齐 MS 编辑页）：左四格页签，右「变更记录 + 保存」同一行。
-   页签原先自带 margin-bottom，进了这行改由整行统一给外距，交叉轴居中对齐两枚按钮。 */
+   页签原先自带 margin-bottom，进了这行改由整行统一给外距，交叉轴居中对齐两枚按钮。
+   D1502：原独立操作条（调试 / 保存并同步 / ×）并进这一行，群宽 403（调试 64 + 保存并同步 102
+   + 变更记录 110 + 保存 64 + × 32 + 4×8 间距），左页签 257 ⇒ 至少 672 才排得下一行。
+   1024 档右列内宽 490 排不下，所以允许换行（wrap 后行高 78，仍低于旧 53+34=87）。 */
 .tp-editor-mainbar {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--tp-gap-sm);

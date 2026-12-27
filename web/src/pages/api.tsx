@@ -2474,35 +2474,12 @@ function ApiWorkbench() {
       )}
 
       {/* D730：编辑是整页态（对齐 MS 的接口编辑页）——不画模块树与页面级 API/CASE 页签，
-          也不盖抽屉：顶部一条操作条，下面是左档案 300 窄栏 + 右满宽四页签。 */}
+          也不盖抽屉：下面是左档案 300 窄栏 + 右满宽四页签。D1502：顶部那条独立操作条已并进
+          右列 mainbar（页签左、动作右），与 MS 编辑页一样只有一行顶栏。 */}
       {editing !== null && (
         <>
         {apiTabsBar}
         <div className="tp-editor-page" data-testid="api-editor-page">
-          <div className="tp-editor-page__bar">
-            <Space className="tp-editor-page__actions">
-              {/* D815：环境下拉已上移到外层页签行右端（对齐 MS）；这条操作条只留动作。
-                  调试用的还是同一份 envId（debugDraft 的 env_id）。 */}
-              {canDebug && (
-                <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
-              )}
-              {debugging && (
-                <Button danger data-testid="api-debug-stop"
-                  onClick={() => editorDebugAbortRef.current?.abort()}>停止等待</Button>
-              )}
-              {(canCreate || canUpdate) && (
-                <Button data-testid="api-save-sync" disabled={!canCreate && !canUpdate}
-                  onClick={() => {
-                    setSaveSyncVersion(null); setSaveSyncCase(false); setSaveSyncMock(false);
-                    setSaveSyncRelations(false); setSaveSyncOpen(true);
-                  }}>保存并同步</Button>
-              )}
-              {/* D730：整页态没有抽屉自带的那枚 ×，这里补一枚；脏了先弹同一对确认锚点。 */}
-              <Button type="text" aria-label="关闭编辑" title="关闭编辑" data-testid="api-editor-close"
-                icon={<CloseOutlined />} onClick={requestEditorClose} />
-            </Space>
-          </div>
-
             <div className="tp-record-editor tp-record-editor--page">
             <aside className="tp-record-editor__side" data-testid="api-editor-side"
               // maxWidth 的 500 = 实测 mainbar 最小内容 451 + main 左右 padding 40 + 9 余量：
@@ -2660,6 +2637,23 @@ function ApiWorkbench() {
                   ))}
                 </div>
                 <Space className="tp-editor-mainbar__right" size={8}>
+                  {/* D1502：原先条单独占的「调试 / 保存并同步 / ×」并进 MS 那行页签条（MS 编辑页顶部
+                      只有一行：左四格页签、右动作），整页少 53px 高的空条。按钮与 testid 原样不动。
+                      D815：环境下拉仍在外层页签行右端，调试用的还是同一份 envId。 */}
+                  {canDebug && (
+                    <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
+                  )}
+                  {debugging && (
+                    <Button danger data-testid="api-debug-stop"
+                      onClick={() => editorDebugAbortRef.current?.abort()}>停止等待</Button>
+                  )}
+                  {(canCreate || canUpdate) && (
+                    <Button data-testid="api-save-sync" disabled={!canCreate && !canUpdate}
+                      onClick={() => {
+                        setSaveSyncVersion(null); setSaveSyncCase(false); setSaveSyncMock(false);
+                        setSaveSyncRelations(false); setSaveSyncOpen(true);
+                      }}>保存并同步</Button>
+                  )}
                   {/* 已入库的接口才有流水可看：新建还没 id，不给一个点开才知道是空的入口。 */}
                   {editingDef && (
                     <Button type="text" icon={<HistoryOutlined />} data-testid="api-editor-changes"
@@ -2667,6 +2661,9 @@ function ApiWorkbench() {
                   )}
                   <Button type="primary" data-testid="api-save" loading={saving}
                     disabled={!canCreate && !canUpdate} onClick={() => void save()}>保存</Button>
+                  {/* D730：整页态没有抽屉自带的那枚 ×，这里补一枚；脏了先弹同一对确认锚点。 */}
+                  <Button type="text" aria-label="关闭编辑" title="关闭编辑" data-testid="api-editor-close"
+                    icon={<CloseOutlined />} onClick={requestEditorClose} />
                 </Space>
               </div>
               {editTab === "api" && (
