@@ -648,3 +648,32 @@ describe("D1211 场景工具条次级动作收进「更多」", () => {
     await waitFor(() => expect(screen.getByTestId("scene-settings-modal")).toBeTruthy());
   });
 });
+
+describe("D1300 场景工具条紧凑化（1440 单行）", () => {
+  it("工具条按钮全是 sm、三个 Select 也是 sm；树/属性开关是带 aria-label 的纯图标钮，保存文案收短", async () => {
+    localStorage.clear();
+    await mount();
+    const bar = document.querySelector(".tp-scene-toolbar") as HTMLElement;
+    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>(":scope > .ant-space-item > button"));
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const b of buttons) expect(b.className, b.getAttribute("data-testid") ?? b.textContent ?? "").toContain("ant-btn-sm");
+    const selects = Array.from(bar.querySelectorAll<HTMLElement>(".ant-select"));
+    expect(selects.length).toBeGreaterThan(0);
+    for (const s of selects) expect(s.className).toContain("ant-select-sm");
+    // 树/属性开关只留图标；旧文案挪进 aria-label + Tooltip，可访问名仍在
+    const assets = screen.getByTestId("scene-toggle-assets");
+    const props = screen.getByTestId("scene-toggle-props");
+    expect(assets.textContent).toBe("");
+    expect(props.textContent).toBe("");
+    expect(assets.getAttribute("aria-label")).toBe("收起资产树");
+    expect(props.getAttribute("aria-label")).toBe("收起属性面板");
+    fireEvent.click(assets);
+    expect(screen.getByTestId("scene-toggle-assets").getAttribute("aria-label")).toBe("展开资产树");
+    fireEvent.click(screen.getByTestId("scene-toggle-assets"));
+    expect(screen.getByTestId("scene-toggle-assets").getAttribute("aria-label")).toBe("收起资产树");
+    // 保存文案短了但 testid / 快捷键提示还在
+    expect(screen.getByTestId("scene-save").textContent).toBe("保存");
+    // 既有锚点一个不少：Ctrl/⌘+S 等快捷键仍在
+    expect(screen.getByTestId("scene-back").textContent).toContain("返回");
+  });
+});

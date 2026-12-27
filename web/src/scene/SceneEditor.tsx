@@ -10,7 +10,8 @@ import {
 } from "antd";
 import type { MenuProps } from "antd";
 import {
-  ArrowLeftOutlined, BugOutlined, MoreOutlined, RedoOutlined, SaveOutlined, StopOutlined,
+  ArrowLeftOutlined, BugOutlined, MoreOutlined, PanelLeftCloseOutlined, PanelLeftOpenOutlined,
+  PanelRightCloseOutlined, PanelRightOpenOutlined, RedoOutlined, SaveOutlined, StopOutlined,
   UndoOutlined,
 } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
@@ -378,12 +379,14 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         <Alert type="warning" showIcon data-testid="scene-graph-rejected" style={{ marginBottom: 8 }}
           message={graphRejected.length + " 个步骤形状不合规，未载入画布；保存已被拦下——直接保存会把它们写没，先修复图再保存。"} />
       )}
-      <Space className="tp-scene-toolbar" style={{ marginBottom: 8 }}>
+      <Space className="tp-scene-toolbar" style={{ marginBottom: 8, columnGap: 4 }}>
         <Tooltip title={leftCollapsed ? "展开资产树" : "收起资产树，画布更宽"}>
           <Button data-testid="scene-toggle-assets" size="small" type={leftCollapsed ? "text" : "default"}
-            onClick={() => setLeftCollapsed((v) => !v)}>资产树</Button>
+            aria-label={leftCollapsed ? "展开资产树" : "收起资产树"}
+            icon={leftCollapsed ? <PanelLeftOpenOutlined /> : <PanelLeftCloseOutlined />}
+            onClick={() => setLeftCollapsed((v) => !v)} />
         </Tooltip>
-        <Button data-testid="scene-back" icon={<ArrowLeftOutlined />}
+        <Button data-testid="scene-back" size="small" icon={<ArrowLeftOutlined />}
           onClick={() => (props.embedded ? props.onClose?.() : nav("/scene"))}>返回</Button>
         <Typography.Text strong className="tp-text-lg">{scenario.name}</Typography.Text>
         <Typography.Text className="tp-text-sm" type="secondary">v{scenario.version}</Typography.Text>
@@ -402,15 +405,16 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         </Space>
         <Tooltip title="更多：变更历史 / 调试历史 / 全屏编辑 / 设置">
           <Dropdown menu={{ items: sceneMoreItems, onClick: onSceneMoreClick }} trigger={["click"]} placement="bottomLeft">
-            <Button data-testid="scene-more" aria-label="更多场景操作" icon={<MoreOutlined />} />
+            <Button data-testid="scene-more" size="small" aria-label="更多场景操作" icon={<MoreOutlined />} />
           </Dropdown>
         </Tooltip>
         <Tooltip title={rightCollapsed ? "展开属性面板" : "收起属性面板，画布更宽"}>
           <Button data-testid="scene-toggle-props" size="small" type={rightCollapsed ? "text" : "default"}
-            autoInsertSpace={false}
-            onClick={() => setRightCollapsed((v) => !v)}>属性</Button>
+            aria-label={rightCollapsed ? "展开属性面板" : "收起属性面板"}
+            icon={rightCollapsed ? <PanelRightOpenOutlined /> : <PanelRightCloseOutlined />}
+            onClick={() => setRightCollapsed((v) => !v)} />
         </Tooltip>
-        <Select data-testid="scene-env" allowClear style={{ minWidth: 140 }} disabled={readOnly}
+        <Select data-testid="scene-env" size="small" allowClear style={{ minWidth: 100 }} disabled={readOnly}
           placeholder={envPlaceholder(envsFailed, envs.length)}
           value={envId ?? undefined}
           options={envs.map((e) => ({ value: e.id, label: e.name }))}
@@ -425,7 +429,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
             )}
           </>)}
           onChange={(v) => setEnvId(v ?? null)} />
-        <Select data-testid="scene-env-group" allowClear style={{ minWidth: 130 }} disabled={readOnly}
+        <Select data-testid="scene-env-group" size="small" allowClear style={{ minWidth: 100 }} disabled={readOnly}
           placeholder={envGroupsFailed === "denied" ? "无权限看环境组"
             : envGroupsFailed === "error" ? "环境组没取到"
             : envGroups.length ? "环境组" : "还没有环境组"}
@@ -433,7 +437,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
           options={envGroups.map((g) => ({ value: g.id, label: g.name }))}
           onChange={(v) => setEnvGroupId(v ?? null)} />
         {versionOpts.length > 0 && (
-          <Select data-testid="scene-version" allowClear style={{ minWidth: 130 }} disabled={readOnly}
+          <Select data-testid="scene-version" size="small" allowClear style={{ minWidth: 100 }} disabled={readOnly}
             placeholder="版本" value={versionId ?? undefined}
             options={versionOpts.map((v) => ({
               value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
@@ -443,32 +447,32 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
         {/* D146：写钮整组隐藏（§11.5.1 隐藏不是禁用）；取消钮留在外面——它只跟 runPhase 走 */}
         {!readOnly && (<>
         <Tooltip title="撤销（Ctrl+Z）">
-          <Button data-testid="scene-undo" icon={<UndoOutlined />} disabled={!canUndo(undo)}
+          <Button data-testid="scene-undo" size="small" icon={<UndoOutlined />} disabled={!canUndo(undo)}
             onClick={doUndo} />
         </Tooltip>
         <Tooltip title="重做（Ctrl+Shift+Z）">
-          <Button data-testid="scene-redo" icon={<RedoOutlined />} disabled={!canRedo(undo)}
+          <Button data-testid="scene-redo" size="small" icon={<RedoOutlined />} disabled={!canRedo(undo)}
             onClick={doRedo} />
         </Tooltip>
-        <Button type="primary" data-testid="scene-save" icon={<SaveOutlined />}
-          onClick={() => void api.getState().save()}>
-          保存 (Ctrl+S)
-        </Button>
+        <Tooltip title="保存（Ctrl+S）">
+          <Button type="primary" size="small" data-testid="scene-save" icon={<SaveOutlined />}
+            onClick={() => void api.getState().save()}>保存</Button>
+        </Tooltip>
         {/* 调试：跑当前未保存草稿（T20，scenario_debug）。例外要说破：公共断言取的是**保存行**
             （后端 405647b 在 enqueue 时快照，`ScenarioDebugIn` 没这个字段），所以改了断言没
             保存就点调试，判的是老断言——界面若只说「跑草稿」就是半句假话。 */}
-        <Button data-testid="scene-debug" icon={<BugOutlined />}
+        <Button data-testid="scene-debug" size="small" icon={<BugOutlined />}
           title="调试当前未保存草稿（不保存也能跑）；公共断言按已保存的判，改了断言要先保存"
           onClick={() => void startRun("debug", api)}>调试</Button>
         {/* 执行：跑库里已保存的场景（T21）；有未保存修改先保存，保存不成不跑草稿 */}
-        <Button data-testid="scene-run"
+        <Button data-testid="scene-run" size="small"
           title={dirty ? "执行跑已保存的场景：先保存（Ctrl+S）" : "执行已保存的场景（进度见运行抽屉）"}
           disabled={runPhase === "running" || runPhase === "starting"}
           autoInsertSpace={false}
           onClick={() => void startRun("manual", api)}>执行</Button>
         </>)}
         {runPhase === "running" && (
-          <Button data-testid="scene-cancel-run" icon={<StopOutlined />} danger
+          <Button data-testid="scene-cancel-run" size="small" icon={<StopOutlined />} danger
             title="取消执行（在步骤边界生效，不强杀进行中的请求）"
             disabled={cancelRequested}
             onClick={() => void cancelRun()}>
