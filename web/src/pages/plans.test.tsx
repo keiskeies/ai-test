@@ -1496,3 +1496,48 @@ describe("D1133 计划列表 ≤1200 窄档左树收进抽屉", () => {
   });
 });
 
+// D1671：MS 计划列表左树 .drag-bar 可拖（track/plan/1 实测树 279 宽）。本地调用 useResizableSide：
+// 宽档（>1200）288 默认宽 + 200–480 夹紧 + 双击复位 + 落盘 tp.ui.<project>.plans.tree.width；
+// ≤1200 窄档树进抽屉，把手不渲染（不占 DOM、不可键盘聚焦）。
+describe("D1671 计划列表左树可拖拽（px 宽，持久化）", () => {
+  const wideMatchMedia2 = window.matchMedia;
+  function matchNarrow2(): void {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+  afterEach(() => { window.matchMedia = wideMatchMedia2; });
+  const TREE = { unassigned_count: 3, nodes: [{
+    id: "m1", parent_id: null, name: "回归", sort: 0, plan_count: 2,
+    children: [{ id: "m2", parent_id: "m1", name: "结算", sort: 0, plan_count: 1, children: [] }],
+  }] };
+  it("宽档：把手在场，aria 288，拖 +60 落盘 348，双击复位 288", async () => {
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    const handle = screen.getByTestId("plans-module-tree-drag");
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-valuenow")).toBe("288");
+    expect(handle.getAttribute("aria-valuemin")).toBe("200");
+    expect(handle.getAttribute("aria-valuemax")).toBe("480");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 300, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 360 });
+    fireEvent.pointerUp(handle, { clientX: 360 });
+    expect(screen.getByTestId("plans-module-tree").style.width).toBe("348px");
+    expect(localStorage.getItem("tp.ui.p1.plans.tree.width")).toContain("348");
+    fireEvent.doubleClick(handle);
+    expect(screen.getByTestId("plans-module-tree").style.width).toBe("288px");
+  });
+
+  it("窄档 ≤1200：树收抽屉入口，把手不渲染", async () => {
+    matchNarrow2();
+    mockBackend({ tree: TREE });
+    await renderSettled();
+    expect(screen.queryByTestId("plans-module-tree-drag")).toBeNull();
+    expect(screen.getByTestId("plans-tree-drawer-open")).not.toBeNull();
+  });
+});
+
+

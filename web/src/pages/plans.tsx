@@ -49,6 +49,9 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { useResizableSide } from "../ui/useResizableSide";
+import "../ui/sideDrag.css";
+import { metrics as themeMetrics } from "../theme";
 // D563：行内「定时任务」入口——与定时任务管理页、压测用例页共用 ui/ScheduleTaskDrawer.tsx
 // （lockedSubject 形态：主体类型 plan 与对象定死，候选由抽屉自拉单份）。
 import ScheduleTaskDrawer from "../ui/ScheduleTaskDrawer";
@@ -568,6 +571,16 @@ function PlansPanel() {
   // 把列表从 526 宽放回 694（1024 展开实测，见 web/.tmp/r6-api-auto-measure-plans-after-d1133.mjs）。
   const narrow = useNarrowLayout();
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
+  // D1671：MS 计划列表左树列是 .drag-bar 可拖的（track/plan/1 实测 ms-aside-node-tree 279 宽）。
+  // 本地计划列表左树同口径用 useResizableSide（px 宽，default 288=metrics.asideW，200–480）。
+  // 窄档（≤1200）树收进 120 宽的「模块树」抽屉入口，不渲染把手（enabled=false）。
+  const treeResize = useResizableSide({
+    storageKey: "plans.tree.width",
+    defaultWidth: themeMetrics.asideW,
+    projectId,
+    label: "调整计划模块树宽度",
+    enabled: !narrow,
+  });
 
   // D709：MS「所属模块」列画的是模块全路径（TestPlanList.vue:213-222 nodePath 取
   // nodePathMap.get(row.nodeId)；nodePathMap 来自 moduleOptions 的 path）。计划模块树
@@ -1511,7 +1524,7 @@ function PlansPanel() {
     // 只写 display:flex 会被它按列排（2026-11-24 真机截图：左树整块压在工具栏上方，
     // 右栏折到下一行，整页错位）。
     <div className="tp-fill tp-fill-body"
-      style={{ display: "flex", flexDirection: "row", gap: "var(--tp-metric-col-gap)", alignItems: "stretch" }}>
+      style={{ display: "flex", flexDirection: "row", gap: "var(--tp-metric-col-gap)", alignItems: "stretch", position: "relative" }}>
       {/* D211 左树：模块导航 + 过滤 + 模块管理。树本身只有模块节点；「全部计划 / 未分组」
           是树外的两条入口（未分组不是模块，见后端 PlanModuleTreeOut docstring）。 */}
       {/* 左树与接口管理页同款：288 宽的面板卡（此前是 232 裸列，与右侧卡不成一套容器）。
@@ -1520,7 +1533,7 @@ function PlansPanel() {
       <div data-testid="plans-module-tree" className="tp-fill-side"
         style={narrow
           ? { flex: "0 0 120px", width: 120 }
-          : { flex: "0 0 var(--tp-metric-aside-w)", width: "var(--tp-metric-aside-w)" }}>
+          : { flex: `0 0 ${treeResize.width}px`, width: treeResize.width }}>
         {narrow ? (
           <>
             <Button data-testid="plans-tree-drawer-open"
@@ -1532,6 +1545,12 @@ function PlansPanel() {
           </>
         ) : treeNode}
       </div>
+      {!narrow ? (
+        // 绝对定位于左树右缘与列间距中点：作为 flex 子项会多占一段 gap，把右表挤窄 22px。
+        <div data-testid="plans-module-tree-drag" className="tp-side-drag"
+          style={{ left: `calc(${treeResize.width}px + var(--tp-metric-col-gap) / 2)` }}
+          {...treeResize.handleProps} />
+      ) : null}
       <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
       <ListPanel toolbar={(<>
       {/* D212：D47-a 三件套（视图选择器 / 高级搜索 / 列设置）铺到计划列表，与标签筛选
