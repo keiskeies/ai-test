@@ -877,3 +877,15 @@ describe("D1240 返回列表 + 未保存离开确认", () => {
     expect(screen.queryByTestId("adb-case-leave-guard-modal")).toBeNull();
   });
 });
+
+// D1571：同 uiCaseDetail——两字中文钮（保存 / 调试 / 执行）不拆字插空格。
+describe("D1571 ADB 操作按钮不拆字（autoInsertSpace=false）", () => {
+  it("保存 / 调试 / 执行三钮 textContent 紧排无插字空格", async () => {
+    mockBackend({ patched: [] });
+    renderPage();
+    const dbg = await screen.findByTestId("adb-case-debug");
+    expect(dbg.textContent).toBe("调试");
+    expect(screen.getByTestId("adb-case-run").textContent).toBe("执行");
+    expect(screen.getByTestId("adb-case-save").textContent).toBe("保存");
+  });
+});

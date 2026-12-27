@@ -1117,3 +1117,17 @@ describe("D1240 返回列表 + 未保存离开确认", () => {
     expect(screen.queryByTestId("ui-case-leave-guard-modal")).toBeNull();
   });
 });
+
+// D1571：两字中文按钮 antd 默认会拆字插空格（「调 试」「执 行」）；MS 的场景编辑页按钮是紧排的。
+// 冻结 testid、不改文案，只关掉拆字：textContent 必须逐字等于原词。
+describe("D1571 操作按钮不拆字（autoInsertSpace=false）", () => {
+  it("保存 / 调试 / 执行三钮 textContent 紧排无插字空格", async () => {
+    mockBackend();
+    renderPage();
+    const dbg = await screen.findByTestId("ui-case-debug");
+    expect(dbg.textContent).toBe("调试");
+    expect(screen.getByTestId("ui-case-run").textContent).toBe("执行");
+    // 保存钮此刻可能带「（有未保存修改）」后缀（dirty 视测试夹具）；拆字点只在前两个字
+    expect(screen.getByTestId("ui-case-save").textContent).toMatch(/^保存/);
+  });
+});

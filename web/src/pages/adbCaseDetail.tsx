@@ -436,14 +436,14 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         </Space>
         <span style={{ flex: 1 }} />
         {canUpdate && (
-          <Button type="primary" data-testid="adb-case-save" loading={saving} onClick={() => void persist()}>
+          <Button type="primary" data-testid="adb-case-save" autoInsertSpace={false} loading={saving} onClick={() => void persist()}>
             保存{dirty ? "（有未保存修改）" : ""}
           </Button>
         )}
         {canRun && (
           <Tooltip title={isNew ? "新建用例需先保存入库，再点调试"
             : "空闲设备真跑一遍，同步等结果（调试跑默认不在报告中心——那边右上角开「含调试」就能看到；设备占用时不排队）"}>
-            <Button data-testid="adb-case-debug" loading={debugBusy} onClick={() => void debug()}>调试</Button>
+            <Button data-testid="adb-case-debug" autoInsertSpace={false} loading={debugBusy} onClick={() => void debug()}>调试</Button>
           </Tooltip>
         )}
         {canRun && (
@@ -454,7 +454,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
             {/* D1088：无在线设备禁用执行；disabled 的 antd Button 不触发 hover，包一层 span
                 让 tooltip 仍可读（同 shared/SavePlanAction 既定写法）。 */}
             <span style={{ display: "inline-block" }}>
-              <Button data-testid="adb-case-run" disabled={runBlockedReason !== null}
+              <Button data-testid="adb-case-run" autoInsertSpace={false} disabled={runBlockedReason !== null}
                 loading={enqueuing} onClick={() => void enqueueRun()}>执行</Button>
             </span>
           </Tooltip>

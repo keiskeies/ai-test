@@ -377,19 +377,19 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         </Space>
         <span style={{ flex: 1 }} />
         {canUpdate && (
-          <Button type="primary" data-testid="ui-case-save" loading={saving} onClick={() => void persist()}>
+          <Button type="primary" data-testid="ui-case-save" autoInsertSpace={false} loading={saving} onClick={() => void persist()}>
             保存{dirty ? "（有未保存修改）" : ""}
           </Button>
         )}
         {canDebug && (
           <Tooltip title={isNew ? "新建用例需先保存入库，再点调试" : "用真浏览器跑一遍（调试跑默认不在报告中心——那边右上角开「含调试」就能看到）"}>
-            <Button data-testid="ui-case-debug" loading={debugBusy} onClick={() => void debug()}>调试</Button>
+            <Button data-testid="ui-case-debug" autoInsertSpace={false} loading={debugBusy} onClick={() => void debug()}>调试</Button>
           </Tooltip>
         )}
         {/* P0-5：执行与调试并排但语义不同——执行投 worker、进报告中心；无 ui:case:run 不渲染。 */}
         {canRun && (
           <Tooltip title={isNew ? "新建用例需先保存入库，再点执行" : "投执行队列（跑库里已保存的序列；有未保存修改会先代存并说明），结果在运行记录"}>
-            <Button data-testid="ui-case-run" loading={running} onClick={() => void run()}>执行</Button>
+            <Button data-testid="ui-case-run" autoInsertSpace={false} loading={running} onClick={() => void run()}>执行</Button>
           </Tooltip>
         )}
       </Space>
