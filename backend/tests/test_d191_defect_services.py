@@ -128,6 +128,9 @@ async def test_list_filters_and_page_total(client, make_user) -> None:
     assert {x["id"] for x in by_tag["items"]} == {a["id"], c["id"]}
     by_kw = await _list(client, hb, pid, keyword="登录")
     assert {x["id"] for x in by_kw["items"]} == {a["id"], c["id"]}
+    # D1700：快捷搜索框占位「通过ID或名称搜索」—— 人读编号 num 也要能命中（转字符串 LIKE）
+    by_num = await _list(client, hb, pid, keyword=str(a["num"]))
+    assert {x["id"] for x in by_num["items"]} == {a["id"]}
 
     await client.post(_BASE + f"/defects/{a['id']}/follow", json={"project_id": pid}, headers=hb)
     followed = await _list(client, hb, pid, followed_by_me=True)

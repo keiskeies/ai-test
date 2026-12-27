@@ -1111,7 +1111,9 @@ function DefectsList() {
           filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
           /* 关键词常驻可见（不放 filters 槽）：它是最常用的一刀，藏进「筛选」弹层等于没有。 */
           lead={(
-            <Input.Search data-testid="defect-filter-keyword" allowClear placeholder="标题/描述关键词"
+            /* D1700：占位对齐线上 MS 缺陷列表（1440 实测「通过ID或名称搜索」）；
+               keyword 已由后端补上 num 字符串匹配，这句承诺不是空话。 */
+            <Input.Search data-testid="defect-filter-keyword" allowClear placeholder="通过ID或名称搜索"
               style={{ width: 200 }} value={kwDraft}
               onChange={(e) => setKwDraft(e.target.value)}
               onSearch={() => resetPage(() => setKeyword(kwDraft.trim()))} />

@@ -28,7 +28,7 @@ import io
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, column, func, insert, or_, select, table, update
+from sqlalchemy import JSON, DateTime, String, cast, column, func, insert, or_, select, table, update
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, Page, paginate_page
@@ -500,8 +500,12 @@ async def defect_list(payload: schemas.DefectListIn, ctx) -> ServiceResult:
         # 逗号分隔存储 → find_in_set 做精确标签匹配（like '%tag%' 会把 bug1 命中 bug10）
         stmt = stmt.where(func.find_in_set(payload.tag, Defect.tags) > 0)
     if payload.keyword:
+        # D1700：线上 MS 缺陷列表搜索框占位是「通过ID或名称搜索」（1440 实测）。
+        # 本站 keyword 原只 LIKE title/description；补上人读编号 num 的字符串包含，
+        # 让「搜 ID」这句承诺有真实现（num 是 INTEGER，转字符串后 LIKE，纯数字才可能命中）。
         kw = "%" + payload.keyword.replace("%", "\\%").replace("_", "\\_") + "%"
-        stmt = stmt.where(or_(Defect.title.like(kw), Defect.description.like(kw)))
+        stmt = stmt.where(or_(Defect.title.like(kw), Defect.description.like(kw),
+                             cast(Defect.num, String).like(kw)))
     if payload.followed_by_me:
         stmt = stmt.where(Defect.id.in_(
             select(DefectFollower.defect_id).where(DefectFollower.user_id == ctx.user_id)
