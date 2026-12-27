@@ -688,6 +688,20 @@ describe("D400 响应内容页签：只在接口定义里画 + 存得下", () =>
   });
 });
 
+describe("D1301 页签顺序对齐 MS「请求参数」区", () => {
+  it("请求头排在 QUERY参数 之前；默认仍停在 QUERY参数（不因换序改变首屏）", () => {
+    render(<RequestEditor value={toDraft({ method: "GET", url: "/x" })} />);
+    const names = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
+    const hi = names.findIndex((n) => n.startsWith("请求头("));
+    const qi = names.findIndex((n) => n.startsWith("QUERY参数("));
+    expect(hi).toBeGreaterThanOrEqual(0);
+    expect(qi).toBeGreaterThan(hi);
+    // 首屏默认显示的仍是 QUERY参数：用一张参数表锚点验证（未点 tab 就能看到）
+    expect(screen.getByTestId("req-param-add")).toBeTruthy();
+    expect(screen.queryByTestId("req-header-add")).toBeNull();
+  });
+});
+
 /** 带「响应内容」页签的受控包装（上面那个 Harness 不传 showResponse，是默认形状）。 */
 function HarnessWithResponse({ initial, onChange }: {
   initial: RequestObject | null; onChange?: (v: unknown) => void;

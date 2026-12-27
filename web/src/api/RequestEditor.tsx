@@ -1,5 +1,5 @@
-// 请求编辑器（§11.4.4 子集）：QUERY参数/请求头/REST参数/请求体/认证配置/其他设置/断言/响应内容。
-// 页签措辞对齐 MS 线上「请求参数」区：QUERY参数 / REST参数 / 请求体 / 认证配置（D860）。
+// 请求编辑器（§11.4.4 子集）：请求头/QUERY参数/REST参数/请求体/认证配置/其他设置/断言/响应内容。
+// 页签措辞对齐 MS 线上「请求参数」区：请求头 / QUERY参数 / REST参数 / 请求体 / 认证配置（D860、D1301）。
 // 键值表本体在 api/PairTable（环境、协议、场景面板共用），这里只组织页签与草稿口径。
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -376,13 +376,8 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         <div className="tp-record-editor__pane-title tp-request-editor__tabs-heading"
           data-testid={testIdPrefix + "-tabs-heading"}>{tabsHeading}</div>
       )}
-      <Tabs size={fill ? "middle" : "small"} items={[
-        { key: "params", label: `QUERY参数(${usedLabel(value.params)})`, children: (
-          <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
-            kHint="如 page" vHint="如 1" withMeta withEnable allowBatch
-            emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
-            rows={value.params} ro={readOnly} onChange={(v) => patch({ params: v })} />
-        ) },
+      {/* D1301：页签顺序对齐 MS 线上「请求参数」区——请求头在 QUERY参数 之前。 */}
+      <Tabs size={fill ? "middle" : "small"} defaultActiveKey="params" items={[
         { key: "headers", label: `请求头(${usedLabel(value.headers)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值"
             kHint="如 Authorization" vHint="如 Bearer ${token}" descHint="如：租户标识，灰度环境必带"
@@ -390,7 +385,13 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；认证配置页签的凭据不写进这张表" />}
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
         ) },
-        // REST 参数排在 QUERY 参数与请求头之后、Body 之前：它参与的是 URL，越靠近 URL 越先看到。
+        { key: "params", label: `QUERY参数(${usedLabel(value.params)})`, children: (
+          <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
+            kHint="如 page" vHint="如 1" withMeta withEnable allowBatch
+            emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
+            rows={value.params} ro={readOnly} onChange={(v) => patch({ params: v })} />
+        ) },
+        // REST 参数排在请求头与 QUERY 参数之后、Body 之前：它参与的是 URL，越靠近 URL 越先看到。
         { key: "rest", label: `REST参数(${usedLabel(value.path_params)})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <Typography.Text type="secondary" className="tp-text-sm">
