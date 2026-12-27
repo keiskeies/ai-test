@@ -13,6 +13,7 @@ import { ApiErr } from "../api/client";
 import { can } from "../auth/perms";
 import RowActions from "../ui/RowActions";
 import ModalShell from "../ui/ModalShell";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 // 资源池 kind 词表在 shared/（跨页共享的后端枚举，runConfigModal 也消费它——见该文件注释）。
 import { POOL_KIND_LABEL } from "../shared/poolVocab";
 
@@ -337,6 +338,9 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
   const [err, setErr] = useState<string | null>(null);
   const [kw, setKw] = useState("");
   const [modal, setModal] = useState<{ editing: Pool | null } | null>(null);
+  // D1610：≤1439 收「容量」列——1024 展开态实测名称/说明各只剩 63px（见 web/.tmp/r9wp-measure2.log）。
+  // 容量是登记值、不参与调度，收掉后名称/说明各回 ~103px。jsdom 里 matchMedia 恒 false，列集不变。
+  const narrowCols = useNarrowColumns();
   const canCreate = can(perms, "resource:pool:create");
   const canUpdate = can(perms, "resource:pool:update");
   const canDelete = can(perms, "resource:pool:delete");
@@ -395,7 +399,7 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
           { title: "名称", dataIndex: "name" },
           { title: "类型", dataIndex: "kind", width: 90,
             render: (v: string) => <Tag>{POOL_KIND_LABEL[v] ?? v}</Tag> },
-          { title: "容量", dataIndex: "capacity", width: 80 },
+          ...(narrowCols ? [] : [{ title: "容量", dataIndex: "capacity", width: 80 }]),
           { title: "说明", dataIndex: "description", ellipsis: true },
           { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
             ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
@@ -423,6 +427,8 @@ export function SystemPoolsSection({ perms }: { perms: string[] }) {
   const [err, setErr] = useState<string | null>(null);
   const [kw, setKw] = useState("");
   const [modal, setModal] = useState<{ editing: Pool | null } | null>(null);
+  // D1610：与项目级同一条窄屏口径（≤1439 收「容量」）。
+  const narrowCols = useNarrowColumns();
   const canCreate = can(perms, "system:resource_pool:create");
   const canUpdate = can(perms, "system:resource_pool:update");
   const canDelete = can(perms, "system:resource_pool:delete");
@@ -477,7 +483,7 @@ export function SystemPoolsSection({ perms }: { perms: string[] }) {
           { title: "名称", dataIndex: "name" },
           { title: "类型", dataIndex: "kind", width: 90,
             render: (v: string) => <Tag>{POOL_KIND_LABEL[v] ?? v}</Tag> },
-          { title: "容量", dataIndex: "capacity", width: 80 },
+          ...(narrowCols ? [] : [{ title: "容量", dataIndex: "capacity", width: 80 }]),
           { title: "说明", dataIndex: "description", ellipsis: true },
           { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r) => (
             <Switch size="small" checked={v} disabled={!canUpdate}
