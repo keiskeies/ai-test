@@ -266,8 +266,17 @@ export default function CaseCountWorkspace({
 
   const tableColumns = useMemo(() => {
     const ys = result?.yaxis ?? [];
+    // D1401：MS 测试用例统计报表的「表格」列序是 创建人 / 总计 / 功能用例 / 接口用例 /
+    // 场景用例 / 性能用例 —— 首列名跟当前水平轴同名（不是固定「分组」），总计紧跟首列
+    // （原来本站把「合计」放最后）。值不变，an-pc-total-*/an-pc-cell-* 锚点不动。
+    // 只有选「创建人」轴时才是 MS 这张图的「创建人」，其余轴用同一份 XAXIS_LABELS。
     return [
-      { title: "分组", dataIndex: "label", key: "label" },
+      { title: XAXIS_LABELS[xaxis] ?? "分组", dataIndex: "label", key: "label" },
+      {
+        title: "总计", key: "total", width: 90,
+        render: (_: unknown, g: CaseCountGroup) => (
+          <span data-testid={"an-pc-total-" + g.key}>{g.total == null ? "—" : g.total}</span>),
+      },
       ...ys.map((t) => ({
         title: CASE_TYPE_LABELS[t] ?? t, key: "c-" + t, width: 110,
         render: (_: unknown, g: CaseCountGroup) => {
@@ -275,13 +284,8 @@ export default function CaseCountWorkspace({
           return <span data-testid={"an-pc-cell-" + g.key + "-" + t}>{v == null ? "—" : v}</span>;
         },
       })),
-      {
-        title: "合计", key: "total", width: 90,
-        render: (_: unknown, g: CaseCountGroup) => (
-          <span data-testid={"an-pc-total-" + g.key}>{g.total == null ? "—" : g.total}</span>),
-      },
     ];
-  }, [result]);
+  }, [result, xaxis]);
 
   function doExport(kind: "png" | "jpeg") {
     const chart = chartRef.current;
