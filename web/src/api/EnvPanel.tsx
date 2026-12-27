@@ -8,6 +8,7 @@ import { Alert, Button, Checkbox, Col, Input, InputNumber, List, Row, Select, Sp
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { del, get, patch, post, ApiErr } from "./client";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -1210,6 +1211,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   // D1100：MS 式环境列表四列（环境名称 / 项目 / 环境域名 / 操作）。不画勾选列：后端没有批量
   // 删除端点，勾了也只能逐个点，摆设列不如不画。
+  // D1613：1024 展开态实测 cw=470，四列被压成 104/82/156/128（项目列 82px 只装得下 3 个字）。
+  // ≤1439 收「项目」列（顶栏已显示当前项目），≤1200 再收「环境域名」——名称列拿回整行。
+  // 与 projectVersions/schedules 同口径：只改屏幕上画哪些列，不动选择、不动编辑抽屉。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   const envCols: AdminTableProps<EnvRow>["columns"] = [
     {
       title: "环境名称", key: "name", dataIndex: "name",
@@ -1220,7 +1226,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         </Space>
       ),
     },
-    { title: "项目", key: "project", render: () => project?.name ?? "—" },
+    ...(narrowCols ? [] : [{ title: "项目", key: "project", render: () => project?.name ?? "—" }]),
     {
       title: "环境域名", key: "domain",
       render: (_: unknown, e: EnvRow) => (
@@ -1247,8 +1253,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   // D1100：嵌入形态换成 MS 式表格（点行 / 编辑进「配置环境」抽屉）；Modal 形态的原主从 Row
   // 一字不改（设置弹窗里的左列列表与搜索框不动）。
+  const shownEnvCols = narrowLayout ? envCols.filter((c) => c.key !== "domain") : envCols;
   const envTab = embedded ? (
-    <AdminTable<EnvRow> rowKey="id" dataSource={shownEnvs} columns={envCols}
+    <AdminTable<EnvRow> rowKey="id" dataSource={shownEnvs} columns={shownEnvCols}
       pagination={false} locale={{ emptyText: envEmpty }}
       onRow={(e) => ({
         "data-testid": "env-item",
