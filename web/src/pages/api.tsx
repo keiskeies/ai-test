@@ -530,7 +530,11 @@ function ApiWorkbench() {
   // 五个快捷筛选（关键词/标签/版本/环境/我关注的）合计约 900px，与三件套同一行必然折成
   // 两行以上——接口页是 1440 视口里最明显的三行工具栏（业主 2026-12-02 截图）。
   // 收进「筛选」层后工具栏恒定一行，生效条数显示在按钮上。
-  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!envId, followedOnly].filter(Boolean).length;
+  // D1342：顶栏 bind 后自动落的「最新版」不是用户拉的筛选，不能算进「高级搜索 · N」
+  // （与 scenes.tsx / functionalCases.tsx 同一口径：store 的 autoApplied 只在 applyDefault 时为 true）。
+  const autoVersion = useGlobalVersion((s) => s.autoApplied);
+  const userVersion = !!versionFilter && !autoVersion;
+  const quickActive = [!!kw, !!tagKw, userVersion, !!envId, followedOnly].filter(Boolean).length;
   const resetQuick = (): void => {
     setQText(""); setTagText("");
     setGvVersion(null); setEnvId(null);
