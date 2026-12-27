@@ -2039,6 +2039,10 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
   color: var(--tp-text-2);
   border-bottom: 1px solid var(--tp-border);
 }
+/* D1500：只有「启用」这一格是定宽短标题（56 = 28 文字 + 24 内边距 + 4 余量），
+   给它 nowrap 保底；别给整张表的 th 都上 nowrap——环境页那种「变量名，如 base_url」
+   的长表头在 fit 窄表里靠折行才塞得下，一刀切会把表撑横。 */
+.tp-pair-table .ant-table-thead > tr > th.tp-pair-th-enabled { white-space: nowrap; }
 /* 行线：antd 的 size=small 默认不给 tbody 分隔线，只有 hover 时整行变色——
    于是两行输入框之间是一条白，行高再大一点就分不清哪格里是哪行。 */
 .tp-pair-table .ant-table-tbody > tr > td { border-bottom: 1px solid var(--tp-split); }

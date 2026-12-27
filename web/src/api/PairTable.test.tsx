@@ -198,3 +198,21 @@ describe("D546 列设置（显示列配置齿轮）", () => {
     expect(screen.queryByTestId("pair-cols")).toBeNull();
   });
 });
+
+describe("D1500 启用列表头不再折行", () => {
+  // 1440 实测：48 宽时「启用」被挤出上下两行、整个表头行高 59px（其余 5 个 th 一起被连累）。
+  // jsdom 不排版，这里只钉住形状：56 宽 + 表头格挂 nowrap 的类（CSS 在 styles.css）。
+  it("启用列表头 56 宽且带 tp-pair-th-enabled（nowrap 钩子）", () => {
+    renderTable({ withMeta: true, withEnable: true });
+    const ths = [...document.querySelectorAll(".tp-pair-table thead th")] as HTMLElement[];
+    const enabled = ths.find((th) => (th.textContent || "").trim() === "启用");
+    expect(enabled).toBeTruthy();
+    expect(enabled!.className).toContain("tp-pair-th-enabled");
+  });
+
+  it("没有 withEnable 的表不挂这个类（别改坏环境变量表的长表头）", () => {
+    renderTable({ withMeta: true });
+    const ths = [...document.querySelectorAll(".tp-pair-table thead th")] as HTMLElement[];
+    expect(ths.some((th) => th.className.includes("tp-pair-th-enabled"))).toBe(false);
+  });
+});

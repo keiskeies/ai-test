@@ -288,7 +288,10 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
         // 启用开关排在最左（MS 的参数表就是这个位置）：它管的是"这一整行发不发"，
         // 比名与值更先决定这行的存在，放最后会让人以为它只管值。
         ...(showEnabled ? [
-          { title: "启用", width: 48, render: (_: unknown, r: { i: number; enabled: boolean }) => (
+          // D1500：1440 实测 48 宽时「启用」两字被挤出两行、整个表头行高 59px（其他列被连累一起变高）；
+          // 14px 两字 28px + antd small 表头左右 padding 12×2 = 52，加到 56 且表头不折行（见 styles.css
+          // .tp-pair-th-enabled）。比例列按 min-width 520 摊，这里只从描述列的余量里借 8px。
+          { title: "启用", width: 56, className: "tp-pair-th-enabled", render: (_: unknown, r: { i: number; enabled: boolean }) => (
             <Checkbox data-testid={idPrefix + "-enabled-" + r.i} checked={r.enabled} disabled={ro}
               aria-label={"启用第 " + (r.i + 1) + " 行"}
               onChange={(e) => patchRow(r.i, { enabled: e.target.checked })} />
