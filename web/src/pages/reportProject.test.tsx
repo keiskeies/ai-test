@@ -298,3 +298,41 @@ describe("D843 报表内页「全部报表 / 我的报表」历史报表栏", ()
   });
 });
 
+
+
+// D1674：报表内页左侧「全部报表 / 我的报表」历史栏从 230px 定宽改为 px 可拖拽
+// （useResizableSide：默认 230，180–360，落盘 tp.ui.<project>.report-project.history.width）。
+describe("D1674 报表内页历史报表栏可拖拽（px 宽，持久化）", () => {
+  it("默认 230 / aria 180–360；拖 +70 → 300 并落盘；双击回 230", async () => {
+    renderPage();
+    await waitFor(() => expect(findCall("GET", "/analysis/project-statistics/init")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("report-project-card-count"));
+    await screen.findByTestId("an-pc-result");
+    const handle = screen.getByTestId("report-project-history-drag");
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-valuenow")).toBe("230");
+    expect(handle.getAttribute("aria-valuemin")).toBe("180");
+    expect(handle.getAttribute("aria-valuemax")).toBe("360");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 400, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 470 });
+    fireEvent.pointerUp(handle, { clientX: 470 });
+    const hist = screen.getByTestId("report-project-history");
+    expect(hist.style.width).toBe("300px");
+    expect(localStorage.getItem("tp.ui.p1.report-project.history.width")).toContain("300");
+    fireEvent.doubleClick(handle);
+    expect(screen.getByTestId("report-project-history").style.width).toBe("230px");
+  });
+
+  it("键盘 ←/→ 步进 16 并立即落盘", async () => {
+    renderPage();
+    await waitFor(() => expect(findCall("GET", "/analysis/project-statistics/init")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("report-project-card-count"));
+    await screen.findByTestId("an-pc-result");
+    const handle = screen.getByTestId("report-project-history-drag");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(screen.getByTestId("report-project-history").style.width).toBe("246px");
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(screen.getByTestId("report-project-history").style.width).toBe("180px");
+  });
+});
+

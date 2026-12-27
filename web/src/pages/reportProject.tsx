@@ -23,6 +23,8 @@ import {
   type StatisticsHistoryOut,
 } from "../api/analysis";
 import type { HistorySaveRequest } from "./analysis/CaseCountWorkspace";
+import { useResizableSide } from "../ui/useResizableSide";
+import "../ui/sideDrag.css";
 
 // 两个工作台都带 ECharts（按需注册），走 lazy 保住首屏 main chunk（同 analysis.tsx 的拆法）。
 const CaseCountWorkspace = lazy(() => import("./analysis/CaseCountWorkspace"));
@@ -76,6 +78,18 @@ function ReportProjectBody() {
   const canRead = can(perms, "analysis:read");
   const canSave = can(perms, "analysis:update");
   const canReadCase = can(perms, "functional:case:read");
+  // D1674：报表内页左侧「全部报表 / 我的报表」历史栏原为 230px 定宽不可拖。
+  // 同一把 px 拖拽尺子：默认 230 保原版式，下限 160（「全部报表 / 我的报表」Segmented 两段
+  // 在 160px 内容宽 136 时会换行——故下限取 180 让 Segmented 仍一行）、上限 360（1440 展开
+  // 主区 1266，历史栏 360 + 12 → 工作台仍有 894 可画 ECharts）。窄档不另设：此页原本无窄屏分支。
+  const histResize = useResizableSide({
+    storageKey: "report-project.history.width",
+    defaultWidth: 230,
+    minWidth: 180,
+    maxWidth: 360,
+    projectId: pid,
+    label: "调整历史报表栏宽度",
+  });
   const [init, setInit] = useState<ProjectStatInitOut | null>(null);
   const [initFailed, setInitFailed] = useState(false);
   const [active, setActive] = useState<ReportKind | null>(null);
@@ -222,9 +236,9 @@ function ReportProjectBody() {
             <Button icon={<CloseOutlined />} data-testid="report-project-close"
               onClick={close}>关闭</Button>
           </div>
-          <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+          <div style={{ display: "flex", gap: 12, alignItems: "flex-start", position: "relative" }}>
             {/* D843：MS 报表内页左侧「全部报表 / 我的报表」历史报表栏（对齐分析页 an-ps-history 同款数据源）。 */}
-            <div data-testid="report-project-history" style={{ width: 230, flex: "0 0 230px", minWidth: 0 }}>
+            <div data-testid="report-project-history" style={{ width: histResize.width, flex: `0 0 ${histResize.width}px`, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                 <Segmented size="small" data-testid="report-project-history-tab" value={tab}
                   onChange={(v) => setTab(v as "all" | "mine")}
@@ -260,6 +274,10 @@ function ReportProjectBody() {
                 )}
               </div>
             </div>
+            {/* 把手压在历史栏与工作台之间 12px 列距的中点（12 / 2 = 6，同 D1673）。 */}
+            <div data-testid="report-project-history-drag" className="tp-side-drag"
+              style={{ left: `calc(${histResize.width}px + 6px)` }}
+              {...histResize.handleProps} />
             <div style={{ flex: 1, minWidth: 0 }}>
               {active === "count" ? (
                 <Suspense fallback={<Spin />}>
