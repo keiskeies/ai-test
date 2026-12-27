@@ -28,7 +28,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { planApi, type PlanReportCrossRow } from "../api/plan";
-import { PLAN_DISPLAY, TRIGGERS } from "../shared/runVocab";
+import { PLAN_DISPLAY, PLAN_REPORT_TRIGGER_LABEL, TRIGGERS } from "../shared/runVocab";
 import { fmtDuration } from "../shared/numfmt";
 import { fmtTime } from "../shared/timefmt";
 import { ratePct } from "../shared/passRate";
@@ -198,7 +198,9 @@ function PlanReportsWorkbench() {
         render: (v: string | null | undefined) => {
           if (!v) return "—";
           const m = TRIGGERS[v];
-          return <span data-testid={"plan-report-trigger-" + v}>{m ? m.icon + " " + m.label : v}</span>;
+          // MS 计划报告列表该列是「手动触发」「定时任务」纯文字（无 icon），见词表注释。
+          const planLabel = PLAN_REPORT_TRIGGER_LABEL[v];
+          return <span data-testid={"plan-report-trigger-" + v}>{planLabel ?? (m ? m.icon + " " + m.label : v)}</span>;
         } },
       { title: "状态", dataIndex: "status", key: "status", width: 100,
         render: (v: string) => statusTag(v) },

@@ -49,6 +49,18 @@ export const SELECTABLE_TRIGGERS: Record<string, TriggerMeta> = Object.fromEntri
 );
 
 /**
+ * 计划报告列表（计划报告中心 / 计划详情·报告页签）的「触发方式」列文案。
+ * MS v2.10 这两张表的该列逐字是「手动触发」「定时任务」（实测 1440 列表单元格），
+ * 比运行记录徽标的「▶ 手动」「◷ 定时」长，且不画 icon。
+ * 只覆盖 MS 有计划报告口径的两种值（后端 trigger_from_entry 只落 manual/schedule/agent）；
+ * 其余值沿用 TRIGGERS。**不改 TRIGGERS 本体**：runs/reports 的筛选项与徽标被逐字钉着。
+ */
+export const PLAN_REPORT_TRIGGER_LABEL: Record<string, string> = {
+  manual: "手动触发",
+  schedule: "定时任务",
+};
+
+/**
  * 运行状态。七态：queued/running 由 enqueue 写入，cancelled 由 runner 写入，
  * 三终态是 1A 就有的，fake_error 是 D325 加的第四终态（命中误报规则且环境允许置误报）。
  * **别按后端 pattern 的字母序排**——筛选项按生命周期排更好读。

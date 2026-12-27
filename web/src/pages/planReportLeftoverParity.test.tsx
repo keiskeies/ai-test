@@ -124,7 +124,8 @@ describe("计划报告中心（0135）", () => {
     renderList();
     await waitFor(() => expect(screen.getByTestId("plan-report-row-name-rpt1")).toBeTruthy());
     const body = screen.getByTestId("plan-reports-body").textContent ?? "";
-    expect(body).toContain("手动");
+    // MS 该列逐字「手动触发」（不带 icon），不是运行记录徽标的「▶ 手动」。
+    expect(screen.getByTestId("plan-report-trigger-manual").textContent).toBe("手动触发");
     expect(body).toContain("1.2 s");
     expect(screen.getByTestId("plan-report-row-name-rpt1")).toBeTruthy();
   });

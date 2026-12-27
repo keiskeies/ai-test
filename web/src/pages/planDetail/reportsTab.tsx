@@ -12,7 +12,7 @@ import { planApi, type PlanReportListRow } from "../../api/plan";
 import { can } from "../../auth/perms";
 import { ratePct } from "../../shared/passRate";
 import { fmtDuration } from "../../shared/numfmt";
-import { PLAN_DISPLAY, TRIGGERS } from "../../shared/runVocab";
+import { PLAN_DISPLAY, PLAN_REPORT_TRIGGER_LABEL, TRIGGERS } from "../../shared/runVocab";
 import { ListPager } from "../../shared/listPagination";
 import SectionCard from "../../ui/SectionCard";
 import RowActions from "../../ui/RowActions";
@@ -209,7 +209,9 @@ export default function ReportsTab({
       const v = r.trigger_mode;
       if (!v) return <span data-testid={"plan-report-trigger-" + r.id}>—</span>;
       const m = TRIGGERS[v];
-      return <span data-testid={"plan-report-trigger-" + r.id}>{m ? m.icon + " " + m.label : v}</span>;
+      // 与计划报告中心同一套列文案（MS 该列逐字「手动触发」「定时任务」，无 icon）。
+      const planLabel = PLAN_REPORT_TRIGGER_LABEL[v];
+      return <span data-testid={"plan-report-trigger-" + r.id}>{planLabel ?? (m ? m.icon + " " + m.label : v)}</span>;
     } };
   const elapsedCol: ColumnsType<PlanReportListRow>[number] = { title: "耗时", key: "elapsed",
     width: 90, align: "right", render: (_: unknown, r) => (
