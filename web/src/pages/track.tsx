@@ -551,11 +551,10 @@ function TrackBody() {
             extra={<Space size={8}>
               <Button size="small" type={revScope === "reviewer" ? "primary" : "default"}
                 data-testid="tk-reviewlist-scope-reviewer"
-                onClick={() => { setRevScope("reviewer"); setRevPage(1); }}>我评审的</Button>
+                onClick={() => { setRevScope("reviewer"); setRevPage(1); }}>待我评审</Button>
               <Button size="small" type={revScope === "creator" ? "primary" : "default"}
                 data-testid="tk-reviewlist-scope-creator"
-                onClick={() => { setRevScope("creator"); setRevPage(1); }}>我创建的</Button>
-              <Typography.Text type="secondary" className="tp-text-sm">当前登录人</Typography.Text>
+                onClick={() => { setRevScope("creator"); setRevPage(1); }}>我创建的评审</Button>
             </Space>}>
             {revDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-reviewlist-degrade">
