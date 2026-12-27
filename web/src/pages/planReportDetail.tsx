@@ -126,11 +126,12 @@ type ReportSectionKey = "overview" | "summary" | "functional" | "api" | "ui" | "
 const REPORT_SECTIONS: Array<{ key: ReportSectionKey; label: string; subjects: string[] }> = [
   { key: "overview", label: "概览", subjects: [] },
   { key: "summary", label: "报告总结", subjects: [] },
-  { key: "functional", label: "功能用例", subjects: ["functional_case"] },
+  // D1360：四个统计分析分区的标题对齐 MS 报告详情的分区词表（「功能用例统计分析」…）。
   // 接口分区覆盖接口用例 + 场景用例；UI 分区覆盖 UI 用例 + ADB 用例（本仓 subject_type 词表）。
-  { key: "api", label: "接口/场景", subjects: ["api_case", "scenario"] },
-  { key: "ui", label: "UI/ADB", subjects: ["ui_case", "adb_case"] },
-  { key: "perf", label: "压测分析", subjects: ["perf_case"] },
+  { key: "functional", label: "功能用例统计分析", subjects: ["functional_case"] },
+  { key: "api", label: "接口用例统计分析", subjects: ["api_case", "scenario"] },
+  { key: "ui", label: "UI 用例统计分析", subjects: ["ui_case", "adb_case"] },
+  { key: "perf", label: "性能用例统计分析", subjects: ["perf_case"] },
 ];
 const DEFAULT_COMPONENTS: Record<ReportSectionKey, boolean> = {
   overview: true, summary: true, functional: true, api: true, ui: true, perf: true,
@@ -558,11 +559,12 @@ function Detail() {
               <span data-testid="plan-report-detail-pass-rate" data-rate={String(report.pass_rate)}>
                 {ratePct(report.pass_rate)}
               </span>) },
-            { key: "er", label: "执行率", children: (
+            // D1360：概览指标名对齐 MS（「执行完成率」「测试总数」），data-testid 与 data-rate 不动。
+            { key: "er", label: "执行完成率", children: (
               <span data-testid="plan-report-detail-execute-rate" data-rate={String(report.execute_rate)}>
                 {ratePct(report.execute_rate)}
               </span>) },
-            { key: "to", label: "关联总数", children: (
+            { key: "to", label: "测试总数", children: (
               <span data-testid="plan-report-detail-total">{report.total}</span>) },
             { key: "ex", label: "已执行", children: (
               <span data-testid="plan-report-detail-executed">{report.executed}</span>) },
@@ -587,7 +589,7 @@ function Detail() {
         </Space>
         <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block", marginTop: 8 }}>
           报告是生成时刻的定格快照：数字是当时抄下的副本（两个率的算法与计划详情同一套，
-          分母恒为关联总数，空报告是 0% 不是 100%），此后的执行不动这份报告。
+          分母恒为测试总数，空报告是 0% 不是 100%），此后的执行不动这份报告。
         </Typography.Text>
         <Descriptions size="small" column={3} colon={false} style={{ marginTop: 8 }}
           items={[
