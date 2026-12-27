@@ -776,6 +776,23 @@ function CasesList() {
   /** 行详情抽屉（2026-12-03）：列表里先看，完整编辑再跳页。 */
   const [preview, setPreview] = useState<CaseRow | null>(null);
   const narrowCols = useNarrowColumns();
+  // D1530：视口断点量不到「表卡此刻有多宽」——1440 视口侧栏展开时表卡 clientWidth 只有
+  // 887，8 列（勾选 88 + ID 80 + 名称地板 180 + 更新时间 150 + 责任人 80 + 等级 76 +
+  // 状态 88 + 操作 180 = 922）溢 35；同一个 1440 视口收起侧栏时 963 又能装下。
+  // 按表卡容器实测宽从低优先级列逐列收（先例 caseReviewDetail.tsx:193-208 / D1061，
+  // uiElements.tsx:200-214 / D1160）。jsdom 量不到（clientWidth=0、无 ResizeObserver）
+  // → null，回退上面的视口列集，既有宽档断言不变。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
   // W4（D711）：≤1200 时左树收成抽屉（同 scenes.tsx），否则列表被 288 常驻树挤到 <700。
   const narrow = useNarrowLayout();
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
@@ -1527,7 +1544,7 @@ function CasesList() {
 
   // D711：列定义上移成局部常量，表宽由 columnsScrollX 现算。列顺序按 MeterSphere 3.2.9
   // 在线实采（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:60）与 FUNCTIONAL_COL_CHOICES 一致。
-  const fcColumns = applyColumnPrefs<NonNullable<AdminTableProps<CaseRow>["columns"]>[number]>([
+  const fcColumnsAll: NonNullable<AdminTableProps<CaseRow>["columns"]>[number][] = [
     { title: "ID", key: "num", width: 80, render: (_, r) => (
       <Typography.Text type="secondary" className="tp-text-sm">{r.num}</Typography.Text>) },
     { title: "用例名称", dataIndex: "name", key: "name",
@@ -1686,10 +1703,24 @@ function CasesList() {
       ];
       return <RowActions testId="fc-row-actions" operators={ops} items={items} />;
     } }
-  ], colPref);
+  ];
   // 表宽 = 可见列声明宽之和 + 选择列 SELECT_COL_WIDTH_SCOPE(88) + 名称列下限 FC_NAME_FLOOR(180)
   //（scrollX.contract 的现算口径，同 api.tsx 的 apiScrollX）。名称列不写 width：
   // table-layout: fixed 下它吃掉其余列之外的全部盈余，下限只是保底。
+  // D1530：按表卡容器实测宽再收一轮（先例 caseReviewDetail.tsx:665-675 / D1061）。
+  // 1440 视口侧栏展开的表卡 cw=887，默认 8 格（勾选 88 + ID 80 + 名称地板 180 + 更新时间 150
+  // + 责任人 80 + 等级 76 + 状态 88 + 操作 180 = 922）溢 35；同一 1440 视口侧栏收起 cw=963
+  // 能装下。先收「责任人」80 → 842 过（更新时间是 MS 首屏先露的那一列，留）；仍不够再收
+  // 「更新时间」150 → 692、再收「用例状态」88 → 604。量的是用户当前勾选后的真实列集。
+  let fcColsForWidth = fcColumnsAll;
+  if (tableBoxW != null) {
+    for (const k of ["owner", "updat", "case_status"] as const) {
+      const shown = applyColumnPrefs(fcColsForWidth, colPref);
+      if (columnsScrollX(shown, SELECT_COL_WIDTH_SCOPE, FC_NAME_FLOOR) <= tableBoxW) break;
+      fcColsForWidth = fcColsForWidth.filter((c) => c.key !== k);
+    }
+  }
+  const fcColumns = applyColumnPrefs(fcColsForWidth, colPref);
   const fcScrollX = columnsScrollX(fcColumns, SELECT_COL_WIDTH_SCOPE, FC_NAME_FLOOR);
   // D1143：右栏 JSX 提成常量，桌面分支坐进 ResizableSplit 的 right 槽（窄屏仍走 MasterDetailRow）。
   // D733：右列（口径同 api.tsx）——视图分段在右列顶、左树右侧，下面才是列表/脑图。
@@ -1886,6 +1917,10 @@ function CasesList() {
               message="用例列表加载失败" description={loadError} />
           )}
         </>)}>
+        {/* D1530：表卡容器实测宽（ResizeObserver）——包一层与 uiElements.tsx:1205-1206
+            同形：flex 链补一环，量到的 clientWidth 就是表体可用宽（887/963/771/848/694/800）。 */}
+        <div ref={setTableBoxEl}
+          style={{ flex: "1 1 auto", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <AdminTable<CaseRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
         dragSort={canUpdate && !inRecycled && rows.length > 1
           ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "functional-case" } : undefined}
@@ -1956,6 +1991,7 @@ function CasesList() {
             </div>
           )}
         />
+        </div>
         </ListPanel>
         </>
         )}
