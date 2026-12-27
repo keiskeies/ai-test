@@ -101,6 +101,14 @@ function optionsForFilter(type: string, init: ProjectStatInitOut | null): Option
   return [];
 }
 
+// D1402：MS 测试用例统计报表的图例四色（ms-report-case-stat.png 图例色块实测）：
+// 功能用例橙 #F38F1F / 接口用例绿 #6FD999 / 场景用例蓝 #2884F3 / 性能用例红 #F45E53。
+// 只用于本报表「按用例类型分系列」的柱图；饼图（MS 无此切换）仍走主题 palette。
+// 词表外的 type 回落到主题 chart 色，不硬编码第 5 种颜色。
+const CASE_TYPE_SERIES_COLORS: Record<string, string> = {
+  testCase: "#F38F1F", apiCase: "#6FD999", scenarioCase: "#2884F3", loadCase: "#F45E53",
+};
+
 function buildCaseCountOption(result: CaseCountOut, chartKind: "bar" | "pie",
   tp: ReturnType<typeof tokensFor>): Record<string, unknown> {
   const axisText = { color: tp.text[3] };
@@ -117,7 +125,7 @@ function buildCaseCountOption(result: CaseCountOut, chartKind: "bar" | "pie",
     };
   }
   return {
-    color: tp.chart,
+    color: result.series.map((s, i) => CASE_TYPE_SERIES_COLORS[s.type] ?? tp.chart[i % tp.chart.length]),
     textStyle: { fontFamily: tp.font },
     tooltip: { trigger: "axis" },
     legend: { textStyle: axisText },
