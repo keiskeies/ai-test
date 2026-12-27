@@ -157,6 +157,24 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     })();
   }, [pid, caseId, isNew, presetModule]);
 
+  // D1572：EnvSelect 拉到环境表后会默认选首个环境（EnvPanel.tsx:699 的既有口径），那不是
+  // 用户改的——基线里的 envId 还是 null，新建页因此几秒后自己变成「有未保存修改」，点
+  // 「返回列表」还弹离开确认；详情态 env_id=null 的旧用例同样会被这一下弄脏（D1240
+  // 「干净时点返回」因此时绿时红）。只在「除 envId 外草稿仍逐字等于当前基线」时把基线
+  // 的 envId 对齐到自动选出的首个环境；用户已经动过别的字段就不碰基线，免得把真脏
+  // 洗掉（真脏之后保存钮照旧显示「（有未保存修改）」，手动再换环境也照旧变脏）。
+  useEffect(() => {
+    if (envId === null) return;
+    setSavedJson((prev) => {
+      let b: Record<string, unknown>;
+      try { b = JSON.parse(prev) as Record<string, unknown>; } catch { return prev; }
+      if (b.envId !== null) return prev;
+      const cur = { name, priority, envId: null, steps, projectPublic, moduleId, enabled };
+      if (JSON.stringify(cur) !== prev) return prev;
+      return JSON.stringify({ ...cur, envId });
+    });
+  }, [isNew, envId, name, priority, steps, projectPublic, moduleId, enabled]);
+
   // 元素名表：行摘要显示名而不是 id（§11.4.12）；选择器新选/新建的即时回填走 onElementNames
   useEffect(() => {
     void (async () => {

@@ -811,8 +811,8 @@ describe("P0-5 执行入队", () => {
     .map((n) => n.textContent ?? "");
 
   it("干净草稿：执行只发 POST run（零 PATCH），toast「已入队」，跳 /runs?run=r9", async () => {
-    // envs 给空表：库里 env_id=null，而 EnvSelect 拉到环境会自动选第一位（EnvPanel.tsx:559），
-    // 那一下就把草稿弄脏了——这条要钉的是"真干净"的路径，环境候选清空才干净得干净。
+    // envs 给空表：这条要钉的是「一份一进来就真干净」的路径（不掺环境自动选中的时序）。
+    // D1572 已把自动选首位的基线对齐补上——库里 env_id=null 也不再因此变脏。
     const state = mockBackend({ envs: [] });
     renderPage();
     await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
@@ -1129,5 +1129,47 @@ describe("D1571 操作按钮不拆字（autoInsertSpace=false）", () => {
     expect(screen.getByTestId("ui-case-run").textContent).toBe("执行");
     // 保存钮此刻可能带「（有未保存修改）」后缀（dirty 视测试夹具）；拆字点只在前两个字
     expect(screen.getByTestId("ui-case-save").textContent).toMatch(/^保存/);
+  });
+});
+
+// D1572：新建态一打开，EnvSelect 自动选首个环境（EnvPanel 既有口径）——那是默认值，
+// 不是用户改的。此前新建页约 3 秒后保存钮自己挂上「（有未保存修改）」，点返回弹离开
+// 确认，等于把自动填充算成脏。基线必须对上自动选出的首个环境；用户真动手改字段时
+// 仍要变脏（不能顺手把 dirty 洗成永远干净）。
+describe("D1572 新建 UI 用例不因环境自动选中而变脏", () => {
+  it("默认环境表：环境自动选「测试环境」后保存钮仍是无后缀的「保存」，返回列表不弹确认", async () => {
+    mockBackend();
+    renderDataRouter("/ui/cases/new");
+    await waitFor(() => expect(screen.getByTestId("env-select").textContent).toContain("测试环境"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .not.toContain("有未保存修改"));
+    expect(tabHasUnsaved("/ui/cases/new")).toBe(false);
+    fireEvent.click(screen.getByTestId("ui-case-back"));
+    await waitFor(() => expect(screen.getByTestId("ui-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("ui-case-leave-guard-modal")).toBeNull();
+  });
+
+  it("环境自动选中之后改名称：仍然算脏（对齐基线不洗掉用户真改动）", async () => {
+    mockBackend();
+    renderDataRouter("/ui/cases/new");
+    await waitFor(() => expect(screen.getByTestId("env-select").textContent).toContain("测试环境"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .not.toContain("有未保存修改"));
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "新建后改成脏" } });
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .toContain("有未保存修改"));
+    expect(tabHasUnsaved("/ui/cases/new")).toBe(true);
+  });
+
+  it("详情态 env_id=null 的旧用例也被 EnvSelect 自动选 e1：不因此变脏，点返回直接回列表", async () => {
+    mockBackend(); // CASE.env_id = null，默认环境表一条 e1
+    renderDataRouter("/ui/cases/c1");
+    await waitFor(() => expect(screen.getByTestId("env-select").textContent).toContain("测试环境"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .not.toContain("有未保存修改"));
+    expect(tabHasUnsaved("/ui/cases/c1")).toBe(false);
+    fireEvent.click(screen.getByTestId("ui-case-back"));
+    await waitFor(() => expect(screen.getByTestId("ui-list-stub")).not.toBeNull());
+    expect(screen.queryByTestId("ui-case-leave-guard-modal")).toBeNull();
   });
 });
