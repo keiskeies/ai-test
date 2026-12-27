@@ -386,7 +386,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
         ) },
         { key: "params", label: `QUERY参数(${usedLabel(value.params)})`, children: (
-          <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
+          <PairTable idPrefix={testIdPrefix + "-param"} kPh="名称" vPh="值"
             kHint="如 page" vHint="如 1" withMeta withEnable allowBatch
             emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
             rows={value.params} ro={readOnly} onChange={(v) => patch({ params: v })} />
@@ -403,7 +403,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 message={"URL 里有没赋值的占位：" + missingRest.map((n) => "{" + n + "}").join("、")}
                 description="不填就按字面量发出去——多半不是想要的。" />
             )}
-            <PairTable idPrefix={testIdPrefix + "-rest"} kPh="参数名" vPh="参数值"
+            <PairTable idPrefix={testIdPrefix + "-rest"} kPh="名称" vPh="值"
               kHint="如 id" vHint="如 1001" withMeta withEnable allowBatch
               emptyText={<PairEmpty title="还没有 REST 参数" hint="URL 写成 /order/{id} 之后，在这里给 id 填值" />}
               rows={value.path_params} ro={readOnly} onChange={(v) => patch({ path_params: v })} />

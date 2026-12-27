@@ -155,7 +155,7 @@ export function pairColsKey(idPrefix: string): string {
 export function pairColChoices(withEnable: boolean, withMeta: boolean): { key: PairColKey; label: string }[] {
   const out: { key: PairColKey; label: string }[] = [];
   if (withEnable) out.push({ key: "enabled", label: "启用" });
-  if (withMeta) out.push({ key: "required", label: "必填" }, { key: "description", label: "描述" });
+  if (withMeta) out.push({ key: "required", label: "是否必填" }, { key: "description", label: "描述" });
   return out;
 }
 
@@ -307,7 +307,10 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
             onChange={(e) => set(r.i, "v", e.target.value)} />
         ) },
         ...(showRequired ? [
-          { title: "必填", width: 64, render: (_: unknown, r: { i: number; required: boolean }) => (
+          // D1681：MS 的 QUERY / REST 参数表这一列表头是「是否必填」（不是「必填」），
+          // 四字 56px + antd small 表头左右 padding 12×2 = 80；64 宽实测把表头挤成两行（行高 38→59），
+          // 所以定宽 80 并挂 tp-pair-th-required nowrap（同 D1500 的「启用」口径，styles.css）。
+          { title: "是否必填", width: 80, className: "tp-pair-th-required", render: (_: unknown, r: { i: number; required: boolean }) => (
             <Checkbox data-testid={idPrefix + "-required-" + r.i} checked={r.required} disabled={ro}
               aria-label={"参数必填" + r.i}
               onChange={(e) => setMeta(r.i, { required: e.target.checked })} />

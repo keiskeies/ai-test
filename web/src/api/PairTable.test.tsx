@@ -113,10 +113,10 @@ describe("PairTable 组件", () => {
 });
 
 describe("D546 列设置（显示列配置齿轮）", () => {
-  it("可收放列的清单：withMeta → 必填/描述；withEnable → 启用；都没有 → 空（不画假齿轮）", () => {
-    expect(pairColChoices(false, true).map((c) => c.label)).toEqual(["必填", "描述"]);
+  it("可收放列的清单：withMeta → 是否必填/描述；withEnable → 启用；都没有 → 空（不画假齿轮）", () => {
+    expect(pairColChoices(false, true).map((c) => c.label)).toEqual(["是否必填", "描述"]);
     expect(pairColChoices(true, false).map((c) => c.label)).toEqual(["启用"]);
-    expect(pairColChoices(true, true).map((c) => c.label)).toEqual(["启用", "必填", "描述"]);
+    expect(pairColChoices(true, true).map((c) => c.label)).toEqual(["启用", "是否必填", "描述"]);
     expect(pairColChoices(false, false)).toEqual([]);
     renderTable();
     expect(screen.queryByTestId("pair-cols")).toBeNull();
@@ -214,5 +214,17 @@ describe("D1500 启用列表头不再折行", () => {
     renderTable({ withMeta: true });
     const ths = [...document.querySelectorAll(".tp-pair-table thead th")] as HTMLElement[];
     expect(ths.some((th) => th.className.includes("tp-pair-th-enabled"))).toBe(false);
+  });
+});
+
+describe("D1681 是否必填列表头（对齐 MS）", () => {
+  // 1440 实测：64 宽 + 「必填」时 38 行高；改成四字「是否必填」同宽会挤成两行（59）。
+  // 四字 56 + 左右 padding 12×2 = 80，再给 nowrap 钩子（样式在 styles.css .tp-pair-th-required）。
+  it("withMeta 的必填列表头是「是否必填」、80 宽、带 tp-pair-th-required", () => {
+    renderTable({ withMeta: true, withEnable: true });
+    const ths = [...document.querySelectorAll(".tp-pair-table thead th")] as HTMLElement[];
+    const req = ths.find((th) => (th.textContent || "").trim() === "是否必填");
+    expect(req).toBeTruthy();
+    expect(req!.className).toContain("tp-pair-th-required");
   });
 });
