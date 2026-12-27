@@ -21,6 +21,9 @@ import {
 } from "../../api/analysis";
 import CaseCountWorkspace, { type HistorySaveRequest } from "./CaseCountWorkspace";
 import CaseAnalysisWorkspace from "./CaseAnalysisWorkspace";
+import { useResizableSide } from "../../ui/useResizableSide";
+import { useNarrowLayout } from "../../ui/useNarrowLayout";
+import "../../ui/sideDrag.css";
 
 type StatKind = "case-count" | "case-analysis";
 const REPORT_TYPE_OF: Record<StatKind, StatisticsReportType> = {
@@ -50,6 +53,17 @@ export default function ProjectStatistics({
   const [renameTarget, setRenameTarget] = useState<StatisticsHistoryItem | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renaming, setRenaming] = useState(false);
+  // D1740：左栏原为 calc(25% - 12px) 的百分比列（1440 实测 326.5、1024 实测 222.5），不能拖。
+  // 同一把 useResizableSide 尺子：默认 326 取 1440 实测 326.5 的整数（差 0.5px）；
+  // 下限 220 来自真浏览器实测：w=200 时「历史报表」卡标题被 Segmented 挤成「历史...」，220 起完整；
+  // 上限 480 是原语 SIDE_MAX_WIDTH——1440 下 w=480 时两套工作台表内容 scrollWidth==clientWidth
+  // （用例统计 480/480、用例分析 832/832）且 document 横向溢出为 0。窄档 ≤1200 保持原百分比列、不渲染把手。
+  const narrow = useNarrowLayout();
+  const histResize = useResizableSide({
+    storageKey: "analysis.project-stat.left.width",
+    defaultWidth: 326, minWidth: 220, maxWidth: 480,
+    projectId, label: "调整项目统计左栏宽度", enabled: !narrow,
+  });
 
   // 筛选候选项（创建人/维护人来自项目成员；失败降级为「候选项未加载」，不编假名单）。
   useEffect(() => {
@@ -164,8 +178,9 @@ export default function ProjectStatistics({
           1354>1362）。改成 gutter 横向 0 + gap token，不再有负边距；列宽改成 calc 抵掉列距，
           两块卡可见宽与改前逐像素一致（1440 折叠：左 326.5 / 间隙 16 / 右 1011.5），
           小于 lg 仍按 xs=24 满宽堆叠（竖向行距 16 不变）。 */}
-      <Row gutter={[0, 16]} style={{ gap: "var(--tp-metric-col-gap)" }}>
-        <Col xs={24} lg={{ flex: "0 0 calc(25% - 12px)" }} style={{ minWidth: 0 }}>
+      <Row gutter={[0, 16]} style={{ gap: "var(--tp-metric-col-gap)", position: "relative" }}>
+        <Col xs={24} lg={{ flex: "0 0 calc(25% - 12px)" }} data-testid="an-ps-left"
+          style={narrow ? { minWidth: 0 } : { minWidth: 0, flex: `0 0 ${histResize.width}px`, maxWidth: "none" }}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Card size="small" title="项目统计报表" data-testid="an-ps-cards">
               <Space direction="vertical" size={8} style={{ width: "100%" }}>
@@ -257,6 +272,12 @@ export default function ProjectStatistics({
             </Card>
           </Space>
         </Col>
+        {/* D1740：把手压在左栏与右列之间 16px 列距的中点（16 / 2 = 8，同 D1674）。 */}
+        {!narrow && (
+          <div data-testid="an-ps-left-drag" className="tp-side-drag"
+            style={{ left: `calc(${histResize.width}px + 8px)` }}
+            {...histResize.handleProps} />
+        )}
 
         {/* D1172：右栏原来靠 lg=18 的 75% 含 8px 内边距凑出来（75%×(W+16)−16=0.75W−4）；
             现在列距由 Row 的 gap 给，右栏 flex 吃掉剩余（0.75W−4），minWidth:0 防止内部宽表把栏撑破。 */}

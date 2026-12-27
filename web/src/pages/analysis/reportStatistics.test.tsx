@@ -586,3 +586,47 @@ describe("0129/0131 企业报表（列表 / 编辑选历史报表 / stub 回执 
     expect(findCall("GET", "/notify-channels")).toBeTruthy();
   });
 });
+
+// D1740：项目统计左栏（报表卡 + 历史报表）从 calc(25% - 12px) 百分比列改成 px 可拖拽。
+// 默认 326 取 1440 实测 326.5 的整数；下限 220（200 时「历史报表」标题被截为「历史...」）；
+// 上限 480 为原语 SIDE_MAX_WIDTH。窄档 ≤1200 沿用原百分比列且不渲染把手（同 D1676）。
+describe("D1740 项目统计左栏可拖拽（px 宽，持久化）", () => {
+  it("默认 326 / aria 220–480；拖 +54 → 380 并落盘；双击回 326；键盘 → 342", async () => {
+    await gotoProjectStat();
+    const left = screen.getByTestId("an-ps-left");
+    expect(left.style.flex).toBe("0 0 326px");
+    const handle = screen.getByTestId("an-ps-left-drag");
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-valuenow")).toBe("326");
+    expect(handle.getAttribute("aria-valuemin")).toBe("220");
+    expect(handle.getAttribute("aria-valuemax")).toBe("480");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 500, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 554 });
+    fireEvent.pointerUp(handle, { clientX: 554 });
+    expect(left.style.flex).toBe("0 0 380px");
+    expect(localStorage.getItem("tp.ui.p1.analysis.project-stat.left.width")).toContain("380");
+    fireEvent.doubleClick(handle);
+    expect(left.style.flex).toBe("0 0 326px");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(left.style.flex).toBe("0 0 342px");
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(left.style.flex).toBe("0 0 220px");
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(left.style.flex).toBe("0 0 480px");
+  });
+
+  it("窄档 ≤1200 不渲染把手，左栏回原百分比列（不写 px 宽）", async () => {
+    const wide = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q === "(max-width: 1200px)", media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+    try {
+      localStorage.setItem("tp.ui.p1.analysis.project-stat.left.width", JSON.stringify({ v: 1, value: 480 }));
+      await gotoProjectStat();
+      expect(screen.queryByTestId("an-ps-left-drag")).toBeNull();
+      expect(screen.getByTestId("an-ps-left").style.flex).toBe("");
+    } finally {
+      window.matchMedia = wide;
+    }
+  });
+});
