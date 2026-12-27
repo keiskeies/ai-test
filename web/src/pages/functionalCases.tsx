@@ -698,6 +698,10 @@ function CasesList() {
   const bindGv = useGlobalVersion((s) => s.bind);
   useEffect(() => { bindGv(pid); }, [bindGv, pid]);
   const versionFilter = gvVersion ?? undefined;
+  // D1340：顶栏 bind 后自动落的「最新版」不是用户拉的筛选，不能算进「高级搜索 · N」
+  // （与 scenes.tsx 同一口径，store 的 autoApplied 只在 applyDefault 时为 true）。
+  const autoVersion = useGlobalVersion((s) => s.autoApplied);
+  const userVersion = !!versionFilter && !autoVersion;
   useEffect(() => {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
@@ -707,7 +711,7 @@ function CasesList() {
   // 快捷筛选收进「筛选」弹层（5 个件平铺约 620px，加上三件套必然折行）。
   // 版本是全局 store 里的「当前工作版本」，重置时一并回到「全部版本」——
   // 它在面板里就是一个可见条件，留着不清会让「重置」看起来只做了一半。
-  const quickActive = [!!keyword, !!priority, !!versionFilter, !!tagFilter, followedOnly,
+  const quickActive = [!!keyword, !!priority, userVersion, !!tagFilter, followedOnly,
     !!caseTypeFilter, !!methodFilter]
     .filter(Boolean).length;
   const resetQuick = (): void => {
@@ -921,7 +925,7 @@ function CasesList() {
    *  与 `buildListQuery` 打的轴逐条对齐（草稿态的 kwDraft/tagDraft 不参与：输入框里没敲
    *  回车的那半截关键词不许替用户背锅，同 api 页 D47-b 口径）。 */
   const isFiltered = Boolean(selected) || Boolean(keyword) || Boolean(tagFilter)
-    || Boolean(priority) || Boolean(versionFilter) || followedOnly
+    || Boolean(priority) || userVersion || followedOnly
     || Boolean(caseTypeFilter) || Boolean(methodFilter) || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘的是 `isFiltered` 看过的那全部轴：摘一半会让按钮按下去表格还是空，
    *  那比没有按钮更糟。页码由 resetQuick 归 1；模块树选择一并回「全部」。 */
