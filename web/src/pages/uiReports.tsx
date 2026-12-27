@@ -44,7 +44,7 @@ import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
-import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { bindReportColumns } from "../ui/reportColumns";
 import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
 import { SELECTABLE_TRIGGERS, STATUSES, STEP_STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
@@ -596,7 +596,10 @@ function UiReportsWorkbench() {
   const [detailId, setDetailId] = useState<string | null>(null);
   // hooks 不能挂在 !canRead 提前 return 之后，所以列偏好无条件挂。
   const [colPref, setColPref] = useColumnPrefs("ui_report", COL_KEYS);
-  const narrowCols = useNarrowColumns();
+  // D1720：断点改用共享报告的 useNarrowLayout（≤1200），不再用 useNarrowColumns（≤1439）。
+  // 共享 reports.tsx 的窄档是 1200，本页原先 1439 就收「创建人」，1280 档白掉一列
+  // （实测 1280 展开表体 1086，全列账 934 装得下）。宽档 1440 不变。
+  const narrowCols = useNarrowLayout();
   // —— L-1：/ui/reports?since=<水位线> 的时间轴（套件回执「去看这批结果」递过来的）——
   // 分工是刻意的，一根轴只许有一个主人：**水位线住 URL、档位住 state**。
   // 为什么水位线不进 state：壳层每个页签渲染一份冻结在自己那份地址上的 pane
@@ -850,9 +853,11 @@ function UiReportsWorkbench() {
   // D1081：默认可见集的定宽账（D1051 接口报告的同一把尺）——
   // 报告类型 96 + 创建人 104 + 触发 96 + 状态 104 + 通过率 92 + 操作 150 = 642，
   // + 勾选列 72 + 名称地板 220 = 934。1440 折叠 1352 / 展开 1246 都 ≥934（8 列）。
-  // ≤1439 窄档（D788 先收「创建人」104，D835 的「开始时间」168 现在本来默认收起）：
-  // 定宽 538 + 72 + 220 = 830 ⇒ 1280 两态（1192/1086）、1152 两态（1064/958）都过；
-  // 1024 折叠 936 过；1024 展开 830 与定宽合计**正好相等**（实测若溢一像素就再收一列）。
+  // D1720：窄档从 ≤1439 改回共享报告的 ≤1200（useNarrowLayout）。1280 两态
+  // （1192/1086）与 1440 一样摊全列（账 934）；≤1200 才收「创建人」104
+  // （D788 先收这列，D835 的「开始时间」168 现在本来默认收起）：
+  // 定宽 538 + 72 + 220 = 830 ⇒ 1024 折叠 936 过；1024 展开 830 与定宽合计**正好相等**
+  // （实测若溢一像素就再收一列）。
   // 先收列、再 applyColumnPrefs：窄屏是布局判决（同 reports.tsx D813 的先例），不是偏好。
   const shownCols = narrowCols
     ? allCols.filter((c) => c.key !== "creator")
