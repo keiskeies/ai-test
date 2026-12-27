@@ -39,22 +39,28 @@ const PAGE = 50;
 
 // D244：列设置面板要露的列（key 与下方 cols 的 key 逐字一致；ops 是操作钮，不可隐藏）。
 const USER_COL_CHOICES: ColumnChoice[] = [
-  // MS 用户列表表头（docs/ms-3.2.9-live-evidence/AUDIT-DOM.md:111）：ID / 名称 / 用户组 / 邮箱 / 状态 /
-  // 创建时间 / 用户来源 / 操作。账号列改叫「名称」（值仍是 account，testid 不变）。
-  { key: "account", label: "名称" },
-  { key: "name", label: "姓名" },
+  // D1640：MS 用户列表表头（r9-sys 2026-12-27 实时站点 #/setting/user 实测）：
+  // checkbox / ID / 名称 / 用户组 / 邮箱 / 状态 / 创建时间 / 用户来源 / 操作。
+  // MS 的「ID」是登录账号（admin），「名称」是姓名（Administrator）；本地原先这两个表头
+  // 正好写反（账号叫「名称」、姓名叫「姓名」），本次按 MS 词表搬回，值仍是 account / name，
+  // data-testid 一字未动。
+  { key: "account", label: "ID" },
+  { key: "name", label: "名称" },
+  // D1640：表格列序跟 MS 实测一致（ID / 名称 / 用户组 / 邮箱 / 状态 / 创建时间 ...）。
+  // D1440：用户组列接真数据——后端 UserOut.groups 由列表接口批量注入（一次 JOIN 查询）。
+  { key: "groups", label: "用户组" },
   { key: "email", label: "邮箱" },
-  // 0130：手机号/ID 是 P1 补齐字段，首屏列预算已满（含勾选列与操作列 ≤8），默认收起。
-  { key: "phone", label: "手机号", defaultHidden: true },
-  { key: "created", label: "创建时间" },
-  { key: "admin", label: "类型" },
   { key: "status", label: "状态" },
+  { key: "created", label: "创建时间" },
   // D691（缺口 S5）：来源是 P2 元信息，默认收起（首屏 ≤8 纪律，AGENTS §6）。
   { key: "source", label: "用户来源", defaultHidden: true },
-  { key: "id", label: "ID", defaultHidden: true },
-  // D1440：MS 的「用户组」列接真数据——后端 UserOut.groups 由列表接口批量注入
-  // （一次 JOIN 查询，不再逐用户 GET /groups）。默认仍收起（首屏 ≤8 列预算）。
-  { key: "groups", label: "用户组", defaultHidden: true },
+  // 0130：手机号/ID 是 P1 补齐字段，首屏列预算已满（含勾选列与操作列 ≤8），默认收起。
+  { key: "phone", label: "手机号", defaultHidden: true },
+  // D1640：类型列 defaultHidden 了——MS 首屏 6 个数据列是 ID/名称/用户组/邮箱/状态/创建时间，
+  // 本地含勾选与操作为 8 列（AGENTS §6 上限），「用户来源」与「类型」进列设置候选按需勾出。
+  { key: "admin", label: "类型", defaultHidden: true },
+  // D1640：登录账号列已叫「ID」，内部 uuid 列改名「记录 ID」避免同名两列。
+  { key: "id", label: "记录 ID", defaultHidden: true },
 ];
 
 // 高级搜索候选：状态与类型直接用页面渲染词表（启用/停用、平台管理员/普通用户）。
@@ -449,34 +455,34 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   // D691：AdminTable 列类型（带 defaultHidden/hideInSetting），让来源列能默认收起。
   const cols: Array<ColumnsType<UserRowOut>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }> = [
-    { title: "名称", key: "account", dataIndex: "account", render: (v: string) => (
+    { title: "ID", key: "account", dataIndex: "account", render: (v: string) => (
       <Typography.Text data-testid="user-account">{v}</Typography.Text>) },
-    { title: "姓名", key: "name", dataIndex: "name" },
-    { title: "邮箱", key: "email", dataIndex: "email", render: (v: string | null) => v ?? "—" },
-    // 0130：手机号/ID 列默认收起（见 USER_COL_CHOICES 注释）。
-    { title: "手机号", key: "phone", dataIndex: "phone", width: 130, defaultHidden: true, render: (v: string | null | undefined) => (
-      <span data-testid="user-phone">{v || "—"}</span>) },
-    { title: "创建时间", key: "created", dataIndex: "created_at", width: 150, render: (v: string | null | undefined) => (
-      <span data-testid="user-created">{fmtTime(v) ?? "—"}</span>) },
-    { title: "类型", key: "admin", dataIndex: "is_system_admin", width: 110, render: (v: boolean) => (
-      v ? <Tag color="gold" data-testid="user-admin">平台管理员</Tag> : <Tag>普通用户</Tag>) },
-    { title: "状态", key: "status", dataIndex: "status", width: 88, render: (v: string) => (
-      <Tag data-testid="user-status" color={v === "active" ? "green" : "red"}
-        >{v === "active" ? "启用" : "停用"}</Tag>) },
-    // D691（缺口 S5）：来源列。词表 shared/userSourceVocab.ts，查不到原样出码。
-    { title: "用户来源", key: "source", dataIndex: "source", width: 96, defaultHidden: true, render: (v: string | undefined) => {
-      const m = sourceMeta(v);
-      return <Tag data-testid="user-source" color={m.color}>{m.label}</Tag>;
-    } },
-    { title: "ID", key: "id", dataIndex: "id", width: 180, defaultHidden: true, render: (v: string) => (
-      <span className="tp-mono tp-text-sm" data-testid="user-id">{v}</span>) },
-    // D1440：MS「用户组」列接真数据——UserOut.groups 由列表接口批量带出；无组才画「—」。
-    { title: "用户组", key: "groups", width: 160, defaultHidden: true, render: (_: unknown, r: UserRowOut) => (
+    { title: "名称", key: "name", dataIndex: "name" },
+    // D1640：列序与 MS 实测一致；用户组默认显示，宽度 120（原 160）给名称/邮箱留伸缩位。
+    { title: "用户组", key: "groups", width: 120, render: (_: unknown, r: UserRowOut) => (
       (r.groups ?? []).length === 0
         ? <span className="tp-text-sm" data-testid="user-groups">—</span>
         : <Space size={4} wrap data-testid="user-groups">
           {(r.groups ?? []).map((g) => <Tag key={g.id}>{g.name}</Tag>)}
         </Space>) },
+    { title: "邮箱", key: "email", dataIndex: "email", render: (v: string | null) => v ?? "—" },
+    // 0130：手机号/ID 列默认收起（见 USER_COL_CHOICES 注释）。
+    { title: "手机号", key: "phone", dataIndex: "phone", width: 130, defaultHidden: true, render: (v: string | null | undefined) => (
+      <span data-testid="user-phone">{v || "—"}</span>) },
+    { title: "状态", key: "status", dataIndex: "status", width: 88, render: (v: string) => (
+      <Tag data-testid="user-status" color={v === "active" ? "green" : "red"}
+        >{v === "active" ? "启用" : "停用"}</Tag>) },
+    { title: "创建时间", key: "created", dataIndex: "created_at", width: 150, render: (v: string | null | undefined) => (
+      <span data-testid="user-created">{fmtTime(v) ?? "—"}</span>) },
+    // D691（缺口 S5）：来源列。词表 shared/userSourceVocab.ts，查不到原样出码。
+    { title: "用户来源", key: "source", dataIndex: "source", width: 96, defaultHidden: true, render: (v: string | undefined) => {
+      const m = sourceMeta(v);
+      return <Tag data-testid="user-source" color={m.color}>{m.label}</Tag>;
+    } },
+    { title: "类型", key: "admin", dataIndex: "is_system_admin", width: 110, defaultHidden: true, render: (v: boolean) => (
+      v ? <Tag color="gold" data-testid="user-admin">平台管理员</Tag> : <Tag>普通用户</Tag>) },
+    { title: "记录 ID", key: "id", dataIndex: "id", width: 180, defaultHidden: true, render: (v: string) => (
+      <span className="tp-mono tp-text-sm" data-testid="user-id">{v}</span>) },
     // 2026-12-03 §3：编辑 + 启停收成「编辑 + ⋯」。启停是有后果的方向性动作（停用即挡登录），
     // 收进菜单并把确认框单独起一层；三句确认文案逐字搬过去，不改一个字。
     // 0130：删除按 system:user:delete 门（缺省不渲染），自己的行不给（后端必 400）。
@@ -501,7 +507,8 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
   ];
 
   const visibleCols = narrowLayout
-    ? cols.filter((c) => c.key !== "created" && c.key !== "admin")
+    // D1640：≤1200 收起顺序：创建时间 > 用户组（160 宽装不进 1024 的 410px 表身）> 类型。
+    ? cols.filter((c) => c.key !== "created" && c.key !== "admin" && c.key !== "groups")
     : cols;
 
   return (

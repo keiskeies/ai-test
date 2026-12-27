@@ -153,6 +153,8 @@ function toastText(): string {
 beforeEach(() => {
   cleanup();
   message.destroy();
+  // D1640：列设置默认集一改，前面用例里勾掉的列会经 localStorage 漏进后面用例——每条都从「没设过」起。
+  localStorage.removeItem("tp.listCols.user");
   useAuth.setState({ user: null, project: null });
   Modal.destroyAll();
   document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
@@ -170,31 +172,34 @@ describe("0130 手机号 / ID 展示与编辑", () => {
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     fireEvent.click(boxes[labels.indexOf("手机号")]);
-    fireEvent.click(boxes[labels.indexOf("ID")]);
+    // D1640：MS 的「ID」是登录账号列（本地叫「名称」的 account）；内部 uuid 列改名「记录 ID」。
+    fireEvent.click(boxes[labels.indexOf("记录 ID")]);
     await waitFor(() => expect(document.querySelector(".ant-table-thead")?.textContent).toContain("手机号"));
     expect(screen.getAllByTestId("user-phone").map((n) => n.textContent))
       .toEqual(["13900000001", "—"]);
     expect(screen.getAllByTestId("user-id").map((n) => n.textContent)).toEqual(["u1", "u2"]);
   });
 
-  it("D1440 用户组列：默认收起，勾出后画列表带出的组名 Tag；没有组画 —", async () => {
+  it("D1640 用户组列：默认显示并画列表带出的组名 Tag（没有组画 —），列设置可收起", async () => {
     mockBackend([
       { ...ADMIN, groups: [{ id: "g1", name: "平台运维组", type: "SYSTEM" }, { id: "g2", name: "空间治理组", type: "WORKSPACE" }] },
       { ...LI, groups: [] },
     ]);
     renderTab();
     await screen.findAllByTestId("user-account");
-    expect(document.querySelector(".ant-table-thead")?.textContent).not.toContain("用户组");
+    expect(document.querySelector(".ant-table-thead")?.textContent).toContain("用户组");
+    const cells = screen.getAllByTestId("user-groups");
+    expect(cells[0].textContent).toContain("平台运维组");
+    expect(cells[0].textContent).toContain("空间治理组");
+    expect(cells[1].textContent).toBe("—");
+    // 列设置仍可把它收起（勾掉 = 表头与单元格一起消失）。
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     fireEvent.click(boxes[labels.indexOf("用户组")]);
-    await waitFor(() => expect(document.querySelector(".ant-table-thead")?.textContent).toContain("用户组"));
-    const cells = screen.getAllByTestId("user-groups");
-    expect(cells[0].textContent).toContain("平台运维组");
-    expect(cells[0].textContent).toContain("空间治理组");
-    expect(cells[1].textContent).toBe("—");
+    await waitFor(() => expect(document.querySelector(".ant-table-thead")?.textContent).not.toContain("用户组"));
+    expect(screen.queryAllByTestId("user-groups")).toHaveLength(0);
   });
 
   it("新建用户带手机号：POST /system/users body 含 phone；留空时不带 phone 键", async () => {

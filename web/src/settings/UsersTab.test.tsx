@@ -229,6 +229,20 @@ function toastText(): string {
   return Array.from(document.querySelectorAll(".ant-message")).map((n) => n.textContent).join("|");
 }
 
+/** D1640：列设置默认集改成 MS 首屏后，类型/创建时间这类「还是要现」的列要先从列设置里勾出。
+ *  这条只负责勾：恢复默认不在这里——beforeEach 已删掉 tp.listCols.user，每条用例都从默认集起。 */
+async function showColumns(...labels: string[]) {
+  fireEvent.click(await screen.findByTestId("lt-cols"));
+  const panel = await screen.findByTestId("lt-col-panel");
+  const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+  for (const label of labels) {
+    const box = boxes.find((b) => (b.closest("label")?.textContent ?? "").trim() === label);
+    if (!box) throw new Error("列设置里没有「" + label + "」");
+    if (!box.checked) fireEvent.click(box);
+  }
+  fireEvent.click(screen.getByTestId("lt-cols")); // 收起浮层，别让后续断言撞上列设置里的同名文本
+}
+
 /** 行操作合并为「编辑 + ⋯」（2026-12-03 §3）：启停收进菜单，浮层挂在 body 上而不是 tr 里，
  *  所以按账号认行 → 点那一行的 ⋯ → 取展开中的那一份浮层（关掉的要么标 -hidden 要么已卸载）。 */
 function moreOf(account: string): HTMLElement | null {
@@ -277,6 +291,8 @@ async function expectNoUnhandledRejection(fn: () => Promise<void> | void): Promi
 beforeEach(() => {
   cleanup();
   message.destroy();
+  // D1640：列设置默认集一改，前面用例里勾掉的列会经 localStorage 漏进后面用例——每条都从「没设过」起。
+  localStorage.removeItem("tp.listCols.user");
   // F-24：三枚「加入」门读 useAuth（模块级 zustand 单例）——不重置会把上一条的位集漏进来。
   useAuth.setState({ user: null, project: null });
   // 启停确认走 Modal.confirm（静态方法挂在 body 的独立 root 上，cleanup 拆不掉，
@@ -303,8 +319,12 @@ describe("① 列表渲染", () => {
     // 「姓名/邮箱」列没有 testid——按列值断言，删列就红
     expect(screen.getByText("李四")).not.toBeNull();
     expect(screen.getByText("li@x.com")).not.toBeNull();
-    expect(screen.getByText("—")).not.toBeNull(); // ADMIN 的 null 邮箱
+    // D1640：用户组列默认显示后，没有组的行也画「—」，所以这里要按行认邮箱格而不是全页 getByText。
+    const adminRowCell = screen.getAllByTestId("user-account").find((n) => n.textContent === "admin")!;
+    expect(within(adminRowCell.closest("tr") as HTMLElement).getAllByText("—").length).toBeGreaterThanOrEqual(1); // ADMIN 的 null 邮箱
 
+    // D1640：类型列默认收起（MS 首屏无此列），从列设置里勾出再断言逐行绑定。
+    await showColumns("类型");
     // 类型列必须逐行绑定：is_system_admin 是带权限语义的列，此前「getByTestId + getByText」
     // 各查各的存在性，把 gold/普通两个 Tag 分支整体互换仍全绿——行内断言才钉得住。
     const rowOf = (account: string) => {
@@ -328,6 +348,9 @@ describe("① 列表渲染", () => {
   it("D171 创建时间列：行内渲染 created_at（UTC→展示时区），缺字段的行画「—」不画假时刻", async () => {
     mockBackend([ADMIN, LI, ZHANG]);
     renderTab();
+    await screen.findAllByTestId("user-account");
+    // D1640：创建时间列默认收起，列设置里勾出后再验行内绑定。
+    await showColumns("创建时间");
     const created = await screen.findAllByTestId("user-created");
     // 逐行绑定（同类型/状态列的教训）：按账号找到那一行，断言那一格的文本。
     // 2026-01-02T03:04:05+00:00 → Asia/Shanghai = 11:04:05（shared/timefmt 口径）。
@@ -790,7 +813,9 @@ describe("D244 高级搜索 + 列设置（三件套铺到平台用户）", () =>
     // D691：来源列加入候选（默认收起，但列设置面板仍列出全部候选供勾选）。
     // 0130：手机号与 ID 两列同样默认收起、可选。
     // MS 表头词表（「名称」「用户来源」）+ 新增的「用户组」占位列（默认收起）。
-    expect(labels).toEqual(["名称", "姓名", "邮箱", "手机号", "创建时间", "类型", "状态", "用户来源", "ID", "用户组"]);
+    // D1640：列序与表头词表都按 MS 实测：ID（账号）/ 名称（姓名）/ 用户组 / 邮箱 / 状态 / 创建时间；
+    // 本地内部 uuid 列改名「记录 ID」，免得与 MS 的 ID（登录账号）同名。
+    expect(labels).toEqual(["ID", "名称", "用户组", "邮箱", "状态", "创建时间", "用户来源", "手机号", "类型", "记录 ID"]);
     fireEvent.click(boxes[labels.indexOf("邮箱")]);
     await waitFor(() => expect(thead()).not.toContain("邮箱"));
     expect(thead()).toContain("创建时间");
