@@ -161,9 +161,9 @@ function RunsWorkbench() {
   const nav = useNavigate();
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
-  // 默认档位 20：与退役前的 PAGE=20 同行，且是 ListPager 档位表（20/50/100）里的真值。
+  // 默认档位 10：ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里的真值，MS 列表默认也是 10。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // 三个筛选合一份状态（reports.tsx 同款）：为的是「回第 1 页」能收在唯一写入口 patch 上，
   // 三个 setState 各写各的时，漏接一个 reset 没人拦得住（reports 转换时被测试逼出来的形状）。
   const [f, setF] = useState<{ trigger?: string; status?: string; subjectType?: string }>({});

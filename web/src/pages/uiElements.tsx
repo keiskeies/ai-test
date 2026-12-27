@@ -178,11 +178,11 @@ function ElementsWorkbench() {
   // 三处（scenes.tsx 步5b 同法，antd 5.29 的 Input.Search 把三条路径都汇进 onSearch）。
   const [qText, setQText] = useState("");
   const [kw, setKw] = useState("");
-  // D47-b 步5d：页码分页（current/pageSize/total）替换「拉 200 条本地过滤」。默认档位 20
-  // 在 ListPager 档位表（20/50/100）里、后端 size 上限（le=200）内。current 只有 pager 回调
+  // D47-b 步5d：页码分页（current/pageSize/total）替换「拉 200 条本地过滤」。默认档位 10
+  // 在 ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里、后端 size 上限（le=200）内。current 只有 pager 回调
   // 与 patchFilters 写，load 永不写它（一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // D220：高级搜索条件 + 列偏好（键 ui_element，与后端 view_type 同字）。条件与模块/关键词/
   // 回收站这些顶层轴并行（后端同一个 WHERE），不是替代关系。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());

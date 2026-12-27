@@ -74,7 +74,7 @@ function Center() {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [state, setState] = useState<"active" | "finished">("active");
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   const [subjectType, setSubjectType] = useState<string | undefined>();

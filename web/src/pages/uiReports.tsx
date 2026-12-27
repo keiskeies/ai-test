@@ -589,7 +589,7 @@ function UiReportsWorkbench() {
   const canRead = can(perms, "ui:report:read");
   const nav = useNavigate();
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [f, setF] = useState<Filters>(DEFAULT_FILTERS);
   // 输入框的即时候选值与生效值分离：回车/按钮才进 query。
   const [kwInput, setKwInput] = useState("");

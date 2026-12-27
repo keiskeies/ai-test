@@ -752,7 +752,7 @@ describe("D395 表头全选范围", () => {
     });
   });
 
-  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+  it("选择可见数据：只勾当前页 10 条，不发 size=200 的翻页请求", async () => {
     mockManyCases(205);
     renderPage();
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
@@ -761,9 +761,9 @@ describe("D395 表头全选范围", () => {
     // measure-row 会复刻一份选择列 title，取表头那一份（第一份），同 api.test.tsx:407。
     fireEvent.click(screen.getAllByTestId("fc-sel-scope")[0]);
     await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
-    fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择可见数据（共 10 条）"));
     await waitFor(() => expect(rowBoxes().length > 0 && rowBoxes().every((b) => b.checked)).toBe(true));
-    expect((await openFcBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
+    expect((await openFcBatchMenu()).textContent).toContain("批量处理（选中 10 项）");
     expect(size200Calls()).toBe(before);
   });
 });

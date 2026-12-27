@@ -255,11 +255,11 @@ function ScenesWorkbench() {
   // D214：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("scenario", SCENARIO_COL_CHOICES.map((c) => c.key));
-  // D47-b 步5b：页码分页（current/pageSize/total）替换「拉 200 条本地过滤」。默认档位 20
-  // 在 ListPager 档位表（20/50/100）里、后端 size 上限（le=200）内。current 只有 pager 回调
+  // D47-b 步5b：页码分页（current/pageSize/total）替换「拉 200 条本地过滤」。默认档位 10
+  // 在 ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里、后端 size 上限（le=200）内。current 只有 pager 回调
   // 与 patchFilters 写，load 永不写它（runs.tsx 同法，一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // D333：视图轴「只看我关注的」。与 kw/tag 同层（都走 patchFilters ⇒ 换条件必回第 1 页），
   // 但刻意不进高级搜索 filter：它问的是「我和这一行的关系」，不是这一行的属性。
   const [followedOnly, setFollowedOnly] = useState(false);

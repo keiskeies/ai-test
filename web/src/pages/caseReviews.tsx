@@ -334,7 +334,7 @@ function ReviewsList() {
   const [unfiled, setUnfiled] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   // D291：标签精确筛选——草稿框与已提交值分开，回车/清空才进 load（与计划页同款）。

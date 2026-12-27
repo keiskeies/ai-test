@@ -86,7 +86,7 @@ export default function ApiCaseView() {
   // 也不立一个没人用的 state——那是下一份「只写不读的死路」，台账 §2.2 事实三的反面教材）。
 
   const [current, setCurrent] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [keywordDraft, setKeywordDraft] = useState("");
   const [keyword, setKeyword] = useState("");           // 已提交的搜索词（回车/点按钮才算）
   const [priority, setPriority] = useState<string | undefined>();

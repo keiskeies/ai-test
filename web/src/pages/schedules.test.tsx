@@ -1409,9 +1409,9 @@ describe("页码分页 ListPager（D47-b）：current / total 的线上形状", 
     expect(pager().querySelector(".ant-pagination-item-3.ant-pagination-item-active")).toBeTruthy();
   });
 
-  it("停在第 3 页换 100/页 → 线上一条 size=100&current=1（换档位必回第 1 页，AntD 钳过的页码不上线）", async () => {
-    // 137 条：50/页停第 3 页，换 100/页 AntD 会自己钳出 onChange(2, 100)——
-    // 页面若把那个 2 转发上线（绕过 ListPager 的 onPage(1)），这条的红就在 current 上。
+  it("停在第 3 页换 20/页 → 线上一条 size=20&current=1（换档位必回第 1 页）", async () => {
+    // 137 条：50/页停第 3 页，换 20/页会递来 onChange(3, 20)——
+    // 页面若把那个 3 转发上线（绕过 ListPager 的 onPage(1)），这条的红就在 current 上。
     calls.length = 0;
     mockBackend({ paged: PAGED });
     render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
@@ -1421,10 +1421,10 @@ describe("页码分页 ListPager（D47-b）：current / total 的线上形状", 
     const landed = await lastListQuery(atPage3);
     expect(landed.get("current")).toBe("3"); // 正对照：换档位前确实停在第 3 页
     const before = listReqs().length;
-    await pickPagerSize("100");
+    await pickPagerSize("20");
     await waitFor(() => expect(listReqs().length).toBe(before + 1));
     const q = new URLSearchParams(listReqs().at(-1)!.url.slice(listReqs().at(-1)!.url.indexOf("?") + 1));
-    expect(q.get("size")).toBe("100");
+    expect(q.get("size")).toBe("20");
     expect(q.get("current")).toBe("1");
   });
 

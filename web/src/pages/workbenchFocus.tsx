@@ -68,7 +68,7 @@ export default function WorkbenchFocusPage() {
     if (isBucket(urlBucket) && urlBucket !== tab) setTab(urlBucket);
   }, [urlBucket, tab]);
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchFocusPage | null>(null);
   const [loading, setLoading] = useState(false);

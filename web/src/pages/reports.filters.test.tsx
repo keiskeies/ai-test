@@ -217,7 +217,7 @@ describe("时间筛选 reports-filter-days：since 的正反两向", () => {
     // 正对照：每条请求都带着不带 since 就等价于「不限时间」的两个基础键
     for (const q of qs) {
       expect(q.get("project_id")).toBe("p1");
-      expect(q.get("size")).toBe("20");
+      expect(q.get("size")).toBe("10");
       const since = q.get("since");
       expect(since).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/); // 剥掉 Z 与秒（:44）
       const [lo, hi] = sinceDaysAgo(7, 120_000);

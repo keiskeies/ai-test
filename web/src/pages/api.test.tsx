@@ -3271,7 +3271,7 @@ describe("D47-b 步4b 页码模式：module_ids 子树 / 页码漏斗 / 深链�
         const cur = q.get("current") ?? "1";
         const rows = cur === "7"
           ? [def({ id: "p7-1", name: "第7页接口" }), def({ id: "p7-2", name: "第7页接口2" })]
-          : Array.from({ length: 20 }, (_, i) =>
+          : Array.from({ length: 10 }, (_, i) =>
             def({ id: "p" + cur + "-" + i, name: "第" + cur + "页接口" + i }));
         return { ok: true, status: 200, json: async () => ({ items: rows, next_cursor: null, total: 137 }) } as unknown as Response;
       }
@@ -3322,26 +3322,26 @@ describe("D47-b 步4b 页码模式：module_ids 子树 / 页码漏斗 / 深链�
     expect(q.get("current")).toBe("1");
   });
 
-  it("停在第 7 页点模块 → 下一条请求 current=1 且带子树 module_ids（筛选漏斗的回页）", async () => {
+  it("停在第 14 页（末页）点模块 → 下一条请求 current=1 且带子树 module_ids（筛选漏斗的回页）", async () => {
     mockPages();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("api-row")).toHaveLength(20));
-    clickPage(7);
-    await waitFor(() => expect(listUrls()[listUrls().length - 1]).toContain("current=7"));
+    await waitFor(() => expect(screen.getAllByTestId("api-row")).toHaveLength(10));
+    clickPage(14);
+    await waitFor(() => expect(listUrls()[listUrls().length - 1]).toContain("current=14"));
     expect(screen.getByTestId("list-pager")
-      .querySelector(".ant-pagination-item-7.ant-pagination-item-active")).toBeTruthy();
+      .querySelector(".ant-pagination-item-14.ant-pagination-item-active")).toBeTruthy();
     const before = listUrls().length;
     await selectModule("订单域");
     await waitFor(() => expect(listUrls().length).toBe(before + 1));
     const q = new URL(listUrls()[listUrls().length - 1], "http://x").searchParams;
-    expect(q.get("current")).toBe("1"); // 正对照：确实从第 7 页被漏斗拍回第 1 页
+    expect(q.get("current")).toBe("1"); // 正对照：确实从第 14 页被漏斗拍回第 1 页
     expect([...q.getAll("module_ids")].sort()).toEqual(["m-a", "m-a-1", "m-a-1-1"]); // 且筛选真上了线
   });
 
   it("点第 2 页恰好一条 current=2（D127 换皮）；停在第 3 页换 50/页 → size=50&current=1", async () => {
     mockPages();
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("api-row")).toHaveLength(20));
+    await waitFor(() => expect(screen.getAllByTestId("api-row")).toHaveLength(10));
     await new Promise((r) => setTimeout(r, 300));
     expect(listUrls()).toHaveLength(1); // 页码块自带的 D127 绊线（文件级绊线在导出节）
     const before = listUrls().length;

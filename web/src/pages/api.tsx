@@ -330,11 +330,11 @@ function ApiWorkbench() {
   // D333：「我关注的」视图轴。与关键词/标签/模块同一路（下推 SQL、翻页回第 1 页），
   // 但**不进**高级搜索白名单：它答的是「谁在看」，不是「这条接口是什么」。
   const [followedOnly, setFollowedOnly] = useState(false);
-  // D47-b：页码分页（current/size/total）替换「拉 200 条本地过滤」。默认档位 20 在
-  // ListPager 档位表（20/50/100）里、后端 size 上限（le=200）内。current 只有 pager
+  // D47-b：页码分页（current/size/total）替换「拉 200 条本地过滤」。默认档位 10 在
+  // ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里、后端 size 上限（le=200）内。current 只有 pager
   // 回调与 patchFilters 写，load 永不写它（runs.tsx 同法，一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // 取数失败与「项目里真的没有接口」必须分两句话说（本文件原来的 catch 注释写着
   // 「toast 已在 client 里弹」，而这两个请求都是 silent:true —— 连 toast 都没有，
   // 故障只剩一句「还没有接口」把挂掉的请求演成实测零条）。
@@ -482,7 +482,7 @@ function ApiWorkbench() {
   const [docRows, setDocRows] = useState<ApiDef[]>([]);
   const [docTotal, setDocTotal] = useState<number | null>(null);
   const [docCurrent, setDocCurrent] = useState(1);
-  const [docSize, setDocSize] = useState(20);
+  const [docSize, setDocSize] = useState(10);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
 
@@ -867,7 +867,7 @@ function ApiWorkbench() {
     // 还没有值的行（BadgeCell 的 !b && pending）。
     void (async () => {
       // RUN_BADGE_CHUNK=10 的依据（前端此前没有取数分片惯例可抄，容量锚点如下）：
-      // · 本页 size 档位 20/50/100（ListPager），最坏 100 行 = 10 波，弱网总时长可控；
+      // · 本页 size 档位 5/10/20/50（ListPager），最坏 50 行 = 5 波，弱网总时长可控；
       // · 浏览器对同域并发连接有限（HTTP/1.1 约 6，HTTP/2 复用但网关侧仍有流控），
       //   一次摊 100 个 GET 会把这些轻量请求和用户的其它交互请求挤在同一队列里；
       // · 仓内相邻锚点：批量摘要端点单次 ≤200 id、后端 SQL IN 每片 300、全选硬闸 500

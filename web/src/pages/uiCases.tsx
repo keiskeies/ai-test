@@ -227,9 +227,9 @@ function CasesList() {
   // 在途/失败窗口里留着的还是正常行，模板不许先换成回收站那套（说谎窗口）。
   const [shownRecycled, setShownRecycled] = useState(false);
   // D47-b 步5a：页码分页（current/size/total）退役「拉一页 200 + 脚注猜有没有下一页」。
-  // 一页只许有一个「我在第几页」的真相；默认档位 20 是 ListPager 档位表（20/50/100）里的真值。
+  // 一页只许有一个「我在第几页」的真相；默认档位 10 是 ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里的真值。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // D903：双视图（决策 D4）。scene = 现有按用例一行；command = 按 steps 摊平的只读指令列表。
   // 回收站视图只有场景投影（回收行不是可执行指令），故 shownView 在回收站态强制回 scene。
   const [view, setView] = useState<UiCaseView>("scene");

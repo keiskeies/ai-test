@@ -266,7 +266,7 @@ function ReportsWorkbench() {
   // D735：MS 报告列表卡底页码条（共 N 条 / 10条每页 / 前往 N 页）。数据是一次游标翻完全量，
   // 所以切片只影响「这一屏看哪一页」，不改变筛选/导出/选择的语义（selection 仍按全量 id 管）。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
 
   // 列偏好与窄屏判定：必须挂在 !canRead 提前 return 之前（hooks 次序不能分支）。
   const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);

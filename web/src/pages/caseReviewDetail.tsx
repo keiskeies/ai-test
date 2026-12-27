@@ -163,7 +163,7 @@ function Detail({ id }: { id: string }) {
   const [reviewListLoading, setReviewListLoading] = useState(false);
   const [reviewListFailed, setReviewListFailed] = useState(false);
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState<number | null>(null);
   const [resultFilter, setResultFilter] = useState<string | undefined>();
   const [todoOnly, setTodoOnly] = useState(false);

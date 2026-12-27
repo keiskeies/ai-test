@@ -129,13 +129,13 @@ function LandedApi({ landed }: { landed: string[] }) {
 }
 
 describe("跨定义 CASE 视图消费链", () => {
-  it("首屏一条 /api-case-view：project_id + current=1 + size=20；「共 37 条」来自服务端 total", async () => {
+  it("首屏一条 /api-case-view：project_id + current=1 + size=10；「共 37 条」来自服务端 total", async () => {
     stubFetch();
     renderView();
     await waitFor(() => expect(listGets().length).toBe(1));
     expect(listGets()[0]).toContain("project_id=p1");
     expect(lastListQ().get("current")).toBe("1");
-    expect(lastListQ().get("size")).toBe("20");
+    expect(lastListQ().get("size")).toBe("10");
     // 屏上 2 行、total=37 → 页脚说 37（不是行数现攒）。
     await waitFor(() => expect(document.querySelector("[data-testid='list-footer']")?.textContent)
       .toContain("37"));

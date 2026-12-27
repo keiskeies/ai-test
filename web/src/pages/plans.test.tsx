@@ -1002,7 +1002,7 @@ describe("页码分页：current / total 的线上形状", () => {
     expect(listReqs().length).toBe(before + 1); // 迟到的重置请求也要抓到
   });
 
-  it("停在第 3 页换 100/页 → 线上一条 size=100&current=1（换档位必回第 1 页）", async () => {
+  it("停在第 3 页换 20/页 → 线上一条 size=20&current=1（换档位必回第 1 页）", async () => {
     mockBackend({ paged: PAGED });
     renderPage();
     await waitFor(() => expect(shownPlanRows()).toEqual(["p1", "p2"]));
@@ -1012,10 +1012,10 @@ describe("页码分页：current / total 的线上形状", () => {
     const landed = new URLSearchParams(listReqs().at(-1)!.url.slice(listReqs().at(-1)!.url.indexOf("?") + 1));
     expect(landed.get("current")).toBe("3"); // 正对照：换档位前确实停在第 3 页
     const before = listReqs().length;
-    await pickPagerSize("100");
+    await pickPagerSize("20");
     await waitFor(() => expect(listReqs().length).toBe(before + 1));
     const q = new URLSearchParams(listReqs().at(-1)!.url.slice(listReqs().at(-1)!.url.indexOf("?") + 1));
-    expect(q.get("size")).toBe("100");
+    expect(q.get("size")).toBe("20");
     expect(q.get("current")).toBe("1");
   });
 

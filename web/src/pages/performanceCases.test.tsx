@@ -772,11 +772,11 @@ describe("performanceCases P0-3 总数与页码", () => {
     await screen.findByText("压测1");
     const q = lastQ();
     expect(q.get("current")).toBe("1");
-    expect(q.get("size")).toBe("20");   // 默认档位 20 = ListPager 档位表里的真值
+    expect(q.get("size")).toBe("10");   // 默认档位 10 = 对齐 MS 实测（D1790）
     expect(q.has("cursor"), "current 与 cursor 同传后端直接 400").toBe(false);
-    // 屏上只有 20 行而 total 是 137 → 页脚必须报 137，不是行数 20（现攒计数是旧谎）
+    // 屏上只有 10 行而 total 是 137 → 页脚必须报 137，不是行数 10（现攒计数是旧谎）
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 137 条"));
-    expect(screen.getAllByTestId("perf-row").length).toBe(20);
+    expect(screen.getAllByTestId("perf-row").length).toBe(10);
   });
 
   it("响应没有 total 键 → 页码整块不渲染，不报假「共 0 条」", async () => {
@@ -787,13 +787,13 @@ describe("performanceCases P0-3 总数与页码", () => {
     expect(document.body.textContent).not.toContain("共 0 条");
   });
 
-  it("点第 3 页 → 恰好一条 current=3 的请求，屏上换成第 41–60 行", async () => {
+  it("点第 3 页 → 恰好一条 current=3 的请求，屏上换成第 21–30 行", async () => {
     mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
     renderPage();
     await screen.findByText("压测1");
     const before = listGets().length;
     clickPage(3);
-    await waitFor(() => expect(screen.getByText("压测41")).not.toBeNull());
+    await waitFor(() => expect(screen.getByText("压测21")).not.toBeNull());
     expect(listGets().length).toBe(before + 1);
     expect(lastQ().get("current")).toBe("3");
     expect(screen.queryByText("压测1")).toBeNull();
@@ -817,7 +817,7 @@ describe("performanceCases P0-3 总数与页码", () => {
       .find((n) => (n.textContent ?? "").startsWith("50")) as Element);
     await waitFor(() => expect(listGets().length).toBe(before + 1));
     expect(lastQ().get("size")).toBe("50");
-    expect(lastQ().get("current"), "20 条/页停在第 3 页换成 50 条/页还停在第 3 页 = 落在无关切片").toBe("1");
+    expect(lastQ().get("current"), "10 条/页停在第 3 页换成 50 条/页还停在第 3 页 = 落在无关切片").toBe("1");
   });
 
   it("停在第 3 页切回收站视图 / 提交搜索 → 都回第 1 页", async () => {
@@ -847,13 +847,13 @@ describe("performanceCases P0-3 总数与页码", () => {
     fireEvent.click(box());
     await waitFor(() => expect(box().checked).toBe(true));
     clickPage(2);
-    await waitFor(() => expect(screen.getByText("压测21")).not.toBeNull());
+    await waitFor(() => expect(screen.getByText("压测11")).not.toBeNull());
     // 第 2 页的表头框未勾：上一页的名单留着，按下去操作的是屏幕上看不见的行
     expect(document.querySelector<HTMLInputElement>(".ant-table-tbody input[type=checkbox]")!.checked).toBe(false);
   });
 
   it("第 4 页整页被删空 → 页码自己收回末页，屏上不出现「还没有性能用例」", async () => {
-    // total 由闭包持有：中途掉 20 条 = 「本页刚回收了整页」或「另一个会话删掉了」，
+    // total 由闭包持有：中途掉 50 条 = 「本页刚回收了整页」或「另一个会话删掉了」，
     // 前端钩子看不出区别，所以这一腿只管处置。
     let total = 80;
     mockPaged((current, size) => {
@@ -864,27 +864,27 @@ describe("performanceCases P0-3 总数与页码", () => {
     renderPage();
     await screen.findByText("压测1");
     clickPage(4);
-    await waitFor(() => expect(screen.getByText("压测61")).not.toBeNull());
-    total = 60;                                   // 末页从此不存在
+    await waitFor(() => expect(screen.getByText("压测31")).not.toBeNull());
+    total = 30;                                   // 末页从此不存在（30/10 = 3 页）
     fireEvent.click(screen.getByTestId("perf-reload"));
     await waitFor(() => expect(lastQ().get("current")).toBe("3"));
-    await waitFor(() => expect(screen.getByText("压测41")).not.toBeNull());
-    // 三张嘴此刻必须一致：页码在第 3 页、页脚 60 条、表里有行
-    expect(screen.getByTestId("list-pager").textContent).toContain("共 60 条");
-    expect(screen.getAllByTestId("perf-row").length).toBe(20);
+    await waitFor(() => expect(screen.getByText("压测21")).not.toBeNull());
+    // 三张嘴此刻必须一致：页码在第 3 页、页脚 30 条、表里有行
+    expect(screen.getByTestId("list-pager").textContent).toContain("共 30 条");
+    expect(screen.getAllByTestId("perf-row").length).toBe(10);
     expect(screen.queryByText("还没有性能用例"),
       "第 4 页空掉不等于库里没有用例，这句会被页脚「共 60 条」当场反驳").toBeNull();
   });
 
   it("已在末页而这一页没取回行（total>0）→ 空态如实说「共 N 条，但这一页没有取回任何一行」", async () => {
-    // total=41、档位 20 → 末页就是第 3 页，所以自动夹回收效不了（current 已经是末页），
+    // total=41、档位 10 → 末页就是第 5 页，所以自动夹回收效不了（current 已经是末页），
     // 剩下的是瞬时不一致（同页最后一批刚被别人删掉）。这一格必须自己有一句话。
     mockPaged((current, size) => ({
-      items: current === 3 ? [] : rowsOf(current, size, 41), total: 41,
+      items: current === 5 ? [] : rowsOf(current, size, 41), total: 41,
     }));
     renderPage();
     await screen.findByText("压测1");
-    clickPage(3);
+    clickPage(5);
     await waitFor(() => expect(screen.getByTestId("perf-empty")).not.toBeNull());
     expect(screen.getByText("共 41 条，但这一页没有取回任何一行")).not.toBeNull();
     expect(screen.getByTestId("perf-empty-reload")).not.toBeNull();

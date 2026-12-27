@@ -148,7 +148,7 @@ function elementServer(rows: Row[], opts: {
     if (/\/ui-elements\?/.test(url)) {
       listUrls.push(url); // 计数照记：绊线要报的就是「一共发了几条」这个真数字
       const q = new URLSearchParams(url.split("?")[1]);
-      const size = Number(q.get("size") ?? "20");
+      const size = Number(q.get("size") ?? "10");
       const current = Number(q.get("current") ?? "1");
       const kw = (q.get("keyword") ?? "").toLowerCase();
       // module_ids 断言一律走 getAll（重复键）：逗号拼接的 "a,b" 只会解成一个不存在的 id，
@@ -411,7 +411,7 @@ describe("ui-element-search 把手行为（打字零请求 / 提交才上线 / a
     const rows = Array.from({ length: 55 }, (_, i) => element("e" + (i + 1)));
     const h = elementServer(rows);
     renderPage();
-    await waitForRows(20);
+    await waitForRows(10);
     clickPage(3);
     await waitFor(() => expect(lastListQ(h).get("current")).toBe("3"));
     const before = h.listUrls.length;
@@ -727,7 +727,7 @@ describe("「共 N 条」只有服务端 total 这一张嘴（游标对界面零
 });
 
 // ── D47-b 步5d：页码模式主体（①②③⑤ + 换档位回第 1 页）──────────────────────────
-// 每页至少钉：① 挂载恰好一条 current=1&size=20 且不带 cursor；② 点第 2 页恰好一条
+// 每页至少钉：① 挂载恰好一条 current=1&size=10 且不带 cursor；② 点第 2 页恰好一条
 // current=2 且行是替换；③ 停在第 3 页切回收站 → recycled=true 且 current=1；
 // ⑤ 点模块 → module_ids 重复键且只带选中节点**一个**（直属口径）；换档位 → 回第 1 页。
 describe("D47-b 步5d 页码模式：current 上线 / 筛选回第 1 页 / module_ids 重复键且直属", () => {
@@ -746,31 +746,31 @@ describe("D47-b 步5d 页码模式：current 上线 / 筛选回第 1 页 / modul
     fireEvent.click(title.closest(".ant-tree-node-content-wrapper") as HTMLElement);
   }
 
-  it("① 挂载恰好一条 current=1&size=20 的请求，且任何一条都不带 cursor", async () => {
+  it("① 挂载恰好一条 current=1&size=10 的请求，且任何一条都不带 cursor", async () => {
     const h = elementServer([element("e1"), element("e2"), element("e3")]);
     renderPage();
     await waitForRows(3);
     expect(h.listUrls).toHaveLength(1);
     const q = lastListQ(h);
     expect(q.get("current")).toBe("1");
-    expect(q.get("size")).toBe("20");
+    expect(q.get("size")).toBe("10");
     expect(q.has("cursor")).toBe(false); // current+cursor 同传后端直接 400，永不同屏
   });
 
   it("② 点第 2 页恰好一条 current=2（D127 换皮：换页不双发、不空转），行是替换不是追加", async () => {
-    // 25 条 + size 20 → 第 2 页 5 条；行名带页号，行集跟着页号走才证明 current 真上了线。
+    // 25 条 + size 10 → 第 2 页 10 条（11–20）；行名带页号，行集跟着页号走才证明 current 真上了线。
     const rows = Array.from({ length: 25 }, (_, i) => element("e" + (i + 1), { name: "第一页元素" + i }));
     const h = elementServer(rows);
     renderPage();
-    await waitForRows(20);
+    await waitForRows(10);
     await new Promise((r) => setTimeout(r, 300));
     expect(h.listUrls).toHaveLength(1); // 挂载恰好一条（② 自身的前提）
     const before = h.listUrls.length;
     clickPage(2);
     await waitFor(() => expect(h.listUrls.length).toBe(before + 1));
     expect(lastListQ(h).get("current")).toBe("2");
-    await waitFor(() => expect(screen.getAllByTestId("ui-element-row-name")).toHaveLength(5));
-    expect(screen.getAllByTestId("ui-element-row-name")[0].textContent).toBe("第一页元素20");
+    await waitFor(() => expect(screen.getAllByTestId("ui-element-row-name")).toHaveLength(10));
+    expect(screen.getAllByTestId("ui-element-row-name")[0].textContent).toBe("第一页元素10");
     // 迟到的重置请求也要抓到：替换落地后请求总数仍恰好 2
     expect(h.listUrls).toHaveLength(2);
   });
@@ -781,7 +781,7 @@ describe("D47-b 步5d 页码模式：current 上线 / 筛选回第 1 页 / modul
     const rows = Array.from({ length: 55 }, (_, i) => element("e" + (i + 1)));
     const h = elementServer(rows, { recycledRows: [element("e9", { status: "recycled" })] });
     renderPage();
-    await waitForRows(20);
+    await waitForRows(10);
     clickPage(3);
     await waitFor(() => expect(lastListQ(h).get("current")).toBe("3")); // 正对照：真停在第 3 页
     const before = h.listUrls.length;
@@ -817,7 +817,7 @@ describe("D47-b 步5d 页码模式：current 上线 / 筛选回第 1 页 / modul
     const rows = Array.from({ length: 65 }, (_, i) => element("e" + (i + 1)));
     const h = elementServer(rows);
     renderPage();
-    await waitForRows(20);
+    await waitForRows(10);
     clickPage(3);
     await waitFor(() => expect(lastListQ(h).get("current")).toBe("3"));
     const before = h.listUrls.length;
@@ -1368,14 +1368,14 @@ describe("D47-b 步5d 落点横幅：页码/筛选挡住 ≠ 不存在（探针�
   });
 
   it("翻页挡住的落点：横幅直说「在后面的页里」并指页码；翻过去改口「已标出」（D129 后新的真话）", async () => {
-    // 25 条 / size 20：落点 e25 在第 2 页。首屏它不在 rows——旧版在这里只有「不在当前列表里」
+    // 25 条 / size 10：落点 e25 在第 3 页。首屏它不在 rows——旧版在这里只有「不在当前列表里」
     // 可说且被禁止提分页；页码模式后「后面的页」是真凶，横幅必须点名它，而且名字取探针
     // （「第二页元素25」）而非裸 id——探针 found 时不许把 id 当名字摊出去。
     const rows = Array.from({ length: 25 }, (_, i) =>
       element("e" + (i + 1), { name: i < 24 ? "填充元素" + i : "第二页元素25" }));
     elementServer(rows);
     renderAt("e25");
-    await waitForRows(20);
+    await waitForRows(10);
     const b = await waitFor(() => {
       expect(banner().textContent).toContain("它在列表后面的页里");
       return banner();
@@ -1384,7 +1384,7 @@ describe("D47-b 步5d 落点横幅：页码/筛选挡住 ≠ 不存在（探针�
     expect(b.textContent).not.toContain("快捷搜索定位到「e25」");
     expect(b.textContent).not.toContain("不存在");
     expect(document.querySelector('tr[data-row-key="e25"]')).toBeNull();
-    clickPage(2); // F9 反向：翻页放行后横幅必须改口并高亮
+    clickPage(3); // F9 反向：翻页放行后横幅必须改口并高亮（size=10 时 e25 在第 3 页）
     await waitFor(() => expect(banner().textContent).toContain("已在下表标出这一行"));
     await waitFor(() => expect(document.querySelector('tr[data-row-key="e25"]')).not.toBeNull());
   });
@@ -1433,7 +1433,7 @@ describe("D47-b 步5d 落点横幅：页码/筛选挡住 ≠ 不存在（探针�
     elementServer(rows);
     renderAt("e3");
     await waitFor(() => expect(banner()).not.toBeNull());
-    await waitForRows(20);
+    await waitForRows(10);
     const tr = () => document.querySelector('tr[data-row-key="e3"]') as HTMLElement | null;
     expect(tr()).not.toBeNull();
     expect(tr()!.className).toContain("tp-row-hit"); // 前提自证：关之前两样都在场
@@ -1442,7 +1442,7 @@ describe("D47-b 步5d 落点横幅：页码/筛选挡住 ≠ 不存在（探针�
     expect(tr()!.className).not.toContain("tp-row-hit");
     // 换页：rows 换成另一批全新对象，横幅与高亮都不许跟着回来
     clickPage(2);
-    await waitForRows(5);
+    await waitForRows(10);
     await new Promise((r) => setTimeout(r, 200));
     expect(screen.queryByTestId("ui-element-hit")).toBeNull();
     // 改筛选：提交关键词再清空，rows 又换两轮，依旧不许回来
@@ -1453,7 +1453,7 @@ describe("D47-b 步5d 落点横幅：页码/筛选挡住 ≠ 不存在（探针�
     expect(screen.queryByTestId("ui-element-hit")).toBeNull();
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.keyDown(search, { key: "Enter", code: "Enter" });
-    await waitForRows(20);
+    await waitForRows(10);
     await new Promise((r) => setTimeout(r, 150));
     expect(screen.queryByTestId("ui-element-hit")).toBeNull();
     // 落点行回到当页后仍然不高亮——「用户已经说不要了」对两样都成立

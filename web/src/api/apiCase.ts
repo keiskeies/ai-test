@@ -7,7 +7,7 @@
 //   用例行 = project + status==normal + 可见性 ∩ 所属接口存活（非回收）；
 //   last_run_* / env_name = 该用例最近一条 run_record（含 debug 与在途——「最近一次」是
 //   事实陈述不是统计），从没跑过 = null，前端画「—」。
-// size 上限 le=200（页脚预设 20/50/100 的依据）；priority 只收 P0–P3，否则 422。
+// size 上限 le=200（页脚预设 5/10/20/50 的依据，D1790）；priority 只收 P0–P3，否则 422。
 import { get, post } from "./client";
 import type { CaseRow, Page } from "./api";
 

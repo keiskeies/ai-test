@@ -1,4 +1,4 @@
-﻿// UI 用例列表页（D73 回收站补洞）的组件测试。形状照抄 uiElements.test.tsx（角色门控 +
+// UI 用例列表页（D73 回收站补洞）的组件测试。形状照抄 uiElements.test.tsx（角色门控 +
 // 回收站两列守卫）与 adbCases.test.tsx（回收站视图 + 彻底删除输名），手法同款：
 // fetch 全 mock 到 client 的 fetch 层、useAuth.setState 注项目/权限。
 // 钉四件最容易坏的事：
@@ -225,12 +225,12 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     // 实测理由见计划 §六）：「取数落地把自己写的 rows 塞回 load 依赖」这种无限回路，
     // 若绊线只在后面的页码块里，前面每条用例都带着不停发请求的后台回路跑完——整文件
     // 从秒级拖到分钟级、最后仍由页码块报红，红得又慢又难归因。放最前 = 回路第一条就红，
-    // 且只红一条。顺带钉①：挂载首发恰好 current=1&size=20、任何一条不带 cursor。
+    // 且只红一条。顺带钉①：挂载首发恰好 current=1&size=10、任何一条不带 cursor。
     await new Promise((r) => setTimeout(r, 300));
     expect(listUrls).toHaveLength(1);
     const q0 = qsOf(listUrls[0]);
     expect(q0.get("current")).toBe("1");
-    expect(q0.get("size")).toBe("20");
+    expect(q0.get("size")).toBe("10");
     expect(q0.has("cursor")).toBe(false);
     expect(listUrls.some((u) => qsOf(u).has("cursor"))).toBe(false);
     await openRowMenu(0);
@@ -624,16 +624,16 @@ describe("页码分页：点页码与切回收站的请求形状（D47-b 步5a�
     // 多一条重置请求把第 2 页掀回第 1 页。数请求条数：点一次页码 = before+1，多一条都红。
     mockBackend({ normal: many(45), recycled: [], total: 45 });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(20));
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(10));
     await new Promise((r) => setTimeout(r, 300));
     expect(listUrls).toHaveLength(1); // 挂载恰好一条（绊线的页码版复读，兜 ② 自身的前提）
     clickPage(2);
     const q = await lastQuery(1);
     expect(q.get("current")).toBe("2");
     expect(q.has("cursor")).toBe(false); // 后端 current+cursor 同传必 400
-    // 替换语义：第 1 页 20 行必须下桌，屏上只剩第 21~40 行（append 变异会在这里数出 40 行）
+    // 替换语义：第 1 页 10 行必须下桌，屏上只剩第 11~20 行（append 变异会在这里数出 20 行）
     await waitFor(() => expect(rowKeys()).toEqual(
-      Array.from({ length: 20 }, (_, i) => "c" + (i + 21))));
+      Array.from({ length: 10 }, (_, i) => "c" + (i + 11))));
     expect(pager().querySelector(".ant-pagination-item-2.ant-pagination-item-active")).toBeTruthy();
     // 迟到的重置请求也要抓到：替换落地后请求总数仍恰好 2
     expect(listUrls).toHaveLength(2);
@@ -644,7 +644,7 @@ describe("页码分页：点页码与切回收站的请求形状（D47-b 步5a�
     // 第 3 页切片是空的——「切回收站把数据切没了」。正向对照（回收行真落地）同条钉住。
     mockBackend({ normal: many(65), recycled: [uiCase("c9", { status: "recycled" })], total: 65 });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(20));
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(10));
     clickPage(3);
     const landed = await lastQuery(1);
     expect(landed.get("current")).toBe("3"); // 正对照：确实停在第 3 页，回页才有东西可回
@@ -1271,12 +1271,12 @@ describe("D396 表头全选范围", () => {
 
     fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
-    fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择可见数据（共 10 条）"));
     await waitFor(() => {
       const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
       expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
     });
-    expect((await openBatch()).textContent).toContain("批量处理（选中 20 项）");
+    expect((await openBatch()).textContent).toContain("批量处理（选中 10 项）");
     expect(size200Calls()).toBe(before);
   });
 });

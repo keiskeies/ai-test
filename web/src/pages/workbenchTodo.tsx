@@ -124,7 +124,7 @@ export default function WorkbenchTodoPage() {
   // 当前真正露脸的桶（功能用例页签下是 sub）。计数、忽略、分页都跟着它走。
   const shownTab: Tab = tab === "case" ? sub : tab;
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchTodoPage | null>(null);
   const [loading, setLoading] = useState(false);

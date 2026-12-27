@@ -125,9 +125,9 @@ function CasesList() {
   // 空表也不许挂回收站列/字样，见 adbCases.test.tsx 的 500 用例）。
   const [shownRecycled, setShownRecycled] = useState(false);
   // D47-b 步5a：页码分页（current/size/total）退役「拉一页 200 + 脚注猜有没有下一页」。
-  // 默认档位 20 是 ListPager 档位表（20/50/100）里的真值（口径同 uiCases.tsx 孪生页）。
+  // 默认档位 10 是 ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测）里的真值（口径同 uiCases.tsx 孪生页）。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // D217：高级搜索条件 + 列偏好（列设置落盘键 adb_case，与 filter-meta 的 view_type 同源）
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("adb_case", ADB_COL_CHOICES.map((c) => c.key));

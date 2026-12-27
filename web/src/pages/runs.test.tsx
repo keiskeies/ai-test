@@ -673,7 +673,7 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     }) as unknown as typeof fetch;
   }
 
-  const BASE_URL = "/api/v1/runs?project_id=p1&size=20&current=1";
+  const BASE_URL = "/api/v1/runs?project_id=p1&size=10&current=1";
 
   it("runs-filters：三下拉按 对象类型→触发→状态 序挂在左组 Space 上，刷新在右组；选「排队中」→ 只发带 status=queued 的精确 URL 且屏上只剩 r2，点 × 清空 → URL 回到裸基串、三行回来", async () => {
     // 变异靶：删 wrap（flexWrap 变 "" 红）· 挪动三个 Select 的顺序（toEqual 的序红）·

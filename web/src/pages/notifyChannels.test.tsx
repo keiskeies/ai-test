@@ -529,7 +529,7 @@ describe("notify-channel-more 已退役（D47-b 页码分页 ListPager 接班）
     const all = calls.filter((c) => c.url.includes("/notify-channels?"));
     return new URL(all[all.length - 1].url, "http://t.test").searchParams;
   }
-  // 页码 fixture：total=250、100/页 → 3 页；三页行集零重叠（替换/追加从 DOM 可分辨）。
+  // 页码 fixture：total=250、10/页 → 25 页；三页行集零重叠（替换/追加从 DOM 可分辨）。
   // 5 行总数与 250 对不上正是「total 只从响应来、不由行数现攒」的证明原料。
   const P1 = { items: PAGE1, total: 250 };
   const P2 = { items: PAGE2, total: 250 };
@@ -537,14 +537,14 @@ describe("notify-channel-more 已退役（D47-b 页码分页 ListPager 接班）
   const PAGED3 = { "|1": P1, "|2": P2, "|3": P3 };
 
   it("按钮按设计不存在：有 next_cursor 形状的响应也不再画「加载更多」，改画分页器", async () => {
-    // 起步 size=100：原固定 size=200 不在档位表（20/50/100）里，取最接近的 100——
-    // 数值确实变小了，注释写在 notifyChannels.tsx（「共 N 条」把其余的说出来，不是数据消失）。
+    // 起步 size=10：原固定 size=200 不在档位表（5/10/20/50）里，默认对齐 MS 实测的 10——
+    // 注释写在 notifyChannels.tsx（「共 N 条」把其余的说出来，不是数据消失）。
     mockListRoutes(PAGED3);
     render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);
     await waitFor(() => expect(shownRows()).toEqual(["p1a", "p1b"]));
     expect(screen.queryByTestId("notify-channel-more")).toBeNull();
     expect(pager().textContent).toContain("共 250 条");
-    expect(calls.some((c) => c.url.includes("/notify-channels?") && c.url.includes("size=100"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/notify-channels?") && c.url.includes("size=10"))).toBe(true);
     // 游标键在整页的任何一条请求上都不许出现（后端 current+cursor 同传必 400）
     expect(calls.every((c) => !c.url.includes("cursor="))).toBe(true);
   });
@@ -609,7 +609,7 @@ describe("notify-channel-more 已退役（D47-b 页码分页 ListPager 接班）
   });
 
   it("停在第 3 页换 20/页 → 线上一条 size=20&current=1（换档位必回第 1 页，AntD 钳过的页码不上线）", async () => {
-    // 250 条：100/页停第 3 页，换 20/页 AntD 会自己钳出 onChange(13, 20) 之类——
+    // 250 条：10/页停第 3 页，换 20/页后仍有 13 页，页码钳制不成干扰、current=1 是 ListPager 主动写的——
     // 页面若把钳过的页码转发上线（绕过 ListPager 的 onPage(1)），这条的红就在 current 上。
     mockListRoutes(PAGED3);
     render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);

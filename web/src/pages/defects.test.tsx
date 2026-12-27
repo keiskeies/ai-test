@@ -678,7 +678,7 @@ describe("D395 表头全选范围", () => {
     });
   });
 
-  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+  it("选择可见数据：只勾当前页 10 条，不发 size=200 的翻页请求", async () => {
     mockManyDefects(205);
     renderList();
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
@@ -686,12 +686,12 @@ describe("D395 表头全选范围", () => {
 
     fireEvent.click(screen.getByTestId("defect-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("defect-sel-menu")).toBeTruthy());
-    fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择可见数据（共 10 条）"));
     await waitFor(() => {
       const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
       expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
     });
-    expect((await openDefectBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
+    expect((await openDefectBatchMenu()).textContent).toContain("批量处理（选中 10 项）");
     expect(size200DefectCalls()).toBe(before);
   });
 });

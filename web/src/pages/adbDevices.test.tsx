@@ -623,14 +623,14 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
 // 旧「脚注现攒共 N 台 / 游标 hedging」整组用例随游标世界退役（scenes/uiElements 同款先例），
 // 「共 N 台」从此只有服务端 total 这一张嘴（ListPager「共 N 条」）。
 describe("D47-b 步5e 取数形状：current/size 上线、state 下推、不带 cursor", () => {
-  it("① 挂载恰好一条 current=1&size=20 的请求，不带 cursor 也不带 state", async () => {
+  it("① 挂载恰好一条 current=1&size=10 的请求，不带 cursor 也不带 state", async () => {
     const h = mockBackend([device(), OCCUPIED, OFFLINE]);
     render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
     expect(h.listUrls).toHaveLength(1);
     const q = lastListQ(h);
     expect(q.get("current")).toBe("1");
-    expect(q.get("size")).toBe("20");
+    expect(q.get("size")).toBe("10");
     expect(q.has("cursor")).toBe(false); // current+cursor 同传后端直接 400，永不同屏
     expect(q.has("state")).toBe(false); // 「全部」= 不带 state 参数（后端 None = 不过滤）
   });
@@ -676,8 +676,8 @@ describe("D47-b 步5e 取数形状：current/size 上线、state 下推、不带
     clickPage(2);
     await waitFor(() => expect(h.listUrls).toHaveLength(2));
     expect(lastListQ(h).get("current")).toBe("2");
-    await waitFor(() => expect(cardCount()).toBe(5));
-    expect(screen.getByTestId("adb-device-card-d21")).not.toBeNull();
+    await waitFor(() => expect(cardCount()).toBe(10));
+    expect(screen.getByTestId("adb-device-card-d11")).not.toBeNull();
     expect(screen.queryByTestId("adb-device-card-d1")).toBeNull(); // 替换语义：第 1 页的行下桌
   });
 
@@ -702,7 +702,7 @@ describe("D47-b 步5e 取数形状：current/size 上线、state 下推、不带
     // ② 从第 1 页点筛选，current=1 恒成立——「筛选钮绕开 patchFilters」的变异在那是瞎的
     // （F9 同款教训：只在正向路径测 latch = 没测）。这条先真走到第 3 页再点「空闲」：
     // 绕开回页 = current 停在 3，45 台的 idle 档第 3 页只剩 5 行，点筛选后仍停 5 行且
-    // current=3（断言双红）；正确实现回第 1 页 → 20 行。
+    // current=3（断言双红）；正确实现回第 1 页 → 10 行。
     const rows = Array.from({ length: 45 }, (_, i) => device({ id: "d" + (i + 1), name: "机" + (i + 1) }));
     const h = mockBackend(rows);
     render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
@@ -716,7 +716,7 @@ describe("D47-b 步5e 取数形状：current/size 上线、state 下推、不带
     await waitFor(() => expect(lastListQ(h).get("state")).toBe("idle"));
     expect(lastListQ(h).get("current")).toBe("1"); // 回页：确实从第 3 页被拍回第 1 页
     // 正向对照：25 台全在线无锁 → idle 档第 1 页有行（不是「筛选把数据筛没了」）
-    await waitFor(() => expect(cardCount()).toBe(20));
+    await waitFor(() => expect(cardCount()).toBe(10));
   });
 
   it("停在第 3 页换档位到 50 → 恰好一条 size=50&current=1（ListPager 内部回页）", async () => {

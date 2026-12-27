@@ -271,10 +271,10 @@ function Workbench() {
   // P0-3：页码分页。此前本页**没有页码**（请求不带 current/size → 后端按 size=50 出第一页、
   // total 白拿），第 51 条起在界面上物理不存在，而「新建用例」的空态照样只在零行时出现 ——
   // 用户看到的是「我这有 200 条压测用例，界面里只有 50 条」，没有任何一句话说得出这件事。
-  // 默认档位 20 = ListPager 档位表（20/50/100，shared/listPagination.tsx:22）里的真值，
+  // 默认档位 10 = ListPager 档位表（5/10/20/50，D1790 对齐 MS 实测，shared/listPagination.tsx:23）里的真值，
   // 口径同 adbCases.tsx:101 孪生页。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
   const canSchedCreate = can(perms, "schedule:task:create");
   const canSchedUpdate = can(perms, "schedule:task:update");

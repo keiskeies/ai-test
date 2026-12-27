@@ -363,7 +363,7 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [sceneOpts, setSceneOpts] = useState<Array<{ value: string; label: string }>>([]);
   const [members, setMembers] = useState<Array<{ user_id: string; name: string | null; account: string | null }>>([]);

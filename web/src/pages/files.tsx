@@ -202,7 +202,7 @@ export function FilesList() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState<number | null>(null);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");

@@ -121,7 +121,7 @@ describe("换档位：onPageSize + 回第 1 页，一次都不多报", () => {
     expect(h.onPage).toHaveBeenCalledWith(1);
   });
 
-  it("档位表就是 20/50/100：后端 size 上限 200，500 这种档位是假选项", async () => {
+  it("档位表就是 5/10/20/50（D1790 对齐 MS 实测候选）：后端 size 上限 200，500 这种档位是假选项", async () => {
     render(Harness().ui);
     const sel = (screen.getByTestId("list-pager")
       .querySelector(".ant-pagination-options-size-changer .ant-select-selector")) as HTMLElement;
@@ -130,7 +130,7 @@ describe("换档位：onPageSize + 回第 1 页，一次都不多报", () => {
     await waitFor(() => expect(document.querySelectorAll(contents).length).toBeGreaterThan(0));
     const sizes = Array.from(document.querySelectorAll(contents))
       .map((n) => (n.textContent ?? "").match(/\d+/)?.[0]);
-    expect(sizes).toEqual(["20", "50", "100"]);
+    expect(sizes).toEqual(["5", "10", "20", "50"]);
   });
 
   it("当前档位不在预设里（如 30）时下拉仍显示得出真值——档位选择器不许显示不存在的档位", async () => {

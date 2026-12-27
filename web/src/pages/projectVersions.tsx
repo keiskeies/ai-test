@@ -241,7 +241,7 @@ function VersionsWorkbench() {
   const [rows, setRows] = useState<ProjectVersion[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [current, setCurrent] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [keyword, setKeyword] = useState("");
   const [includeClosed, setIncludeClosed] = useState(true);
   const [statusFilter, setStatusFilter] = useState<"all" | VersionStatus>("all");

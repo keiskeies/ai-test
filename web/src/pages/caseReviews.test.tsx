@@ -735,7 +735,7 @@ describe("D395 表头全选范围", () => {
     });
   });
 
-  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+  it("选择可见数据：只勾当前页 10 条，不发 size=200 的翻页请求", async () => {
     mockManyReviews(205);
     renderList();
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
@@ -743,13 +743,13 @@ describe("D395 表头全选范围", () => {
 
     fireEvent.click(screen.getByTestId("review-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("review-sel-menu")).toBeTruthy());
-    fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择可见数据（共 10 条）"));
     await waitFor(() => {
       const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
       expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
     });
     fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
-    expect(screen.getByTestId("review-batch-bar").textContent).toContain("批量处理（选中 20 项）");
+    expect(screen.getByTestId("review-batch-bar").textContent).toContain("批量处理（选中 10 项）");
     expect(size200ReviewCalls()).toBe(before);
   });
 });

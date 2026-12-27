@@ -81,7 +81,7 @@ export default function WorkbenchCreationPage() {
     setSp(next === "case" ? {} : { tab: next }, { replace: true });
   }, [setSp]);
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<WorkbenchCreatedPage | null>(null);
   const [loading, setLoading] = useState(false);

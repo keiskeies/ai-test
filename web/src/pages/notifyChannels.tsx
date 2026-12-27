@@ -1,4 +1,4 @@
-﻿// 通知渠道管理（§11.4.26，1E T2 前端补记）。后端已落地（commit 1efaf08）：
+// 通知渠道管理（§11.4.26，1E T2 前端补记）。后端已落地（commit 1efaf08）：
 // /api/v1/notify-channels 五端点（list/get/create/patch + POST delete/test），
 // 权限 notify:channel:{read,create,update,delete}——「测试发送」真发一条出站消息并回写
 // last_send，D319 起后端 perm 是 notify:channel:update（此前挂在 :read 上 = 只读角色也能对外发消息），
@@ -300,11 +300,11 @@ function ChannelsPanel() {
 
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
-  // 原固定 size=200 不在档位表（20/50/100）里，取最接近的 100 起步：单页确实比以前少拉一半，
-  // 但「共 N 条」与页码会把其余的说出来——不是悄悄变少，数据一条不会「消失」。
+  // 原固定 size=200 不在档位表（5/10/20/50，D1790 对齐 MS 实测）里，默认对齐 MS 的 10 起步——
+  // 「共 N 条」与页码会把其余的说出来——不是悄悄变少，数据一条不会「消失」。
   // （抽屉里候选渠道、以及 schedules.tsx 的渠道候选仍 size=200：那是选项全集，不是本页列表。）
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(100);
+  const [pageSize, setPageSize] = useState(10);
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
   // D243：高级搜索条件组 + 列设置偏好。筛选写入口只有 applyTypeFilter 与 setAdvFilter，
   // 两处都回第 1 页（与类型筛选同一口径）。

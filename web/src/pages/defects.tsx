@@ -488,7 +488,7 @@ function DefectsList() {
   ]), [canCreate, inRecycled]);
   const [shownRecycled, setShownRecycled] = useState(false);
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   // 输入草稿与已应用筛选分开：load 只依赖已应用值，否则每敲一个字都发一条列表请求。
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");

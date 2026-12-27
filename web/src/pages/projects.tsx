@@ -223,7 +223,7 @@ export default function ProjectsPage() {
   const [recycleRows, setRecycleRows] = useState<RecycleProjectRow[]>([]);
   const [recycleTotal, setRecycleTotal] = useState<number | null>(null);
   const [recycleCurrent, setRecycleCurrent] = useState(1);
-  const [recycleSize, setRecycleSize] = useState(20);
+  const [recycleSize, setRecycleSize] = useState(10);
   const [recycleFailed, setRecycleFailed] = useState(false);
   const [purgeTarget, setPurgeTarget] = useState<RecycleProjectRow | null>(null);
   // 回收站表自己一份勾选（与活项目表互不干扰）：抽屉开关算视图切换，关掉再开就重来；

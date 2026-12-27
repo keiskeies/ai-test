@@ -161,12 +161,12 @@ describe("ADB 用例列表", () => {
     // 实测理由见计划 §六）：「取数落地把自己写的 rows 塞回 load 依赖」这种无限回路，
     // 若绊线只在后面的页码块里，前面每条用例都带着不停发请求的后台回路跑完——整文件
     // 从秒级拖到分钟级、最后仍由页码块报红，红得又慢又难归因。放最前 = 回路第一条就红，
-    // 且只红一条。顺带钉①：挂载首发恰好 current=1&size=20、任何一条不带 cursor。
+    // 且只红一条。顺带钉①：挂载首发恰好 current=1&size=10、任何一条不带 cursor。
     await new Promise((r) => setTimeout(r, 300));
     expect(listUrls).toHaveLength(1);
     const q0 = qsOf(listUrls[0]);
     expect(q0.get("current")).toBe("1");
-    expect(q0.get("size")).toBe("20");
+    expect(q0.get("size")).toBe("10");
     expect(q0.has("cursor")).toBe(false);
     // 契约：根 testid + 页面标题（nav.spec.mjs 的断言面）。
     // 2026-11-26 起标题不再画在本页（进顶栏面包屑），改钉「页面登记了什么」。
@@ -399,16 +399,16 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
     const many = (n: number) => Array.from({ length: n }, (_, i) => adbCase({ id: "a" + (i + 1) }));
     mockBackend({ normal: many(45), recycled: [], total: 45 });
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(20));
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(10));
     await new Promise((r) => setTimeout(r, 300));
     expect(listUrls).toHaveLength(1); // 挂载恰好一条（绊线的页码版复读，兜 ② 自身的前提）
     clickPage(2);
     const q = await lastQuery(1);
     expect(q.get("current")).toBe("2");
     expect(q.has("cursor")).toBe(false); // 后端 current+cursor 同传必 400
-    // 替换语义：第 1 页 20 行必须下桌，屏上只剩第 21~40 行（append 变异会在这里数出 40 行）
+    // 替换语义：第 1 页 10 行必须下桌，屏上只剩第 11~20 行（append 变异会在这里数出 20 行）
     await waitFor(() => expect(rowKeys()).toEqual(
-      Array.from({ length: 20 }, (_, i) => "a" + (i + 21))));
+      Array.from({ length: 10 }, (_, i) => "a" + (i + 11))));
     expect(pager().querySelector(".ant-pagination-item-2.ant-pagination-item-active")).toBeTruthy();
     // 迟到的重置请求也要抓到：替换落地后请求总数仍恰好 2
     expect(listUrls).toHaveLength(2);
@@ -421,7 +421,7 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
     mockBackend({ normal: many(45),
       recycled: [adbCase({ id: "z9", status: "recycled" })], total: 45 });
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(20));
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(10));
     clickPage(2);
     const landed = await lastQuery(1);
     expect(landed.get("current")).toBe("2"); // 正对照：确实停在第 2 页，回页才有东西可回
@@ -912,7 +912,7 @@ describe("D396 表头全选范围", () => {
     });
   });
 
-  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+  it("选择可见数据：只勾当前页 10 条，不发 size=200 的翻页请求", async () => {
     mockMany(205);
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
@@ -920,12 +920,12 @@ describe("D396 表头全选范围", () => {
 
     fireEvent.click(screen.getByTestId("adb-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("adb-case-sel-menu")).toBeTruthy());
-    fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择可见数据（共 10 条）"));
     await waitFor(() => {
       const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
       expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
     });
-    expect((await openBatch()).textContent).toContain("批量处理（选中 20 项）");
+    expect((await openBatch()).textContent).toContain("批量处理（选中 10 项）");
     expect(size200Calls()).toBe(before);
   });
 });

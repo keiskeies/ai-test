@@ -196,7 +196,7 @@ function ScenariosWorkbench() {
   const [fEnabled, setFEnabled] = useState<boolean | null>(null);
   const [fTag, setFTag] = useState("");
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState<number | null>(null);
   // 0134：版本历史弹窗 / 行内定时任务抽屉的目标行
   const [versionsFor, setVersionsFor] = useState<Row | null>(null);

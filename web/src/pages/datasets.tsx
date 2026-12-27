@@ -407,7 +407,7 @@ function DatasetsWorkbench() {
                 <Alert type="info" showIcon message="还没有列：这个数据集还没有内容，你当前没有编辑权限" />
               )
             ) : (
-              <Table size="small" rowKey="i" pagination={{ pageSize: 20, hideOnSinglePage: true }}
+              <Table size="small" rowKey="i" pagination={{ pageSize: 10, hideOnSinglePage: true }}
                 dataSource={rows.map((r, i) => ({ i, r }))}
                 columns={gridCols}
               />

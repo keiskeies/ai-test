@@ -675,7 +675,7 @@ function CasesList() {
   const [summaryError, setSummaryError] = useState(false);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
   const [current, setCurrent] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+const [pageSize, setPageSize] = useState(10);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   // D283：标签精确筛选（与关键字/优先级并行）

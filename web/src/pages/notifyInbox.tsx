@@ -57,7 +57,7 @@ export default function NotifyInboxPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(10);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // D-6（2026-12-12 计划 §13.0）：403 与「没取到」是两句话。收件箱没有项目级权限位可门

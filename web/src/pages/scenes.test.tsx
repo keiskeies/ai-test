@@ -1394,17 +1394,17 @@ describe("D291 表头全选范围（选择所有数据 / 选择可见数据）",
     expect(ids[204]).toBe("s205");
   });
 
-  it("选择可见数据：只勾当前页 20 条，不发 size=200 的全量翻页", async () => {
+  it("选择可见数据：只勾当前页 10 条，不发 size=200 的全量翻页", async () => {
     const h = sceneServer(manyRows(205));
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name");
     await openScopeMenu();
-    fireEvent.click(menuItemByText("选择可见数据（共 20 条）"));
+    fireEvent.click(menuItemByText("选择可见数据（共 10 条）"));
     await waitFor(() => {
       const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
       expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
     });
-    expect((await openSceneBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
+    expect((await openSceneBatchMenu()).textContent).toContain("批量处理（选中 10 项）");
     expect(h.listUrls.some((u) => u.includes("size=200"))).toBe(false);
   });
 });
@@ -1639,7 +1639,7 @@ describe("「共 N 条」只有服务端 total 这一张嘴（D47-b 步5b）", (
 });
 
 // ── D47-b 步5b：页码模式主体（①②③⑤⑦ + runBlocked 的 sel⊆当前页 不变量）──────────
-// 每页至少钉：① 挂载恰好一条 current=1&size=20；② 点第 2 页恰好一条 current=2；
+// 每页至少钉：① 挂载恰好一条 current=1&size=10；② 点第 2 页恰好一条 current=2；
 // ③ 停在第 3 页点回收站 → recycled=true 且 current=1（筛选回第 1 页）；
 // ⑤ 点模块 → module_ids 只带选中节点那**一个**（钉「本页仍是直属」，见用例注释）；
 // ⑦ 失败清行清 total 在上面「刷新把手」；绊线在文件第一条（角色门控）。
@@ -1659,30 +1659,30 @@ describe("D47-b 步5b 页码模式：current 上线 / 筛选回第 1 页 / modul
     fireEvent.click(title.closest(".ant-tree-node-content-wrapper") as HTMLElement);
   }
 
-  it("① 挂载恰好一条 current=1&size=20 的请求，且任何一条都不带 cursor", async () => {
+  it("① 挂载恰好一条 current=1&size=10 的请求，且任何一条都不带 cursor", async () => {
     const h = sceneServer(THREE);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(3);
     expect(h.listUrls).toHaveLength(1);
     const q = lastListQ(h);
     expect(q.get("current")).toBe("1");
-    expect(q.get("size")).toBe("20");
+    expect(q.get("size")).toBe("10");
     expect(q.has("cursor")).toBe(false); // current+cursor 同传后端直接 400，永不同屏
   });
 
   it("② 点第 2 页恰好一条 current=2（D127 换皮：换页不双发、不空转）", async () => {
-    // 25 条 + size 20 → 第 2 页 5 条；行名带页号，行集跟着页号走才证明 current 真上了线。
+    // 25 条 + size 10 → 第 2 页 10 条（11–20）；行名带页号，行集跟着页号走才证明 current 真上了线。
     const rows = Array.from({ length: 25 }, (_, i) =>
       scene({ id: "p1-" + i, name: "第一页场景" + i }));
     const h = sceneServer(rows);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
-    await waitForRows(20);
+    await waitForRows(10);
     const before = h.listUrls.length;
     clickPage(2);
     await waitFor(() => expect(h.listUrls.length).toBe(before + 1));
     expect(lastListQ(h).get("current")).toBe("2");
-    await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(5));
-    expect(screen.getAllByTestId("scene-row-name")[0].textContent).toBe("第一页场景20");
+    await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(10));
+    expect(screen.getAllByTestId("scene-row-name")[0].textContent).toBe("第一页场景10");
   });
 
   it("③ 停在第 3 页点回收站 → 下一条请求 recycled=true 且 current=1（筛选漏斗的回页）", async () => {
@@ -1690,7 +1690,7 @@ describe("D47-b 步5b 页码模式：current 上线 / 筛选回第 1 页 / modul
       scene({ id: "p1-" + i, name: "第一页场景" + i }));
     const h = sceneServer(rows);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
-    await waitForRows(20);
+    await waitForRows(10);
     clickPage(3);
     await waitFor(() => expect(h.listUrls[h.listUrls.length - 1]).toContain("current=3"));
     const before = h.listUrls.length;
@@ -1732,7 +1732,7 @@ describe("D47-b 步5b 页码模式：current 上线 / 筛选回第 1 页 / modul
         scene({ id: "o" + i, name: "填充场景" + i, env_id: "e5" })),
     ]);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
-    await waitForRows(20);
+    await waitForRows(10);
     fireEvent.click(rowBoxes()[0]); // s1：env_id 缺省
     await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-run"));
@@ -1743,7 +1743,7 @@ describe("D47-b 步5b 页码模式：current 上线 / 筛选回第 1 页 / modul
     cancelModal("scene-run-ok");
     clickPage(2);
     await waitFor(() => expect(screen.getAllByTestId("scene-row-name")[0].textContent)
-      .toBe("填充场景19")); // 第 2 页落地
+      .toBe("填充场景9")); // 第 2 页落地
     // 换页清勾选：批量条消失（不是禁用糊弄，是没有勾选），换页后什么都不校验的窗口不存在
     expect(screen.queryByTestId("scene-batch-bar")).toBeNull();
   });
