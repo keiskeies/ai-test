@@ -2079,6 +2079,9 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
    给它 nowrap 保底；别给整张表的 th 都上 nowrap——环境页那种「变量名，如 base_url」
    的长表头在 fit 窄表里靠折行才塞得下，一刀切会把表撑横。 */
 .tp-pair-table .ant-table-thead > tr > th.tp-pair-th-enabled { white-space: nowrap; }
+/* D1681：「是否必填」四字 56 + 左右 padding 12×2 = 80（同 D1500 那把尺）；同 56→80 的定宽列只此一格，
+   nowrap 保底，不然 1440 实测表头行高被挤成 59（其余 5 个 th 一起被连累）。 */
+.tp-pair-table .ant-table-thead > tr > th.tp-pair-th-required { white-space: nowrap; }
 /* 行线：antd 的 size=small 默认不给 tbody 分隔线，只有 hover 时整行变色——
    于是两行输入框之间是一条白，行高再大一点就分不清哪格里是哪行。 */
 .tp-pair-table .ant-table-tbody > tr > td { border-bottom: 1px solid var(--tp-split); }
