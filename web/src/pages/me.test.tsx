@@ -362,4 +362,19 @@ describe("个人中心 0130", () => {
       }
     }
   });
+
+  it("D1441 资料补齐创建时间（只读）：按展示时区显示 Profile.created_at，不随 PATCH 提交", async () => {
+    renderPage();
+    await waitFor(() => expect((screen.getByTestId("me-id") as HTMLInputElement).value).toBe("u1"));
+    // PROFILE.created_at = 2026-11-14T16:27:58Z → Asia/Shanghai 2026-11-15 00:27:58
+    expect(screen.getByTestId("me-created").textContent).toBe("2026-11-15 00:27:58");
+    expect(screen.getByText("创建时间")).toBeTruthy();
+    fireEvent.click(screen.getByText("保存资料"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PATCH" && x.url.endsWith("/personal/profile"));
+      expect(c).toBeTruthy();
+      // 未改手机号就不带 phone（与「手机号改动才进 PATCH」同口径），创建时间不进 PATCH。
+      expect(c!.body).toEqual({ name: "系统管理员", email: "a@b.c" });
+    });
+  });
 });

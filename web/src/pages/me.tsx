@@ -187,6 +187,13 @@ export default function MePage() {
                     <Input data-testid="me-phone" maxLength={32} value={phone}
                       placeholder="可留空" onChange={(e) => setPhone(e.target.value)} />
                   </ProfileField>
+                  {/* D1441：补齐 MS 个人设置表单里的「创建时间」（只读，不参与 PATCH）；
+                      取 Profile.created_at，显示口径走 shared/timefmt（UTC→Asia/Shanghai）。 */}
+                  <ProfileField label="创建时间">
+                    <span data-testid="me-created" style={{ lineHeight: "32px" }}>
+                      {fmtTime(profile?.created_at) ?? "—"}
+                    </span>
+                  </ProfileField>
                   <Button type="primary" loading={busy} onClick={() => void saveProfile()}>保存资料</Button>
                 </Space>
               </SectionCard>
