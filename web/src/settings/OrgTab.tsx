@@ -334,7 +334,8 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                   onClick={() => setQ("")}>清除搜索</Button>} />
             : <EmptyState compact variant="first" title="还没有组织"
                 primary={isSysAdmin && (
-                  <Button size="small" type="primary" data-testid="org-create-empty"
+                  // D1641：空态把手与工具栏「新建组织」同文案同门；一屏只留工具栏那枚 primary。
+                  <Button size="small" data-testid="org-create-empty"
                     onClick={openCreate}>新建组织</Button>
                 )} /> }} />
       </ListPanel>

@@ -189,3 +189,18 @@ describe("操作", () => {
     }
   });
 });
+
+
+describe("D1641 空态与工具栏的主按钮不重复", () => {
+  it("还没有 MCP 服务：唯一 primary 是工具栏「添加 MCP 服务」，空态把手退为默认按钮且仍能开弹窗", async () => {
+    mockFetch([]);
+    render(<McpTab canManage />);
+    const emptyBtn = await screen.findByTestId("mcp-add-empty");
+    const topBtn = screen.getByTestId("mcp-add");
+    expect(topBtn.className).toContain("ant-btn-primary");
+    expect(emptyBtn.className).not.toContain("ant-btn-primary");
+    expect(document.querySelectorAll("button.ant-btn-primary")).toHaveLength(1);
+    fireEvent.click(emptyBtn);
+    expect(await screen.findByTestId("mcp-form-name")).not.toBeNull();
+  });
+});

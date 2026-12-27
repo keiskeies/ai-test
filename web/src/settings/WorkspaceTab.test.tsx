@@ -671,3 +671,17 @@ describe("工作空间 Tab：0138 描述与成员加入项目", () => {
     expect(screen.queryByTestId("ws-member-add-project")).toBeNull();
   });
 });
+
+describe("D1641 空态与工具栏的主按钮不重复", () => {
+  it("还没有工作空间：唯一 primary 是工具栏「创建工作空间」，空态把手退为默认按钮且仍能开弹窗", async () => {
+    wsRows = [];
+    render(<WorkspaceTab isSysAdmin />);
+    const emptyBtn = await screen.findByTestId("ws-create-empty");
+    const topBtn = screen.getByTestId("ws-create");
+    expect(topBtn.className).toContain("ant-btn-primary");
+    expect(emptyBtn.className).not.toContain("ant-btn-primary");
+    expect(document.querySelectorAll("button.ant-btn-primary")).toHaveLength(1);
+    fireEvent.click(emptyBtn);
+    expect(await screen.findByTestId("ws-name")).not.toBeNull();
+  });
+});

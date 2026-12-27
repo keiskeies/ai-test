@@ -451,7 +451,8 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
               : <EmptyState compact variant="first"
                   title="还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。"
                   primary={(
-                    <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!canManage}
+                    // D1641：空态把手与工具栏「添加 MCP 服务」同文案同门；一屏只留工具栏那枚 primary。
+                    <Button size="small" icon={<PlusOutlined />} disabled={!canManage}
                       data-testid="mcp-add-empty" onClick={openCreate}>添加 MCP 服务</Button>
                   )} /> }} />
         )}

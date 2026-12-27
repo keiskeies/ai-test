@@ -554,7 +554,8 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                   onClick={() => setQ("")}>清除搜索</Button>} />
             : <EmptyState compact variant="first" title="还没有工作空间"
                 primary={isSysAdmin && (
-                  <Button size="small" type="primary" data-testid="ws-create-empty"
+                  // D1641：空态把手与工具栏「创建工作空间」同文案同门；一屏只留工具栏那枚 primary。
+                  <Button size="small" data-testid="ws-create-empty"
                     onClick={openCreate}>创建工作空间</Button>
                 )} /> }} />
       </ListPanel>

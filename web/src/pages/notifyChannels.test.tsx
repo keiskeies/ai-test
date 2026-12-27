@@ -793,3 +793,18 @@ describe("D243 高级搜索 + 列设置（三件套铺到通知渠道）", () =>
     expect(thead()).toContain("最近发送");
   });
 });
+
+describe("D1641 空态与工具栏的主按钮不重复", () => {
+  it("首屏为空：工具栏「新建渠道」仍是唯一 primary，空态把手退为默认按钮但照旧能开抽屉", async () => {
+    mockBackend([]);
+    render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);
+    const emptyBtn = await screen.findByTestId("notify-channel-create-empty");
+    const topBtn = screen.getByTestId("notify-channel-create");
+    expect(topBtn.className).toContain("ant-btn-primary");
+    expect(emptyBtn.className).not.toContain("ant-btn-primary");
+    // 同页 primary 只剩工具栏那一枚（标题/表头里没有别的 ant-btn-primary）。
+    expect(document.querySelectorAll("button.ant-btn-primary")).toHaveLength(1);
+    fireEvent.click(emptyBtn);
+    expect(await screen.findByTestId("notify-field-name")).not.toBeNull();
+  });
+});

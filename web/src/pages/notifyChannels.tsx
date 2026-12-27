@@ -586,7 +586,9 @@ function ChannelsPanel() {
                     清除筛选
                   </Button>
                 ) : canCreate ? (
-                  <Button type="primary" icon={<PlusOutlined />}
+                  // D1641：空态把手与工具栏「新建渠道」同文案、同处理器；一屏只留工具栏那一枚
+                  // primary（工具栏在最上方常驻）。空态退为默认按钮，testid/点击不变。
+                  <Button icon={<PlusOutlined />}
                     data-testid="notify-channel-create-empty"
                     onClick={() => setDrawer({ editing: null })}>新建渠道</Button>
                 ) : undefined} />

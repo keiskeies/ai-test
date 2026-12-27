@@ -251,3 +251,17 @@ describe("组织 Tab", () => {
     expect(screen.queryByTestId("org-flow-o1")).toBeNull();
   });
 });
+
+describe("D1641 空态与工具栏的主按钮不重复", () => {
+  it("还没有组织：唯一 primary 是工具栏「新建组织」，空态把手退为默认按钮且仍能开弹窗", async () => {
+    orgRows = [];
+    render(<OrgTab isSysAdmin />);
+    const emptyBtn = await screen.findByTestId("org-create-empty");
+    const topBtn = screen.getByTestId("org-create");
+    expect(topBtn.className).toContain("ant-btn-primary");
+    expect(emptyBtn.className).not.toContain("ant-btn-primary");
+    expect(document.querySelectorAll("button.ant-btn-primary")).toHaveLength(1);
+    fireEvent.click(emptyBtn);
+    expect(await screen.findByTestId("org-name")).not.toBeNull();
+  });
+});
