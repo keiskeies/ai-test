@@ -9,7 +9,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, DownloadOutlined, HistoryOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -25,6 +25,7 @@ import type {
   PerfReportSampleLog,
 } from "../api/perfReport";
 import TestDetailsCharts from "./performance/TestDetailsCharts";
+import { CompareModal, SameCaseComparePicker } from "./performance/CompareDialogs";
 import { fmtTime } from "../shared/timefmt";
 import { backTarget } from "../shared/deepLink";
 import { columnsScrollX } from "../shared/listFilters";
@@ -593,6 +594,11 @@ function Detail() {
   const [exportingZip, setExportingZip] = useState(false);
   // 页签态（W1 四页签）：概览在前，四个新维度依次排；不持久化（切页签是浏览动作，不是状态）。
   const [activeTab, setActiveTab] = useState("overview");
+  // D1591：报告详情也可「对比」（MS PerformanceReportView 的「对比」钮，对位列表行内的同用例对比）。
+  // 先开同用例报告选择器（只列其它已完成报告），选一份后再开并排对比弹窗。
+  // 门沿用页面读位：本仓未设 report:compare 权限位，对比走纯读客户端接口（同列表页注释）。
+  const [compareBase, setCompareBase] = useState<{ id: string; case_id: string; case_name: string } | null>(null);
+  const [compareIds, setCompareIds] = useState<string[] | null>(null);
   // 轮询定时器句柄：异步化后 queued/running 期间反复拉 detail，必须能在收口/卸载时清干净，
   // 否则一个已终态的页还在后台空转（也挡住 vitest 退出）。
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -769,6 +775,12 @@ function Detail() {
           )}
           {/* D591「导出」：单份报告的可交付成品文件（自包含 HTML，可离线打开/打印为 PDF）。
                权限同详情页（performance:report:read，canRead 为真才到这）；无报告不渲染。 */}
+          {/* D1591：终态报告给「对比」——MS PerformanceReportView 的「对比」钮（READ+COMPARE）。
+              本仓对比是纯读客户端接口，门沿用页面读位；运行中的报告没有可比的终态数据，不渲染。 */}
+          {report && !isRunning && (
+            <Button icon={<HistoryOutlined />} data-testid="perf-report-compare"
+              onClick={() => setCompareBase({ id: report.id, case_id: report.case_id, case_name: report.case_name })}>对比</Button>
+          )}
           {report && (
             <Button icon={<DownloadOutlined />} data-testid="perf-report-export"
               loading={exporting} onClick={() => void exportReport()}>导出</Button>
@@ -914,6 +926,19 @@ function Detail() {
           ]} />
       ) : (
         <Alert type="info" showIcon message="没有可展示的报告数据" />
+      )}
+      {/* D1591：对比弹层 —— 先选同用例的其它已完成报告，再开并排对比（与报告列表同一份组件/口径）。 */}
+      {compareBase && (
+        <SameCaseComparePicker base={compareBase} projectId={pid}
+          onClose={() => setCompareBase(null)}
+          onPick={(otherId) => {
+            const baseId = compareBase.id;
+            setCompareBase(null);
+            setCompareIds([baseId, otherId]);
+          }} />
+      )}
+      {compareIds && (
+        <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />
       )}
     </div>
   );

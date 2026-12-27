@@ -40,6 +40,8 @@ import { useVersionOptionsFetch } from "../shared/versionOptions";
 // 对比视图已抽到 pages/performance/CompareReports.tsx（同一份内容供弹窗与独立分享页复用）；
 // 状态词表也由那里导出，避免弹窗与列表各写一套中文。
 import { STATUS, CompareReportsBody } from "./performance/CompareReports";
+import { CompareModal, SameCaseComparePicker, TRIGGER_LABELS } from "./performance/CompareDialogs";
+// D1591：Trigger 词表随对比弹层一起抽到 CompareDialogs（列表与详情共用同一份中文）。
 
 /**
  * 首屏可见列（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
@@ -172,15 +174,6 @@ const SORTABLE_KEYS = new Set<string>([
   "trigger_source",
 ]);
 
-/** D593 前置：触发方式的三档取值域。**与后端 services.PERF_RUN_TRIGGERS 对齐**
- *  （那边只认 manual/schedule 两值做筛选，NULL 是「未知」不是可选筛选值）。
- *  词表放这里而不散在 JSX 里：筛选下拉与列渲染要用同一份中文，两处各写就是
- *  「下拉写「定时」、列里写「计划任务」」那种对不上。 */
-const TRIGGER_LABELS: Record<string, string> = {
-  manual: "手动执行",
-  schedule: "定时执行",
-};
-
 /** 挂表头排序。`sorter: true` 是**声明可排**（不给比较函数）——比较在服务端做，
  *  客户端再排一次会把服务端的轴盖掉。方向由 AdminTable 的 onChange 收（见下面 onTableChange）：
  *  antd 给 order=undefined 表示取消排序 → 回到 null（后端默认序 + 本页 created_at 降序）。 */
@@ -223,83 +216,6 @@ const PERF_NAME_FLOOR = 220;
 function csvCell(v: unknown): string {
   const s = String(v ?? "");
   return /[",\n\r]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
-}
-
-function CompareModal({ runIds, projectId, onClose }: {
-  runIds: string[];
-  projectId: string;
-  onClose: () => void;
-}) {
-  return (
-    // D1090：Overview 对齐 MS 八列后，840 的 lg 弹窗里 .ant-table-content 只有 726（实测），
-    // 八列最小账 804 仍横溢。本弹窗的重头是并排对比 + 叠加时间轴，属于 ModalShell 注释里
-    // 「左右分栏的宽弹窗」同类：升到 xl 960（实测内容宽 846 ≥ 804，横溢 0）。
-    <ModalShell open title="性能报告对比" size="xl" footer={null} onCancel={onClose}>
-      <CompareReportsBody leftId={runIds[0] ?? ""} rightId={runIds[1] ?? ""} projectId={projectId} />
-    </ModalShell>
-  );
-}
-
-/** 0138：同用例报告选择弹窗（对位 MS SameTestReports）——从行菜单进来，
- *  列出同一用例下其它已完成报告，点「对比」直接进两份报告并排对比。
- *  失败如实说没取到，不把空表伪装成「没有同用例报告」。 */
-function SameCaseComparePicker({ base, projectId, onPick, onClose }: {
-  base: PerfRun;
-  projectId: string;
-  onPick: (otherId: string) => void;
-  onClose: () => void;
-}) {
-  const [rows, setRows] = useState<PerfRun[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setRows(null); setError(null);
-    void perfApi.runs(projectId, base.case_id)
-      .then((page) => {
-        if (!alive) return;
-        const terminal = new Set(["passed", "failed", "error"]);
-        setRows(page.items.filter((r) => r.id !== base.id && terminal.has(r.status)));
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : "同用例报告加载失败");
-      });
-    return () => { alive = false; };
-  }, [base.id, base.case_id, projectId]);
-  return (
-    <ModalShell open title={"同用例报告对比 · " + (base.name ?? base.case_name)} size="lg"
-      footer={<Button data-testid="perf-same-report-close" onClick={onClose}>关闭</Button>}
-      onCancel={onClose}>
-      <div data-testid="perf-same-report-picker">
-        {error && <Alert type="error" showIcon message={error} />}
-        {!rows && !error && <Typography.Text>正在加载同用例报告…</Typography.Text>}
-        {rows && rows.length === 0 && (
-          <EmptyState variant="first" testId="perf-same-report-empty"
-            title="该用例还没有其它已完成报告"
-            desc="同一用例至少要有两份已完成报告才能并排对比。" />
-        )}
-        {rows && rows.length > 0 && (
-          <Table<PerfRun> rowKey="id" size="small" pagination={false} dataSource={rows}
-            data-testid="perf-same-report-table"
-            columns={[
-              { title: "名称", key: "name",
-                render: (_: unknown, r: PerfRun) => r.name ?? r.case_name },
-              { title: "结果", key: "status", width: 100,
-                render: (_: unknown, r: PerfRun) => STATUS[r.status]?.label ?? r.status },
-              { title: "触发方式", key: "trigger", width: 100,
-                render: (_: unknown, r: PerfRun) => (r.trigger_source
-                  ? TRIGGER_LABELS[r.trigger_source] ?? r.trigger_source : NO_DATA) },
-              { title: "创建时间", key: "created_at", width: 170,
-                render: (_: unknown, r: PerfRun) => fmtTime(r.created_at) ?? NO_DATA },
-              { title: "操作", key: "ops", width: 90,
-                render: (_: unknown, r: PerfRun) => (
-                  <Button size="small" type="link" data-testid={"perf-same-report-pick-" + r.id}
-                    onClick={() => onPick(r.id)}>对比</Button>
-                ) },
-            ]} />
-        )}
-      </div>
-    </ModalShell>
-  );
 }
 
 function ReportsWorkbench() {

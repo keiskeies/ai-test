@@ -13,7 +13,7 @@
 // ⑦ L-4：返回按来源 —— 入口声明的 ?from= 决定回哪页，且全站每个入口都必须声明
 //    （名单在 performanceReport.tsx，入口散在别的文件，靠一条源码扫描对账）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -65,6 +65,8 @@ const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
 
 const REPORT = {
   id: "r1", project_id: "p1", case_id: "c1", case_name: "下单压测", status: "passed",
+  // D1591：详情页「对比」复用 CompareReportsBody → perfApi.report 返回 PerfRun（带 samples）。
+  samples: [],
   total_requests: 1200, success: 1180, failed: 12, error: 8,
   avg_ms: 42.5, min_ms: 12.0, max_ms: 310.0, p50_ms: 38.0, p90_ms: 76.0, p95_ms: 99.0, p99_ms: 180.0,
   rps: 100.0, error_rate: 0.0166, duration_seconds: 60, actual_seconds: 12.3, concurrency: 10,
@@ -125,6 +127,16 @@ function mockReport(over: Record<string, unknown> = {}, status = 200) {
         json: async () => ({ filename: "下单压测-2026-11-25.html",
           media_type: "text/html; charset=utf-8", content: "<html>导出</html>",
           sample_count: 2 }) } as unknown as Response;
+    }
+    // D1591：详情页「对比」→ 同用例报告选择器拉 GET /performance-runs?...（列表页同端点）。
+    if (url.includes("/performance-runs?")) {
+      return { ok: true, status: 200,
+        json: async () => ({ items: [
+          { id: "r1", project_id: "p1", case_id: "c1", case_name: "下单压测", name: "首轮",
+            status: "passed", created_at: "2026-11-25T10:00:00Z", trigger_source: "manual" },
+          { id: "r2", project_id: "p1", case_id: "c1", case_name: "下单压测", name: "复轮",
+            status: "passed", created_at: "2026-11-26T10:00:00Z", trigger_source: "manual" },
+        ], next_cursor: null, total: 2 }) } as unknown as Response;
     }
     if (url.includes("/performance-reports/")) {
       calls.push(url);
@@ -727,5 +739,28 @@ describe("D591 报告详情导出", () => {
     renderPage();
     await screen.findByTestId("perf-report-notfound");
     expect(screen.queryByTestId("perf-report-export")).toBeNull();
+  });
+});
+
+// ── D1591：报告详情「对比」（对位 MS PerformanceReportView 的「对比」钮）──────────
+describe("D1591 报告详情对比", () => {
+  it("终态报告给「对比」：点开同用例选择器，选另一份后开并排对比", async () => {
+    mockReport();
+    renderPage();
+    const btn = await screen.findByTestId("perf-report-compare");
+    fireEvent.click(btn);
+    const picker = await screen.findByTestId("perf-same-report-table");
+    // 当前报告 r1 不在可选清单里，同用例的 r2 在。
+    expect(within(picker).queryByTestId("perf-same-report-pick-r1")).toBeNull();
+    fireEvent.click(within(picker).getByTestId("perf-same-report-pick-r2"));
+    await screen.findByTestId("perf-compare-table");
+    expect(screen.getByTestId("perf-compare-same-case-note").textContent).toContain("同一用例");
+  });
+
+  it("运行中的报告不给「对比」（没有可比的终态数据）", async () => {
+    mockPolling(["running"]);
+    renderPage();
+    await screen.findByTestId("perf-report-running");
+    expect(screen.queryByTestId("perf-report-compare")).toBeNull();
   });
 });
