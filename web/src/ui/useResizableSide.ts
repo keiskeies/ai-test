@@ -35,6 +35,9 @@ export interface UseResizableSideOptions {
   enabled?: boolean;
   /** 拖动期间挂到 body 的类（cursor: col-resize; user-select: none），默认 tp-side-dragging。 */
   draggingClass?: string;
+  /** D1675：真值表示这是**右栏**（靠右边界的列）——往左拖变宽，键盘 ← 加宽 / → 收窄。
+   *  默认 false（左栏：往右拖变宽，键盘 → 加宽），与存量调用点行为逐字一致。 */
+  invert?: boolean;
 }
 
 export interface ResizableSideHandleProps extends HTMLAttributes<HTMLDivElement> {
@@ -46,7 +49,10 @@ export function useResizableSide(options: UseResizableSideOptions) {
   const {
     storageKey, defaultWidth, minWidth = SIDE_MIN_WIDTH, maxWidth = SIDE_MAX_WIDTH,
     projectId, label = "调整左栏宽度", enabled = true, draggingClass = "tp-side-dragging",
+    invert = false,
   } = options;
+  // 右栏：指针往左（dx<0）才是变宽，等价于把「宽度的正方向」翻个面。
+  const dir = invert ? -1 : 1;
   const fallback = clampSideWidth(defaultWidth, minWidth, maxWidth);
   const [persisted, setPersisted] = usePersistedUiState<number>(storageKey, fallback, { projectId });
   const [draft, setDraft] = useState<number | null>(null);
@@ -83,7 +89,7 @@ export function useResizableSide(options: UseResizableSideOptions) {
       const d = dragRef.current;
       if (!d) return;
       d.lastX = e.clientX;
-      setDraft(clampSideWidth(d.startWidth + (e.clientX - d.startX), minWidth, maxWidth));
+      setDraft(clampSideWidth(d.startWidth + dir * (e.clientX - d.startX), minWidth, maxWidth));
     },
     onPointerUp: (e) => {
       const d = dragRef.current;
@@ -91,7 +97,7 @@ export function useResizableSide(options: UseResizableSideOptions) {
       dragRef.current = null;
       document.body.classList.remove(draggingClass);
       const x = typeof e.clientX === "number" ? e.clientX : d.lastX;
-      commit(d.startWidth + (x - d.startX));
+      commit(d.startWidth + dir * (x - d.startX));
     },
     onPointerCancel: () => {
       dragRef.current = null;
@@ -102,15 +108,15 @@ export function useResizableSide(options: UseResizableSideOptions) {
     onKeyDown: (e) => {
       if (!enabled) return;
       let next: number | null = null;
-      if (e.key === "ArrowLeft") next = width - SIDE_KEYBOARD_STEP;
-      else if (e.key === "ArrowRight") next = width + SIDE_KEYBOARD_STEP;
+      if (e.key === "ArrowLeft") next = width - dir * SIDE_KEYBOARD_STEP;
+      else if (e.key === "ArrowRight") next = width + dir * SIDE_KEYBOARD_STEP;
       else if (e.key === "Home") next = minWidth;
       else if (e.key === "End") next = maxWidth;
       if (next === null) return;
       e.preventDefault();
       commit(next);
     },
-  }), [width, label, enabled, commit, fallback, minWidth, maxWidth, draggingClass]);
+  }), [width, label, enabled, commit, fallback, minWidth, maxWidth, draggingClass, dir]);
 
   return { width, handleProps };
 }

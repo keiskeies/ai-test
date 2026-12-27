@@ -606,6 +606,19 @@ function Detail() {
     projectId: pid,
     label: "调整步骤清单宽度",
   });
+  // D1675：右侧「步骤详情」卡（选中步骤时展开）原 420px 定宽不可拖。右栏是反方向的同一把尺子
+  // （invert：往左拖变宽）。下限 320：请求/响应只剩 4 行 JSON 宽度的最窄可读；上限 560：
+  // 1440 展开态 1248 - 300(步骤) - 24(两道 12 列距) - 560 = 364 仍给结果画布留出可看的宽度，
+  // 超过就该先收步骤列了。默认 420 原样。
+  const detailResize = useResizableSide({
+    storageKey: "report-detail.detail.width",
+    defaultWidth: 420,
+    minWidth: 320,
+    maxWidth: 560,
+    projectId: pid,
+    label: "调整步骤详情栏宽度",
+    invert: true,
+  });
   // 重跑是写操作（POST /runs/{id}/rerun-step，perm=scenario:run）：缺位整钮不渲染。
   // 口径抄 schedules.tsx:479 / notifyChannels.tsx:403 的 `{canCreate && <Button/>}`——
   // 写入口隐藏不是禁用（uiCaseDetail.tsx:13 同款），禁用了又不说原因才是 §13 纪律 1 的假门。
@@ -1317,7 +1330,7 @@ function Detail() {
           </div>
         )}
         {active && (
-        <Card size="small" style={{ width: 420, flex: "0 0 420px" }}
+        <Card size="small" style={{ width: detailResize.width, flex: `0 0 ${detailResize.width}px` }}
           // D682 ③/⑤：卡头 = 「步骤详情」+（永远有）上次成功对照 +（有建单权限时）提缺陷。
           // 三样都塞进 title 这一个槽，是因为 antd 的 Card 在这一列没给出第二处放动作的位置。
           // 两颗钮的**门不同层**，所以不能一起塞进同一个条件里：
@@ -1686,6 +1699,13 @@ function Detail() {
           </div>
           </ScrollArea>
         </Card>
+        )}
+        {/* D1675：右栏把手压在详情卡左缘与 12px 列距的中点（right = 宽 + 6）；
+            只在选中步骤（右栏卡片展开）时渲染，折叠引导条本身就是通栏、无可拖之分。 */}
+        {active && (
+          <div data-testid="report-detail-detail-drag" className="tp-side-drag"
+            style={{ right: `calc(${detailResize.width}px + 6px)` }}
+            {...detailResize.handleProps} />
         )}
       </div>
     </div>

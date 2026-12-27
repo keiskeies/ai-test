@@ -2644,3 +2644,34 @@ describe("D1673 报告详情步骤列可拖拽（px 宽，持久化）", () => {
   });
 });
 
+
+
+describe("D1675 报告详情右栏「步骤详情」可拖拽（invert：往左变宽）", () => {
+  it("选中步骤后出现把手 420/320–560；往左拖 +60 → 480 落盘；未选中不渲染", async () => {
+    mockBackend({
+      ...REPORT, status: "passed",
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+    } as unknown as ReportDetail, {
+      login: { ...STEP_DETAIL, step_key: "login", status: "pass",
+        detail: { request: {}, response: null, assertions: [], logs: [], error: null } },
+    });
+    renderPage();
+    await screen.findByTestId("report-step-detail");
+    expect(screen.queryByTestId("report-detail-detail-drag")).toBeNull();
+    fireEvent.click(screen.getAllByTestId("report-step-row")
+      .find((r) => r.getAttribute("data-key") === "login")!);
+    const handle = await screen.findByTestId("report-detail-detail-drag");
+    expect(handle.getAttribute("aria-valuenow")).toBe("420");
+    expect(handle.getAttribute("aria-valuemin")).toBe("320");
+    expect(handle.getAttribute("aria-valuemax")).toBe("560");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 900, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 840 });
+    fireEvent.pointerUp(handle, { clientX: 840 });
+    const detailCard = screen.getByTestId("report-step-detail").closest(".ant-card") as HTMLElement;
+    expect(detailCard.style.width).toBe("480px");
+    expect(localStorage.getItem("tp.ui.p1.report-detail.detail.width")).toContain("480");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(screen.getByTestId("report-step-detail").closest(".ant-card")!.getAttribute("style")).toContain("464px");
+  });
+});
+

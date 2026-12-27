@@ -128,3 +128,21 @@ describe("MasterDetailRow 可拖拽 opt-in（D1670）", () => {
     expect(c2.querySelector("[data-testid='md-side-drag']")).toBeNull();
   });
 });
+
+
+describe("D1675 useResizableSide invert（右栏）", () => {
+  it("invert：往左拖变宽、键盘 ← 加宽 / → 收窄；不 invert 时方向相反", () => {
+    const { result } = renderSide({ invert: true });
+    expect(result.current.width).toBe(288);
+    act(() => { (result.current.handleProps.onPointerDown as any)({ button: 0, clientX: 400, pointerId: 1, target: document.body, preventDefault() {} }); });
+    act(() => { (result.current.handleProps.onPointerMove as any)({ clientX: 360 }); });
+    expect(result.current.width).toBe(328);
+    act(() => { (result.current.handleProps.onPointerUp as any)({ clientX: 360 }); });
+    expect(JSON.parse(stored()!).value).toBe(328);
+    act(() => { (result.current.handleProps.onKeyDown as any)({ key: "ArrowLeft", preventDefault() {} }); });
+    expect(result.current.width).toBe(344);
+    act(() => { (result.current.handleProps.onKeyDown as any)({ key: "ArrowRight", preventDefault() {} }); });
+    expect(result.current.width).toBe(328);
+  });
+});
+
