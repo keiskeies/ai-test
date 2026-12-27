@@ -516,12 +516,13 @@ describe("新建弹窗把手行为（ui-element-new-modal / ui-element-new-comme
     expect(screen.queryByTestId("ui-element-new-modal")).toBeNull();
     fireEvent.click(screen.getByTestId("ui-element-new"));
     const modal = await screen.findByTestId("ui-element-new-modal");
-    expect(modal.querySelector(".ant-modal-title")?.textContent).toBe("新建元素");
+    // D1721：弹窗标题/确认钮对齐 MS「创建元素」弹窗（取消/确定）。
+    expect(modal.querySelector(".ant-modal-title")?.textContent).toBe("创建元素");
     const ok = screen.getByTestId("ui-element-new-ok") as HTMLButtonElement;
     // 两字按钮文案被 antd 拆字插空格（「创 建」），去空白再逐字比
-    expect(ok.textContent!.replace(/\s/g, "")).toBe("创建");
+    expect(ok.textContent!.replace(/\s/g, "")).toBe("确定");
     expect(Array.from(modal.querySelectorAll(".ant-modal-footer .ant-btn"))
-      .map((b) => b.textContent!.replace(/\s/g, "")).sort()).toEqual(["创建", "取消"]);
+      .map((b) => b.textContent!.replace(/\s/g, "")).sort()).toEqual(["取消", "确定"]);
     fireEvent.change(screen.getByTestId("ui-element-name"), { target: { value: "新元素" } });
     fireEvent.change(screen.getByTestId("ui-element-new-locator"), { target: { value: "#x" } });
     fireEvent.click(ok);

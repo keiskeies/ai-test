@@ -1306,7 +1306,9 @@ function ElementsWorkbench() {
 </div>
 
       {/* 新建元素：快速弹窗（§11.4.11） */}
-      <Modal centered open={creating} title="新建元素" okText="创建" cancelText="取消"
+      {/* D1721：弹窗标题/确认钮对齐 MS 实测「创建元素」弹窗（MS 创建元素 dialog 标题=创建元素，
+          按钮=取消/确定）。页面上的 [新建元素] 入口钮与空态文案属于冻结口径，不在此改。 */}
+      <Modal centered open={creating} title="创建元素" okText="确定" cancelText="取消"
         confirmLoading={busy} data-testid="ui-element-new-modal"
         okButtonProps={{ "data-testid": "ui-element-new-ok" }}
         onOk={() => void submitCreate()} onCancel={() => setCreating(false)}>
