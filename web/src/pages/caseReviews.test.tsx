@@ -422,7 +422,9 @@ describe("D334 评审关注与批量移动", () => {
         listUrls.push(url);
         const q = new URL(url, "http://x").searchParams;
         const wantFollowed = q.get("followed_by_me") === "true";
-        const hit = rows().filter((r) => !wantFollowed || followed.has(r.id));
+        const wantUnfiled = q.get("unfiled_only") === "true";
+        const hit = rows().filter((r) => (!wantFollowed || followed.has(r.id))
+          && (!wantUnfiled || r.module_id === null));
         return resp({ items: hit, next_cursor: null, total: hit.length });
       }
       throw new Error("未 mock 的请求: " + method + " " + url);
@@ -602,6 +604,37 @@ describe("D334 评审关注与批量移动", () => {
     await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
       .toEqual(["登录评审"])); // 只读也能按关注筛（读路径）
   });
+
+  // ── D1531：评审左树「未分类」入口（MS「未规划模块」同族）───────────────────
+  // 后端 ReviewListIn.unfiled_only 早已在（case_reviews.module_id IS NULL），只是列表页左树
+  // 没接：ModuleTree 不传 unfiledLabel 就不画那一行。轴与模块 selected 互斥，哨兵不上线。
+  it("未分类入口：点它 → unfiled_only=true 且 module_id 不上线；再点「全部评审」即退出", async () => {
+    const h = followMock();
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    await screen.findByText("登录模块");
+    expect(screen.getByTestId("module-unfiled").textContent).toContain("未分类");
+
+    // 先选一个有模块的行，再切未分类：旧 module_id 必须被清掉
+    fireEvent.click(screen.getByText("登录模块"));
+    await waitFor(() => expect(listQs(h.listUrls)[h.listUrls.length - 1].get("module_id")).toBe("m1"));
+    fireEvent.click(screen.getByTestId("module-unfiled"));
+    await waitFor(() => {
+      const q = listQs(h.listUrls)[h.listUrls.length - 1];
+      expect(q.get("unfiled_only")).toBe("true");
+      expect(q.has("module_id")).toBe(false);
+    });
+    // 反向对照：桩按 unfiled_only 真筛，列表只剩 module_id=null 的那一行
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
+      .toEqual(["退款评审"]));
+
+    // 点「全部评审」：未分类轴退出，列表回到两行
+    fireEvent.click(screen.getByTestId("module-all"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name")).toHaveLength(2));
+    const q = listQs(h.listUrls)[h.listUrls.length - 1];
+    expect(q.has("unfiled_only")).toBe(false);
+    expect(q.has("module_id")).toBe(false);
+  });
 });
 
 // ── D342：评审脑图（作用域树，只批状态不新开结构写）────────────────────────
@@ -720,3 +753,4 @@ describe("D395 表头全选范围", () => {
     expect(size200ReviewCalls()).toBe(before);
   });
 });
+

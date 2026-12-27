@@ -295,6 +295,7 @@ export function CreateReviewModal({ open, projectId, modules, members, editing, 
 type ReviewsQuery = {
   pid: string;
   selected: string | null;
+  unfiled: boolean;
   keyword: string;
   tagKw: string;
   status: string | undefined;
@@ -328,6 +329,9 @@ function ReviewsList() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
+  // D1531：左树「未分类」是视图入口不是模块节点——与 selected 互斥，后端 unfiled_only=true
+  // （module_id IS NULL）。哨兵 "__unfiled__" 只活在树组件里，绝不上线（同 uiCases/adbCases 先例）。
+  const [unfiled, setUnfiled] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -421,14 +425,17 @@ function ReviewsList() {
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与既有口径逐字一致。
   const query = useMemo<ReviewsQuery>(() => ({
     pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo,
-    followedOnly, filter: advFilter, current, pageSize,
-  }), [pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo,
+    unfiled, followedOnly, filter: advFilter, current, pageSize,
+  }), [pid, selected, unfiled, keyword, tagKw, status, createdByMe, reviewingMe, myTodo,
     followedOnly, advFilter, current, pageSize]);
 
   /** D395：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
    *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
   const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: ReviewsQuery) => ({
-    project_id: axes.pid, module_id: axes.selected ?? undefined, keyword: axes.keyword || undefined,
+    project_id: axes.pid,
+    // D1531：未分类与模块互斥，只发一个；哨兵不出现在请求里。
+    ...(axes.unfiled ? { unfiled_only: true } : { module_id: axes.selected ?? undefined }),
+    keyword: axes.keyword || undefined,
     status: axes.status, created_by_me: axes.createdByMe || undefined,
     reviewing_me: axes.reviewingMe || undefined, my_todo: axes.myTodo || undefined,
     followed_by_me: axes.followedOnly || undefined,
@@ -438,19 +445,20 @@ function ReviewsList() {
   }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, keyword, tagKw, status, createdByMe, reviewingMe,
-    myTodo, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+    unfiled, myTodo, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
   /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
    *  逐条对齐，读**已提交**值（kwDraft/tagDraft 是草稿，不参与归因）。
    *  以前 variant 只看 followedOnly/keyword/advFilter 三轴，选中模块或状态筛空时嘴上说
    *  「还没有评审」＝把有筛选说成没筛选。 */
   const isFiltered = Boolean(selected) || Boolean(keyword) || Boolean(tagKw.trim())
-    || Boolean(status) || createdByMe || reviewingMe || myTodo || followedOnly
+    || unfiled || Boolean(status) || createdByMe || reviewingMe || myTodo || followedOnly
     || !isFilterEmpty(advFilter);
   /** 「清除筛选」摘掉 `isFiltered` 看过的一切，含高级搜索与左树选中——只清快捷那半会让
    *  按钮按下去表格还是空。 */
   const clearAllFilters = (): void => {
     resetQuick();
     setSelected(null);
+    setUnfiled(false);
     setAdvFilter(emptyFilter());
   };
 
@@ -694,8 +702,10 @@ function ReviewsList() {
           <Card size="small">
           <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycled)}
             inRecycled={inRecycled}
-            onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); }}
-            selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
+            onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setUnfiled(false); }}
+            selected={selected} onSelect={(id) => { setSelected(id); setUnfiled(false); setCurrent(1); }}
+            unfiledLabel="未分类" unfiledSelected={unfiled}
+            onSelectUnfiled={() => { setSelected(null); setUnfiled(true); setCurrent(1); }}
             onChanged={() => { void loadTree(); void reload(); }}
             canManage={canModuleDelete} canCreate={canModuleCreate}
             apiBase="/case-review-modules" allLabel="全部评审" noun="评审"
