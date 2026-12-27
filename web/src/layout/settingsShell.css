@@ -13,9 +13,11 @@
    有其他车道的未提交改动，不共享文件。 */
 .tp-settings-shell {
   display: grid;
-  /* D1270：300 = MS #/setting/* 左栏 .el-aside.ms-aside-container 四档实测宽。 */
+  /* D1270：300 = MS #/setting/* 左栏 .el-aside.ms-aside-container 四档实测宽。
+     D1670：列宽改由 SettingsShell.tsx 内联 gridTemplateColumns（随拖拽走，默认仍 300）。 */
   grid-template-columns: 300px minmax(0, 1fr);
   column-gap: var(--tp-gap-md);
+  position: relative;
   height: 100%;
   min-width: 0;
   min-height: 0;

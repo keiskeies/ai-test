@@ -1,0 +1,30 @@
+/* D1670：主从两栏（ui/MasterDetail.tsx）与系统设置左栏壳（layout/SettingsShell.tsx）共用的
+   px 左栏拖拽带。与 D816 api.tsx 的 .tp-api-side-drag 同尺寸口径：6px 透明抓取区、
+   2px 竖线只在 hover / 键盘聚焦时显主色（--tp-primary-600），不占布局空隙（absolute 贴合
+   列间距中点，left 由调用方按当前宽度算）。outline 不用 none —— motion 契约要求焦点环可见。 */
+.tp-side-drag {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  margin-left: -3px;
+  z-index: 2;
+  cursor: col-resize;
+  background: transparent;
+  border-radius: 2px;
+  touch-action: none;
+}
+.tp-side-drag::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+}
+.tp-side-drag:hover::after,
+.tp-side-drag:focus-visible::after { background: var(--tp-primary-600); }
+.tp-side-drag:focus-visible { outline: 2px solid var(--tp-primary-600); outline-offset: -2px; }
+body.tp-side-dragging { cursor: col-resize; user-select: none; }

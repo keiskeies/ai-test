@@ -654,6 +654,8 @@ function CasesList() {
       <MasterDetail
         sideWidth={narrow ? 120 : 288}
         sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        resizable={!narrow} sideStorageKey="adb-cases.tree.width" projectId={pid}
+        dragLabel="调整模块树宽度"
         side={narrow ? (
           <>
             <Button data-testid="adb-cases-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>

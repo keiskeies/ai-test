@@ -1070,6 +1070,8 @@ function ElementsWorkbench() {
       <MasterDetail
         sideWidth={narrow ? 120 : 288}
         sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        resizable={!narrow} sideStorageKey="ui-elements.tree.width" projectId={pid}
+        dragLabel="调整模块树宽度"
         side={narrow ? (
           <>
             <Button data-testid="ui-elements-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>

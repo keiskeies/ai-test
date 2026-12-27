@@ -788,6 +788,8 @@ function Detail({ id }: { id: string }) {
         <MasterDetailRow
           sideWidth={narrow ? 120 : 288}
           sideStyle={narrow ? { marginBottom: 8 } : undefined}
+          resizable={!narrow} sideStorageKey="case-review-detail.tree.width" projectId={pid}
+          dragLabel="调整模块树宽度"
           side={narrow ? (
             <>
               <Button data-testid="review-detail-tree-drawer-open"

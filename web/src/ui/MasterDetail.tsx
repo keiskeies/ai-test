@@ -7,6 +7,8 @@
 // 页面只传两个 slot：side（一般是左侧 Card + ModuleTree）与 children（右侧 ListPanel）。
 import { Col, Row } from "antd";
 import type { CSSProperties, ReactNode } from "react";
+import "./sideDrag.css";
+import { useResizableSide } from "./useResizableSide";
 
 export interface MasterDetailRowProps {
   side?: ReactNode;
@@ -17,18 +19,45 @@ export interface MasterDetailRowProps {
   children: ReactNode;
   /** 右列额外样式（一般不需要）。 */
   bodyStyle?: CSSProperties;
+  /** D1670：左栏可拖拽（opt-in；不传时布局与 D1200 系列完全一致）。拖出来的是 px 绝对值。 */
+  resizable?: boolean;
+  /** 拖拽宽度偏好键（usePersistedUiState，落盘为 tp.ui.<project>.<key>）。 */
+  sideStorageKey?: string;
+  /** 偏好按项目隔离的 project id（不传时落 _global 档）。 */
+  projectId?: string | null;
+  /** 拖拽把手 aria-label，默认「调整左栏宽度」。 */
+  dragLabel?: string;
 }
 
 /** 只画 Row/Col 这一行：给外层已有自己的 .tp-fill 容器的页面（如带页签条的场景页）用。 */
-export function MasterDetailRow({ side, sideWidth = 288, sideStyle, children, bodyStyle }: MasterDetailRowProps) {
+export function MasterDetailRow({
+  side, sideWidth = 288, sideStyle, children, bodyStyle,
+  resizable = false, sideStorageKey, projectId, dragLabel,
+}: MasterDetailRowProps) {
+  // hook 无条件调用（纪律：不许按 resizable 条件调）；enabled 为 false 时不渲染把手、只有
+  // 键盘/指针处理器不被调用——默认宽度仍走 sideWidth，存量调用点零变化。
+  const resize = useResizableSide({
+    storageKey: sideStorageKey ?? "master-detail.side.width",
+    defaultWidth: typeof sideWidth === "number" ? sideWidth : 288,
+    projectId,
+    label: dragLabel,
+    enabled: resizable && !!side,
+  });
+  const effectiveWidth: number | string = resizable && typeof sideWidth === "number" ? resize.width : sideWidth;
   return (
     <Row gutter={0} wrap={false}
-      style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
+      style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)", position: "relative" }}>
       {side ? (
-        <Col flex={typeof sideWidth === "number" ? `${sideWidth}px` : sideWidth}
+        <Col flex={typeof effectiveWidth === "number" ? `${effectiveWidth}px` : effectiveWidth}
           className="tp-fill-side" style={sideStyle}>
           {side}
         </Col>
+      ) : null}
+      {side && resizable && typeof sideWidth === "number" ? (
+        // 绝对定位于左列右缘与列间距的中点：作为 flex 子项会多消耗两段 gap，把右表挤窄 26px。
+        <div data-testid="md-side-drag" className="tp-side-drag"
+          style={{ left: `calc(${resize.width}px + var(--tp-metric-col-gap) / 2)` }}
+          {...resize.handleProps} />
       ) : null}
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side"
         style={{ minWidth: 0, ...bodyStyle }}>

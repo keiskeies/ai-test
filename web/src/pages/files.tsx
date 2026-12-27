@@ -810,6 +810,8 @@ export function FilesList() {
       <MasterDetailRow
         sideWidth={narrow ? 120 : 288}
         sideStyle={narrow ? { marginBottom: 8 } : undefined}
+        resizable={!narrow} sideStorageKey="files.tree.width" projectId={pid}
+        dragLabel="调整模块树宽度"
         side={narrow ? (
           <>
             <Button data-testid="files-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>

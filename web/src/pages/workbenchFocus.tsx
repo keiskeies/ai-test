@@ -240,6 +240,8 @@ export default function WorkbenchFocusPage() {
           <MasterDetail
             sideWidth={narrow ? 120 : 288}
             sideStyle={narrow ? { marginBottom: 8 } : undefined}
+            resizable={!narrow} sideStorageKey="workbench-focus.tree.width" projectId={project?.id ?? null}
+            dragLabel="调整项目列表宽度"
             side={narrow ? (
               <>
                 <Button data-testid="wb-project-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>项目列表</Button>
