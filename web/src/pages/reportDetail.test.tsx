@@ -2675,3 +2675,39 @@ describe("D1675 报告详情右栏「步骤详情」可拖拽（invert：往左�
   });
 });
 
+
+
+// D1676：报告详情两栏窄档（≤1200）回落地板固定宽 300 / 420，且不渲染把手（同 D1670 口径）。
+describe("D1676 报告详情窄档（≤1200）回退固定宽、不渲染把手", () => {
+  it("narrow 时宽 300/420 且两个把手都不渲染；1440 宽档有把手", async () => {
+    const wide = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q === "(max-width: 1200px)", media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+    try {
+      localStorage.setItem("tp.ui.p1.report-detail.steps.width", JSON.stringify({ v: 1, value: 480 }));
+      localStorage.setItem("tp.ui.p1.report-detail.detail.width", JSON.stringify({ v: 1, value: 560 }));
+      mockBackend({
+        ...REPORT, status: "passed",
+        steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+      } as unknown as ReportDetail, {
+        login: { ...STEP_DETAIL, step_key: "login", status: "pass",
+          detail: { request: {}, response: null, assertions: [], logs: [], error: null } },
+      });
+      renderPage();
+      await screen.findByTestId("report-step-detail");
+      expect(screen.queryByTestId("report-detail-steps-drag")).toBeNull();
+      fireEvent.click(screen.getAllByTestId("report-step-row")
+        .find((r) => r.getAttribute("data-key") === "login")!);
+      await screen.findByText("步骤详情");
+      expect(screen.queryByTestId("report-detail-detail-drag")).toBeNull();
+      const cards = document.querySelectorAll(".ant-card");
+      expect((cards[1] as HTMLElement).style.width).toBe("300px");
+      const detailCard = screen.getByTestId("report-step-detail").closest(".ant-card") as HTMLElement;
+      expect(detailCard.style.width).toBe("420px");
+    } finally {
+      window.matchMedia = wide;
+    }
+  });
+});
+

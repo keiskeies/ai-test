@@ -60,6 +60,7 @@ import { markAt } from "./knownIssueState";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
 import { useResizableSide } from "../ui/useResizableSide";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import "../ui/sideDrag.css";
 
 interface AssertRow {
@@ -598,6 +599,7 @@ function Detail() {
   // 同一把 px 拖拽尺子：默认 300 保原版式，下限 200 仍放得下「步骤名 + 状态点」两行，
   // 上限 480 与主从页同尺（1440 展开主区 1248 = 300 步骤 + 12 间距 + 504 画布 + 12 + 420 详情，
   // 480 时画布仍余 324 不塌）；窄档（≤1200）不另定宽——此页原无窄屏分支，保持同列。
+  const narrow = useNarrowLayout();
   const stepsResize = useResizableSide({
     storageKey: "report-detail.steps.width",
     defaultWidth: 300,
@@ -605,6 +607,7 @@ function Detail() {
     maxWidth: 480,
     projectId: pid,
     label: "调整步骤清单宽度",
+    enabled: !narrow,
   });
   // D1675：右侧「步骤详情」卡（选中步骤时展开）原 420px 定宽不可拖。右栏是反方向的同一把尺子
   // （invert：往左拖变宽）。下限 320：请求/响应只剩 4 行 JSON 宽度的最窄可读；上限 560：
@@ -618,7 +621,13 @@ function Detail() {
     projectId: pid,
     label: "调整步骤详情栏宽度",
     invert: true,
+    enabled: !narrow,
   });
+  // 走 D1670 的同一口径：窄档（≤1200）两栏从不放开拖拽——1024 容器只有 832，
+  // 用户在这台机器上拖过的 480+560 两只会在窄屏把结果画布挤到 0。窄档回到拖前原版式
+  // 300 / 420（此页在 D1673 之前的固定宽度），也不渲染把手（和 datasets/MasterDetail 同款）。
+  const stepsWidth = narrow ? 300 : stepsResize.width;
+  const detailWidth = narrow ? 420 : detailResize.width;
   // 重跑是写操作（POST /runs/{id}/rerun-step，perm=scenario:run）：缺位整钮不渲染。
   // 口径抄 schedules.tsx:479 / notifyChannels.tsx:403 的 `{canCreate && <Button/>}`——
   // 写入口隐藏不是禁用（uiCaseDetail.tsx:13 同款），禁用了又不说原因才是 §13 纪律 1 的假门。
@@ -1191,7 +1200,7 @@ function Detail() {
       {/* 三栏同高封顶 min(520px, 50dvh)：768 高屏上「概览(≈300) + 520」超视口 → 页滚+卡滚双条。
           用 dvh 不用 vh：移动端地址栏收起时 vh 不变而视觉高度变大，滚动区会突然短一截。 */}
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", position: "relative" }}>
-        <Card size="small" title="步骤" style={{ width: stepsResize.width, flex: `0 0 ${stepsResize.width}px` }}
+        <Card size="small" title="步骤" style={{ width: stepsWidth, flex: `0 0 ${stepsWidth}px` }}
           extra={filterGroupVisible ? (
             /* D687：Error / Pending 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
                报告里没有 error/skip 步时不为它们画钮；P1-12 起有 console 日志时多一档 Console。
@@ -1259,10 +1268,13 @@ function Detail() {
             )}
           </ScrollArea>
         </Card>
-        {/* 把手压在步骤列与画布之间 12px 列距的中点：12 / 2 = 6（同 D1670 的 left 算式）。 */}
-        <div data-testid="report-detail-steps-drag" className="tp-side-drag"
-          style={{ left: `calc(${stepsResize.width}px + 6px)` }}
-          {...stepsResize.handleProps} />
+        {/* 把手压在步骤列与画布之间 12px 列距的中点：12 / 2 = 6（同 D1670 的 left 算式）。
+            D1676：窄档（≤1200）回落地板固定宽，不渲染把手（同 MasterDetail/datasets 口径）。 */}
+        {!narrow && (
+          <div data-testid="report-detail-steps-drag" className="tp-side-drag"
+            style={{ left: `calc(${stepsWidth}px + 6px)` }}
+            {...stepsResize.handleProps} />
+        )}
         {canvasDecision.mode === "compact" ? (
           /* D421 缺陷 2：≤1 步的报告不摆「结果画布」卡——单节点永远一眼看全，画布只会
              占走 ~1/3 宽画一颗节点 + 一个纯装饰的 minimap（推导见 decideCanvasMode 的注释）。
@@ -1330,7 +1342,7 @@ function Detail() {
           </div>
         )}
         {active && (
-        <Card size="small" style={{ width: detailResize.width, flex: `0 0 ${detailResize.width}px` }}
+        <Card size="small" style={{ width: detailWidth, flex: `0 0 ${detailWidth}px` }}
           // D682 ③/⑤：卡头 = 「步骤详情」+（永远有）上次成功对照 +（有建单权限时）提缺陷。
           // 三样都塞进 title 这一个槽，是因为 antd 的 Card 在这一列没给出第二处放动作的位置。
           // 两颗钮的**门不同层**，所以不能一起塞进同一个条件里：
@@ -1702,9 +1714,9 @@ function Detail() {
         )}
         {/* D1675：右栏把手压在详情卡左缘与 12px 列距的中点（right = 宽 + 6）；
             只在选中步骤（右栏卡片展开）时渲染，折叠引导条本身就是通栏、无可拖之分。 */}
-        {active && (
+        {active && !narrow && (
           <div data-testid="report-detail-detail-drag" className="tp-side-drag"
-            style={{ right: `calc(${detailResize.width}px + 6px)` }}
+            style={{ right: `calc(${detailWidth}px + 6px)` }}
             {...detailResize.handleProps} />
         )}
       </div>
