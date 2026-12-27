@@ -112,6 +112,8 @@ describe("LicenseTab（0130 授权管理）", () => {
 
   it("③ 校验走 /validate 不落库；保存 POST /system/license 带 license_code", async () => {
     render(<LicenseTab perms={["system:license:read", "system:license:update"]} />);
+    // D1780：更新入口收进「授权验证」弹窗（MS 同形），先点开再操作编辑器。
+    fireEvent.click(await screen.findByTestId("license-open"));
     await waitFor(() => expect(screen.getByTestId("license-input")).toBeTruthy());
     const ta = screen.getByTestId("license-input") as HTMLTextAreaElement;
     fireEvent.change(ta, { target: { value: "  CODE-XYZ  " } });
@@ -130,6 +132,7 @@ describe("LicenseTab（0130 授权管理）", () => {
 
   it("④ 恢复社区版先弹确认，点「重置」才 POST /system/license/reset", async () => {
     render(<LicenseTab perms={["system:license:read", "system:license:update"]} />);
+    fireEvent.click(await screen.findByTestId("license-open"));
     await waitFor(() => expect(screen.getByTestId("license-reset")).toBeTruthy());
     fireEvent.click(screen.getByTestId("license-reset"));
     await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).toBeTruthy());
