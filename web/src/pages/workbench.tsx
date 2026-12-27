@@ -521,7 +521,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
                 value={st.creation.mine_week_total}
                 hint={st.creation.week_start ? "周一 00:00（Asia/Shanghai）起" : undefined} />
             </Space>
-            <div className="tp-statstrip" data-testid="wb-creation-types">
+            <div className="tp-statstrip tp-statstrip--wrap tp-statstrip--wide" data-testid="wb-creation-types">
               {st.creation.types.map((t) => (
                 <StatBlock key={t.key} label={WB_CREATION_LABEL[t.key] ?? t.label} size="sm" testId={"wb-creation-type-" + t.key}
                   value={t.mine}

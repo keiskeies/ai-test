@@ -279,7 +279,7 @@ export default function WorkbenchFocusPage() {
                 value={data ? data.followed_total : NO_DATA}
                 hint="八桶之和，与分桶同一条查询" />
             </div>
-            <Tabs data-testid="focus-tabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
+            <Tabs data-testid="focus-tabs" className="tp-wbtabs" activeKey={tab} onChange={(k) => pickTab(k as Tab)}
               style={{ padding: "0 16px" }}
               // D801：页签顺序与文案对齐 MS「我的关注」——功能用例最前，其后按待办页的
               // 同一套八桶名（测试计划/用例评审/缺陷管理/接口自动化/性能测试）。key 不变，

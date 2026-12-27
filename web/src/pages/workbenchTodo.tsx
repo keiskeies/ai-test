@@ -414,7 +414,7 @@ export default function WorkbenchTodoPage() {
               <StatBlock {...statProps("scenario", "待处理接口自动化", "todos-total-scenario", "我负责且未回收")} />
               <StatBlock {...statProps("perf_case", "待处理性能测试", "todos-total-perf-case", "我创建且状态正常的压测用例")} />
             </div>
-            <Tabs data-testid="todos-tabs" activeKey={tab} onChange={(k) => pickTab(k as TopTab)}
+            <Tabs data-testid="todos-tabs" className="tp-wbtabs" activeKey={tab} onChange={(k) => pickTab(k as TopTab)}
               style={{ padding: "0 16px" }}
               items={[
                 { key: "case", label: `功能用例${data ? " " + data.todo_case_total : ""}` },

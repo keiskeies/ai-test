@@ -221,7 +221,7 @@ export default function WorkbenchCreationPage() {
             {/* 0137：七类创建人覆盖汇总（含 0137 才补 created_by 列的接口定义/接口用例/UI 用例）。
                 后端老版本不返回 creator_summary 时整块不渲染，不拿假 0 占位。 */}
             {data?.creator_summary?.length ? (
-              <div data-testid="creation-creator-summary" className="tp-statstrip"
+              <div data-testid="creation-creator-summary" className="tp-statstrip tp-statstrip--wrap tp-statstrip--wide"
                 style={{ padding: "8px 16px 0" }}>
                 {data.creator_summary.map((t) => (
                   <StatBlock key={t.key} label={WORKBENCH_CREATION_LABEL[t.key] ?? t.label} size="sm"

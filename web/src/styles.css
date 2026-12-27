@@ -961,6 +961,18 @@ body:has(.ant-pro-sider.ant-layout-sider-collapsed:hover) .ant-tooltip {
 @media (max-width: 900px) {
   .tp-statstrip--wrap { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
+/* D1760：工作台「我创建的分布」与「我创建」页的七格汇总，hint 实测最长 251px（「我创建 · 项目共 231
+   · 本周 +0 · 未记创建人 231」，scrollWidth；同条另一格 227）。D922 的 minmax(190px,1fr) 在 1440 排 4 列
+   每列 222px，两条 hint 被省略号截掉（251>222）；min 抬到 260（>251，留余量）后实测：工作台条 1440 宽
+   1214 → 4 列、1024 宽 798 → 3 列（每列 ≥266）；我创建页条 1440 宽 918 → 3 列、1024 宽 670 → 2 列
+   （每列 ≥306），整句可见。只给带 --wide 的七格条用，待办/关注九格仍是 D922 的 190。 */
+.tp-statstrip--wrap.tp-statstrip--wide { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+/* D1760：待办/关注页的八桶页签（带计数，单签最宽 ~118px）在 1024 宽下：nav-wrap 592 < list 698，
+   antd 自动折叠成 7 个 + 「…」，第八个「性能测试 2」要点开更多才看得见。与 1961 行请求编辑器的
+   同一路子：nav-wrap 不裁切 + nav-list 允许换行 + 收掉更多按钮，八签全露（换行不遮内容）。 */
+.tp-wbtabs > .ant-tabs-nav .ant-tabs-nav-wrap { overflow: visible; white-space: normal; }
+.tp-wbtabs > .ant-tabs-nav .ant-tabs-nav-list { flex-wrap: wrap; row-gap: 2px; }
+.tp-wbtabs > .ant-tabs-nav .ant-tabs-nav-operations { display: none !important; }
 /* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 *//* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 */
 @media (max-width: 900px) {
   .tp-statstrip { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--tp-gap-md); }
