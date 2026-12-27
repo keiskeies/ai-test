@@ -314,11 +314,29 @@ interface Filters {
   includeDebug: boolean;
 }
 
+/** D1380：模块内报告入口的「首次为空」口径。报告中心的默认空态写的是「跑一次场景」——
+ *  那一页混排所有对象类型，这句话成立；但 ADB 报告页锁死 subject_type=adb_case，
+ *  递一个「去场景执行一次」既指错控件（场景跑不出 adb_case 报告），权限位 scenario:run
+ *  也管不着 adb 执行（写端点是 adb:case:run，见 adbCaseDetail.tsx 的 canRun）。
+ *  所以把标题/说明/主行动的四处字面量一起交给薄壳页给；不传时逐字保持报告中心原样。 */
+export interface ReportsEmptyPreset {
+  title: string;
+  desc: string;
+  /** 主行动的权限位（与真实写端点同一枚，缺位不画点不动的假门）。 */
+  actionPerm: string;
+  actionLabel: string;
+  actionTestId: string;
+  /** 主行动落点（必须是路由表里的真实入口）。 */
+  actionTo: string;
+}
+
 /** prop: 模块内报告入口（API 报告 / ADB 报告 / UI 报告薄壳页）锁定了 subject_type，
  *  不用 URL query 再筛一次。不传 prop 时回落到 /reports?subject_type=xxx 深链（作为备用）。
  *  prop 优先：同一个 /reports pane 里 query 变了不会覆盖 prop 锁定的类型。 */
-export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, toolbarLead, hideFailureWall }: {
+export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, toolbarLead, hideFailureWall, emptyPreset }: {
   presetSubject?: string;
+  /** D1380：模块内报告入口的首次为空口径；不传 = 报告中心原样（还没有报告 / 去场景执行一次）。 */
+  emptyPreset?: ReportsEmptyPreset;
   /** D821：模块内报告入口（接口报告）不画失败类型分布墙——MS 线上没有这块，
    *  报告中心的 /reports 仍保留。默认 false，不影响中心、adbReports 等调用方。 */
   hideFailureWall?: boolean;
@@ -819,11 +837,14 @@ export function ReportsWorkbench({ presetSubject: propPreset, defaultDays = 7, t
             // 唯一的产生入口是跑一次场景 → 主行动跳场景页；权限位与场景「执行」写端点
             // 同一条 scenario:run，没这位的用户不画点不动的假门。
             // 「调试运行默认不显示」留在这里——这是首次为空的真实口径（默认视图确实不含调试）。
-            <EmptyState variant="first" title="还没有报告"
-              desc="跑一次场景就有了（默认视图不含调试运行，可在筛选里打开「含调试」）。"
-              primary={can(perms, "scenario:run") ? (
-                <Button size="small" type="primary" data-testid="reports-run-scene"
-                  onClick={() => nav("/scene")}>去场景执行一次</Button>
+            <EmptyState variant="first"
+              title={emptyPreset ? emptyPreset.title : "还没有报告"}
+              desc={emptyPreset ? emptyPreset.desc : "跑一次场景就有了（默认视图不含调试运行，可在筛选里打开「含调试」）。"}
+              primary={can(perms, emptyPreset ? emptyPreset.actionPerm : "scenario:run") ? (
+                <Button size="small" type="primary"
+                  data-testid={emptyPreset ? emptyPreset.actionTestId : "reports-run-scene"}
+                  onClick={() => nav(emptyPreset ? emptyPreset.actionTo : "/scene")}>
+                  {emptyPreset ? emptyPreset.actionLabel : "去场景执行一次"}</Button>
               ) : undefined} />
           ) }}
           cardFooter={(total === null ? undefined : (

@@ -45,6 +45,8 @@ function emptyDist() {
 
 let calls: { url: string; method: string }[] = [];
 let reportsStatus = 200;
+// D1380：首次为空的空态口径。空响应（items: []）走工作台的 first 空态分支。
+let reportsEmpty = false;
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -59,7 +61,7 @@ function stubFetch(): void {
     const page = (items: unknown[]) => ({ items, next_cursor: null });
     if (url.includes("/reports?")) {
       if (reportsStatus !== 200) return resp(reportsStatus, { code: "boom", message: "报告服务未就绪" });
-      return resp(200, { ...page([ROW]), total: 1 });
+      return resp(200, reportsEmpty ? { ...page([]), total: 0 } : { ...page([ROW]), total: 1 });
     }
     if (url.includes("/filter-meta")) {
       return resp(200, { view_type: "report",
@@ -92,6 +94,7 @@ beforeEach(() => {
   cleanup();
   localStorage.clear();
   reportsStatus = 200;
+  reportsEmpty = false;
   stubFetch();
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -141,5 +144,38 @@ describe("ADB 测试报告页 · D-6 权限门三腿", () => {
     const before = reportGets().length;
     fireEvent.click(screen.getByTestId("reports-refresh"));
     await waitFor(() => expect(reportGets().length).toBeGreaterThan(before));
+  });
+});
+
+describe("D1380 ADB 报告首次为空的口径归本页", () => {
+  it("空响应：标题/说明/主行动都是 ADB 自己的，不再递「去场景执行一次」", async () => {
+    seed(PROJECT.my_perms);
+    reportsEmpty = true;
+    renderPage();
+    expect(await screen.findByText("还没有 ADB 报告")).toBeTruthy();
+    expect(screen.queryByText("还没有报告", { exact: true })).toBeNull();
+    const btn = await screen.findByTestId("adb-reports-run-case");
+    expect(btn.textContent).toContain("去执行一次 ADB 用例");
+    expect(screen.queryByText("去场景执行一次")).toBeNull();
+    expect(document.body.textContent).not.toContain("跑一次场景就有了");
+    expect(document.body.textContent).toContain("跑一次 ADB 用例就有了");
+  });
+
+  it("有 api:run:read 但无 adb:case:run：空态不画点不动的主按钮（隐藏不是置灰）", async () => {
+    seed(["api:run:read"]);
+    reportsEmpty = true;
+    renderPage();
+    expect(await screen.findByText("还没有 ADB 报告")).toBeTruthy();
+    expect(screen.queryByTestId("adb-reports-run-case")).toBeNull();
+    // 说明句还在：没权限不等于没东西可看。
+    expect(document.body.textContent).toContain("跑一次 ADB 用例就有了");
+  });
+
+  it("非空表不渲染首次为空的文案（主按钮只在空表出现）", async () => {
+    seed(PROJECT.my_perms);
+    renderPage();
+    expect(await screen.findByTestId("reports-row")).toBeTruthy();
+    expect(screen.queryByText("还没有 ADB 报告")).toBeNull();
+    expect(screen.queryByTestId("adb-reports-run-case")).toBeNull();
   });
 });
