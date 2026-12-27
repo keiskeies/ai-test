@@ -476,11 +476,40 @@ export default function ProjectQuotaTab() {
   if (narrowLayout || tightCols) hiddenByWidth.add("exceeded");
   if (narrowLayout) hiddenByWidth.add("extra");
   const shownCols = hiddenByWidth.size ? cols.filter((c) => !hiddenByWidth.has(String(c.key))) : cols;
+  // D1461：视口断点量的是整屏不是表卡：同一条 1280 下侧栏展开/收起，表卡容器实测 700/788。
+  // 视口收列后 788 仍差 88 → 改按表卡容器实测宽从低优先级列继续收（先例 uiElements D1160）。
+  // 只对视口已经收过列（hiddenByWidth.size > 0）的窄档生效；宽档 1440 原样（全列 938 ＞ 容器
+  // 860 也只是 auto 布局压弹性列，实测 swt=860 不横滚，不能按 938 误判为溢出）。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
+  // .tp-tablecard 有 1px 左右边框（styles.css:1222），wrapper clientWidth 比表体可视宽多 2
+  // （实测 1024 展开 wrapper 446 / .ant-table-content 444）；判据必须用扣掉边框的那把尺子。
+  const quotaBoxW = tableBoxW == null ? null : tableBoxW - 2;
+  let colsForWidth = shownCols;
+  if (quotaBoxW != null && hiddenByWidth.size > 0) {
+    for (const k of ["exceeded", "extra", "limits"] as const) {
+      if (columnsScrollX(colsForWidth, 0, 128) <= quotaBoxW) break;
+      colsForWidth = colsForWidth.filter((c) => c.key !== k);
+    }
+  }
+  // D1461：1024 展开 quotaBoxW 442，收完超限 110 / 并发 190 后「生效限额」240 的 488 还差 46；
+  // 再收它 ⇒ 剩项目 + 操作 120 = 248，项目名从 128 回到 314 不再一字一行。
+  // 生效限额的每一项在「查看 / 设置」抽屉（QuotaFields）里本来就有，不丢数据。
+  const widthDroppedMore = colsForWidth.length !== shownCols.length;
   // 保底宽按当前列集现算：宽档的列宽合计 810 恰好触发 AdminTable 的自动保底（≥800）；
   // 窄档 660/550 已不足 800，不显式给保底就会退回 auto layout。给项目名称留 128 的地板：
   // 1280 展开容器 792 − 定宽 660 = 132，取 128 留 4px 亚像素余量（仍 ≤ 792）。
-  const tableMinWidth = hiddenByWidth.size
-    ? columnsScrollX(shownCols, 0, 128)
+  const tableMinWidth = hiddenByWidth.size || widthDroppedMore
+    ? columnsScrollX(colsForWidth, 0, 128)
     : undefined;
 
   return (
@@ -543,8 +572,12 @@ export default function ProjectQuotaTab() {
                 message={"项目配额列表没取到：" + listErr}
                 action={<Button size="small" onClick={() => void loadList(wsId, q, onlyConfigured)}>重试</Button>} />
             )}
+            {/* D1461：表卡容器实测宽（ResizeObserver）——给 .tp-tablecard 的 flex 链补一环，
+                与 uiElements.tsx:1196 的包裹同形；inline 是为了让这层本身参与满高链。 */}
+            <div ref={setTableBoxEl}
+              style={{ flex: "1 1 auto", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
             <AdminTable<ProjectQuotaRow> rowKey="project_id" loading={listLoading}
-              dataSource={rows} columns={shownCols} tableMinWidth={tableMinWidth}
+              dataSource={rows} columns={colsForWidth} tableMinWidth={tableMinWidth}
               onRow={(r) => ({ "data-testid": "project-quota-row-" + r.project_id } as React.HTMLAttributes<HTMLTableRowElement>)}
               locale={{ emptyText: listErr
                 ? <EmptyState compact variant="error" title="项目配额列表没取到，以上方的加载失败提示为准" />
@@ -554,6 +587,7 @@ export default function ProjectQuotaTab() {
                         setQ(""); setOnlyConfigured(false); void loadList(wsId, "", false);
                       }}>清除筛选</Button>} />
                   : <EmptyState compact variant="first" title="这个工作空间下还没有项目" /> }} />
+            </div>
           </Card>
         </>
       )}

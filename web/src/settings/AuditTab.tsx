@@ -142,6 +142,24 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
   // 690/658 过。>1200 三档与改前逐列同宽（1201 展开 739 本来就是刚好装下的临界点，
   // 不能动）。操作人/结果不丢：细节卡里补字段，打开行即可见。
   const compactCols = useNarrowColumns("(max-width: 1200px)");
+  // D1460：视口断点罩不住同一条视口下侧栏展开/收起相差一百多的表卡容器。改按表卡实测宽
+  // 从低优先级列逐列收（先例 uiElements.tsx:200-214 / D1160、caseReviewDetail.tsx:193-208）。
+  // 实测（expanded，四档）：1024 表体 470 对 498（差 28）→ 收「操作人」110 后 388 过；
+  // 1216 662 对 726 → 收「操作人」110 后 616 过；1280 726 对 726、1440 886 对 886 刚好过。
+  // 收列次序：操作人 → 结果 → 入口（都比「时间」可丢，细节卡里补）；都收完仍差就把
+  // 「动作」弹性地板从 220 压到 160 为限（1024 展开落在 192，时间列保住）；再不够才收时间。
+  // jsdom 量不到（clientWidth=0、无 ResizeObserver）→ null，回退上面的视口列集，宽档断言不变。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
 
   // 请求代次（同 uiElements D180 loadGen / bench stGen 的惯法）：挂载时的无筛选 load 与
   // 筛选提交后的 load 会**同时**在途；冷后端下旧的（无筛选）可能后落，把新筛出的表盖掉
@@ -341,7 +359,38 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
       // D954：≤1200 再收「操作人」「结果」（细节卡里能看回）。
       && (!compactCols || (c.key !== "user" && c.key !== "ok")))
     : allCols;
-  const cols: ColumnsType<AuditLogRow> = applyColumnPrefs(shownCols, colPref);
+  // D1460：容器实宽收列的次序按「丢得起」排：操作人 110 → 结果 78 → 入口 78 → 时间 110。
+  // 每步都拿 applyColumnPrefs 之后的可见列现算（列设置真藏了列，账就跟着小），
+  // 只有 columnsScrollX > 容器才收，刚好装下（1280 的 726 ≤ 726、1440 的 804 ≤ 886）不一列。
+  // .tp-tablecard 有 1px 左右边框（styles.css:1222），wrapper clientWidth 比表体可视宽多 2：
+  // 实测 1024 展开 wrapper 472 / .ant-table-content 470，按 472 算会把弹性地板多给 2px 又溢出。
+  const auditBoxW = tableBoxW == null ? null : tableBoxW - 2;
+  let colsForWidth = shownCols;
+  let auditFlexFloor = 220;
+  if (auditBoxW != null) {
+    for (const k of ["user", "ok", "entry"] as const) {
+      const shownNow = applyColumnPrefs(colsForWidth, colPref);
+      if (columnsScrollX(shownNow, SELECT_COL_WIDTH, auditFlexFloor) <= auditBoxW) break;
+      colsForWidth = colsForWidth.filter((c) => c.key !== k);
+    }
+    // D1460：低优先列都收完还差时，先压「动作」弹性列的地板（220 是 p90 名长的推导，见
+    // scroll.x 注释），用余量把它按到 160 为止——1024 展开 470 实测：470 − 勾选 72 −（时间 110
+    // + 操作 96）= 192 ≥ 160，于是「时间」保住，只把动作弹性地板 220 收到 192。
+    // 余量 < 160（动作名会被压成竖排）才收「时间」，并在细节卡里补时间。
+    const shownNow = applyColumnPrefs(colsForWidth, colPref);
+    if (columnsScrollX(shownNow, SELECT_COL_WIDTH, 220) > auditBoxW) {
+      const fixedSum = shownNow.reduce(
+        (a, c) => a + (typeof c.width === "number" ? c.width : 0), 0);
+      const rest = auditBoxW - SELECT_COL_WIDTH - fixedSum;
+      if (rest >= 160) auditFlexFloor = rest;
+      else colsForWidth = colsForWidth.filter((c) => c.key !== "time");
+    }
+  }
+  const cols: ColumnsType<AuditLogRow> = applyColumnPrefs(colsForWidth, colPref);
+  // D1460：被容器收掉的列在细节卡里补回来（同 D954「操作人/结果不丢：细节卡里补字段」）。
+  const widthDroppedTime = !colsForWidth.some((c) => c.key === "time");
+  const widthDroppedUser = !colsForWidth.some((c) => c.key === "user");
+  const widthDroppedOk = !colsForWidth.some((c) => c.key === "ok");
 
   return (
     <div data-testid="tab-audit" className="tp-fill-tab">
@@ -419,6 +468,10 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
       )}
       {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：
           审计没有删除语义，批量动作只有「导出所选」（导出的就是行级同一份数据，不写库）。 */}
+      {/* D1460：表卡容器实测宽（ResizeObserver）——给 .tp-tablecard 的 flex 链补一环，
+          与 uiElements.tsx:1196 的包裹同形；inline 是为了让这层本身参与满高链。 */}
+      <div ref={setTableBoxEl}
+        style={{ flex: "1 1 auto", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
       <AdminTable<AuditLogRow> rowKey="id" loading={loading} rowSelection={sel.rowSelection}
           batchMenu={rowSelBatch(sel.bulk, [{
             key: "export", label: "导出所选", testId: "audit-batch-export",
@@ -435,7 +488,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
           // SM/MD 同值）= 210，取整 220。**不是按「字符宽 × 字符数」乘出来的**——那是第二套
           // 口径，换字体就假。超过 p90 的长尾（最长 38 字符）宁可横向滚动也不夸大下限：
           // 按 38 字符定宽会让 90% 的行右边拖一条空白。
-          scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 220) }}
+          scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, auditFlexFloor) }}
           onRow={(r: AuditLogRow) => ({ "data-testid": "audit-row", "data-audit-id": r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
           expandable={{ expandedRowRender: (r: AuditLogRow) => (
             <pre className="tp-mono" style={{ margin: 0, maxHeight: 240, overflow: "auto" }}
@@ -473,13 +526,15 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView,
           <div className="tp-cardfoot--center">
             <Button data-testid="audit-more" loading={loading} onClick={() => void load(false)}>加载更多</Button>
           </div>) : undefined)} />
+      </div>
       {openRow && (
         <Card size="small" style={{ marginTop: 12 }} title={"细节 · " + openRow.action}
           data-testid="audit-detail-card" extra={<Button type="link" size="small" data-testid="audit-detail-close"
             onClick={() => setOpenRow(null)}>收起</Button>}>
           <Typography.Paragraph className="tp-text-sm" style={{ marginBottom: 6 }}>
             目标：{openRow.target || "—"} · 用户 id：{openRow.user_id ?? "—"}
-            {compactCols && (
+            {widthDroppedTime && <> · 时间：{fmtTime(openRow.ts) ?? "—"}</>}
+            {(compactCols || widthDroppedUser || widthDroppedOk) && (
               <> · 操作人：{openRow.user_name ?? "未知"} · 结果：{openRow.ok ? "成功" : "失败"}</>
             )}
             {openRow.workspace_name ? " · 工作空间：" + openRow.workspace_name : ""}

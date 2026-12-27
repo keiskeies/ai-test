@@ -502,6 +502,33 @@ function SuitesWorkbench() {
   // 渲染一套表头，把「正常列表不许出现删除时间」这类负断言打挂（实测）。
   const shownSuiteCols = applyColumnPrefs(suiteCols, colPref);
   const suiteMinWidth = columnsScrollX(shownSuiteCols, SELECT_COL_WIDTH, UI_SUITE_DESC_FLOOR);
+  // D1462：本页没有视口收列，唯一的一把尺子就是表卡实测宽。四档实测（expanded）：
+  // 1024 表体 830 对 952 差 122 → 收「排序」72 后 880 仍差 50 → 再收「更新时间」132 后 748 过；
+  // 1216/1280/1344/1440 均 1022 起 ≥952 原样。collapsed 1024 表体 936 → 只收「排序」就 880 过。
+  // 先例 uiElements.tsx:200-214 / D1160：jsdom 量不到（clientWidth=0）→ null，仍按全列渲染，
+  // 既有 --tp-table-min: 952px 断言不变。本页 tp-tablecard 不吃剩余高（ListPanel 下不是 flex 列），
+  // 包裹层只给 minWidth:0 让它能收窄，不给 flex:1 以免改掉现有高度。
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxW, setTableBoxW] = useState<number | null>(null);
+  useEffect(() => {
+    if (!tableBoxEl) { setTableBoxW(null); return undefined; }
+    const measure = () => setTableBoxW(tableBoxEl.clientWidth > 0 ? tableBoxEl.clientWidth : null);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(tableBoxEl);
+    return () => ro.disconnect();
+  }, [tableBoxEl]);
+  let suiteColsForWidth = shownSuiteCols;
+  if (tableBoxW != null) {
+    for (const k of ["sort", "upd", "case_count"] as const) {
+      if (columnsScrollX(suiteColsForWidth, SELECT_COL_WIDTH, UI_SUITE_DESC_FLOOR) <= tableBoxW) break;
+      suiteColsForWidth = suiteColsForWidth.filter((c) => c.key !== k);
+    }
+  }
+  const suiteTableMinWidth = tableBoxW != null
+    ? columnsScrollX(suiteColsForWidth, SELECT_COL_WIDTH, UI_SUITE_DESC_FLOOR)
+    : suiteMinWidth;
 
   return (
     <>
@@ -533,6 +560,7 @@ function SuitesWorkbench() {
             message="套件列表加载失败" description={loadError} />
         )}
         {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
+        <div ref={setTableBoxEl} style={{ minWidth: 0, display: "flex", flexDirection: "column" }}>
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           dragSort={canUpdate && !shownRecycled && rows.length > 1
             ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-suite" } : undefined}
@@ -570,9 +598,10 @@ function SuitesWorkbench() {
                   onClick={openNew}>新建套件</Button>
               ) : undefined} />
           ) }}
-          columns={shownSuiteCols}
-          tableMinWidth={suiteMinWidth}
+          columns={suiteColsForWidth}
+          tableMinWidth={suiteTableMinWidth}
         />
+        </div>
         <div className="tp-panel-foot">
           <Typography.Text type="secondary" className="tp-text-sm">
             {loadError ? "计数不作数（列表没取到）"
