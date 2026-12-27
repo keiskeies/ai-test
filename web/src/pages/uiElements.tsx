@@ -378,6 +378,13 @@ function ElementsWorkbench() {
   const [cType, setCType] = useState("css");
   const [cLocator, CLocator] = useState("");
   const [cComment, setCComment] = useState("");
+  // D1570：新建弹窗补「所属模块」选择器（对齐 MS 创建元素弹窗的 5 字段）。
+  // 初值跟随左树选中模块（未选 = 未分类）；哨兵 __unfiled__ 提交时映射回 null（后端未分类）。
+  const [cModule, setCModule] = useState<string>("__unfiled__");
+  const openCreate = (): void => {
+    setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css");
+    setCModule(moduleId ?? "__unfiled__");
+  };
   const [busy, setBusy] = useState(false);
 
   async function submitCreate(): Promise<void> {
@@ -388,11 +395,13 @@ function ElementsWorkbench() {
     try {
       await uiApi.createElement({
         project_id: pid, name: v, locator_type: cType, locator: cLocator.trim(),
-        module_id: moduleId, comment: cComment.trim() || null,
+        module_id: cModule === "__unfiled__" ? null : cModule,
+        comment: cComment.trim() || null,
         project_public: true, // 元素库是项目资产（后端默认同值；UI 暂不开放私有元素开关）
       });
       message.success("元素已创建");
       setCreating(false); setCName(""); CLocator(""); setCComment(""); setCType("css");
+      setCModule(moduleId ?? "__unfiled__");
       await reload();
     } catch { /* toast；重名 409 等留在弹窗里改 */ } finally { setBusy(false); }
   }
@@ -1134,7 +1143,7 @@ function ElementsWorkbench() {
               )}
               {canCreate && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
-                  onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
+                  onClick={openCreate}>
                   新建元素
                 </Button>
               )}
@@ -1251,7 +1260,7 @@ function ElementsWorkbench() {
                   ) : canCreate ? (
                     <Button type="primary" icon={<PlusOutlined />}
                       data-testid="ui-element-new-empty"
-                      onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
+                      onClick={openCreate}>
                       新建元素
                     </Button>
                   ) : undefined} />
@@ -1300,21 +1309,29 @@ function ElementsWorkbench() {
         okButtonProps={{ "data-testid": "ui-element-new-ok" }}
         onOk={() => void submitCreate()} onCancel={() => setCreating(false)}>
         <Space direction="vertical" style={{ width: "100%" }}>
-          <Input data-testid="ui-element-name" maxLength={200} value={cName} autoFocus
-            placeholder="元素名，如「登录按钮」（项目内唯一）" onChange={(e) => setCName(e.target.value)} />
-          <Select data-testid="ui-element-type" style={{ width: "100%" }} value={cType}
-            listHeight={420} options={LOCATOR_OPTIONS} onChange={setCType} />
-          <Input data-testid="ui-element-new-locator" maxLength={500} value={cLocator}
-            placeholder="定位表达式，如 #submit-btn 或 //button[@type='submit']"
-            onChange={(e) => CLocator(e.target.value)}
-            onPressEnter={() => void submitCreate()} />
-          <Input.TextArea data-testid="ui-element-new-comment" maxLength={500} rows={2} value={cComment}
-            placeholder="备注（可选）" onChange={(e) => setCComment(e.target.value)} />
-          {moduleId && (
-            <Typography.Text type="secondary" className="tp-text-sm">
-              将创建在当前选中的模块下。
-            </Typography.Text>
-          )}
+          <EditorField label="元素名称" required>
+            <Input data-testid="ui-element-name" maxLength={200} value={cName} autoFocus
+              placeholder="元素名，如「登录按钮」（项目内唯一）" onChange={(e) => setCName(e.target.value)} />
+          </EditorField>
+          <EditorField label="所属模块" required>
+            <Select data-testid="ui-element-new-module" style={{ width: "100%" }} value={cModule}
+              placeholder="请选择" options={moduleOptions} onChange={setCModule} />
+          </EditorField>
+          <EditorField label="定位类型" required>
+            <Select data-testid="ui-element-type" style={{ width: "100%" }} value={cType}
+              placeholder="定位类型"
+              listHeight={420} options={LOCATOR_OPTIONS} onChange={setCType} />
+          </EditorField>
+          <EditorField label="元素定位" required>
+            <Input data-testid="ui-element-new-locator" maxLength={500} value={cLocator}
+              placeholder="定位表达式，如 #submit-btn 或 //button[@type='submit']"
+              onChange={(e) => CLocator(e.target.value)}
+              onPressEnter={() => void submitCreate()} />
+          </EditorField>
+          <EditorField label="描述">
+            <Input.TextArea data-testid="ui-element-new-comment" maxLength={500} rows={2} value={cComment}
+              placeholder="备注（可选）" onChange={(e) => setCComment(e.target.value)} />
+          </EditorField>
         </Space>
       </Modal>
 

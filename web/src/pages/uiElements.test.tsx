@@ -597,6 +597,39 @@ describe("新建弹窗把手行为（ui-element-new-modal / ui-element-new-comme
     expect("comment" in ctl.posts[1]).toBe(true);
     expect(ctl.posts[1].comment).toBeNull();
   });
+
+  it("D1570 新建元素弹窗对齐 MS：五字段带标签（必填星号）+ 所属模块选择器；默认跟随左树，哨兵落 null", async () => {
+    const ctl = mockElements();
+    renderPage();
+    await screen.findByTestId("ui-element-row-name");
+    fireEvent.click(screen.getByTestId("ui-element-new"));
+    const modal = await screen.findByTestId("ui-element-new-modal");
+    // 标签齐五个（MS 创建元素弹窗词表），必填四个
+    const labels = Array.from(modal.querySelectorAll(".tp-field-label")).map((n) => n.textContent);
+    expect(labels).toEqual(["元素名称*", "所属模块*", "定位类型*", "元素定位*", "描述"]);
+    // 默认跟随左树（未选模块 = 未分类），不是空占位
+    const modSel = screen.getByTestId("ui-element-new-module");
+    expect(modSel.querySelector(".ant-select-selection-item")?.textContent).toBe("未分类");
+    // 选模块 → 提交发真 id（哨兵不上线）
+    fireEvent.mouseDown(modSel.querySelector(".ant-select-selector")!);
+    await waitFor(() => expect(Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+      .map((n) => n.textContent)).toContain("登录模块"));
+    fireEvent.click(Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+      .find((n) => n.textContent === "登录模块") as Element);
+    fireEvent.change(screen.getByTestId("ui-element-name"), { target: { value: "登录按钮" } });
+    fireEvent.change(screen.getByTestId("ui-element-new-locator"), { target: { value: "#login" } });
+    fireEvent.click(screen.getByTestId("ui-element-new-ok"));
+    await waitFor(() => expect(ctl.posts.length).toBe(1));
+    expect(ctl.posts[0].module_id).toBe("m1");
+    // 成功关窗重开后回到默认（未分类），不与上一次所选串台
+    const wrap = document.querySelector(".ant-modal-wrap") as HTMLElement;
+    await waitFor(() => expect(wrap.style.display).toBe("none"));
+    fireEvent.click(screen.getByTestId("ui-element-new"));
+    await waitFor(() => expect(screen.getByTestId("ui-element-new-module")
+      .querySelector(".ant-select-selection-item")?.textContent).toBe("未分类"));
+  });
 });
 
 // 第八道差集第二十三轮（切片 B 的 F6 半边）：本页原先没有任何错误态——列表 500/403 之后
