@@ -11,6 +11,8 @@ import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { del, get, patch, post, ApiErr } from "./client";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import EnvGroupsPanel from "../settings/EnvGroupsPanel";
 import { PairTable } from "./RequestEditor";
 import type { Assertion, ExtractorRow, Pair } from "./req";
 import type { EnvRow, Page } from "./api";
@@ -834,7 +836,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   // 的 PairTable scroll.x 保底 420 会顶出横向滚动 → 窄档传 fit 收掉 scroll.x（列随容器摊）。
   const narrow = useNarrowLayout();
   // D1100：项目列显示当前项目名（环境按项目存，顶栏切换即换项目页面）。
-  const { project } = useAuth();
+  const { project, user } = useAuth();
+  // D1420：第二页签接回环境组面板（MS 环境管理 = 环境列表 / 环境组），按后端的真实位分枚给钮。
+  const envGroupPerms = patternsForProject(project, user?.is_system_admin);
   // D1100：嵌入形态点行/编辑在右侧抽屉里改（MS 的「配置环境」）。
   // D1180：对齐 MS「先看列表、再进配置」——初值 false，进页先见环境列表；点行/「编辑环境」
   // 或「创建环境」才打开抽屉。此前初值 true 导致一进 /environments 抽屉就盖住列表。
@@ -1342,7 +1346,16 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
     <Tabs activeKey={tab} onChange={setTab} items={[
         // D1261：MS 设置 → 环境管理的页签文案是「环境列表 / 环境组」；第一项逐字对齐「环境列表」。
         { key: "env", label: "环境列表", children: envTab },
-        { key: "global", label: "项目全局配置", children: <GlobalConfig projectId={projectId} canManage={canManage} /> },
+        // D1420：MS「设置 → 环境管理」第二页签是「环境组」，挂回既有 EnvGroupsPanel
+        // （D200 的面板此前只在「执行配置」页里出现，环境管理页却留着「项目全局配置」）。
+        { key: "global", label: "环境组", children: (
+          <EnvGroupsPanel projectId={projectId}
+            canCreate={can(envGroupPerms, "env:group:create")}
+            canUpdate={can(envGroupPerms, "env:group:update")}
+            canDelete={can(envGroupPerms, "env:group:delete")}
+            canSaveView={can(envGroupPerms, "search:view:create")}
+            canDeleteView={can(envGroupPerms, "search:view:delete")} />
+        ) },
       ]} />
   );
 

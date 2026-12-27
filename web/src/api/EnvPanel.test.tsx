@@ -186,6 +186,17 @@ function mockBackend(over: {
         recycled: [],
       });
     }
+    // D1420：第二页签「环境组」挂 EnvGroupsPanel：面板要拉环境组、筛选元数据与个人视图。
+    if (method === "GET" && url.startsWith("/api/v1/env-groups?")) {
+      return res(200, { items: [] });
+    }
+    if (url.includes("/filter-meta?")) {
+      return res(200, { operators: [], labels: {}, kinds: {}, unavailable: {},
+        supported_view_types: ["env_group"], fields: [] });
+    }
+    if (url.includes("/saved-views?")) {
+      return res(200, []);
+    }
     if (method === "GET" && url.startsWith("/api/v1/public-scripts")) {
       // D351：环境前后置脚本引用位候选（缺省空库：不开开关就一个都不发请求）
       return res(200, { items: over.publicScripts ?? [] });
@@ -655,16 +666,16 @@ describe("⑪ GlobalConfig 的 PairTable 接线（ro + idPrefix）", () => {
     expect(screen.queryByTestId("global-save-header")).toBeNull();
   });
 
-  it("环境 Tab 与全局 Tab 同屏时 idPrefix 隔离：env-var-* 与 gvar-* 各自可定位", async () => {
+  // D1420：第二页签从「项目全局配置」改成 MS 的「环境组」，挂既有 EnvGroupsPanel。
+  // 环境页签的内容切走后仍在 DOM（antd Tabs 只隐藏），各自把手不受对方影响。
+  it("环境 Tab 与「环境组」Tab：切到环境组面板后 env-var-* 仍可定位、环境保存钮还在", async () => {
     mockBackend();
     render(<Harness initial="e1" />);
     await openManagerLoaded();
     await screen.findByTestId("env-var-key-0"); // 环境页签里的 PairTable
-    fireEvent.click(screen.getByRole("tab", { name: "项目全局配置" }));
-    await screen.findByTestId("gvar-key-0"); // 全局页签里的 PairTable（两个面板同时在 DOM）
+    fireEvent.click(screen.getByRole("tab", { name: "环境组" }));
+    await screen.findByTestId("env-groups-panel");
     expect(screen.getByTestId("env-var-key-0")).not.toBeNull();
-    // 全局面板的保存钮在，环境面板的把手不受影响
-    expect(screen.getByTestId("global-save-var")).not.toBeNull();
     expect(screen.getByTestId("env-save")).not.toBeNull();
   });
 });
