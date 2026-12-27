@@ -141,6 +141,15 @@ function buildCaseCountOption(result: CaseCountOut, chartKind: "bar" | "pie",
     },
     series: result.series.map((s) => ({
       name: s.label, type: "bar", connectNulls: false,
+      // D1590：MS 的柱图是「同组堆叠 + 柱内写数值」——TestCaseCountService.java 里四条
+      // series 都是 setStack("total") + label {show:true, position:"inside"}（并把 testCase
+      // 的 barWidth 定为 50）。本站原来四类各画一根并列柱、柱上无字，看数字得低头看表格。
+      // 不改值、不改 null 语义：null 仍是 ECharts 的「不画这一段」，堆叠时按 0 一段处理。
+      stack: "total", barWidth: 50,
+      // 数值 0 不写 label：MS 的柱数据是「>0 才给值，否则 null」，0 段没有字；本站 0 是
+      // 真实零（null 另有「未取数」语义），所以只在 formatter 里把 0 隐去，值本身不改。
+      label: { show: true, position: "inside",
+        formatter: (p: { value?: number | null }) => (p.value ? String(p.value) : "") },
       data: s.values, // null 保持 null（ECharts 不画柱，不塌成 0）
     })),
   };
