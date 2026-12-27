@@ -26,6 +26,8 @@ import { applyColumnPrefs, emptyFilter, filterQuery, isFilterEmpty } from "../sh
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { useResizableSide } from "../ui/useResizableSide";
+import "../ui/sideDrag.css";
 
 // 粘贴示例：TSV（Excel 复制出来就是 Tab 分隔），首行是列名
 const PASTE_SAMPLE = ["order_id\tstatus", "1\tPAID", "2\tNEW"].join("\n");
@@ -61,6 +63,21 @@ function DatasetsWorkbench() {
   // 420 时回到 2 行（72px）；左栏自己的 ListToolbar 仍是 64px 不折行、名称单元格仍是单行（49px）。
   // 430 实测已回到 3 行（112），420 是仍能保住两行的上限；再窄（≤390）名称会折成两行（61px）。
   const narrow = useNarrowLayout();
+  // D1672：数据集左列表是「主从两栏」的定宽左栏（原 440 不可拖）。改为同一把 px 拖拽尺子：
+  // 默认 440（D1131 量车：1440 宽左栏 440 让 ListToolbar 一行 + 名称列单行），
+  // 下限 420 = D1131 在 1024 展开实测的「右卡工具栏仍两行」的最小宽度（再窄「关闭」掉第三行），
+  // 上限 640 = 1440 展开态主区 1354 减列距 16 后右栏剩 698，数据集网格是列名+值两列，
+  // 左列表再宽只是留白（此外 640 已能容纳名称 + 引用两列定宽 + 勾选/操作列）。
+  // 窄档 ≤1200 仍定宽 420（D1131 回归），不画把手。
+  const sideResize = useResizableSide({
+    storageKey: "datasets.split.width",
+    defaultWidth: 440,
+    minWidth: 420,
+    maxWidth: 640,
+    projectId: pid,
+    label: "调整数据集列表宽度",
+    enabled: !narrow,
+  });
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("dataset", DATASET_COL_CHOICES.map((c) => c.key));
   // 勾选列全站统一（2026-12-11）：resetKey 只收筛选，不收页码（本页无页码，留作口径统一）。
@@ -257,8 +274,8 @@ function DatasetsWorkbench() {
        直接画在页面底色里——业主点名的「筛选和按钮放外边」正是这一处。 */
     <div className="tp-fill">
     <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-      <Col flex={narrow ? "420px" : "440px"} className="tp-fill-body tp-fill-side">
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)", position: "relative" }}>
+      <Col flex={narrow ? "420px" : `0 0 ${sideResize.width}px`} className="tp-fill-body tp-fill-side">
         {/* 工具栏进左卡：它筛的就是这张列表（视图 / 高级搜索 / 列设置 + 新建）。
             左卡 440（可用 416）：视图 118（compact）+ 已存 32 + 高级搜索 ~108 + 列设置 32
             + 新建 72 + 6 个 8px 间距 ≈ 410——一行放得下，不会把列设置单独挤到第二行
@@ -335,6 +352,11 @@ function DatasetsWorkbench() {
         </div>
         </ListPanel>
       </Col>
+      {!narrow ? (
+        <div data-testid="datasets-split-drag" className="tp-side-drag"
+          style={{ left: `calc(${sideResize.width}px + var(--tp-metric-col-gap) / 2)` }}
+          {...sideResize.handleProps} />
+      ) : null}
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
         {sel === null ? (
           <ListPanel>

@@ -605,3 +605,45 @@ describe("D1131 数据集页窄档左栏 420", () => {
     expect(screen.getByTestId("ds-name")).toBeTruthy();
   });
 });
+
+// D1672：数据集左列表也是可拖的 px 左栏（原先 440 不可拖）。宽档 440→拖 +60→500 落盘，
+// 窄档（≤1200）仍是 420 定宽且不画把手（D1131 回归不动）。
+describe("D1672 数据集左列表可拖拽（px 宽，持久化）", () => {
+  const wideMM = window.matchMedia;
+  afterEach(() => { window.matchMedia = wideMM; });
+
+  it("宽档：把手 aria 440，拖 +60 → 500 并落盘，双击复位 440", async () => {
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    const handle = screen.getByTestId("datasets-split-drag");
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-valuenow")).toBe("440");
+    expect(handle.getAttribute("aria-valuemin")).toBe("420");
+    expect(handle.getAttribute("aria-valuemax")).toBe("640");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 400, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 460 });
+    fireEvent.pointerUp(handle, { clientX: 460 });
+    const first = document.querySelector(".ant-row > .ant-col") as HTMLElement;
+    expect(first.style.flex).toBe("0 0 500px");
+    expect(localStorage.getItem("tp.ui.p1.datasets.split.width")).toContain("500");
+    fireEvent.doubleClick(handle);
+    expect((document.querySelector(".ant-row > .ant-col") as HTMLElement).style.flex).toBe("0 0 440px");
+  });
+
+  it("≤1200：左栏回到 420 且不渲染把手", async () => {
+    window.matchMedia = ((q: string) => ({
+      matches: q === "(max-width: 1200px)",
+      media: q, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    expect(screen.queryByTestId("datasets-split-drag")).toBeNull();
+    const first = document.querySelector(".ant-row > .ant-col") as HTMLElement;
+    expect(first.style.flex).toBe("0 0 420px");
+  });
+});
+
