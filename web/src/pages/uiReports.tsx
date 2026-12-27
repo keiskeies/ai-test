@@ -567,7 +567,12 @@ interface Filters {
   // L-1 的水位线**不在这里**：时间窗住 URL（?since=），档位住 state，一根轴一个主人。
   // 理由与两处 pane 冻结实测见 UiReportsWorkbench 里 `batchSince` 上方的注释。
 }
-const DEFAULT_FILTERS: Filters = { keyword: "", includeDebug: false, days: 7 };
+// D1381：默认不限时间。MeterSphere 的 UI 测试→测试报告（#/ui/report）首屏列的就是
+// 全部历史报告（2026-12-27 实屏里 12-02 的老报告仍列出、没有时间预筛，也没有时间档控件）。
+// D1082 已给 API 报告 / ADB 报告两个模块入口定了同一口径（defaultDays=0），uiReports 是
+// 独立工作台、当时漏改：默认近 7 天会把 7 条真实存在的报告整批藏掉，首屏还显示
+// 「还没有 UI 报告」—— 有数据却演成没有，正是 D417 判过的空态归因错。
+const DEFAULT_FILTERS: Filters = { keyword: "", includeDebug: false, days: 0 };
 
 /** 时间档位里代表「刚执行的那批」的保留值：它**只是界面档**，不进 state、永不上线
  *  （取数时由 URL 上的水位线取代它，见 fetchPage 的 q.batchSince 分支）。
@@ -626,9 +631,9 @@ function UiReportsWorkbench() {
     setF((old) => ({ ...old, ...p })); setCurrent(1);
   };
   // 空态归因读的 must 是 load() 真拿去编 WHERE 的那几把尺（reports.tsx D417 裁定 A 同尺：
-  // days=7 是默认口径、不算「被筛了」；水位线不是默认口径，算）。
+  // days=DEFAULT_FILTERS.days（D1381 起为 0=不限）= 默认口径、不算「被筛了」；水位线不是默认口径，算）。
   const isFiltered = !!f.keyword.trim() || !!f.subjectType || !!f.status || !!f.trigger || f.includeDebug
-    || batchSince !== null || f.days !== 7;
+    || batchSince !== null || f.days !== DEFAULT_FILTERS.days;
   function clearAllFilters(): void {
     setF(DEFAULT_FILTERS); setKwInput(""); setCurrent(1); dropBatchWindow();
   }
@@ -879,10 +884,10 @@ function UiReportsWorkbench() {
             <Alert type="info" showIcon style={{ marginBottom: "var(--tp-gap-sm)" }}
               data-testid="ui-reports-batch-window"
               message={"只列 " + (fmtTime(batchSince) ?? "—") + " 之后开始或排队的执行"}
-              description="这个时间是从刚才那次套件执行接过来的（这批最早那条的入队时刻），此后别人的执行也会一起显示。点清除回到默认的「近 7 天」。"
+              description="这个时间是从刚才那次套件执行接过来的（这批最早那条的入队时刻），此后别人的执行也会一起显示。点清除回到默认的「不限时间」。"
               action={(
                 <Button size="small" data-testid="ui-reports-batch-window-clear"
-                  onClick={() => patch({ days: 7 })}>清除</Button>
+                  onClick={() => patch({ days: DEFAULT_FILTERS.days })}>清除</Button>
               )} />
           )}
           <FilterBar actions={(

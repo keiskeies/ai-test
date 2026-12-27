@@ -235,11 +235,11 @@ describe("时间水位线：URL 是它的主人", () => {
     // 地址栏也要干净：pane 按 pathname 归并页签，只清 state 而留着 ?since= 的话，
     // 刷新或重开这个页签就会「自己又筛回去了」。
     await waitFor(() => expect(screen.getByTestId("loc").textContent).toBe("/ui/reports|"));
-    // 档位 7 不上线为字面参数 `days=7`，而是换算成一把现算的 since（daysAgoIso），
-    // 所以这里钉的是「换了一把尺」：不再是那条水位线，而是一个 ISO 时间戳。
+    // D1381：默认档位改为「不限时间」= days 0，不再换算成 since。
+    // 所以这里钉的是「换了一把尺」：不再是那条水位线，而是一条都没有。
     const last = calls[calls.length - 1];
     expect(last.q.get("since")).not.toBe("2026-12-13T01:58:00");
-    expect(last.q.get("since")).toMatch(/^20\d\d-\d\d-\d\dT/);
+    expect(last.q.has("since")).toBe(false);
   });
 
   it("时间轴控件不能替筛选说谎：水位线在时档位显示「这批结果」", async () => {
@@ -255,19 +255,19 @@ describe("时间水位线：URL 是它的主人", () => {
     mockBackend();
     renderPage({ search: "?since=昨天下午" });
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    // 脏值没上线：这一格要么是默认档位换算出来的时间戳，要么干脆没有。
-    // （默认 days=7 本来就会带一把 daysAgoIso 的 since，所以不能钉「没有 since」。）
+    // 脏值没上线：D1381 起默认 days=0（不限时间），所以这一格就是没有 since。
     const sent = calls[0].q.get("since");
     expect(sent).not.toBe("昨天下午");
-    if (sent !== null) expect(sent).toMatch(/^20\d\d-\d\d-\d\dT/);
+    expect(sent).toBeNull();
     expect(screen.queryByTestId("ui-reports-batch-window")).toBeNull();
   });
 
-  it("不带水位线进来：按默认近 7 天取数，没有口径条", async () => {
+  it("不带水位线进来：默认不限时间取数（D1381 对齐 MS），没有口径条", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    expect(calls[0].q.get("since")).toMatch(/^20\d\d-\d\d-\d\dT/); // days=7 换算成 since
+    // D1381：MS UI 报告首屏不过滤时间；默认 days=0 不上线 since（旧行为 days=7 会换算）。
+    expect(calls[0].q.has("since")).toBe(false);
     expect(screen.queryByTestId("ui-reports-batch-window")).toBeNull();
     expect(await screen.findByText("登录后下单成功")).toBeDefined();
   });
