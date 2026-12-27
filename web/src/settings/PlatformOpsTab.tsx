@@ -14,6 +14,7 @@ import { can } from "../auth/perms";
 import RowActions from "../ui/RowActions";
 import ModalShell from "../ui/ModalShell";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 // 资源池 kind 词表在 shared/（跨页共享的后端枚举，runConfigModal 也消费它——见该文件注释）。
 import { POOL_KIND_LABEL } from "../shared/poolVocab";
 
@@ -118,6 +119,11 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [kw, setKw] = useState("");
+  // D1612：1024 展开态实测 cw=472，固定列 90+120+80+96 把「名称」「base_url」各压到 43px。
+  // ≤1439 让出「平台」「令牌」，≤1200 再让出「启用」——两列弹性列各回 148→188px。
+  // 令牌只显示末 4 位、平台是给 Tag 的枚举，窄档收掉不丢信息面（详情仍在编辑抽屉）。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   const [modal, setModal] = useState<{ editing: Integration | null } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<
@@ -204,20 +210,20 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
         locale={{ emptyText: "还没有服务集成" }}
         columns={[
           { title: "名称", dataIndex: "name" },
-          { title: "平台", dataIndex: "kind", width: 90,
-            render: (v: string) => <Tag>{INTEGRATION_KIND_LABEL[v] ?? v}</Tag> },
+          ...(narrowCols ? [] : [{ title: "平台", dataIndex: "kind", width: 90,
+            render: (v: string) => <Tag>{INTEGRATION_KIND_LABEL[v] ?? v}</Tag> }]),
           { title: "base_url", dataIndex: "base_url", ellipsis: true },
-          { title: "令牌", key: "token", width: 120, render: (_, r) => r.has_token
+          ...(narrowCols ? [] : [{ title: "令牌", key: "token", width: 120, render: (_: unknown, r: Integration) => r.has_token
             ? <Typography.Text code>{r.token_hint}</Typography.Text>
-            : <Typography.Text type="secondary">未设置</Typography.Text> },
-          { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r) => (
+            : <Typography.Text type="secondary">未设置</Typography.Text> }]),
+          ...(narrowLayout ? [] : [{ title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean, r: Integration) => (
             <Switch size="small" checked={v} disabled={!canUpdate} data-testid={"si-toggle-" + r.id}
               onChange={async (checked) => {
                 try {
                   await platformOpsApi.setIntegrationStatus(projectId, r.id, checked);
                   setItems((prev) => prev.map((x) => x.id === r.id ? { ...x, enabled: checked } : x));
                 } catch { /* 统一提示在列表上方 */ }
-              }} />) },
+              }} />) }]),
           // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
           // 整列仍由 (canUpdate || canDelete) 门禁：只读角色这里什么都不画，不会露一个按不动的 ⋯。
           { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
