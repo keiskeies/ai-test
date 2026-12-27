@@ -14,8 +14,9 @@
 // 选择器里，但读组列表必然 403——所以选中它时如实说读不到，而不是演成「还没有用户组」。
 //
 // 0130：新增「系统/工作空间/项目用户组」面板（对齐 backend iam/group_services.py 的统一口
-// /system/user-groups*）。默认仍停在组织用户组视图（旧入口/旧锚点不变），切到统一面板才
-// 拉统一接口；统一面板按组类型 + 作用域检索、按组类型从 permission-catalog 勾权限位、
+// /system/user-groups*）。系统管理员默认进统一面板（D1781，对齐 MS「用户组与权限」），
+// 普通用户默认仍停在组织用户组视图；切到统一面板才拉统一接口；统一面板按组类型 + 作用域
+// 检索、按组类型从 permission-catalog 勾权限位、
 // 成员可搜索/按账号加入/移出，全局受保护组（is_global）不渲染删除把手（后端 409 复核）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -32,6 +33,7 @@ import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
 import { useRowSelect } from "../ui/useRowSelect";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -82,6 +84,7 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
   const [err, setErr] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
   const [ugColPref, setUgColPref] = useColumnPrefs("user_group_unified", UG_COL_CHOICES.map((c) => c.key));
+  const narrowLayout = useNarrowLayout();
 
   const [workspaces, setWorkspaces] = useState<ScopeOpt[]>([]);
   const [projects, setProjects] = useState<ScopeOpt[]>([]);
@@ -395,6 +398,8 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       title: "所属类型", dataIndex: "type", key: "type", width: 100,
       render: (v: string) => <Tag>{groupTypeLabel(v)}</Tag>,
     },
+    // MS 列序：名称 / 所属类型 / 成员 / 应用范围 /（创建时间 / 更新时间 / 操作人 默认收起）/ 描述 / 操作。
+    { title: "成员", dataIndex: "member_count", key: "mc", width: 70 },
     {
       title: "应用范围", dataIndex: "scope_id", key: "scope", width: 160,
       render: (v: string | null, g: GroupRow) => (
@@ -414,7 +419,6 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       title: "描述", dataIndex: "description", key: "desc",
       render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
     },
-    { title: "成员", dataIndex: "member_count", key: "mc", width: 70 },
     {
       title: "权限位", dataIndex: "perms", key: "perms", defaultHidden: true,
       render: (v: string[]) => (v.length
@@ -443,7 +447,12 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       },
     },
   ];
-  const shownCols = applyColumnPrefs(cols, ugColPref);
+  // D1781：≤1200（1024 档实测表身 504px）收「所属类型 / 应用范围 / 描述」，只留
+  // 名称/成员/操作三列 = 235+70+120=425 ≤ 504，名称不再被挤成竖排单字；列设置里的勾选不丢。
+  const narrowCols = narrowLayout
+    ? cols.filter((c) => c.key !== "type" && c.key !== "scope" && c.key !== "desc")
+    : cols;
+  const shownCols = applyColumnPrefs(narrowCols, ugColPref);
 
   return (
     <div data-testid="user-groups-unified">
@@ -817,7 +826,9 @@ function OrgGroupsPanel() {
 export default function UserGroupsTab() {
   const { user } = useAuth();
   const isSystemAdmin = Boolean(user?.is_system_admin);
-  const [mode, setMode] = useState<"org" | "unified">("org");
+  // 系统管理员默认进「系统/工作空间/项目用户组」统一面板（MS「用户组与权限」的形态）；
+  // 普通用户仍停在组织用户组（统一面板里他们还要先选作用域）。仍可手动切回。
+  const [mode, setMode] = useState<"org" | "unified">(isSystemAdmin ? "unified" : "org");
   return (
     <div data-testid="user-groups-tab" className="tp-fill-body">
       <div style={{ marginBottom: 8 }}>

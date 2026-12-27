@@ -129,6 +129,8 @@ function renderTab(): void {
 }
 
 async function switchToUnified(): Promise<void> {
+  // D1781：系统管理员默认就进统一面板；此时只需等它挂上，别把 radio 再点回组织视图。
+  if (screen.queryByTestId("user-groups-unified")) return;
   const seg = await screen.findByTestId("user-groups-mode");
   const inputs = seg.querySelectorAll<HTMLInputElement>("input[type=radio]");
   fireEvent.click(inputs[1]);
