@@ -1828,6 +1828,21 @@ body.tp-api-side-dragging { cursor: col-resize; user-select: none; }
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
 }
 .tp-tree-right > [data-testid^="scene-pane-"] .tp-fill { flex: 1 1 auto; min-height: 0; height: auto; }
+/* D1501：场景级属性栏按**自身容器宽**放行换行，不能只靠 D1132 的视口断点。
+   useNarrowColumns 是 (max-width:1439px)，而右栏 22% 在 1440 只有 170（内容 146）、
+   1500 183、1600 205，恰好判「宽档」→ 变量管理钮 210 / 定时跳转钮 161 / 超时输入 160
+   顶出右边界（真浏览器 sweep：1440 sw222/cw170、1600 sw222/cw205、1718 内容 207 还超 3、
+   1722 内容 208 起不超；1920 内容 252）。故用容器查询量本 div 的内容盒：<210（最宽定宽钮
+   实测 210）放开换行/收缩，≥210 恢复一行原样；与 D1132 已给 ≤1439 的内联样式同值，不冲突。
+   容器查询只作用于后代，container-type 套在场景级面板外层即可（同 D1134 的 .tp-bugstrip）。 */
+.tp-scene-props-body { container-type: inline-size; }
+@container (max-width: 209px) {
+  .tp-scene-props-body [data-testid="scene-vars-manage"],
+  .tp-scene-props-body [data-testid="cron-bind-goto"] {
+    max-width: 100%; white-space: normal; height: auto; line-height: 1.4;
+  }
+  .tp-scene-props-body [data-testid="scene-max-runtime"] { max-width: 100%; }
+}
 /* D731：D714 的 API/CASE 两视图并入「文档」后成为三格连体分段，尺同 .tp-editor-tabs。 */
 .tp-view-seg {
   flex: 0 0 auto;

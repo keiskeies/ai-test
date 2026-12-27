@@ -431,7 +431,7 @@ function ScenarioPanel() {
   const tdSetRows = (rows: string[][]) => setTreeDataset({ columns: tdCols, rows });
 
   return (
-    <div data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
+    <div className="tp-scene-props-body" data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
       {/* D417 判定：主从式占位，正当无把手。这枚空态只是「当前展示的是场景级设置而非
           步骤属性」的说明条——它下面场景级设置整块照常渲染（锚点钮、基本信息、变量……），
           不存在「空着的容器等一个动作把它填满」的语义缺口，所以既没有新建也没有清筛选可挂。

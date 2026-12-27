@@ -81,6 +81,9 @@ import { ApiErr } from "../api/client";
 import { EXTRACT_SOURCES } from "../api/req";
 import type { CaseRow } from "../api/api";
 import type { components } from "../api/schema";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
 type TaskOut = components["schemas"]["TaskOut"];
 
@@ -875,5 +878,31 @@ describe("D1132 场景属性栏窄档放开定宽控件换行", () => {
     const goto = screen.getByTestId("cron-bind-goto");
     expect(goto.style.whiteSpace).toBe("normal");
     expect(goto.style.maxWidth).toBe("100%");
+  });
+});
+
+// ── D1501：≥1440 但右栏仍 <210 时按**容器宽**放行换行（D1132 的视口断点够不着） ────────
+// 真浏览器 sweep：1440 视口宽档判据为 false，但 Splitter 22% 的右栏只有 170（内容 146），
+// 变量管理钮 210 / 定时跳转钮 161 / 超时输入 160 全部顶出右边界（root sw222/cw170）；
+// 1600 时内容 181 仍超；1718 内容 207 还超 3；1722 内容 208 起才不超（210 宽的钮可按
+// flex 收到 208）。故用 inline-size 容器查询，阈值取 209（内容盒 <210 就放开换行/收缩）；
+// 到 1760 内容 217 恢复 nowrap 一行（实测过）。容器查询只作用于后代，container-type 挂在
+// 场景级面板根（.tp-scene-props-body）上，D1132 的 ≤1439 内联样式保持原样、二者同值不冲突。
+describe("D1501 场景属性栏按容器宽放行换行（容器查询）", () => {
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "styles.css"), "utf8");
+
+  it("场景级面板根挂 .tp-scene-props-body 且该容器声明 inline-size（jsdom 量不到宽，只钉类）", () => {
+    seed({ scenario: { id: "s1", name: "下单回归", version: 3, priority: "P0" } as never });
+    renderPanel();
+    expect(screen.getByTestId("scene-props-scenario").className).toContain("tp-scene-props-body");
+  });
+
+  it("styles.css：容器 ≤209px 时给三处定宽控件放开换行/收缩，≥210 保持一行原样", () => {
+    expect(css).toContain(".tp-scene-props-body { container-type: inline-size; }");
+    expect(css).toMatch(/@container \(max-width: 209px\) \{[\s\S]*?\.tp-scene-props-body \[data-testid="scene-vars-manage"\],[\s\S]*?\.tp-scene-props-body \[data-testid="cron-bind-goto"\] \{[\s\S]*?max-width: 100%; white-space: normal; height: auto; line-height: 1\.4;/);
+    expect(css).toMatch(/\.tp-scene-props-body \[data-testid="scene-max-runtime"\] \{ max-width: 100%; \}/);
+    // 阈值不能把宽档一行排布也改掉：容器查询块里不许出现 nowrap（宽档仍是浏览器默认 nowrap）
+    const block = css.slice(css.indexOf("@container (max-width: 209px)"));
+    expect(block.slice(0, block.indexOf("\n}\n") + 3)).not.toContain("nowrap");
   });
 });
