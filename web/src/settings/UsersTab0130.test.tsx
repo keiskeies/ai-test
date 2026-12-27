@@ -20,7 +20,8 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-type Row = UserRow & { created_at?: string | null; phone?: string | null };
+type Row = UserRow & { created_at?: string | null; phone?: string | null;
+  groups?: Array<{ id: string; name: string; type: string; scope_id?: string | null; is_global?: boolean }> };
 
 const ADMIN: Row = {
   id: "u1", account: "admin", name: "管理员", email: null, phone: "13900000001",
@@ -174,6 +175,26 @@ describe("0130 手机号 / ID 展示与编辑", () => {
     expect(screen.getAllByTestId("user-phone").map((n) => n.textContent))
       .toEqual(["13900000001", "—"]);
     expect(screen.getAllByTestId("user-id").map((n) => n.textContent)).toEqual(["u1", "u2"]);
+  });
+
+  it("D1440 用户组列：默认收起，勾出后画列表带出的组名 Tag；没有组画 —", async () => {
+    mockBackend([
+      { ...ADMIN, groups: [{ id: "g1", name: "平台运维组", type: "SYSTEM" }, { id: "g2", name: "空间治理组", type: "WORKSPACE" }] },
+      { ...LI, groups: [] },
+    ]);
+    renderTab();
+    await screen.findAllByTestId("user-account");
+    expect(document.querySelector(".ant-table-thead")?.textContent).not.toContain("用户组");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes[labels.indexOf("用户组")]);
+    await waitFor(() => expect(document.querySelector(".ant-table-thead")?.textContent).toContain("用户组"));
+    const cells = screen.getAllByTestId("user-groups");
+    expect(cells[0].textContent).toContain("平台运维组");
+    expect(cells[0].textContent).toContain("空间治理组");
+    expect(cells[1].textContent).toBe("—");
   });
 
   it("新建用户带手机号：POST /system/users body 含 phone；留空时不带 phone 键", async () => {

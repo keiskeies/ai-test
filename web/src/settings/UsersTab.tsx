@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import AdminTable from "../ui/AdminTable";
 import { rowSelBatch } from "../ui/batchMenu";
-import { Alert, Button, Form, Input, Modal, Select, Switch, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, UploadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import RowActions from "../ui/RowActions";
@@ -52,9 +52,8 @@ const USER_COL_CHOICES: ColumnChoice[] = [
   // D691（缺口 S5）：来源是 P2 元信息，默认收起（首屏 ≤8 纪律，AGENTS §6）。
   { key: "source", label: "用户来源", defaultHidden: true },
   { key: "id", label: "ID", defaultHidden: true },
-  // MS 的「用户组」列。后端 UserOut 没有组归属字段（只有逐用户 GET
-  // /system/users/{id}/groups，N+1 不可取）→ 无数据可画，画「—」且默认收起；
-  // 记为 NEEDS SHARED，等后端列表带 groups 后再接。
+  // D1440：MS 的「用户组」列接真数据——后端 UserOut.groups 由列表接口批量注入
+  // （一次 JOIN 查询，不再逐用户 GET /groups）。默认仍收起（首屏 ≤8 列预算）。
   { key: "groups", label: "用户组", defaultHidden: true },
 ];
 
@@ -67,7 +66,9 @@ const USER_VALUE_OPTIONS: Record<string, Option[]> = {
 
 // D171：UserOut 已带 created_at，但 api.ts 的 UserRow 与 schema.d.ts（生成物，D149）
 // 都还没跟上——本地扩展，不动生成物。0130 同理补 phone（UserOut.phone 已吐）。
-type UserRowOut = UserRow & { created_at?: string | null; phone?: string | null };
+// D1440：UserOut.groups 的组引用形状（与后端 GroupRefOut 逐字段一致）。
+export type UserGroupRef = { id: string; name: string; type: string; scope_id?: string | null; is_global?: boolean };
+type UserRowOut = UserRow & { created_at?: string | null; phone?: string | null; groups?: UserGroupRef[] };
 
 export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, selfId, canDelete = false }: {
   projectId: string; canCreate: boolean; canUpdate: boolean; canDisable: boolean; selfId: string;
@@ -469,9 +470,13 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     } },
     { title: "ID", key: "id", dataIndex: "id", width: 180, defaultHidden: true, render: (v: string) => (
       <span className="tp-mono tp-text-sm" data-testid="user-id">{v}</span>) },
-    // MS「用户组」列占位——UserOut 不带组归属，画「—」不编组名（NEEDS SHARED）。
-    { title: "用户组", key: "groups", width: 160, defaultHidden: true, render: () => (
-      <span className="tp-text-sm" data-testid="user-groups">—</span>) },
+    // D1440：MS「用户组」列接真数据——UserOut.groups 由列表接口批量带出；无组才画「—」。
+    { title: "用户组", key: "groups", width: 160, defaultHidden: true, render: (_: unknown, r: UserRowOut) => (
+      (r.groups ?? []).length === 0
+        ? <span className="tp-text-sm" data-testid="user-groups">—</span>
+        : <Space size={4} wrap data-testid="user-groups">
+          {(r.groups ?? []).map((g) => <Tag key={g.id}>{g.name}</Tag>)}
+        </Space>) },
     // 2026-12-03 §3：编辑 + 启停收成「编辑 + ⋯」。启停是有后果的方向性动作（停用即挡登录），
     // 收进菜单并把确认框单独起一层；三句确认文案逐字搬过去，不改一个字。
     // 0130：删除按 system:user:delete 门（缺省不渲染），自己的行不给（后端必 400）。

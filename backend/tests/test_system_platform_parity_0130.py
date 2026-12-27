@@ -584,6 +584,16 @@ async def test_users_phone_delete_and_group_assignment(client, make_user, sessio
     assert b.status_code == 200, b.text
     bb = b.json()
     assert bb["added"] == 1 and bb["skipped"] == 1 and len(bb["failures"]) == 2
+    # D1440：列表接口批量带出用户组归属（UserOut.groups）——MS 用户表「用户组」列的真数据源；
+    # 必须是列表自带（不是逐用户 GET），顺序同 /groups：type,name。
+    listed = (await client.get(_BASE + "/system/users", headers=admin,
+                               params={"size": 200})).json()["items"]
+    row = next(u for u in listed if u["id"] == uid)
+    assert [g["name"] for g in row["groups"]] == ["管理员组", "空间组"], row["groups"]
+    assert [g["type"] for g in row["groups"]] == ["SYSTEM", "WORKSPACE"]
+    # 没被加过组的账号在列表里是空数组（前端据此画「—」），不是缺键。
+    assert all(u["groups"] == [] for u in listed if u["id"] != uid), \
+        [(u["account"], u["groups"]) for u in listed if u["id"] != uid]
     # 非管理员不做不了
     assert (await client.get(_BASE + f"/system/users/{uid}/groups",
                              headers=outsider)).status_code == 403

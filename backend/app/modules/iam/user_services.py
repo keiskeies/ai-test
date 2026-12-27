@@ -48,6 +48,23 @@ def _out(u: User) -> schemas.UserOut:
     return schemas.UserOut.model_validate(u)
 
 
+async def _user_groups_map(db, user_ids: list[str]) -> dict[str, list[schemas.GroupRefOut]]:
+    """D1440：列表批量取组归属（一次查询，避免逐用户 N+1；顺序同逐用户口 type,name）。"""
+    if not user_ids:
+        return {}
+    rows = (await db.execute(
+        select(UserGroupMember.user_id, UserGroup)
+        .join(UserGroup, UserGroup.id == UserGroupMember.group_id)
+        .where(UserGroupMember.user_id.in_(user_ids))
+        .order_by(UserGroup.type, UserGroup.name)
+    )).all()
+    gmap: dict[str, list[schemas.GroupRefOut]] = {}
+    for uid, g in rows:
+        gmap.setdefault(uid, []).append(schemas.GroupRefOut(
+            id=g.id, name=g.name, type=g.type, scope_id=g.scope_id, is_global=bool(g.is_global)))
+    return gmap
+
+
 async def _get_user(db, user_id: str) -> User:
     u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if u is None:
@@ -69,7 +86,10 @@ async def user_list(payload: schemas.UserListIn, ctx) -> ServiceResult:
     stmt = stmt.where(USER_LIST_FILTER.parse(payload.filter))
     page = await paginate(ctx.db, stmt, cursor_col=User.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
-    return Page(items=[_out(u) for u in page.items], next_cursor=page.next_cursor)
+    # D1440：MS 用户表「用户组」列接真数据——本页批量带出归属（原来前端只能画「—」）。
+    gmap = await _user_groups_map(ctx.db, [u.id for u in page.items])
+    items = [_out(u).model_copy(update={"groups": gmap.get(u.id, [])}) for u in page.items]
+    return Page(items=items, next_cursor=page.next_cursor)
 
 
 @service(

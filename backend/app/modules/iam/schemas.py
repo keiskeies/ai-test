@@ -29,6 +29,10 @@ class UserOut(BaseModel):
     # JSON 层序列化成带偏移的 ISO）——与他模块 `str | None` + 构造点 iso() 同口径。
     created_at: datetime | None = None
 
+    # D1440：用户列表「用户组」列（对齐 MS 用户表 用户组 列）——列表接口批量注入归属；
+    # 其它出口（登录 / auth/me / 创建等）走默认空数组，不额外查库。
+    groups: list[GroupRefOut] = Field(default_factory=list)
+
     model_config = {"from_attributes": True}
 
 
@@ -297,6 +301,10 @@ class GroupRefOut(BaseModel):
     type: str
     scope_id: str | None = None
     is_global: bool = False
+
+
+# D1440：UserOut.groups 在 GroupRefOut 之后才可解析（本模块用 __future__ annotations）。
+UserOut.model_rebuild()
 
 
 class MemberOut(BaseModel):
