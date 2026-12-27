@@ -2609,3 +2609,38 @@ describe("D1054 报告详情标题跟随重命名（title ?? subject_name）", (
     expect(screen.queryByText("分享：下单链路")).toBeNull();
   });
 });
+
+// D1673：报告详情「步骤」列从 300px 定宽改为 px 可拖拽（同一把 useResizableSide 尺子：
+// 默认 300 保原版式，200–480，落盘 tp.ui.<project>.report-detail.steps.width）。
+describe("D1673 报告详情步骤列可拖拽（px 宽，持久化）", () => {
+  it("默认 300 / aria 200–480；拖 +60 → 360 并落盘；双击回 300", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-overview");
+    const handle = screen.getByTestId("report-detail-steps-drag");
+    expect(handle.getAttribute("role")).toBe("separator");
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    expect(handle.getAttribute("aria-valuemin")).toBe("200");
+    expect(handle.getAttribute("aria-valuemax")).toBe("480");
+    fireEvent.pointerDown(handle, { button: 0, clientX: 500, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 560 });
+    fireEvent.pointerUp(handle, { clientX: 560 });
+    const stepsCard = handle.parentElement!.querySelector(".ant-card") as HTMLElement;
+    expect(stepsCard.style.width).toBe("360px");
+    expect(localStorage.getItem("tp.ui.p1.report-detail.steps.width")).toContain("360");
+    fireEvent.doubleClick(handle);
+    expect((handle.parentElement!.querySelector(".ant-card") as HTMLElement).style.width).toBe("300px");
+  });
+
+  it("未选中步骤（右栏折叠成引导条）时把手仍在、步骤列仍可拖", async () => {
+    mockBackend({ ...REPORT, status: "passed",
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })) } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-step-detail");
+    const handle = screen.getByTestId("report-detail-steps-drag");
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect((handle.parentElement!.querySelector(".ant-card") as HTMLElement).style.width).toBe("316px");
+  });
+});
+

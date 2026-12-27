@@ -59,6 +59,8 @@ import StepKnownIssueToggle, { StepKnownIssueBadge } from "./StepKnownIssue";
 import { markAt } from "./knownIssueState";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
+import { useResizableSide } from "../ui/useResizableSide";
+import "../ui/sideDrag.css";
 
 interface AssertRow {
   type?: string; passed?: boolean; expected?: unknown; actual?: unknown; error?: string | null;
@@ -592,6 +594,18 @@ function Detail() {
   const nav = useNavigate();
   const { project, user } = useAuth();
   const pid = project!.id;
+  // D1673：报告详情三栏的「步骤」列原为 300px 定宽不可拖（#/reports/:id 左列是步骤清单）。
+  // 同一把 px 拖拽尺子：默认 300 保原版式，下限 200 仍放得下「步骤名 + 状态点」两行，
+  // 上限 480 与主从页同尺（1440 展开主区 1248 = 300 步骤 + 12 间距 + 504 画布 + 12 + 420 详情，
+  // 480 时画布仍余 324 不塌）；窄档（≤1200）不另定宽——此页原无窄屏分支，保持同列。
+  const stepsResize = useResizableSide({
+    storageKey: "report-detail.steps.width",
+    defaultWidth: 300,
+    minWidth: 200,
+    maxWidth: 480,
+    projectId: pid,
+    label: "调整步骤清单宽度",
+  });
   // 重跑是写操作（POST /runs/{id}/rerun-step，perm=scenario:run）：缺位整钮不渲染。
   // 口径抄 schedules.tsx:479 / notifyChannels.tsx:403 的 `{canCreate && <Button/>}`——
   // 写入口隐藏不是禁用（uiCaseDetail.tsx:13 同款），禁用了又不说原因才是 §13 纪律 1 的假门。
@@ -1163,8 +1177,8 @@ function Detail() {
 
       {/* 三栏同高封顶 min(520px, 50dvh)：768 高屏上「概览(≈300) + 520」超视口 → 页滚+卡滚双条。
           用 dvh 不用 vh：移动端地址栏收起时 vh 不变而视觉高度变大，滚动区会突然短一截。 */}
-      <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
-        <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
+      <div style={{ display: "flex", gap: 12, alignItems: "stretch", position: "relative" }}>
+        <Card size="small" title="步骤" style={{ width: stepsResize.width, flex: `0 0 ${stepsResize.width}px` }}
           extra={filterGroupVisible ? (
             /* D687：Error / Pending 过滤（对齐 MS ApiReportDetail 的 v-if 腿）。条件显示：
                报告里没有 error/skip 步时不为它们画钮；P1-12 起有 console 日志时多一档 Console。
@@ -1232,6 +1246,10 @@ function Detail() {
             )}
           </ScrollArea>
         </Card>
+        {/* 把手压在步骤列与画布之间 12px 列距的中点：12 / 2 = 6（同 D1670 的 left 算式）。 */}
+        <div data-testid="report-detail-steps-drag" className="tp-side-drag"
+          style={{ left: `calc(${stepsResize.width}px + 6px)` }}
+          {...stepsResize.handleProps} />
         {canvasDecision.mode === "compact" ? (
           /* D421 缺陷 2：≤1 步的报告不摆「结果画布」卡——单节点永远一眼看全，画布只会
              占走 ~1/3 宽画一颗节点 + 一个纯装饰的 minimap（推导见 decideCanvasMode 的注释）。
