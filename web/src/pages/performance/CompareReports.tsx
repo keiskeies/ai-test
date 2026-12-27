@@ -60,9 +60,11 @@ function overviewColumns(dense: boolean): ColumnsType<PerfRun> {
   const cols: ColumnsType<PerfRun> = [
     // 柔性列：吃掉容器剩余宽度（同报告列表「用例」列，宽度不写死）。窄档给地板 140，
     // 放不下的长用例名走 ellipsis（title 仍给全名），不会把行撑成两行。
-    { title: "名称", key: "name", width: dense ? 140 : undefined, ellipsis: true,
+    // D1400：窄档创建时间列由 122→138（内容区 122 ≥ 116.4），名称地板 140→124 让出 16px；
+    // 窄档固定列合计仍是 804，不改变 1024 展开 806 的宽度账。
+    { title: "名称", key: "name", width: dense ? 124 : undefined, ellipsis: true,
       render: (_: unknown, r: PerfRun) => r.name ?? r.case_name },
-    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: dense ? 122 : 156,
+    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: dense ? 138 : 156,
       render: (v: string | null | undefined) => fmtTime(v, { seconds: !dense }) ?? NO_DATA },
     { title: "Max Users", dataIndex: "concurrency", key: "concurrency", width: dense ? 68 : 88,
       // 缺并发时走全站 NO_DATA「-」而不是 antd 默认的空串（同页缺值口径一致）。
@@ -92,7 +94,9 @@ function overviewColumns(dense: boolean): ColumnsType<PerfRun> {
   // "Avg.Transactions" 的 Transactions（77px）与 "Avg.Bandwidth" 的 Bandwidth 被从词
   // 中间折行（Avg.Transacti/ons）。窄档把表头左右内边距收到 8px，多回 8px 内容宽，
   // <wbr/> 才落在词界上。数据格内边距除创建时间列（见上）外不动。
-  // 窄档创建时间列 138px，收到 8px 后内容区 122px ≥ 116.4px（「2026-12-02 17:57」）。
+  // D1400：D1251 只收了左右内边距；窄档创建时间列 122px 时内容区只有 106px，小于
+  // 无秒串「2026-12-02 17:57」实测 116.4px（14px Inter/sans）→ 依旧两行、整行 59px。
+  // 现改为 138px：138−16=122 ≥ 116.4；从名称列地板让 16px（140→124），列宽合计不变。
   return sized.map((c) => ({
     ...c,
     onHeaderCell: () => ({ style: { paddingLeft: 8, paddingRight: 8 } }),
