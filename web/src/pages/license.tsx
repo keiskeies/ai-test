@@ -18,7 +18,9 @@ export default function LicensePage() {
         desc="当前授权状态与授权文本更新：校验、保存、恢复社区版；本版本不因许可拦截任何功能。" />
       <div className="tp-fill tp-fill-body">
         {allowed ? (
-          <div className="tp-card" style={{ padding: "var(--tp-gap-md)" }} data-testid="license-page">
+          // D1782：授权卡自己就是一张 640 宽的居中卡（MS 同形），不再套外层通栏 .tp-card，
+          // 否则屏上是「大卡套小卡」两层白框。
+          <div data-testid="license-page">
             <LicenseTab perms={perms} />
           </div>
         ) : (
