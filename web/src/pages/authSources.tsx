@@ -227,7 +227,7 @@ function Workbench() {
   }
   return (
     <div className="tp-fill tp-fill-body" data-testid="authsources-workbench">
-      <PageHead title="认证源" desc="配置 LDAP / CAS / OIDC / OAuth2 登录源（一期 stub：配置可存，SSO 登录暂未接通）" />
+      <PageHead title="认证源" desc="配置 LDAP / CAS / OIDC / OAuth2 登录源；配置可保存，SSO 登录暂未接通。" />
       {failed && (
         <Alert type="error" showIcon style={{ marginBottom: 12 }}
           message="认证源列表没取到（网络不通或权限变了）"
@@ -242,10 +242,8 @@ function Workbench() {
           )}
         </Space>
       )}>
-        <Typography.Paragraph type="secondary" className="tp-text-sm">
-          一期说明：这里的配置能保存、能回显（敏感值打码），但登录页的 SSO 入口点了不会真连——
-          后端认证适配器一期是 stub。要真接通 SSO 登录，需二期接真实 LDAP/SSO 服务器。
-        </Typography.Paragraph>
+        <Alert type="info" showIcon style={{ marginBottom: 12, paddingBlock: 8 }}
+          message="认证配置可保存并回显（敏感值打码）；登录页的 SSO 入口点了不会真连——当前认证适配器是占位实现（stub），尚未接真实 LDAP/SSO 服务器。" />
         <Table<AuthProviderRow>
           rowKey="id"
           size="small"
@@ -336,7 +334,7 @@ function Workbench() {
                 </Space>
                 <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
                   测试只携带当前表单里的未保存配置（不落库）：测试连接只探测目标可达性；
-                  测试登录走认证适配器，一期占位适配器会如实返回未通过。
+                  测试登录走认证适配器，当前占位实现会如实返回未通过。
                 </Typography.Paragraph>
                 {testResult && (
                   <Alert showIcon style={{ marginBottom: 8 }} data-testid="authsources-test-result"
