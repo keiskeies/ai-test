@@ -1,10 +1,11 @@
-﻿// 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
+// 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
 // 数据只来自后端读时聚合（run_record + Celery 队列），页面不编造后台任务。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Statistic, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
@@ -32,6 +33,8 @@ import {
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
@@ -92,6 +95,11 @@ function Center() {
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [colPref, setColPref] = useColumnPrefs("task_center", TASK_COL_CHOICES.map((c) => c.key));
+  // D1611：1024 展开态实测表体 cw=830、固定列合计 748 ⇒ 「任务」列被压到 82px（r9wp-measure2.log）。
+  // 与 projectVersions 同一条两级口径：≤1439 让出「触发人」110，≤1200 再让出「创建时间」150。
+  // 只影响屏幕上画哪些列，不改 colPref（窄档回来列还在）。
+  const narrowCols = useNarrowColumns();
+  const narrowLayout = useNarrowLayout();
   // D381 首刀：报告保留期 dry-run 预览（读「将清理多少」，不删除）。独立一份状态，
   // 不混进 summary——它是一条按需查询的预览，不是常驻读数。
   const [retention, setRetention] = useState<RetentionPreview | null>(null);
@@ -520,7 +528,7 @@ function Center() {
             variant={keyword || subjectType || !isFilterEmpty(advFilter) ? "filtered" : "first"}
             title={state === "active" ? "当前没有运行中或排队中的任务" : "还没有已结束的任务"} />
         ) }}
-        columns={applyColumnPrefs([
+        columns={applyColumnPrefs<NonNullable<AdminTableProps<TaskRow>["columns"]>[number]>([
           { title: "任务", key: "name", render: (_, r) => (
             <Typography.Link onClick={() => void openDetail(r)} data-testid="task-row-name">
               {r.subject_name}
@@ -563,7 +571,7 @@ function Center() {
                 }] : []),
               ]} />
           ) },
-        ], colPref)}
+        ], colPref).filter((c) => !((narrowCols && c.key === "by") || (narrowLayout && c.key === "at")))}
         cardFooter={(
           <div className="tp-cardfoot">
             <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
