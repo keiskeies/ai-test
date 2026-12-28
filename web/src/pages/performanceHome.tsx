@@ -160,13 +160,15 @@ function HomeBody() {
           正文（1440 收起侧栏）给出 2 列 (667)——3 列需 (1354-32)/3=440.7，下限 460 > 440.7，
           所以 1440 只铺 2 列；1280 正文 1194 → 2 列 (589)；1024 正文 938 → 2 列 (461)。
           1024 展开侧栏后正文只剩 832，纯 460 下限会掉成 1 列；所以下限写成
-          min(460px, calc(50% - 8px))（8 = gap 16 的一半）：460 负责 1440 时只铺 2 列，
-          50% - 8 负责窄容器时仍保住 2 列（832 → 408 两列）。gap 16 沿用全站栅格间距，
-          MS 实测中缝 ≈5px 不跟（跟随会把全站间距体系开一条新魔数）。
+          min(460px, calc(50% - 2.5px))（2.5 = gap 5 的一半）：460 负责 1440 时只铺 2 列，
+          50% - 2.5 负责窄容器时仍保住 2 列（832 → 413.5 两列）。
+          D1852：gap 由 16 改 5，依据 2026-12-28 真浏览器复测（web/.tmp/r11-perf-home-measure.mjs）：
+          MS 1440 卡 x=54/745（宽 686）→ 中缝 5px；MS 1024 卡 x=54/537（宽 478）→ 中缝 5px。
+          本地正文 1354 时两卡 674.5（原 669），1024 正文 938 时 466.5（原 461）。
           D1091 改后四档两态（1440/1280/1152/1024 × 展开/收起侧栏）实测见
           web/.tmp/r5-perfstat-d1091-after-*.png 与 measure 输出：正文宽 614/667、534/587、
           470/523、406/459，八档 documentElement.scrollWidth == innerWidth（无横溢）。 */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(460px, calc(50% - 8px)), 1fr))", gap: 16,
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(460px, calc(50% - 2.5px)), 1fr))", gap: 5,
         marginBottom: 16 }}>
       <Card size="small" title="测试" data-testid="perf-home-cases">
         {casesDeg ? (
