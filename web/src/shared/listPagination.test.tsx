@@ -145,3 +145,43 @@ describe("换档位：onPageSize + 回第 1 页，一次都不多报", () => {
       .some((n) => (n.textContent ?? "").startsWith("30"))).toBe(true));
   });
 });
+
+// D1831：MS 列表页码条实测（2026-12-28 ui/element、ui/automation、ui/report）都带「前往 [N] 页」，
+// 且 1 页时也在。antd showQuickJumper 只在 total>pageSize 渲染且文案是「跳至」，所以改自绘。
+describe("D1831 前往 N 页跳页框", () => {
+  it("有总数就渲染「前往 N 页」控件，1 页（total<=pageSize）也显示，input min/max 按页数", () => {
+    render(Harness({ total: 5, pageSize: 10 }).ui);
+    const jump = screen.getByTestId("list-pager-jump");
+    expect(jump.textContent).toContain("前往");
+    expect(jump.textContent).toContain("页");
+    const input = screen.getByTestId("list-pager-jump-input") as HTMLInputElement;
+    expect(input.getAttribute("min")).toBe("1");
+    expect(input.getAttribute("max")).toBe("1");
+  });
+
+  it("输入页码回车 → 只回报 onPage(目标页)；当前页重复不发；越界钳到 1..页数", () => {
+    const h = Harness({ current: 1, pageSize: 10, total: 30 });
+    render(h.ui);
+    const input = screen.getByTestId("list-pager-jump-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.onPage).toHaveBeenCalledTimes(1);
+    expect(h.onPage).toHaveBeenCalledWith(3);
+    expect(h.onPageSize).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "1" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    // 当前就在第 1 页：同一页不重复报，不能把「恰好一条请求」的页面绊线打红
+    expect(h.onPage).toHaveBeenCalledTimes(1);
+    fireEvent.change(input, { target: { value: "99" } });
+    fireEvent.blur(input);
+    expect(h.onPage).toHaveBeenCalledWith(3);
+    fireEvent.change(input, { target: { value: "abc" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.onPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("total=null 时跳页控件也不渲染（跟整块分页器一起消失）", () => {
+    render(Harness({ total: null }).ui);
+    expect(screen.queryByTestId("list-pager-jump")).toBeNull();
+  });
+});
