@@ -1601,7 +1601,12 @@ const [pageSize, setPageSize] = useState(10);
                 <Button ref={newBtnRef} type="primary" data-testid="scene-new"
                       aria-haspopup="menu" aria-expanded={newMenuOpen}
                       onClick={() => setNewMenuOpen((v) => !v)}>
-                  <Space>新建场景<DownOutlined /></Space>
+                  {/* D1792：MS 场景列表页头主按钮实测文案是「新建场景」+ 下拉箭头；Space 会把
+                      「新建场景」和 DownOutlined 拆成两段 flex 项并多出 8px 间隔，而 MS 的
+                      箭头紧跟在文字后面（按钮实测宽 108）：改成 inline-flex + 4px 间距。 */}
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    新建场景<DownOutlined />
+                  </span>
                 </Button>
                 <AnchorMenu open={newMenuOpen} anchor={newBtnRef.current}
                   onClose={() => setNewMenuOpen(false)} testId="scene-new-menu">
@@ -1733,7 +1738,10 @@ const [pageSize, setPageSize] = useState(10);
                 : <Typography.Text className="tp-text-sm" type="secondary" data-testid={"scene-version-" + r.id}>—</Typography.Text>) },
             { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-creator-" + r.id}>{r.created_by_name ?? "—"}</span>) },
-            ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
+            // D1792（2026-12-28 实测 1440 本地场景列表）：「责任人」96 宽装不下「系统管理员」
+            // （5 字 70px + antd 单元格左右 padding 16×2 = 102 > 96），实测 td 高 53px 两行折行、
+            // 把整行撑高；MS 场景列表「责任人」列实测 120 宽、单行。改 120（不折行、行高回到 44 档）。
+            ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 120, render: (_: unknown, r: Row) => (
               <span>{ownerLabel(r.owner_id, members)}</span>) }]),
             { title: "运行环境", key: "env", width: 110, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-env-" + r.id}>{r.env_name ?? "—"}</span>) },
