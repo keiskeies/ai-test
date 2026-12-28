@@ -22,18 +22,21 @@ const VIEWS: ReadonlyArray<{ key: WorkbenchView; label: string; to: string }> = 
   { key: "creation", label: "我创建的", to: "/workbench/creation" },
 ];
 
+// D1871：页签高度对齐 v2.10 实时站点工作台（#/workstation/*）：MS .el-tabs__item 实测
+// 40px（1440/1024 两档同值），此前本地链接 36px（padding 6px + 1px 边线 + 2px 下边框）。
+// 导航条与链接都定高 40px；链接用 inline-flex 垂直居中，底边 2px 选中线仍贴 nav 底边。
 export default function WorkbenchTabs({ active }: { active: WorkbenchView }) {
   return (
     <nav aria-label="工作台视图" data-testid="workbench-view-tabs"
-      style={{ display: "flex", alignItems: "center", gap: 24,
-        borderBottom: "1px solid var(--tp-split)", marginBottom: "var(--tp-gap-sm)" }}>
+      style={{ display: "flex", alignItems: "stretch", gap: 24,
+        borderBottom: "1px solid var(--tp-split)", marginBottom: "var(--tp-gap-sm)", height: 40 }}>
       {VIEWS.map((v) => {
         const on = v.key === active;
         return (
           <Link key={v.key} to={v.to} data-testid={"workbench-view-tab-" + v.key}
             aria-current={on ? "page" : undefined}
             className="tp-text-base"
-            style={{ display: "inline-block", padding: "6px 2px", textDecoration: "none",
+            style={{ display: "inline-flex", alignItems: "center", alignSelf: "stretch", height: 40, boxSizing: "border-box", padding: "0 2px", textDecoration: "none",
               color: on ? "var(--tp-primary-600)" : "var(--tp-text-2)",
               fontWeight: on ? 600 : 400,
               borderBottom: on ? "2px solid var(--tp-primary-600)" : "2px solid transparent",

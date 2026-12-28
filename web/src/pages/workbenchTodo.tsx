@@ -340,7 +340,9 @@ export default function WorkbenchTodoPage() {
             {/* D1182：对齐 MS 待办页——视图切换（列表/仪表盘）在内容区左上、屏前左侧起线，
                 此前贴右；只改对齐，Segmented 与三个 testid 原样保留。 */}
             <div data-testid="todos-view-bar" style={{ padding: "12px 16px 0", display: "flex", justifyContent: "flex-start" }}>
-              <Segmented size="small" data-testid="todos-view-switch" value={view}
+              {/* D1871：MS 待办页「列表 / 仪表盘」是 el-button-group，1440/1024 实测按钮高 32px；
+                  本地是 antd Segmented，此前 size=small 只有 24px。改默认档（32px）对齐高度。 */}
+              <Segmented data-testid="todos-view-switch" value={view}
                 onChange={(v) => setView(v as TodoView)}
                 options={[
                   { label: <span data-testid="todos-view-list">列表</span>, value: "list" },
