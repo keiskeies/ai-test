@@ -54,6 +54,26 @@ const HINT: Record<keyof SystemParameterValues, string> = {
   help_url: "配置后顶栏显示「帮助」入口并跳到此地址；留空则不显示。",
 };
 
+// D1891：基本配置输入占位对齐 MS 实测（r11sys-ms-extra.log，/setting/systemparametersetting 1440）：
+// 「例如：http://localhost:8081」「例如:http://ms-prometheus:9090」「例如:http://localhost:4444」
+// 「https://metersphere.io/docs/index.html」；系统名称是本地多出的字段，保留 TestPilot 占位。
+// 表单标签用 MS 实测原词（无空格），校验/错误文案仍用 api/systemParams.KEY_LABEL（旧测试钉着
+// /Selenium Grid/，错误句里的产品名不动）。
+const BASIC_LABEL: Record<keyof SystemParameterValues, string> = {
+  site_name: "系统名称",
+  site_url: "当前站点URL",
+  prometheus_url: "Prometheus地址",
+  selenium_grid_url: "selenium-grid 地址",
+  help_url: "帮助文档",
+};
+const BASIC_PLACEHOLDER: Record<keyof SystemParameterValues, string> = {
+  site_name: "TestPilot",
+  site_url: "例如：http://localhost:8081",
+  prometheus_url: "例如:http://ms-prometheus:9090",
+  selenium_grid_url: "例如:http://localhost:4444",
+  help_url: "https://metersphere.io/docs/index.html",
+};
+
 // ── 页签 1：基本配置（原页体）────────────────────────────────────────────────
 
 function BasicSection({ canUpdate }: { canUpdate: boolean }) {
@@ -115,14 +135,14 @@ function BasicSection({ canUpdate }: { canUpdate: boolean }) {
       <Form form={form} layout="vertical" initialValues={EMPTY} onValuesChange={() => setDirty(true)}
         style={{ maxWidth: 720 }}>
         {SYSTEM_PARAMETER_KEYS.map((key) => (
-          <Form.Item key={key} label={KEY_LABEL[key]} name={key}
+          <Form.Item key={key} label={BASIC_LABEL[key]} name={key}
             extra={<span data-testid={"sysparam-hint-" + key}>{HINT[key]}</span>}
             rules={[{ validator: (_, v: string | undefined) => {
               const err = validateSystemParameters({ ...EMPTY, [key]: v ?? "" });
               return err ? Promise.reject(new Error(err)) : Promise.resolve();
             } }]}>
             <Input data-testid={"sysparam-" + key}
-              placeholder={key === "site_name" ? "TestPilot" : "https://..."}
+              placeholder={BASIC_PLACEHOLDER[key]}
               allowClear maxLength={key === "site_name" ? 100 : 500} />
           </Form.Item>
         ))}
