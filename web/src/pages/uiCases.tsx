@@ -1058,7 +1058,8 @@ const [pageSize, setPageSize] = useState(10);
       r.status === "recycled"
         ? <span data-testid="ui-case-row-name">{v}</span>
         : (
-          <Typography.Link data-testid="ui-case-row-name" ellipsis={{ tooltip: v }}
+          // Typography.Link 的 ellipsis 只收 boolean（Text 才收 {tooltip}）；完整名用原生 title 兜底。
+          <Typography.Link data-testid="ui-case-row-name" ellipsis title={v}
             onClick={() => nav("/ui/cases/" + r.id)}>
             {v}
           </Typography.Link>)
