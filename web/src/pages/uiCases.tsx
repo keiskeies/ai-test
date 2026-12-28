@@ -1050,13 +1050,16 @@ const [pageSize, setPageSize] = useState(10);
   // 过滤的可见列**现算 —— 写在 JSX 内联的 columns 上拿不到那个中间值（口径同 api.tsx:1247：
   // 那里也先把列算成变量，再用 columnsScrollX 现算表宽）。列对象本身一字未改。
   const uiCaseAllCols: NonNullable<AdminTableProps<Row>["columns"]> = [
-    { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
+    // D1832：名称列 ellipsis + tooltip，对齐 MS 自动化列表场景名称单行省略（实测 MS 行高 41px；
+    // 本地 184px 宽下长名换成 3 行、行高 86px，首屏行数被名长决定）。格子仍用 ui-case-row-name 锚点。
+    { title: "名称", key: "name", dataIndex: "name", ellipsis: true, render: (v: string, r) => (
       // 回收站行名称不是链接：ui_case_get 对已回收用例回 404（case_services.py:211-212）。
       // 按**行自己**的 status 判（D180）：在途/失败窗口里后面的行还是正常行，摘链接就是说谎。
       r.status === "recycled"
         ? <span data-testid="ui-case-row-name">{v}</span>
         : (
-          <Typography.Link data-testid="ui-case-row-name" onClick={() => nav("/ui/cases/" + r.id)}>
+          <Typography.Link data-testid="ui-case-row-name" ellipsis={{ tooltip: v }}
+            onClick={() => nav("/ui/cases/" + r.id)}>
             {v}
           </Typography.Link>)
     ) },
