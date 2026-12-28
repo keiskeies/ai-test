@@ -43,10 +43,15 @@ const CARD_META: Array<{ kind: ReportKind; title: string; desc: string }> = [
 ];
 
 // MS「报表统计 → 项目报表」实拍（2026-12-25 1440 截图，perfstat-ms-stat-1440.png）：
-// 两张卡宽约 218，间距约 12，卡高约 202；不是铺满整行的宽卡。
-// 尺寸都按实拍取整，改前先看那张图——别把它们替换成随视口拉伸的 flex:1。
-const REPORT_CARD_W = 218;
-const REPORT_ART_H = 118;
+// 两张卡各占一行 6 等分中的 1 份（MS el-col-4 / 24），不是铺满整行的宽卡。
+// D1851 真浏览器复测（2026-12-28，web/.tmp/r11-ms-projstat-1440.png / -1024.png）：
+//   1440：正文 1354 宽，卡 219×205、间距 10（x 64→283→293），插图 217×141；
+//   1024：正文 938 宽，卡 149×160、间距 10（x 64→213→223），插图 147×96。
+// 6 列 + gap 10：1440 → (1354−50)/6 ≈ 217；1024 → (938−50)/6 = 148，两档都对得上。
+// 插图按宽高比 217/141 随卡缩放（1024 实测 147/96 ≈ 1.53），不再写死 118 高。
+const REPORT_CARD_COLS = 6;
+const REPORT_CARD_GAP = 10;
+const REPORT_ART_RATIO = "217 / 141";
 
 /** 两张卡共用的一张柱 + 折线小插图（MS 用的是同一张 test_case_analysis 图）。
  *  坐标是照 218 宽卡内的留白比例画的示意图，全部走主题 token（深色也跟随）。 */
@@ -56,8 +61,8 @@ function ReportCardArt() {
     [18, 66, 48], [52, 44, 70], [86, 54, 60], [120, 26, 88],
   ];
   return (
-    <svg role="img" aria-hidden="true" viewBox="0 0 158 118" width="100%" height={REPORT_ART_H}
-      style={{ display: "block" }}>
+    <svg role="img" aria-hidden="true" viewBox="0 0 158 118" width="100%"
+      style={{ display: "block", width: "100%", aspectRatio: REPORT_ART_RATIO, height: "auto" }}>
       {bars.map(([x, y, h]) => (
         <rect key={x} x={x} y={y} width={22} height={h} rx="var(--tp-radius-xs)"
           fill={tpv.tag.cyan.fg} />
@@ -206,18 +211,22 @@ function ReportProjectBody() {
       ) : null}
 
       {active == null ? (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${REPORT_CARD_COLS}, minmax(0, 1fr))`,
+          gap: REPORT_CARD_GAP, alignItems: "start" }}>
           {CARD_META.map((c) => (
             <Card key={c.kind} hoverable data-testid={"report-project-card-" + c.kind}
               onClick={() => open(c.kind)}
-              styles={{ body: { padding: 12 } }}
-              style={{ flex: `0 1 ${REPORT_CARD_W}px`, width: REPORT_CARD_W, maxWidth: "100%" }}>
+              // MS 实拍：插图满卡宽贴边（卡 219 宽时图 217），文字区才留 12 内边距。
+              styles={{ body: { padding: 0, overflow: "hidden" } }}
+              style={{ width: "100%", maxWidth: "100%" }}>
               <ReportCardArt />
-              <div style={{ marginTop: 8 }}>
-                <Typography.Text strong>{c.title}</Typography.Text>
-              </div>
-              <div style={{ marginTop: 2 }}>
-                <Typography.Text type="secondary" className="tp-text-sm">{c.desc}</Typography.Text>
+              <div style={{ padding: "8px 12px 12px" }}>
+                <div>
+                  <Typography.Text strong>{c.title}</Typography.Text>
+                </div>
+                <div style={{ marginTop: 2 }}>
+                  <Typography.Text type="secondary" className="tp-text-sm">{c.desc}</Typography.Text>
+                </div>
               </div>
             </Card>
           ))}
