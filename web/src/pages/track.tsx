@@ -479,14 +479,11 @@ function TrackBody() {
             ) : own && (
               <>
                 {/* D703：MS 的「用例责任人分布」是柱状图。本页用同源 own.items 画水平柱
-                    （不引图表库）；每根柱的数值与占比分母 total 都在柱标与指纹里。 */}
+                    （不引图表库）；每根柱的数值与占比分母 total 都在柱标与指纹里。
+                    D1812：第十一轮 MS 实时站点实测（1440，web/.tmp/r11-ms-home.png）该卡
+                    只有一张分布图，没有表格；本页再挂一张「责任人/用例数」小表属于重复
+                    呈现（同一份 own.items 画两遍），删表、保留图上数字与下方口径合计句。 */}
                 <TrackOwnerBars items={own.items} total={own.total} />
-                <Table<TrackOwnerOut["items"][number]> size="small" rowKey={(r) => r.user_id ?? "__unowned__"}
-                  data-testid="tk-owner-table" pagination={false} dataSource={own.items}
-                  columns={[
-                    { title: "责任人", key: "n", render: (_, r) => r.user_id === null ? "未定责" : (r.name || r.user_id) },
-                    { title: "用例数", dataIndex: "count", key: "c", width: 90 },
-                  ]} />
                 <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-total">
                   共 {own.total} 条用例；榜外长尾 {own.other_count} 条（TOP 之外的如实合计，不是 0）
                 </Typography.Text>
