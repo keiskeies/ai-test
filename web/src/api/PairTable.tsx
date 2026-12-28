@@ -301,21 +301,23 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint
           <Input data-testid={idPrefix + "-key-" + r.i} size="small" value={r.k} disabled={ro}
             placeholder={kHint ?? kPh} onChange={(e) => set(r.i, "k", e.target.value)} />
         ) },
-        { title: vPh, width: withMeta ? "28%" : undefined, render: (_, r) => (
-          <Input data-testid={idPrefix + "-val-" + r.i} size="small" value={r.v} disabled={ro}
-            placeholder={vHint ?? vPh}
-            onChange={(e) => set(r.i, "v", e.target.value)} />
-        ) },
         ...(showRequired ? [
           // D1681：MS 的 QUERY / REST 参数表这一列表头是「是否必填」（不是「必填」），
           // 四字 56px + antd small 表头左右 padding 12×2 = 80；64 宽实测把表头挤成两行（行高 38→59），
           // 所以定宽 80 并挂 tp-pair-th-required nowrap（同 D1500 的「启用」口径，styles.css）。
+          // D1791（2026-12-28 实测 MS 接口编辑页 QUERY/REST/请求头三张表）：列序是
+          // 「名称 | 是否必填 | 值 | 操作」——必填夹在名称与值之间，本地旧序是名称|值|必填。
           { title: "是否必填", width: 80, className: "tp-pair-th-required", render: (_: unknown, r: { i: number; required: boolean }) => (
             <Checkbox data-testid={idPrefix + "-required-" + r.i} checked={r.required} disabled={ro}
               aria-label={"参数必填" + r.i}
               onChange={(e) => setMeta(r.i, { required: e.target.checked })} />
           ) },
         ] : []),
+        { title: vPh, width: withMeta ? "28%" : undefined, render: (_, r) => (
+          <Input data-testid={idPrefix + "-val-" + r.i} size="small" value={r.v} disabled={ro}
+            placeholder={vHint ?? vPh}
+            onChange={(e) => set(r.i, "v", e.target.value)} />
+        ) },
         ...(showDesc ? [
           { title: "描述", render: (_: unknown, r: { i: number; description: string }) => (
             <Input data-testid={idPrefix + "-desc-" + r.i} size="small" value={r.description} disabled={ro}
