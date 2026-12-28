@@ -66,7 +66,10 @@ const UG_COL_CHOICES: ColumnChoice[] = [
   { key: "scope", label: "应用范围" },
   { key: "created", label: "创建时间", defaultHidden: true },
   { key: "updated", label: "更新时间", defaultHidden: true },
-  { key: "creator", label: "操作人", defaultHidden: true },
+  // D1892：MS 1440 实测首屏含「操作人」（r11sys-ms-1440-_setting_usergroup.png：名称/所属类型/
+  // 成员/应用范围/创建时间/更新时间/操作人/描述/操作 9 列）；本地受「首屏 ≤8 列」门禁，
+  // 只放开操作人（6→7 列），创建时间/更新时间仍默认收起，窄档整列收起（见下 narrowCols）。
+  { key: "creator", label: "操作人" },
   { key: "desc", label: "描述" },
   { key: "perms", label: "权限位", defaultHidden: true },
 ];
@@ -413,7 +416,7 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
       render: (v: string | null) => <span className="tp-text-sm">{fmtTime(v) ?? "—"}</span> },
     { title: "更新时间", dataIndex: "updated_at", key: "updated", width: 150, defaultHidden: true,
       render: (v: string | null) => <span className="tp-text-sm">{fmtTime(v) ?? "—"}</span> },
-    { title: "操作人", dataIndex: "created_by", key: "creator", width: 110, defaultHidden: true,
+    { title: "操作人", dataIndex: "created_by", key: "creator", width: 110,
       render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span> },
     {
       title: "描述", dataIndex: "description", key: "desc",
@@ -449,8 +452,9 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
   ];
   // D1781：≤1200（1024 档实测表身 504px）收「所属类型 / 应用范围 / 描述」，只留
   // 名称/成员/操作三列 = 235+70+120=425 ≤ 504，名称不再被挤成竖排单字；列设置里的勾选不丢。
+  // D1892：操作人随宽档放开，窄档与其他说明列一起收起，三列预算不变。
   const narrowCols = narrowLayout
-    ? cols.filter((c) => c.key !== "type" && c.key !== "scope" && c.key !== "desc")
+    ? cols.filter((c) => c.key !== "type" && c.key !== "scope" && c.key !== "desc" && c.key !== "creator")
     : cols;
   const shownCols = applyColumnPrefs(narrowCols, ugColPref);
 
@@ -475,7 +479,8 @@ function UnifiedGroupsPanel({ isSystemAdmin }: { isSystemAdmin: boolean }) {
               data-testid="ug-scope" value={scopeId || undefined}
               onChange={(v) => setScopeId(v ?? "")} options={scopeOptions} />
           )}
-          <Input.Search allowClear placeholder="按用户组名称搜索" style={{ width: 220 }}
+          {/* D1892：MS 1440/1024 实测占位逐字「根据名称搜索」（r11sys-ms-1024.log /setting/usergroup）。 */}
+          <Input.Search allowClear placeholder="根据名称搜索" style={{ width: 220 }}
             data-testid="ug-search" onSearch={(v) => setQ(v)} />
         </FilterBar>
         {scopeErr && (
